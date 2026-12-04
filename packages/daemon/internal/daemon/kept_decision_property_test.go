@@ -1201,7 +1201,7 @@ func (r *keptRun) restart() {
 	r.sup = sup
 	r.runner = &outbox{
 		log: r.outboxLog(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.publisher,
-		supervisor: sup, trees: r.trees, tokens: outboxTokens{}, handlers: []intake.Handler{r.engine},
+		supervisor: sup, trees: r.trees, tokens: outboxTokens{}, handlers: []intake.Handler{r.engine}, engine: r.engine,
 		project: "legion", stateDir: r.stateDir, now: time.Now,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + keptRoot}, nil
@@ -2533,7 +2533,7 @@ func (r *keptRun) finishRow(row record.OutboxRow) error {
 // again now rather than after the lane's backoff, since the run's time is compressed.
 func (r *keptRun) retryRow(row record.OutboxRow, runErr error) error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, time.Now().UTC(), runErr.Error())
+		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, time.Now().UTC(), runErr.Error(), nil)
 	})
 }
 
@@ -2670,7 +2670,7 @@ func (r *keptRun) noteRun(tree *keptTree, before supervise.ClaimState, answered 
 		}
 		if runErr == nil && r.publisher.answers()[keptNoHolder] > answered[keptNoHolder] {
 			r.counts.endedCatchUps++
-			if claimEnded(before) {
+			if record.ClaimEnded(before) {
 				r.counts.endedByFailure++
 			}
 			r.tracef("catch-up finished undelivered: nobody will hold the architect's role again (claim=%s)", keptClaimState(before))
@@ -2744,7 +2744,7 @@ func (r *keptRun) claimStates() map[string]supervise.ClaimState {
 
 // claimState is the architect's claim as the supervisor holds it now, and "" when this daemon
 // supervises none, which is what the notice executor reads for a claim it does not supervise
-// (claimEnded).
+// (record.ClaimEnded).
 func (r *keptRun) claimState(tree *keptTree) supervise.ClaimState {
 	if tree == nil {
 		return ""
@@ -2764,10 +2764,10 @@ func keptClaimState(state supervise.ClaimState) supervise.ClaimState {
 }
 
 // claimFailed tells the workflow that an architect's claim spent its launch budget, as the
-// daemon's terminal hook does (workflowRuntime.applyTerminal), carrying the same claim, cause,
-// counters and limits that hook carries: the engine writes a worker-died of that architect. A
-// root's goes to that same architect, with a copy to the controller, and waits ahead of its
-// catch-ups, and the adopted child's goes to the architect above it.
+// daemon's terminal hook does (workflowRuntime.applyTerminal), carrying the same cause, counters
+// and limits that hook carries: the engine writes a worker-died of that architect. A root's goes
+// to that same architect, with a copy to the controller, and waits ahead of its catch-ups, and the
+// adopted child's goes to the architect above it.
 func (r *keptRun) claimFailed(tree *keptTree) {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
@@ -2775,7 +2775,7 @@ func (r *keptRun) claimFailed(tree *keptTree) {
 	}
 	held := machine.Claim()
 	if _, err := intake.ApplyFact(r.ctx, r.pool, terminalSource, terminalEventID(held, supervise.StateFailed),
-		intake.ClaimFailed{Issue: tree.key, Role: claim.RoleArchitect, Claim: held.Token, Reason: held.Failure,
+		intake.ClaimFailed{Issue: tree.key, Role: claim.RoleArchitect, Reason: held.Failure,
 			Cause: held.FailureCause, Budgets: held.Budgets, Limits: r.sup.deps.Limits}, r.engine); err != nil {
 		r.fatalf("apply the failure of %s's architect at launch %d: %v", tree.key, held.Generation, err)
 	}

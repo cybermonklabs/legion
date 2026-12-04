@@ -36,7 +36,7 @@ import (
 // decideAwait's rule 0); the wait itself keeps that row (record.KeepsSlot). For an admitted
 // root the work it hands over is the architect writing the spec, before
 // the design gate first opens. That is the spec's own condition, and the boot's catch-up reads
-// the roots this pass can move (the daemon's catchesUp) by that same predicate.
+// the roots this pass can move (record.CatchesUp) by that same predicate.
 func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project string, issues []record.Issue, held func(string) bool) ([]string, bool, error) {
 	changed, err := e.answerOpenGates(ctx, tx, issues, held)
 	if err != nil {
@@ -351,7 +351,7 @@ type awaitDecision struct {
 // its first slot holds none, so it starts no wait however its architect's hand-back stands —
 // a re-admitted root the old architect declared on again before the linger's suspend ran is
 // kept out by this rule, not by rule 1. The boot's catch-up of the roots this pass can move
-// calls the same predicate (the daemon's catchesUp).
+// calls the same predicate (record.CatchesUp).
 //
 // The predicate reads the design gate as well, because a root whose gate has opened waits for
 // its children by the children-first rule: the row says the daemon started the root and nothing
@@ -746,12 +746,12 @@ const DesignApprovedWake = "this resume is your design-approved wake"
 // wait began that did not answer it, which no notice told (tellChangesOnce); what is still with the
 // person (withHuman) and what waits on the architect (a tree question, or the closed gate's
 // approval request, on the agent's turn). Handing back is advice only while the gate is not open,
-// since an open gate moves the root to its task's first step, where a hand-back starts no wait;
-// the request's own thread is named only while the request is open. armed says whether the design
-// gate is armed: with it off, no approval is asked for, register_gate is never the advice, and an
-// open gate is no person's approval. A wait the gates.design: off rule answered (gateOffAnswer) is
-// never said to be approved, nor asked about as a person's approval: under an armed gate it is said
-// as answered while the gate was off.
+// since an open gate moves the root to planning, where a hand-back starts no wait; the request's
+// own thread is named only while the request is open. armed says whether the design gate is armed:
+// with it off, no approval is asked for, register_gate is never the advice, and an open gate is no
+// person's approval. A wait the gates.design: off rule answered (gateOffAnswer) is never said to
+// be approved, nor asked about as a person's approval: under an armed gate it is said as answered
+// while the gate was off.
 //
 // A step on an ancestor's approval (dispatch://INFRA-3320, R1 and R2) is never said to be approved
 // by a person. A wait an ancestor's approval answered (basisOpenedAnswer) names that approval and

@@ -7,14 +7,15 @@ import (
 )
 
 // newsLedgerUses is each reader and writer of the record of what each agent took of the approved
-// design (design_news_told, spec v8 R12 of dispatch://INFRA-4113, dispatch://INFRA-5760), by the
-// package that declares it: the store's writes and its one read, the one rule of what each agent is
-// owed, the holder of an agent's step, what a start carries to a claim, what a send tells, and the
-// fold of a confirmed delivery's credit.
+// design (design_news_told), by the package that declares it: the store's writes and its one read,
+// the one rule of what each agent is owed, the holder of an agent's step, what a start carries to a
+// claim, what a send tells, and the fold of a confirmed delivery's credit and of each copy of it a
+// fresh agent's record inherited.
 var newsLedgerUses = map[string][]string{
-	modulePath + "/internal/record": {"BaselineTold", "RaiseTold", "FillTold", "SettleOpening", "CloseOpenings", "TreeTold", "OwedNews"},
-	modulePath + "/internal/daemon": {"phaseHolder", "owedToClaim", "readNewsAtSend"},
-	modulePath + "/internal/store":  {"foldDesignNews"},
+	modulePath + "/internal/record": {"BaselineTold", "BaselineAgentTold", "RaiseTold", "FillTold", "SettleOpening", "CloseOpenings", "TreeTold",
+		"OwedNews", "PhaseHolder"},
+	modulePath + "/internal/daemon": {"owedToClaim", "readNewsAtSend"},
+	modulePath + "/internal/store":  {"foldDesignNews", "foldInheritedNews"},
 }
 
 // newsLedgerReaders is every non-test function of the daemon that calls one of newsLedgerUses, with
@@ -22,7 +23,7 @@ var newsLedgerUses = map[string][]string{
 // Each agent owns its own record, so each such call names its agent; a call this list does not
 // hold fails the test, so a new one is decided, and named with the test that holds it, rather than
 // reading or crediting another agent's record by chance.
-var newsLedgerReaders = map[readerSite]roleForReader{
+var newsLedgerReaders = map[readerSite]inventoryReader{
 	{file: "internal/admit/admit.go", fn: "Admission.readmit"}: {calls: 1, tests: []string{
 		"TestAHandedOverChildCarriesItsPhaseGateAndPullRequest"}},
 	{file: "internal/daemon/design_news.go", fn: "outbox.designChanges"}: {calls: 2, tests: []string{
@@ -32,14 +33,12 @@ var newsLedgerReaders = map[readerSite]roleForReader{
 	{file: "internal/daemon/design_news.go", fn: "outbox.newsForStart"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/daemon/design_news.go", fn: "outbox.owedToClaim"}: {calls: 1, tests: []string{
-		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestOwedNewsOwesEachAgentWhatItHasNotTaken",
-		"TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone", "TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere"}},
+		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone",
+		"TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere"}},
 	{file: "internal/daemon/design_news.go", fn: "outbox.mergerNewsUnrecorded"}: {calls: 1, tests: []string{
 		"TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded"}},
 	{file: "internal/daemon/design_news.go", fn: "workflowRuntime.queueOwedDesignNews"}: {calls: 1, tests: []string{
 		"TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther"}},
-	{file: "internal/daemon/design_news_holders.go", fn: "newsClaims.holderOf"}: {calls: 1, tests: []string{
-		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"}},
 	{file: "internal/daemon/design_news_send.go", fn: "renderNews"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestARetriedAgentCarriesItsNews"}},
 	{file: "internal/daemon/design_news_send.go", fn: "readNewsTree"}: {calls: 1, tests: []string{
@@ -47,19 +46,22 @@ var newsLedgerReaders = map[readerSite]roleForReader{
 	{file: "internal/daemon/design_news_send.go", fn: "readTreeMembers"}: {calls: 1, tests: []string{
 		"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend"}},
 	{file: "internal/record/design_news_store.go", fn: "TreeNewsFacts"}: {calls: 1, tests: []string{
-		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
-	{file: "internal/store/design_news_told.go", fn: "settleDesignNews"}: {calls: 1, tests: []string{
-		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent"}},
+		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestTheMarkOfARecordsOpeningOrdersItsLastWrite"}},
+	{file: "internal/record/news_holders.go", fn: "NewsClaims.HolderOf"}: {calls: 1, tests: []string{
+		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"}},
+	{file: "internal/store/design_news_told.go", fn: "settleDesignNews"}: {calls: 2, tests: []string{
+		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent",
+		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask", "TestTheMarkOfARecordsOpeningOrdersItsLastWrite"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.queueMovedNews"}: {calls: 1, tests: []string{
 		"TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 3, tests: []string{
-		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent", "TestOwedNewsOwesEachAgentWhatItHasNotTaken"}},
+		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent", "TestAnOpeningGoesAsNewsToAnOwedReviewerAndAsTheMessageWithTheClauseToAnUnowedChild"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.settleChildArchitectOpenings"}: {calls: 1, tests: []string{
-		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"}},
+		"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.putGateTold"}: {calls: 1, tests: []string{
 		"TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.newsDue"}: {calls: 1, tests: []string{
-		"TestHashGateFollowsDispatchApprovalVerdict", "TestOwedNewsOwesEachAgentWhatItHasNotTaken"}},
+		"TestHashGateFollowsDispatchApprovalVerdict"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.baselineTold"}: {calls: 1, tests: []string{
 		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask", "TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook"}},
 }

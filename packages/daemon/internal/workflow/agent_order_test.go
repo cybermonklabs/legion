@@ -13,18 +13,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// assertActs checks which acts started for agent, in the order they were queued.
-func assertActs(t *testing.T, pool *pgxpool.Pool, key string, agent claim.Agent, want ...string) {
+// assertActs checks the started acts in order. A role uses its ordinary claim even when the
+// task's steps share a plan key. The empty role checks both worker roles in the shared-key case.
+func assertActs(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, want ...string) {
 	t.Helper()
-	token := string(agentClaim(t, key, agent))
 	var got []string
 	for _, write := range stepWrites(t, pool, key) {
-		if write.Agent == token && isStart(write) {
-			got = append(got, fmt.Sprintf("%s %s %d", write.Task, write.Kind, write.Step))
+		if !isStart(write) || (role != "" && write.Role != string(role)) ||
+			(role == "" && write.Role != string(claim.RoleImplementer) && write.Role != string(claim.RoleReviewer)) {
+			continue
 		}
+		if token := string(agentClaim(t, key, claim.Agent(write.Role))); write.Agent != token {
+			t.Fatalf("started act %+v names agent %q, want the role's claim %q", write, write.Agent, token)
+		}
+		got = append(got, fmt.Sprintf("%s %s %d", write.Task, write.Kind, write.Step))
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("the acts agent %s of %s was handed = %q, want %q", agent, key, got, want)
+		t.Fatalf("the acts of %s under role %q = %q, want %q", key, role, got, want)
 	}
 }
 
@@ -57,7 +62,7 @@ func TestAnAgentFreedByATaskWithNoNextActGoesToItsWaiterAtTheSettle(t *testing.T
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "x", record.TaskRunning, stepPlace(2))
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
-	assertActs(t, pool, root.Key, "k", "x step 1", "y step 1")
+	assertActs(t, pool, root.Key, claim.RoleImplementer, "x step 1", "y step 1")
 }
 
 // X's retro runs on k before y's waiting step. When x's retro ends, y's step starts;
@@ -72,17 +77,17 @@ func TestTheRetroOfXRunsBeforeTheStepOfYInSessionK(t *testing.T) {
 	assertWaits(t, tasks, "x", atRetro, record.StepWaitNone)
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
 	assertNothingStarted(t, pool, root.Key, "y", stepPlace(1))
-	assertActs(t, pool, root.Key, "k", "x step 1", "x retro 0")
+	assertActs(t, pool, root.Key, claim.RoleImplementer, "x step 1", "x retro 0")
 
 	taskMoves(t, pool, engine, root.Key, "x", TriggerRetroCompleted, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "x", atMerge, record.StepWaitNone)
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
 	assertActs(t, pool, root.Key, "merger", "x merge 0")
-	assertActs(t, pool, root.Key, "k", "x step 1", "x retro 0", "y step 1")
+	assertActs(t, pool, root.Key, claim.RoleImplementer, "x step 1", "x retro 0", "y step 1")
 
 	taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
-	assertActs(t, pool, root.Key, "k", "x step 1", "x retro 0", "y step 1", "y retro 0")
+	assertActs(t, pool, root.Key, claim.RoleImplementer, "x step 1", "x retro 0", "y step 1", "y retro 0")
 }
 
 // X's review passes while y's step runs on k, so x's retro waits. When y's step
@@ -97,15 +102,15 @@ func TestARetroWaitsWhileItsAgentRunsAStepOfAnotherTask(t *testing.T) {
 	taskMoves(t, pool, engine, root.Key, "x", TriggerReviewApproved, "")
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "x", atRetro, record.StepWaitAgent)
 	assertNothingStarted(t, pool, root.Key, "x", atRetro)
-	assertActs(t, pool, root.Key, "k", "x step 1", "y step 1")
+	assertActs(t, pool, root.Key, claim.RoleImplementer, "x step 1", "y step 1")
 
 	taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "x", atRetro, record.StepWaitAgent)
-	assertActs(t, pool, root.Key, "k", "x step 1", "y step 1", "y retro 0")
+	assertActs(t, pool, root.Key, claim.RoleImplementer, "x step 1", "y step 1", "y retro 0")
 
 	taskMoves(t, pool, engine, root.Key, "y", TriggerRetroCompleted, "")
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "x", atRetro, record.StepWaitNone)
-	assertActs(t, pool, root.Key, "k", "x step 1", "y step 1", "y retro 0", "x retro 0")
+	assertActs(t, pool, root.Key, claim.RoleImplementer, "x step 1", "y step 1", "y retro 0", "x retro 0")
 }
 
 // Both tasks reach their merges, but b starts only when GitHub's merge of a ends
@@ -114,7 +119,6 @@ func TestTwoMergesOfOneIssueAreOneAtATime(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, _ := waitEngine()
-	definingAgents(engine)
 	root := stepRoot(t, pool, phase.Retro)
 	seedMergingPair(t, pool, root, atRetro, atRetro, false)
 
@@ -145,18 +149,18 @@ func TestAReturningTaskDoesNotHoldItsAgentFromAWaiter(t *testing.T) {
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "x", stepPlace(2), record.StepWaitAgent)
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
-	assertActs(t, pool, root.Key, "k", "x step 1", "y step 1")
+	assertActs(t, pool, root.Key, "", "x step 1", "y step 1")
 
 	taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "y", atRetro, record.StepWaitNone)
 	taskMoves(t, pool, engine, root.Key, "y", TriggerRetroCompleted, "")
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "x", stepPlace(2), record.StepWaitNone)
-	assertActs(t, pool, root.Key, "k", "x step 1", "y step 1", "y retro 0", "x step 2")
+	assertActs(t, pool, root.Key, "", "x step 1", "y step 1", "y retro 0", "x step 2")
 
 	for range 2 {
 		taskMoves(t, pool, engine, root.Key, "x", TriggerReviewRejected, changesBody)
 		taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 	}
 	taskMoves(t, pool, engine, root.Key, "x", TriggerReviewApproved, "")
-	assertActs(t, pool, root.Key, "k", "x step 1", "y step 1", "y retro 0", "x step 2", "x step 1", "x step 2", "x step 1", "x step 2", "x retro 0")
+	assertActs(t, pool, root.Key, "", "x step 1", "y step 1", "y retro 0", "x step 2", "x step 1", "x step 2", "x step 1", "x step 2", "x retro 0")
 }

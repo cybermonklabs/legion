@@ -50,7 +50,10 @@ func TestEachTaskThatMergesWalksToItsRetroAndItsMerge(t *testing.T) {
 				stored, err = engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
 				return err
 			})
-			walks := walksOf(root.Key, stored)
+			walks, err := walksOf(root.Key, stored)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if len(walks) != len(tc.tasks) {
 				t.Fatalf("got %d walks, want %d", len(walks), len(tc.tasks))
 			}

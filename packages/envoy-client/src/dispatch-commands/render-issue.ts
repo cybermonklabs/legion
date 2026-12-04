@@ -32,7 +32,7 @@ import { humanEditHead } from "../human-edit";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
 import { linkFor } from "./links";
-import { edgeLine, graphSectionLines } from "./render-graph";
+import { edgeLine, graphSectionLines, inboundWords } from "./render-graph";
 
 /** The Components line of an issue read: the effective set with where it came from. At a cut
  *  (`asOf`) the set is left out: it is read from the component model now. */
@@ -349,13 +349,24 @@ function repositoryLine(issue: {
   return `Repository: ${issue.resolved_repo} (inherited or project default)`;
 }
 
-/** The warnings a read from a Dispatch server without the repository fields or without
- *  priorities carries, one per field it lacks: each names the refusal this client does not make,
- *  so a session's clients can update before its server does. */
+/** The day the issue is due, or none. A Dispatch server from before due dates sends no
+ *  `due_date`, and its answer is unknown, never none, as `repositoryLine` says of the
+ *  repository. */
+function dueDateLine(issue: { readonly due_date?: string | null }): string {
+  if (issue.due_date === undefined) {
+    return "Due date: unknown (this Dispatch server predates due dates; upgrade it)";
+  }
+  return `Due date: ${issue.due_date ?? "none"}`;
+}
+
+/** The warnings a read from a Dispatch server without the repository fields, without priorities
+ *  or without due dates carries, one per field it lacks: each names the refusal this client does
+ *  not make, so a session's clients can update before its server does. */
 export function olderServerWarnings(issue: {
   readonly key: string;
   readonly resolved_repo?: string | null;
   readonly advances?: readonly IssueAdvance[] | null;
+  readonly due_date?: string | null;
 }): { readonly warnings?: readonly string[] } {
   const warnings = [
     ...(issue.resolved_repo !== undefined
@@ -367,6 +378,11 @@ export function olderServerWarnings(issue: {
       ? []
       : [
           `dispatch: warning: Dispatch issue is missing advances: this Dispatch server predates priorities, so the priorities ${issue.key} advances are unknown; upgrade the server`,
+        ]),
+    ...(issue.due_date !== undefined
+      ? []
+      : [
+          `dispatch: warning: Dispatch issue is missing due_date: this Dispatch server predates due dates, so ${issue.key}'s due date is unknown; upgrade the server`,
         ]),
   ];
   return warnings.length === 0 ? {} : { warnings };
@@ -381,16 +397,20 @@ const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"]
 
 /** One row of the references read: the kinds of its links, the node at the far end, and the
  *  issue's node at the near end, which a row of `links` links from (`via`) and a row of
- *  `linked_from` links to (`to`). A comment or message, or a block of one, carries its post's
- *  marks after its address, as a graph row does (`edgeLine`): `deletedMark` for a deleted one, and
- *  `editedMark` for an edited one. */
+ *  `linked_from` links to (`to`). A row of `linked_from`, under `Referenced by:`, words its kinds
+ *  from the issue's side, as a graph edge into the read node does (`inboundWords`): `mentions
+ *  from` its source, `blocks` for a `blocked_by`. A row of `links`, under `References:`, is the
+ *  issue's own link and carries its kinds as written, joined by `,`. A comment or message, or a
+ *  block of one, carries its post's marks after its address, as a graph row does (`edgeLine`):
+ *  `deletedMark` for a deleted one, and `editedMark` for an edited one. */
 function referenceLinkLine({ kinds, node, via }: ReferenceLink, near: "via" | "to"): string {
   const address = node.ref ?? node.id;
   const target =
     node.deleted_at == null
       ? withEditedMark(address, node.edited_at)
       : `${address} · ${deletedMark(node.deleted_at, node.deleted_by)}`;
-  return `- ${(kinds ?? []).join(",")} ${node.kind} ${target} · ${near} ${via.kind} ${via.id}`;
+  const words = near === "to" ? inboundWords(kinds ?? []) : (kinds ?? []).join(",");
+  return `- ${words} ${node.kind} ${target} · ${near} ${via.kind} ${via.id}`;
 }
 
 /** The `References:` lines of an answer from a build before the one-hop read, which answers its
@@ -454,7 +474,9 @@ function referenceSections(
   // structural edges in are its own.
   const referencedBy = [
     ...sections.referencedBy.map((row) => referenceLinkLine(row, "to")),
-    ...(typeof incoming === "string" ? [`- ${incoming}`] : structural.map(edgeLine)),
+    ...(typeof incoming === "string"
+      ? [`- ${incoming}`]
+      : structural.map((edge) => edgeLine(edge, "in"))),
   ];
   return {
     references: referencesLines.length === 0 ? ["- none"] : referencesLines,
@@ -512,6 +534,7 @@ export function issueSummary(
     advancesLine(issue),
     `Route: ${routeText(issue, { titles: agents?.titles, asOf })}`,
     repositoryLine(issue),
+    dueDateLine(issue),
     `Progress: ${progressText(issue.progress, ", ") || "none"}`,
     ...(specApproval === undefined
       ? []

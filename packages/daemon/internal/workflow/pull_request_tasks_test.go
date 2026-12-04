@@ -71,9 +71,9 @@ func assertOtherRowsKept(t *testing.T, what string, number int, before, after ma
 // testing, and is recorded on #42's row. Neither fact changes #45's row.
 //
 // The fault it catches is a fact of a pull request read on the issue's own standing rather than on
-// the task whose branch the pull request is on (its control, p5-pr-first-running.patch, reads the
-// issue's first running task), and a write of a pull request row keyed by the issue alone (its
-// control, p5-pr-row-by-issue.patch, under which #45's row takes #42's writes).
+// the task whose branch the pull request is on (its control reads the issue's first running task),
+// and a write of a pull request row keyed by the issue alone (its control, under which #45's row
+// takes #42's writes).
 func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -85,7 +85,7 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := definingAgents(returnEngine())
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Testing)
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
@@ -140,14 +140,14 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 // role's phases row, which is keyed by the issue and the role.
 //
 // The fault it catches is a fact of one task's pull request read as the issue's, or as another
-// task's (its control, p5-pr-first-running.patch: the read of a pull request fact's task answers
-// the issue's first running task, a, so the request for changes on b's pull request is read at a's
-// testing and returns nothing), and a write keyed by the issue alone (its control,
-// p5-pr-row-by-issue.patch, under which the other rows take each fact's writes).
+// task's (its control: the read of a pull request fact's task answers the issue's first running
+// task, a, so the request for changes on b's pull request is read at a's testing and returns
+// nothing), and a write keyed by the issue alone (its control, under which the other rows take
+// each fact's writes).
 func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
@@ -211,14 +211,14 @@ func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after str
 //   - a stopped at its merge, b done: the merge of #42 closes the issue and a is done.
 //
 // The fault it catches is a merge handler that drops the merge of a stopped task, so an issue whose
-// task was stopped at its merge stays open for ever (its control, p5-stopped-merge-dropped.patch,
+// task was stopped at its merge stays open for ever (its control: the handler drops that merge,
 // under which the second subtest's issue stays in merging).
 func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeClosesTheIssue(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	seed := func(t *testing.T, a, b planTask, standing phase.Phase) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
 		pool := migratedPool(t)
-		engine := definingAgents(returnEngine())
+		engine := returnEngine()
 		root := stepRoot(t, pool, standing)
 		seedTasks(t, pool, root.Key, root.Generation, a, b)
 		seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
@@ -279,8 +279,10 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeClosesTheIssue(t *testing
 // pull request no one task holds, which wakes every step of the issue as before.
 //
 // The fault it catches is a settlement that wakes the steps of every task of its issue (its
-// control: settlementWaker over OpenStepsOf of the issue and ownersAcceptance of any task, the base's
-// wake.go, under which each settlement wakes both).
+// control: wakeOnSettlement calling settlementWakeRoles with the issue itself and the task "" in
+// place of the copy and the task settlementReach reads, so the roles are each open step's worker of
+// the issue and its architect wherever any task stands at its acceptance (taskAtAcceptance), under
+// which each settlement wakes both).
 func TestASettlementOfOneTasksPullRequestWakesThatTaskAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

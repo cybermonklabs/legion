@@ -3,25 +3,38 @@ import type { Node as ProseMirrorNode } from "prosemirror-model";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fixture, type PmdocFixture } from "../../__tests__/pmdoc-fixtures";
-import { type MarkdownRendering, renderWithEngine, warmMarkdownRenderer } from "./markdown-engine";
+import {
+  type MarkdownRendering,
+  parsesInTheWorker,
+  type RawHtml,
+  renderWithEngine,
+  warmMarkdownRenderer,
+} from "./markdown-engine";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { flushTasks, installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 
-/** Renders `markdown` through the shared engine as a surface would, and answers the parsed
- *  document, or `undefined` where the engine answered nothing for it. */
-function parsedThroughSharedEngine(markdown: string): Promise<ProseMirrorNode | undefined> {
+/** Renders `markdown` through the shared engine as a surface would, under `rawHtml` (`"refuse"`,
+ *  as a document takes it, by default), and answers the parsed document, or `undefined` where the
+ *  engine answered nothing for it. */
+function parsedThroughSharedEngine(
+  markdown: string,
+  rawHtml: RawHtml = "refuse"
+): Promise<ProseMirrorNode | undefined> {
   const { promise, resolve } = Promise.withResolvers<ProseMirrorNode | undefined>();
   // A text Dispatch does not store carries no tree, so this is the parsing path.
-  renderWithEngine(markdown, undefined, "space", ({ engine }) => {
-    resolve(engine?.parse(markdown));
+  renderWithEngine(markdown, undefined, "space", rawHtml, ({ engine }) => {
+    resolve(engine?.parse(markdown, "space", rawHtml));
   });
   return promise;
 }
 
-/** The plain text of `markdown` parsed through the shared engine, or `undefined` where the engine
- *  answered nothing for it. */
-async function parseThroughSharedEngine(markdown: string): Promise<string | undefined> {
-  const doc = await parsedThroughSharedEngine(markdown);
+/** The plain text of `markdown` parsed through the shared engine under `rawHtml`, or `undefined`
+ *  where the engine answered nothing for it. */
+async function parseThroughSharedEngine(
+  markdown: string,
+  rawHtml: RawHtml = "refuse"
+): Promise<string | undefined> {
+  const doc = await parsedThroughSharedEngine(markdown, rawHtml);
   return doc === undefined ? undefined : doc.textBetween(0, doc.content.size, " ", " ");
 }
 
@@ -120,9 +133,15 @@ describe("the parse worker's threshold", () => {
     const overThreshold = "x".repeat(markdownWorkerThreshold + 1);
 
     const onThePage: MarkdownRendering[] = [];
-    const cancelOnThePage = renderWithEngine(atThreshold, undefined, "space", (rendering) => {
-      onThePage.push(rendering);
-    });
+    const cancelOnThePage = renderWithEngine(
+      atThreshold,
+      undefined,
+      "space",
+      "refuse",
+      (rendering) => {
+        onThePage.push(rendering);
+      }
+    );
     try {
       // The engine is loaded, so this body is answered in the caller's own commit, parsed, the
       // way every body was before the worker: nothing about it is pending.
@@ -138,9 +157,15 @@ describe("the parse worker's threshold", () => {
     }
 
     const inTheWorker: MarkdownRendering[] = [];
-    const cancelInTheWorker = renderWithEngine(overThreshold, undefined, "space", (rendering) => {
-      inTheWorker.push(rendering);
-    });
+    const cancelInTheWorker = renderWithEngine(
+      overThreshold,
+      undefined,
+      "space",
+      "refuse",
+      (rendering) => {
+        inTheWorker.push(rendering);
+      }
+    );
     try {
       // One character more, and the body is answered at once as pending, with no document: the
       // literal text is what a surface paints until the worker answers.
@@ -159,6 +184,57 @@ describe("the parse worker's threshold", () => {
       expect(answered.parsed?.textContent).toBe(overThreshold);
     } finally {
       cancelInTheWorker();
+    }
+  });
+});
+
+// The cache names a body's answer by both parse policies and the source. Were the raw-HTML
+// policy left out of that name, the document's reading of a body holding the `<!-- legion: … -->`
+// footer - the footer drawn as the characters its author wrote - would be served to the comment
+// that asked for `text`, which draws it as nothing, and that comment would show the footer for as
+// long as the answer is kept. The worker's test double reads the request's own fields, so only
+// the cache can show this.
+describe("the answer cache and the raw-HTML policy", () => {
+  afterEach(restoreParseWorker);
+
+  test("a body parsed under one raw-HTML policy is never served to a caller that asked for the other", async () => {
+    await warmMarkdownRenderer();
+    const worker = installFakeParseWorker();
+    const words = "The deploy is held. ".repeat(110).trim();
+    const body = `${words}\n\n<!-- legion: {"session":"01HQ8F3K2M4N5P6Q7R8S9T0V","phase":"retro"} -->`;
+    expect(parsesInTheWorker(body)).toBe(true);
+
+    const asDocument: MarkdownRendering[] = [];
+    const cancelAsDocument = renderWithEngine(body, undefined, "space", "refuse", (rendering) => {
+      asDocument.push(rendering);
+    });
+    try {
+      await worker.answer(0);
+      await flushTasks();
+      expect(worker.requests[0].rawHtml).toBe("refuse");
+      // A document's policy draws the footer as the text it is, which is what the cache holds.
+      expect(asDocument.at(-1)?.pending).toBe(false);
+      expect(asDocument.at(-1)?.parsed?.textContent).toBe(words);
+      expect(asDocument.at(-1)?.parsed?.toString()).toContain("html");
+    } finally {
+      cancelAsDocument();
+    }
+
+    const asBody: MarkdownRendering[] = [];
+    const cancelAsBody = renderWithEngine(body, undefined, "space", "text", (rendering) => {
+      asBody.push(rendering);
+    });
+    try {
+      // The second policy is a parse of its own: `answer(1)` names a request the engine sends
+      // only where the cache told the two apart.
+      await worker.answer(1);
+      await flushTasks();
+      expect(worker.requests).toHaveLength(2);
+      expect(worker.requests[1].rawHtml).toBe("text");
+      expect(asBody.at(-1)?.pending).toBe(false);
+      expect(asBody.at(-1)?.parsed?.textContent).toBe(words);
+    } finally {
+      cancelAsBody();
     }
   });
 });

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -142,14 +143,14 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	if answer, err := dispatch.RequestWithContext(oldCtx, contracts.AgentStreamControlSubject(sessionID), []byte(`{"v":1,"type":"replay"}`)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the request on nats.go's own inbox answered %v, %v; want its deadline, the session's answer refused", answer, err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for len(responder.refusals()) != 1 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the server refused the session %v, want exactly its one answer on nats.go's request inbox", responder.refusals())
+	refusals := testwait.Until(t, "the server to refuse the session's one answer on nats.go's request inbox (the refusals last read)", func() ([]string, bool) {
+		refusals := responder.refusals()
+		if len(refusals) > 1 {
+			t.Fatalf("the server refused the session %v, want exactly its one answer on nats.go's request inbox", refusals)
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if refusal := responder.refusals()[0]; !strings.Contains(refusal, `Permissions Violation for Publish to "`+natsgo.InboxPrefix) {
+		return refusals, len(refusals) == 1
+	})
+	if refusal := refusals[0]; !strings.Contains(refusal, `Permissions Violation for Publish to "`+natsgo.InboxPrefix) {
 		t.Fatalf("the server refused %q, want the answer on nats.go's request inbox", refusal)
 	}
 	// Read only now: the request's deadline can pass before the session's callback runs, and the

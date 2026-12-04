@@ -32,8 +32,8 @@ const retroHeldStarts = "Legion starts the retro by itself once nothing holds it
 func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
 	assertWalksAt(t, pool, engine, key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 }
 
@@ -56,7 +56,7 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
+		return engine.transition(ctx, tx, s, TriggerReviewApproved, "", row, pr, "")
 	})
 }
 
@@ -66,8 +66,8 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 func heldBeforeItsRetro(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, why string) {
 	t.Helper()
 	held := issueOf(t, pool, engine, key)
-	if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-		t.Fatalf("%s %s stands in %s with hold %+v, want held from retro for its children", key, why, held.Phase, held.Hold)
+	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: new(engine.now())}) {
+		t.Fatalf("%s %s stands in %s with hold %+v, want held from retro for its children since the engine's %s", key, why, held.Phase, held.Hold, engine.now())
 	}
 	if record.Accepted(held) {
 		t.Fatalf("%s %s reads as accepted, want it accepted by nothing while it is held before its retro", key, why)
@@ -225,6 +225,8 @@ func TestAChildNeverReleasedHoldsAParentBeforeItsRetro(t *testing.T) {
 	want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "LEGION-208 passed its last step, and Legion holds it before its retro " +
 		"while these Dispatch children of it are open: LEGION-211 (backlog). " +
 		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
+		"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+		"once it has the legion label, and its own architect or a person moves it. " +
 		"A child that runs as a tree of its own is moved by its own architect or a person. " + retroHeldStarts + " " +
 		record.StatusNotTakenYet + " " + record.EndChildRule}}
 	if got := noticesOf(t, pool, "LEGION-208", "retro-held"); !reflect.DeepEqual(got, want) {

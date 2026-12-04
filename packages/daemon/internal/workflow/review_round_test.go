@@ -76,8 +76,7 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 //
 // The resume task made because the stored text is empty (a clear emptied it, and no entry was
 // raised since) names no entry, `none`, since no review of that entry moves the commit. A task of
-// any other of Legion's roles names neither (TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry).
-// A review step of a role of the deployment names its commit alone (namingTheReviewRound).
+// any other role names neither (TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry).
 func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 	t.Parallel()
 	const withCommit, withNone = "a row with a commit", "a row with none"
@@ -112,7 +111,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				pool, _, _ := reviewRoundTwoNaming(t, noCommit)
 				for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 					if task := roleRow(t, pool, role).EntryTask; task == "" || strings.Contains(task, reviewround.EntryLabel) || strings.Contains(task, reviewround.CommitLabel) {
-						t.Fatalf("the %s's row holds the task %q, want round 2's task with no sentence of the review round: only the reviewer and a review step of a role of the deployment are told one", role, task)
+						t.Fatalf("the %s's row holds the task %q, want round 2's task with no sentence of the review round: only the reviewer is told them", role, task)
 					}
 				}
 				return pool, "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing." + handoffPartOf(t, "LEGION-208", "test", 2) +
@@ -466,8 +465,8 @@ func TestAReviewOfTheEntryTheBootsResumeNamesRecordsItsHead(t *testing.T) {
 const aKindStillToCome = pods.WakeDelivery
 
 // wakeKinds is each kind of wake that brings a released role back (wake.go): the CI settlement,
-// the role message, the agent message, the backstop, and any other.
-var wakeKinds = []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeBackstop, aKindStillToCome}
+// the role message, the agent message, the followed-topic message, the backstop, and any other.
+var wakeKinds = []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, aKindStillToCome}
 
 // releasesTheReviewer leaves LEGION-208's reviewer claim as an idle release leaves a pod's claims
 // (seedReleasedClaim): suspended with the source `released`, serving the issue's generation, under
@@ -485,8 +484,8 @@ func releasesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 
 // wakes brings LEGION-208's released role back by a wake of kind and answers the task that wake
 // gives it (WakeTask): a CI settlement of the pull request at head, a message published to the
-// role's topic, a message sent to session, the backstop running out, and any other kind through
-// the one act every wake performs (wakeReleased).
+// role's topic, a message sent to session, a message on a topic session follows, the backstop
+// running out, and any other kind through the one act every wake performs (wakeReleased).
 func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, session, head, kind string) string {
 	t.Helper()
 	apply, token := applyFacts(t, pool, engine), string(wakeToken(t, role))
@@ -501,13 +500,18 @@ func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, se
 	case pods.WakeAgentMessage:
 		apply("wake-agent-message", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: session, At: reviewTestedAt, Report: "report-agent"})
 		return WakeTask(kind, session, StoppedByRelease)
+	case pods.WakeFollowedTopic:
+		const topic = "notifications.team.review"
+		apply("wake-followed-topic", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: session, Topic: topic, At: reviewTestedAt, Report: "report-followed"})
+		return WakeTask(kind, topic, StoppedByRelease)
 	case pods.WakeBackstop:
-		apply("wake-backstop", armBackstop(t, pool, wakeToken(t, role), role, reviewTestedAt))
+		id := armBackstop(t, pool, role, reviewTestedAt)
+		apply("wake-backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: role})
 		return WakeTask(kind, fmt.Sprintf("the backstop armed for LEGION-208's %s came due", role), StoppedByRelease)
 	}
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		released, found, err := engine.cfg.Pods.ClaimByToken(ctx, tx, token)
-		if err != nil || !found || !released.Released() {
+		released, found, err := engine.cfg.Pods.ReleasedClaimOfRole(ctx, tx, "LEGION-208", role)
+		if err != nil || !found {
 			return fmt.Errorf("read the released %s claim: found %t, %v", role, found, err)
 		}
 		issue, err := engine.store.Issue(ctx, tx, released.Issue)
@@ -547,7 +551,7 @@ func wakesTheReviewerInRoundTwo(kind string) func(t *testing.T) (*pgxpool.Pool, 
 //
 // namingTheReviewRound gives each task of the reviewer those two sentences, in each phase, `none`
 // where its row holds no commit or no entry's task and `none` for both outside reviewing, and
-// gives them to no other of Legion's roles. The controls are its three other cases: a woken role that is not
+// gives them to no other role. The controls are its three other cases: a woken role that is not
 // the reviewer, given the wake's task alone; a woken reviewer whose row the generation's clear
 // left with no task and no commit (Engine.ClearGeneration); and a woken reviewer whose issue
 // has left reviewing, whose row still holds both, whose wake is delivered once the issue is back

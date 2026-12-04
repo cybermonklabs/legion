@@ -49,11 +49,11 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepCriteria, ArtifactID: "doc-criteria", LatestVersion: 2}))
-		must(t, records.BaselineTold(ctx, tx, child.Key, AudienceHolder, ToldAgent{}, root.Key, at))
+		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at))
 		// The gate moves on, and a second baseline of the same holder is no baseline at all: the
 		// row read back below keeps the first one's version and moment.
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 4, ApprovedVersion: new(4)}))
-		must(t, records.BaselineTold(ctx, tx, child.Key, AudienceHolder, ToldAgent{}, root.Key, at.Add(time.Hour)))
+		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at.Add(time.Hour)))
 	})
 	toldOf := func(issue string, audience DesignAudience) DesignTold {
 		t.Helper()
@@ -165,28 +165,34 @@ func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
 
 // A version the record does not know is resolved into the told row once, and a fill never moves a
 // version the row knows: it writes each step the row does not know, leaves each step it knows as
-// it stands whatever the fill names, and keeps the owed opening. A fill of an audience with no row
-// writes one.
+// it stands whatever the fill names, and keeps the owed opening and its mark. A fill of an audience
+// with no row writes one.
 func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	root := issueFixture("LEGION-310")
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
-	var rows []DesignTold
+	var settled, rows []DesignTold
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, root))
 		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
 		must(t, records.SettleOpening(ctx, tx, root.Key, AudienceHolder, "", true))
+		var err error
+		settled, err = records.TreeTold(ctx, tx, root.Key)
+		must(t, err)
 		must(t, records.FillTold(ctx, tx, root.Key, AudienceHolder, "", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 1}, at.Add(time.Hour)))
 		must(t, records.FillTold(ctx, tx, root.Key, AudienceArchitect, "", map[DesignStep]int{DesignStepSpec: 3}, at.Add(time.Hour)))
-		var err error
 		rows, err = records.TreeTold(ctx, tx, root.Key)
 		must(t, err)
 	})
+	if len(settled) != 1 || settled[0].OpeningMark == 0 {
+		t.Fatalf("the told rows after the settlement = %+v, want the holder's row with the mark of its opening", settled)
+	}
 	want := []DesignTold{
 		{Issue: root.Key, Audience: AudienceArchitect, Versions: map[DesignStep]int{DesignStepSpec: 3}, ToldAt: at.Add(time.Hour)},
-		{Issue: root.Key, Audience: AudienceHolder, Versions: map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 1}, OpeningOwed: true, Opening: 1, ToldAt: at},
+		{Issue: root.Key, Audience: AudienceHolder, Versions: map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 1}, OpeningOwed: true, Opening: 1,
+			OpeningMark: settled[0].OpeningMark, ToldAt: at},
 	}
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("the told rows after the fills = %+v, want %+v: the known spec kept at 4, the unknown criteria filled at 1, the opening still owed, and the architect's row written", rows, want)
@@ -457,7 +463,7 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 		t.Fatalf("the told rows of %s after its child's clear = %d, want the root's two left", root.Key, got)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, forgetNothing)
+		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation, forgetNothing)
 		must(t, err)
 	})
 	if got := count(root.Key); got != 0 {

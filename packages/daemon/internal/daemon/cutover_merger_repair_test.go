@@ -561,6 +561,9 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig.rt = &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured, sandboxName: "legion-" + project + "-cutover"}
 	rig.rt.InPod = true
 	rig.o = fakeRuntime(rig.rt, rig.built)
+	// These stand-ins do not report turn-end activity. Use a clock that fires the daemon's
+	// grace timer so a merger can take its next task when the report never arrives.
+	rig.o.clock = supervise.RealClock{}
 	rig.o.workflowTokens = &workflowTokenRecorder{}
 	rig.o.githubAPI = rig.github(t)
 	rig.o.idleTick = cutoverIdleTick
@@ -832,7 +835,7 @@ func (r *cutoverRig) await(t *testing.T, what string, condition func() bool) {
 	testwait.WithinPolling(t, testwait.Bounded(t, cutoverWait, time.Second), cutoverPoll, what, condition)
 }
 
-// token is the claim token of the agent named for role on issue, the role's own claim.
+// token is role's claim token on issue.
 func (r *cutoverRig) token(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)

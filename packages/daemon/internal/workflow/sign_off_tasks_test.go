@@ -1,9 +1,13 @@
 package workflow
 
 import (
+	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -16,6 +20,10 @@ import (
 // leaves b at its acceptance. With b alone at acceptance, a move back of a, now testing, is refused
 // TASK_NOT_AT_PHASE, and a move back that names no task moves b back to its implementer while a
 // tests; a sign-off that names no task with one of two tasks at acceptance moves that one task.
+// The sign_off route's judgement (SignOffRefusal), which it reads before it writes anything in
+// Dispatch, reads the named task as the fact does: of the same plan, one that names no task is
+// refused TASK_REQUIRED, one that names c TASK_NOT_AT_PHASE, and the sign-off of a is refused
+// nothing and accepts nothing, since a's acceptance comes before its tester.
 //
 // Of a plan of one task, a sign-off at acceptance moves the task whether or not it names the task,
 // a sign-off that names no task outside acceptance is refused SIGNOFF_OUTSIDE_ACCEPTING as on the
@@ -23,16 +31,16 @@ import (
 // TASK_NOT_AT_PHASE and moves nothing.
 //
 // The fault it catches is an owner's call that acts on whichever task the issue's own phase reads
-// (its control, p5-signoff-phase.patch: signOff acting on the issue's own phase, implementing while
-// c implements, so the call that names no task is refused SIGNOFF_OUTSIDE_ACCEPTING, not
-// TASK_REQUIRED).
+// (its control: signOff acting on the issue's own phase, implementing while c implements, so the
+// call that names no task is refused SIGNOFF_OUTSIDE_ACCEPTING, not TASK_REQUIRED), and so is a
+// judgement that reads that phase in place of the named task.
 func TestASignOffNamesItsTask(t *testing.T) {
 	t.Parallel()
 	accepting := []string{"implementer", "acceptance:owner", "tester"}
 
 	t.Run("two tasks at acceptance", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := definingAgents(returnEngine())
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: accepting, agents: []claim.Agent{"implementer", "", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
@@ -72,9 +80,43 @@ func TestASignOffNamesItsTask(t *testing.T) {
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(3))
 	})
 
+	t.Run("the judgement reads the named task", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: accepting, agents: []claim.Agent{"implementer", "", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "b", steps: accepting, agents: []claim.Agent{"implementer-2", "", "test-c"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "d", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		judge := func(task string) (*intake.Refusal, bool) {
+			t.Helper()
+			fact := rootsSignOff(t, pool, engine, root.Key)
+			fact.Task = task
+			var refusal *intake.Refusal
+			var accepts bool
+			if err := pgx.BeginTxFunc(context.Background(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+				var err error
+				refusal, accepts, err = engine.SignOffRefusal(context.Background(), tx, fact)
+				return err
+			}); err != nil {
+				t.Fatalf("judge the sign-off of task %q read-only: %v", task, err)
+			}
+			return refusal, accepts
+		}
+		for _, tc := range []struct{ task, code string }{{"", "TASK_REQUIRED"}, {"c", "TASK_NOT_AT_PHASE"}} {
+			if refusal, accepts := judge(tc.task); refusal == nil || refusal.Code != tc.code || accepts {
+				t.Fatalf("the judgement of a sign-off of task %q = %+v, accepts %v; want %s, accepts false", tc.task, refusal, accepts, tc.code)
+			}
+		}
+		if refusal, accepts := judge("a"); refusal != nil || accepts {
+			t.Fatalf("the judgement of the sign-off of a = %+v, accepts %v; want none, accepts false: a's acceptance comes before its tester", refusal, accepts)
+		}
+	})
+
 	t.Run("one of two tasks at acceptance, no task named", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := definingAgents(returnEngine())
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: accepting, agents: []claim.Agent{"implementer", "", "tester"}, state: record.TaskRunning, place: stepPlace(2)},

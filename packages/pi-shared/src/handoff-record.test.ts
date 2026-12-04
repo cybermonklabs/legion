@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
 import { lstat, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -154,30 +153,11 @@ test("every other completion reports the commit the workspace stands on, and rea
   }
 });
 
-// A role of the deployment completes the step it works, `step`, which ends with no handoff record,
-// so it reports the commit its workspace stands on wherever its issue stands.
-test("a role of the deployment reports the commit the workspace stands on, and reads no record", async () => {
-  for (const [phase, role] of [
-    ["step", "checker"],
-    ["step", "code-checker"],
-    ["testing", "checker"],
-  ] as const) {
-    const { jj, calls } = fakeJj();
-    const { latestHandoff, reads } = recordingDispatch();
-    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
-      commit: STANDING,
-    });
-    expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
-    expect(reads).toEqual([]);
-  }
-});
-
 test("a reviewer whose review moved its issue on reports its own newest review record and the head it names", async () => {
   // A request for changes moves the issue to implementing at once, an approval to its task's next
-  // step, or to its retro where the review is the task's last step, once the pull request is
-  // mergeable (accepting, in the default steps, which this test reads), and the reviewer completes
-  // after it: the daemon records that completion on reviewing, the phase the reviewer left, and
-  // reads its review record back.
+  // step once the pull request is mergeable (accepting, in the default steps, which this test
+  // reads), and the reviewer completes after it: the daemon records that completion on reviewing,
+  // the phase the reviewer left, and reads its review record back.
   for (const phase of ["implementing", "accepting"] as const) {
     const { jj, calls } = fakeJj();
     const { latestHandoff, reads } = recordingDispatch();
@@ -258,7 +238,7 @@ const PUSH_IT = "is not on legion/LEGION-208@origin: push it";
  * finished role, one whose completion of the phase it is of was already taken, read from
  * `packages/daemon/internal`. `phase.Of(role, at)` is the phase a completion is of
  * (`completedPhase` mirrors it). Where it is `at`, the role works the issue's phase
- * (`phase.RoleFor(at)`, or at `step` the issue's `stepRole`), and the engine takes a completion naming a new record, or for retro and
+ * (`phase.RoleFor(at)`), and the engine takes a completion naming a new record, or for retro and
  * merging a commit: 200. Otherwise workflow's `leftItsPhase` records a left phase's completion
  * only while the role's phases row holds no completion of it and some role works the issue's
  * phase, so a finished role's is answered `409 HANDOFF_NOT_CURRENT_PHASE`, and so is every one
@@ -285,6 +265,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     accepting: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    verifying: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     integrating: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     done: row({ record: "plan" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
     held: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -302,6 +283,9 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     accepting: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row("@-", "@-", "200"),
     merging: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    // Past its retro, in merging and after the merge in verifying, the implementer's completion is
+    // of the retro it left (`phase.Of`, `phase.LeftBy`), so it sends `@-` as the retro does.
+    verifying: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     integrating: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     done: row({ record: "implement" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
     held: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -319,6 +303,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     accepting: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    verifying: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     integrating: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     done: row({ record: "test" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
     held: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -336,6 +321,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     accepting: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    verifying: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     integrating: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     done: row({ record: "review" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
     held: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -353,6 +339,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     accepting: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row("@-", "@-", "200"),
+    verifying: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     integrating: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     done: row("@-", "@-", "409 CHECK_LOOK_NOT_SERVED"),
     held: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -370,6 +357,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     accepting: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     retro: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     merging: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
+    verifying: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     integrating: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     done: row("@-", "@-", "409 CHECK_LOOK_NOT_SERVED"),
     held: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
@@ -378,7 +366,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
 };
 
 /** The role that works each phase, as the daemon's `phase.RoleFor` answers; a phase absent here is
- * one no role works, or `step`, whose role is the issue's `stepRole`. */
+ * one no role works. */
 const WORKER: Readonly<Partial<Record<LegionPhase, LegionRole>>> = {
   planning: "planner",
   implementing: "implementer",
@@ -490,6 +478,34 @@ test("every role in every phase: a phase the issue has left runs no workspace ch
     }
   }
   expect(rows).toBe(LEGION_ROLES.length * LEGION_PHASES.length);
+  expect(wrong).toEqual([]);
+});
+
+// A role of the deployment works step alone (`phase.LeftBy`), so its completion is of step
+// wherever the issue stands (`completedPhase`), and step ends with no handoff (`phase.Handoff`):
+// it sends the commit the workspace stands on, and reads no record of Dispatch, though Dispatch
+// holds one of every word.
+test("a role of the deployment sends @- wherever the issue stands, and reads no record", async () => {
+  const wrong: string[] = [];
+  const wanted = sentLine({ commit: SIBLING });
+  for (const phase of LEGION_PHASES) {
+    const { jj, asked } = siblingWorkspace();
+    const dispatch = everyRecord();
+    const report = await findHandoffReport({
+      phase,
+      role: "checker",
+      env,
+      jj,
+      latestHandoff: dispatch.latestHandoff,
+    }).catch((error: Error) => error);
+    const sent = report instanceof Error ? `nothing: ${report.message}` : sentLine(report);
+    const reads = asked.length === 0 ? "nothing" : asked.join(" and ");
+    if (sent !== wanted || reads !== "@-" || dispatch.reads.length > 0) {
+      wrong.push(
+        `the checker at ${phase} sent ${sent}, reading ${reads} of the workspace and [${dispatch.reads.join(", ")}] of Dispatch; want ${wanted}, reading @-`
+      );
+    }
+  }
   expect(wrong).toEqual([]);
 });
 
@@ -942,43 +958,21 @@ const withoutJj = skipWithout("jj");
 restoreEnvironment(versionControlNames);
 
 /**
- * A stand-in shared public leak check under `root`, whose path {@link isolatedHome} names: a
- * script that reads its standard input, as the real check does, so nothing is left in a pipe when
- * it exits, and clears the write it was asked about. It answers what a passing check answers, and
- * nothing else.
- *
- * The first of the two rows below pushes, and a push runs under whatever `git` is first on
- * `PATH`. In an issue pod that is Legion's wrapper (`/opt/legion/bin/git`), which points a push at
- * a hook that runs the leak guard, and the guard refuses a push it can resolve no shared check
- * for. With no check named, that push stops with `LEAK CHECK SETUP ERROR` and the row fails
- * before it tests anything, while the same row passes on a runner whose git has no such wrapper.
- * The stand-in makes the two one run.
- */
-function passingLeakCheck(root: string): string {
-  const check = path.join(root, "public-leak-check.sh");
-  writeFileSync(check, "#!/bin/sh\ncat >/dev/null 2>&1\nexit 0\n", { mode: 0o700 });
-  return check;
-}
-
-/**
  * The environment this file's real jj and git run in, and the one it puts on the test process: the
  * shared isolation fixture over a home under `root`, so neither the developer's
  * `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a result. It
  * reaches the test process too, because `pathJj` — the code under test — starts jj with the
  * process's own environment.
  *
- * The leak check is named for the children alone, not put on this process: it is a file under
- * `root`, which this file's own cleanup removes, and a name left on the process would outlive it
- * for whatever test file runs next.
+ * Its children are named no shared public leak check. In an issue pod the `git` first on `PATH` is
+ * Legion's wrapper, whose pre-push hook runs the leak guard, and that hook clears a push that can
+ * only write to a local path: the rows' pushes go to the bare `origin.git` under `root`, so they
+ * pass there as they do on a runner whose git has no such wrapper.
  */
 function isolatedHome(root: string): Record<string, string> {
   const isolated = versionControlEnvironment(path.join(root, "home"));
   Object.assign(process.env, isolated);
-  return {
-    PATH: process.env.PATH ?? "",
-    ...isolated,
-    PUBLIC_LEAK_CHECK: passingLeakCheck(root),
-  };
+  return { PATH: process.env.PATH ?? "", ...isolated };
 }
 
 /** Runs `program` in `cwd` with the test's own environment, failing on a non-zero exit. */

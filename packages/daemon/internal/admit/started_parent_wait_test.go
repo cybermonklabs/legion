@@ -297,23 +297,19 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			t.Fatalf("starts of %s = %+v, want none", spParent, starts)
 		}
 		// The stopped worker's task of the phase goes with it, bounded by the entry the phase stood
-		// on, so the return's own start is never taken. The retirement names the claim the
-		// phase-ended message names, read once when the move was written: a row that named none
-		// would reach whichever agent works the role's step when it runs.
-		if ended[0].Claim == "" {
-			t.Fatalf("the phase-ended message %+v names no claim, want the stopped worker's", ended[0])
-		}
+		// on, so the return's own start is never taken.
 		retired := spRetired(t, pool, spParent)
-		if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Claim: ended[0].Claim, Generation: 1,
+		if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Generation: 1,
 			Phase: phase.Implementing, Entry: 3}}; !reflect.DeepEqual(retired, want) {
 			t.Fatalf("task retirements = %+v, want %+v", retired, want)
 		}
 		var held []record.HeldIssue
 		inTx(t, pool, func(tx pgx.Tx) {
-			var err error
-			if held, _, _, err = admission.tickRows(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) }); err != nil {
+			reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+			if err != nil {
 				t.Fatalf("read what is held: %v", err)
 			}
+			held = reading.held
 		})
 		want := record.HeldIssue{Issue: spParent, Reason: record.HeldAwaitingChildren, HeldBy: []string{spChild}}
 		if !slices.ContainsFunc(held, func(row record.HeldIssue) bool { return reflect.DeepEqual(row, want) }) {

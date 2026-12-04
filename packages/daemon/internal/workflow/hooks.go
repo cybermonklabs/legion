@@ -14,18 +14,16 @@ import (
 )
 
 // fireWorkBackHooks fires each hook of the deployment that stands on the work-back event and
-// counts this move, now that recordPass has counted it and the move's start has written the agent
-// of the round it opened (transition). counts is the task's whole backward-move map after the move
-// (record.ReturnCounts.BackwardMoves), which is what each hook reads its own number from, and s is
-// the scope of that task, whose agents each firing prompts and which each prompt and the firing's
-// message name (fireHook).
+// counts this move, now that recordPass has counted it. counts is the task's whole backward-move
+// map after the move (record.ReturnCounts.BackwardMoves), which is what each hook reads its own
+// number from, and s is the scope of that task, whose roles each firing prompts and which each
+// prompt and the firing's message name (fireHook).
 //
 // A hook fires when the move is one its Moves selects and the counts of the moves it selects,
 // added up after this move, are a positive whole multiple of its Every. Two hooks on one event
 // each fire on their own moves and their own multiple, so a deployment reads each firing as the
-// count of what that hook watches and of nothing else. The transition calls this for no conflict
-// round: such a round raised no pair (recordPass), so nobody sent the work back and no hook counts
-// it.
+// count of what that hook watches and of nothing else. recordPass calls this for no conflict
+// round: such a round raised no pair, so nobody sent the work back and no hook counts it.
 //
 // A hook whose Every is not positive fires never. The loader refuses such a hook
 // (config's readHookEvery), so this is the guard that keeps a hook written by any other route
@@ -77,24 +75,20 @@ func hookCount(hook Hook, counts map[string]int) int {
 }
 
 // fireHook writes one firing, in the move's own transaction: one record.HookPrompt for each role
-// the hook names that reaches an agent of s's task (hookWorker), in the hook's own order with
+// the hook names that a firing of s's task reaches (hookReaches), in the hook's own order with
 // repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
 // fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
-// and ending with the task's sentence (taskSentence). A firing that reaches none of the roles it
-// names, which only a task of a plan of several with no step of any of them meets, writes nothing:
-// no agent was prompted, so there is no firing to record.
+// and ending with the task's sentence (taskSentence). Each row is written under the key of s's
+// issue. A firing that reaches none of the roles it names, which only a task of a plan of several
+// with no step of any of them meets, writes nothing: no role was prompted, so there is no firing
+// to record.
 //
-// Each prompt names the claim of the agent that works its role's step in the round the move
-// opened (hookWorker), read once the move's start has written that agent, and the outbox
-// publishes on that claim's topic: a prompt resolved when it runs would reach whichever agent a
-// later entry of the role's step names by then, in a round the words were not written for.
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
 // publishKeptToRole), holding no pod while the role has no claim (internal/store's
 // idleWaitingRow), then ends undelivered with a message on the issue that names the hook's
-// prompt (keptRoleMessageEnded); a firing that wrote rows only for the roles a phase row names
-// would write a different set of rows on an issue whose reviewer has not started, which is not
-// what the hook names. Such a role's prompt names the role's own claim (record.WorkerClaim).
+// prompt (keptRoleMessageEnded); a firing that read the phase rows first would write a different
+// set of rows on an issue whose reviewer has not started, which is not what the hook names.
 //
 // The counts map is the task's own (recordPass) and is handed to each row as it stands: the outbox
 // row encodes it at once (record.NewOutboxRow), and nothing writes to it after the move that
@@ -111,15 +105,11 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		if slices.Contains(prompted, string(role)) {
 			continue
 		}
-		worker, ok, err := e.hookWorker(ctx, tx, s, role)
-		if err != nil {
-			return err
-		}
-		if !ok {
+		if !hookReaches(s, role) {
 			continue
 		}
 		prompted = append(prompted, string(role))
-		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, Claim: worker, From: from, To: to,
+		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, From: from, To: to,
 			Count: count, Counts: counts, PullRequest: pull, Prompt: taskLabel(s.walk) + hook.Prompt}); err != nil {
 			return err
 		}
@@ -136,34 +126,16 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		hook.Name, count, from, to, strings.Join(prompted, ", ")) + taskSentence(s.walk)})
 }
 
-// hookWorker is the claim the prompt to role of a work-back hook that s's task's returns fired
-// names, ok false where the hook prompts no one for role. Where the hook reaches s's task alone
-// (hookReachesTaskAlone: a plan of several tasks) it is the claim of the agent of the task's own
-// place that role works (taskPlaceOf, stepToken), whatever role's phases row names, since the
-// latest entry of that row can be another task's step, and there is none where role works no place
-// of the task. Everywhere else it is the claim of the agent that works role's step now
-// (workerClaim): the claim role's phases row names, and the role's own where that row runs no step,
-// as before tasks counted their own returns.
-func (e *Engine) hookWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (claim.Token, bool, error) {
-	if !hookReachesTaskAlone(s) {
-		worker, err := e.workerClaim(ctx, tx, s.issue, role)
-		return worker, true, err
-	}
-	place, ok := taskPlaceOf(s.walk, role)
-	if !ok {
-		return "", false, nil
-	}
-	worker, err := e.stepToken(s.issue, s.walk, place, role)
-	return worker, true, err
+// hookReaches says whether a work-back hook that s's task's returns fired prompts role. Where the
+// hook reaches s's task alone (hookReachesTaskAlone: a plan of several tasks), it prompts a role
+// that works a phase of the task's line (taskWorks) and no other, since the role's latest step can
+// be another task's; everywhere else it prompts each role it names.
+func hookReaches(s TaskScope, role claim.Role) bool {
+	return !hookReachesTaskAlone(s) || taskWorks(s.walk, role)
 }
 
-// taskPlaceOf is the first place of w's line, its retro and its merge among them where the line
-// holds them, whose work role does (Walk.RoleAt), ok false where role does the work of none of them.
-func taskPlaceOf(w Walk, role claim.Role) (record.TaskPlace, bool) {
-	for at := range w.Line {
-		if place := placeAt(w.Line, at); w.RoleAt(place) == role {
-			return place, true
-		}
-	}
-	return record.TaskPlace{}, false
+// taskWorks says whether role works a phase of w's line, its retro and its merge among them where
+// the line holds them (phase.RoleFor).
+func taskWorks(w Walk, role claim.Role) bool {
+	return slices.ContainsFunc(w.Line, func(p phase.Phase) bool { return phase.RoleFor(p) == role })
 }

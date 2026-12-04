@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -100,19 +99,15 @@ func (c NewsChange) to() int {
 }
 
 // NewsMember is one member of a tree as the root architect's summary names it: its key, its phase,
-// the role that works it there (Role: the role of its running step at its phase,
-// record.Issue.RunningAt, at step the role the plan names, and the role of the phase where no step
-// runs there), what its news is (State), and, for a member
-// owed news, the items its holder is owed. Architect is the key of the issue whose architect holds
-// the member in accepting, where that is an architect other than the tree root's: the member's own,
-// or one between it and the root (the owner walk, record.OwningIssue). The summary names that
-// architect as the one told. Every other member has none. Back is the phases a move back of the
-// member reaches where the root architect answers it in accepting (NewsYouAnswer), as News.Back is
-// the holder's.
+// what its news is (State), and, for a member owed news, the items its holder is owed. Architect
+// is the key of the issue whose architect holds the member in accepting, where that is an
+// architect other than the tree root's: the member's own, or one between it and the root (the
+// owner walk, record.OwningIssue). The summary names that architect as the one told. Every other
+// member has none. Back is the phases a move back of the member reaches where the root architect
+// answers it in accepting (NewsYouAnswer), as News.Back is the holder's.
 type NewsMember struct {
 	Issue     string
 	Phase     phase.Phase
-	Role      claim.Role
 	State     NewsState
 	Items     []NewsChange
 	Architect string
@@ -221,8 +216,7 @@ const (
 // take no new work, so the work goes to an issue of the tree whose pull request is still open, or
 // to a person.
 //
-// It names no notice kind: a phase worker's session holds no notice, and the end-to-end proof
-// fails a run where one reads as if it did (scripts/e2e/lib/workflow.sh, worker_notices).
+// It names no notice kind: a phase worker's session holds no notice.
 func RenderNews(news News) string {
 	var paragraphs []string
 	if news.OpeningOwed {
@@ -456,13 +450,13 @@ func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGat
 		owes = "owed " + strings.Join(owed, ", and ")
 	}
 	holder := "the holder of its phase"
-	switch {
+	switch role := phase.RoleFor(member.Phase); {
 	case member.Architect == member.Issue:
 		holder = "its own architect"
 	case member.Architect != "":
 		holder = "the architect of " + member.Architect
-	case member.Role != "":
-		holder = "its " + string(member.Role)
+	case role != "":
+		holder = "its " + string(role)
 	}
 	switch member.State {
 	case NewsSentNow:

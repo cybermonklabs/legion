@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // deploymentImplementer is the implementer of the rig's issue, LEGION-208.
@@ -37,61 +39,143 @@ func deploymentRig(t *testing.T) *rig {
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
 }
 
-// The runtime holds the roles of its deployment (Options.DeploymentApps) as a field of its own:
-// an overlay of a role the deployment defines is taken, the image probe is told it, and two
-// runtimes built in one process each keep their own list, so no package variable holds it.
-func TestTheRuntimeTakesADeploymentRolesOverlays(t *testing.T) {
+// The reviewer's stored role is no longer configured. Building the implementer's pod should
+// use the reviewer's own App for that slot. A later refresh must skip it without a warning.
+func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *testing.T) {
 	t.Parallel()
-	withChecker := testOptions()
-	withChecker.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Review}
-	withChecker.RoleConfigFiles = map[claim.Role][]string{"checker": {"/etc/checker.yml"}}
-	a, err := configure(withChecker)
-	if err != nil {
-		t.Fatalf("configure with the checker's overlays = %v, want no error", err)
-	}
-	if want := append(slices.Clone(claim.Roles), "checker"); !slices.Equal(a.issueRoles, want) {
-		t.Errorf("the runtime's issue roles = %v, want %v", a.issueRoles, want)
-	}
-	command := containerNamed(t, a.probeManifest("legion-probe", ImageProbe{Contract: 5, RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec, probeContainer).Command
-	at := slices.Index(command, "checker=/etc/checker.yml")
-	if at < 1 || command[at-1] != bootprobe.RoleConfigFilesFlag {
-		t.Errorf("the probe's command = %q, want %s checker=/etc/checker.yml", command, bootprobe.RoleConfigFilesFlag)
+	const checker claim.Role = "checker"
+	reviewer := claim.Token("legion-legion-legion-208-reviewer")
+	first, second := "first", "second"
+	tokens := generationTokens{refusingOwnerTokens: refusingOwnerTokens{refuse: new(atomic.Bool)}}
+	tokens.lease.Store(&first)
+	logs := &lockedLog{}
+	g := newRig(t, nil,
+		withOptions(func(o *Options) {
+			o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+			o.Log = slog.New(slog.NewTextHandler(logs, nil))
+		}),
+		withProjectTokens(&tokens))
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims, supervise.Claim{Token: reviewer, Issue: testTree, Role: checker, Generation: 1})
+	g.store.mu.Unlock()
+	name := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree)).Sandbox.Name
+	const initialReview = "ghs_review_first_sjawhar"
+	if got := slotHostsToken(t, g, name, claim.RoleReviewer); got != initialReview {
+		t.Fatalf("the build wrote %q into the reviewer slot, want %q", got, initialReview)
 	}
 
+	tokens.lease.Store(&second)
+	g.r.refreshGitHubCredentials(g.ctx)
+	if failed := linesHolding(logs.String(), "github credential refresh failed"); len(failed) > 0 {
+		t.Errorf("the tick logged %q, want no refusal for the dropped role", failed)
+	}
+	if got := slotHostsToken(t, g, name, claim.RoleReviewer); got != initialReview {
+		t.Errorf("the tick left %q in the reviewer slot, want the build's %q", got, initialReview)
+	}
+	if got := slotHostsToken(t, g, name, claim.RoleImplementer); got != "ghs_implement_second_sjawhar" {
+		t.Errorf("the tick left %q in the implementer slot, want the new implement lease", got)
+	}
+}
+
+type generationTokens struct {
+	refusingOwnerTokens
+	lease atomic.Pointer[string]
+}
+
+func (g *generationTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
+	return appauth.Lease{Token: "ghs_" + string(app) + "_" + *g.lease.Load() + "_" + owner, ExpiresAt: staticCredentialExpiry}, nil
+}
+
+// The runtime holds the roles of its deployment (Options.DeploymentApps) as a field of its own, in
+// the order of an issue's roles (Legion's six, then the deployment's by name, whatever order the
+// map gives), and the image probe is told an overlay of a role the deployment defines: the role's
+// own (role_config_files), and an arm's whose experiment names no roles, which reaches every issue
+// role, the deployment's among them, as the `memory` block's arm does. Two runtimes built in one
+// process each keep their own list, so no package variable holds it.
+func TestTheRuntimeTakesADeploymentRolesOverlays(t *testing.T) {
+	t.Parallel()
+	deployed := appauth.DeploymentApps{"critic": appauth.Review, "checker": appauth.Review}
+	wantRoles := []claim.Role{"architect", "planner", "implementer", "tester", "reviewer", "merger", "checker", "critic"}
+	for _, tc := range []struct {
+		name     string
+		own      map[claim.Role][]string
+		variants []runtime.Variant
+		want     []string
+	}{
+		{"a role of roles with its own role_config_files", map[claim.Role][]string{"checker": {"/etc/checker.yml"}}, nil,
+			[]string{"checker=/etc/checker.yml"}},
+		{"an arm with config_files and no roles", nil,
+			[]runtime.Variant{{Experiment: "memory", Name: "on", ConfigFiles: []string{"/etc/memory.yml"}, ConfigFilesField: "projects.DEMO.memory.config_files", MemoryBlock: true}},
+			[]string{"architect=/etc/memory.yml", "planner=/etc/memory.yml", "implementer=/etc/memory.yml", "tester=/etc/memory.yml",
+				"reviewer=/etc/memory.yml", "merger=/etc/memory.yml", "checker=/etc/memory.yml", "critic=/etc/memory.yml"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testOptions()
+			opts.DeploymentApps = deployed
+			opts.RoleConfigFiles = tc.own
+			opts.ExperimentVariants = tc.variants
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatalf("configure = %v, want no error", err)
+			}
+			if !slices.Equal(r.issueRoles, wantRoles) {
+				t.Errorf("the runtime's issue roles = %v, want %v", r.issueRoles, wantRoles)
+			}
+			command := containerNamed(t, r.probeManifest("legion-probe", ImageProbe{Contract: 5, RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec, probeContainer).Command
+			var values []string
+			for i, word := range command[:len(command)-1] {
+				if word == bootprobe.RoleConfigFilesFlag {
+					values = append(values, command[i+1])
+				}
+			}
+			if !slices.Equal(values, tc.want) {
+				t.Errorf("the probe's %s values = %q, want %q", bootprobe.RoleConfigFilesFlag, values, tc.want)
+			}
+		})
+	}
+
+	a, err := configure(func() Options { o := testOptions(); o.DeploymentApps = deployed; return o }())
+	if err != nil {
+		t.Fatal(err)
+	}
 	b, err := configure(testOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(a.roleConfigRoles(), "checker") {
-		t.Errorf("after a second runtime without the checker was built, the first runtime's roles = %v, want the checker among them", a.roleConfigRoles())
+	if !slices.Contains(a.launcherRoles(), "checker") {
+		t.Errorf("after a second runtime without the checker was built, the first runtime's roles = %v, want the checker among them", a.launcherRoles())
 	}
-	if slices.Contains(b.roleConfigRoles(), "checker") {
-		t.Errorf("a runtime whose deployment defines no role has the roles %v, want no checker", b.roleConfigRoles())
+	if slices.Contains(b.launcherRoles(), "checker") {
+		t.Errorf("a runtime whose deployment defines no role has the roles %v, want no checker", b.launcherRoles())
 	}
 }
 
 // The first launch of a role of an issue makes a pod that runs every role of the runtime: its
-// launcher runs one --role for each role of the deployment too, and the Sandbox owns a role Secret
-// for each of the eight, each holding the gh files of the App its role acts as (the render path
-// writeLauncherSecrets, gitHubBundles, GitHubCredential, AppRoleFor).
+// launcher runs one --role for each of Legion's six and then each role of the deployment by name,
+// and the Sandbox owns a role Secret for each of the eight, each holding the gh files of the App
+// its role acts as (the render path writeLauncherSecrets, gitHubBundles, GitHubCredential,
+// AppRoleFor).
 func TestANewIssuePodBindsEachRoleOfTheDeploymentWithItsApp(t *testing.T) {
 	t.Parallel()
 	g := deploymentRig(t)
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	name := loc.Sandbox.Name
 
+	every := []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", "checker", "critic"}
 	command := containerNamed(t, g.pod(name).Spec, runtime.IssuePodContainer).Command
-	for _, role := range []string{"checker", "critic"} {
-		at := slices.Index(command, role)
-		if at < 1 || command[at-1] != "--role" {
-			t.Errorf("the launcher's command = %q, want --role %s", command, role)
+	var launched []string
+	for i, word := range command[:len(command)-1] {
+		if word == "--role" {
+			launched = append(launched, command[i+1])
 		}
 	}
+	if !slices.Equal(launched, every) {
+		t.Errorf("the launcher's --role values = %q, want %q", launched, every)
+	}
 
-	every := append(slices.Clone(claim.Roles), "checker", "critic")
 	var want, owned []string
 	for _, role := range every {
-		want = append(want, roleSecretName(name, role))
+		want = append(want, name+"-"+role+"-boot")
 	}
 	secrets, err := g.kube.CoreV1().Secrets(testNamespace).List(g.ctx, metav1.ListOptions{})
 	if err != nil {
@@ -206,8 +290,8 @@ func TestAPodsLogAndBoundCountItsDeploymentsRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := withChecker.LaunchBound()-plain.LaunchBound(), time.Duration(relaunchRoleCalls)*apiTimeout; got != want {
-		t.Errorf("the checker's runtime's launch bound exceeds the plain runtime's by %s, want %s (one role's calls)", got, want)
+	if got, want := withChecker.LaunchBound()-plain.LaunchBound(), 4*time.Minute+30*time.Second; got != want {
+		t.Errorf("the checker's runtime's launch bound exceeds the plain runtime's by %s, want %s (one role's 9 calls at 30 s each)", got, want)
 	}
 }
 
@@ -217,18 +301,21 @@ func TestAPodsLogAndBoundCountItsDeploymentsRoles(t *testing.T) {
 func TestAnOperatorVolumeMayNotTakeADeploymentRolesVolumeName(t *testing.T) {
 	t.Parallel()
 	pod := Pod{Volumes: []corev1.Volume{{Name: "launcher-checker", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}
-	legion := append(slices.Clone(claim.Roles), claim.RoleController)
 	want := "runtime.kubernetes.pod.volumes[0].name launcher-checker is a volume Legion puts in every pod"
-	if err := CheckPod(pod, append(slices.Clone(legion), "checker"), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err == nil || err.Error() != want {
+	if err := CheckPod(pod, append(slices.Clone(claim.Roles), "checker"), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err == nil || err.Error() != want {
 		t.Errorf("CheckPod with the checker among the roles = %v, want %q", err, want)
 	}
-	if err := CheckPod(pod, legion, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
+	if err := CheckPod(pod, claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
 		t.Errorf("CheckPod with no checker among the roles = %v, want no refusal", err)
 	}
 }
 
-// The launcher credential a runtime holds for a role of the deployment's Secret goes with its
-// Sandbox, as each of Legion's roles' does: no deleted Sandbox's role keeps a credential cached.
+// The launcher credential a runtime holds for a role's Secret goes with its Sandbox: the
+// credential of a role of the deployment, as each of Legion's roles' does, and the credential of a
+// role the deployment dropped since the Sandbox's pod was built, which its stored template still
+// names (forgetLauncherCredentials over sandboxRoles). No deleted Sandbox's role keeps a
+// credential cached. The control is the forget over the runtime's configured roles alone, which
+// keeps the dropped role's.
 func TestTheLauncherCredentialOfADeploymentRoleIsForgottenWithItsSandbox(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
@@ -238,15 +325,21 @@ func TestTheLauncherCredentialOfADeploymentRoleIsForgottenWithItsSandbox(t *test
 		t.Fatal(err)
 	}
 	name := SandboxName(deploymentImplementer)
-	s := &sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, UID: "uid-sandbox"}}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: roleSecretName(name, "checker")}, Data: map[string][]byte{LauncherTokenFile: []byte("token")}}
-	r.cacheLauncherCredential(s, secret)
-	if _, held := r.launcherAuth.lookup(secret.Name, s.UID); !held {
-		t.Fatalf("the checker's credential was not cached")
+	s := &sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, UID: "uid-sandbox", Labels: map[string]string{labelIssue: "LEGION-208"}}}
+	s.Spec.PodTemplate.Spec.Containers = []corev1.Container{{Name: runtime.IssuePodContainer,
+		Command: []string{"legion", "launcher", "--roles-dir", RolesDir, "--role", "implementer", "--role", "checker", "--role", "ghost"}}}
+	for _, role := range []claim.Role{"checker", "ghost"} {
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: roleSecretName(name, role)}, Data: map[string][]byte{LauncherTokenFile: []byte("token")}}
+		r.cacheLauncherCredential(s, secret)
+		if _, held := r.launcherAuth.lookup(secret.Name, s.UID); !held {
+			t.Fatalf("the %s's credential was not cached", role)
+		}
 	}
-	r.forgetLauncherCredentials(name)
-	if _, held := r.launcherAuth.lookup(secret.Name, s.UID); held {
-		t.Errorf("the checker's launcher credential is still held after its Sandbox %s was forgotten", name)
+	r.forgetLauncherCredentials(s)
+	for _, role := range []claim.Role{"checker", "ghost"} {
+		if _, held := r.launcherAuth.lookup(roleSecretName(name, role), s.UID); held {
+			t.Errorf("the %s's launcher credential is still held after its Sandbox %s was forgotten", role, name)
+		}
 	}
 }
 
@@ -324,5 +417,82 @@ func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfARoleTheDeploymentLost(t *test
 	}
 	if g.secret(checker) != nil {
 		t.Errorf("the release left the Secret %s of the checker, a role the pod was built with, want it deleted", checker)
+	}
+}
+
+// A launch that replaces an issue pod deletes the role Secret of each role the old pod was built
+// with that the new pod is not, a role the deployment dropped since (deleteRoleSecrets): the new
+// template no longer names that role, so no later release of the Sandbox could find the Secret,
+// which holds the role's launcher token and a copy of its App's token. Here the daemon restarted
+// without the checker, and the tester's Secret is gone, so the next launch holds the pod unbound
+// (launcherBound) and replaces it. The control is the replacement without that delete, which
+// leaves the checker's Secret behind.
+func TestAReplacementDeletesTheSecretOfARoleTheDeploymentDropped(t *testing.T) {
+	t.Parallel()
+	g := deploymentRig(t)
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	name := loc.Sandbox.Name
+	checker := roleSecretName(name, "checker")
+	if g.secret(checker) == nil {
+		t.Fatalf("the running pod's Sandbox has no Secret %s", checker)
+	}
+	restarted := secondRuntime(t, g, func(o *Options) {
+		*o = g.opts
+		o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(g, o)
+	})()
+	if slices.Contains(restarted.issueRoles, "checker") {
+		t.Fatalf("the restarted runtime's issue roles %v hold the checker, want it gone with the setting", restarted.issueRoles)
+	}
+	if err := g.kube.CoreV1().Secrets(testNamespace).Delete(g.ctx, roleSecretName(name, claim.RoleTester), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	tester, err := claim.NewToken(testProject, testTree, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := g.spawn(testSpec(t, tester, claim.RoleTester, testTree))
+	if next.Sandbox.PodUID == loc.Sandbox.PodUID {
+		t.Fatalf("the tester's launch kept the pod %s, whose tester Secret is gone, want it replaced", loc.Sandbox.PodUID)
+	}
+	if g.secret(checker) != nil {
+		t.Errorf("the replacement left the Secret %s of the checker, a role the new pod is not built with, want it deleted", checker)
+	}
+	if g.secret(roleSecretName(name, "critic")) == nil {
+		t.Errorf("the replacement deleted the Secret of the critic, a role the new pod runs")
+	}
+}
+
+// A launch whose role the deployment does not define builds the pod with the slots of the roles the
+// deployment does define, not a slot of its own role: a build that minted that slot would fail (its
+// role names no App), and the issue would keep no pod for its other roles. The rig's launcher
+// answers for the claim, so the spawn returns; in production the launch finds no launcher of its
+// own and waits for a launcher the pod lacks.
+func TestALaunchOfADroppedRoleBuildsThePodWithoutItsOwnSlot(t *testing.T) {
+	t.Parallel()
+	g := deploymentRig(t)
+	dropped := claim.Token("legion-legion-legion-208-auditor")
+	loc := g.spawn(testSpec(t, dropped, "auditor", testTree))
+	pod := g.pod(loc.Sandbox.Name)
+	if pod == nil {
+		t.Fatalf("the launch of a dropped role built no pod %s", loc.Sandbox.Name)
+	}
+	if got := builtRoles(pod.Spec); slices.Contains(got, "auditor") {
+		t.Errorf("the pod's slots = %v, want no auditor slot: its role names no App", got)
+	}
+}
+
+// A plan agent's slot that the launching claim runs in holds the App of the agent's first step, not
+// the claim's role, when that role names no App (a role the deployment does not define): builtSlotApp
+// returns the holder's role only where it names an App, so the build does not fail minting it.
+func TestABuiltSlotAppOfALaunchingPlanSlotWithNoAppRoleUsesTheAgentsFirstStep(t *testing.T) {
+	t.Parallel()
+	g := deploymentRig(t)
+	g.store.plan(testTree, map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer})
+	loc := g.spawn(testSpec(t, claim.Token("legion-legion-legion-208-implementer-2"), "auditor", testTree))
+	name := loc.Sandbox.Name
+	if got, want := slotHostsToken(t, g, name, "implementer-2"), slotHostsToken(t, g, name, claim.RoleImplementer); got != want {
+		t.Errorf("the implementer-2 slot holds %q, want the implement App's %q, its agent's first step", got, want)
 	}
 }

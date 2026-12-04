@@ -11,11 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// pluginsRoot is where a slot's installed plugin generations live, under the slot's state home,
-// its agent's whatever role its step is on (roleStateHome): <slot state home>/legion-plugins. Not
-// the Oh My Pi profile's plugin directory
-// (ompProfileDir+"/plugins") and nowhere extension discovery reads, so an installed pair never
-// loads twice (the boot gate's pod lane refuses an image where it would).
+// pluginsRoot is where a slot's installed plugin generations live, under the agent's state home
+// regardless of its current role (roleStateHome): <slot state home>/legion-plugins. Not the Oh My
+// Pi profile's plugin directory (ompProfileDir+"/plugins") and nowhere extension discovery reads,
+// so an installed pair never loads twice (the boot gate's pod lane refuses an image where it would).
 func pluginsRoot(stateHome string) string {
 	return stateHome + "/legion-plugins"
 }
@@ -106,10 +105,13 @@ const startName = "legion-start"
 // The other half of the bound is the queue the lock itself creates, and it is why the wait may
 // not shrink freely: the last of the six roles of a pod whose deployment defines none of its own
 // waits for the five installs before it, which the defaults' 120 seconds allows 24 seconds each,
-// and each role of the deployment queues one install more. That lower bound is held by
-// TestTheInstallLockWaitIsABoundInProportionToTheRegistrationDeadline against the installs
-// themselves rather than against this derivation, so a divisor that made the wait too small to
-// cover the queue fails there rather than passing as a different proportion.
+// and each role of the deployment queues one install more, which the wait, a third of the
+// deadline whatever the pod's roles, does not grow for. That lower bound is held by
+// TestTheInstallLockWaitIsABoundInProportionToTheRegistrationDeadline for Legion's six alone
+// (its five queued installs), against the installs themselves rather than against this
+// derivation, so a divisor that made the wait too small to cover that queue fails there rather
+// than passing as a different proportion; no test holds the queue of a pod with roles of the
+// deployment.
 //
 // The sum at the defaults is the sanity check: worker_boot_timeout_seconds (120) times
 // worker_boot_registration_deadline_intervals (3) is a 360 second deadline, two waits take two
@@ -273,8 +275,8 @@ fi
 `
 
 // claudeCodeRoot is where a Claude agent's installed Claude Code generations live, beside its
-// plugin generations (pluginsRoot) under its slot's state home: <slot state
-// home>/legion-claude-code, on the issue's volume, writable by the pod's uid and no other slot's.
+// plugin generations (pluginsRoot) under its slot's state home: <slot state home>/legion-claude-code,
+// on the issue's volume, writable by the pod's uid and no other slot's.
 func claudeCodeRoot(stateHome string) string {
 	return stateHome + "/legion-claude-code"
 }

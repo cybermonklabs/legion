@@ -1,22 +1,26 @@
 package daemon
 
 // A role the deployment adds is no drift of a live issue pod built before it: the pod keeps
-// working until its release. Only a start that needs that role of the pod and waits on it (the
-// outbox's roleWaitsForItsPod), as the role of its step or as the slot of the claim its row names,
-// opens the pod's update round, at once, over a reason of runtime.DriftRoles, which drains
-// (waitingStartDrift). That round's reasons carry no runtime.BreakingDrift, so its read of the
-// workspace keeps a pod that holds work origin does not hold (roundKeeps), and the walk opens it
-// again only once that keep has ended (podKeepStands).
+// working until its release. Only a start of that role that waits on the pod (the outbox's
+// roleWaitsForItsPod, whose retry records the wait in the row's awaits_pod_since) opens the pod's
+// update round, at once, over a reason of runtime.DriftRoles, which drains (waitingStartDrift).
+// That round's reasons carry no runtime.BreakingDrift, so its read of the workspace keeps a pod
+// that holds work origin does not hold (roundKeeps), and the walk opens it again only once that
+// keep has ended (podKeepStands). A start's wait is dated by its row's awaits_pod_since alone.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -24,31 +28,9 @@ import (
 const checkerRole = claim.Role("checker")
 
 // checkerWaits is the last error of a start of the checker that waits for the rig's pod, as the
-// outbox's roleWaitsForItsPod writes it.
+// outbox's roleWaitsForItsPod writes it: the text people read, which the walk decides nothing on.
 var checkerWaits = pods.StartWaitsForPodPrefix + "checker of " + podUpdateIssue + ": the pod " + podUpdatePod +
 	" was built before the deployment defined checker; its update round or its release replaces it"
-
-// keyedTesterWaits is the last error of a start of the tester's step whose row names the claim of
-// a keyed agent that runs in the checker's slot (keyedToken), which the rig's pod lacks, as the
-// outbox's roleWaitsForItsPod writes it.
-var keyedTesterWaits = pods.StartWaitsForPodPrefix + "tester of " + podUpdateIssue + ": the pod " + podUpdatePod +
-	" was built without checker, the slot of the claim's agent; its update round or its release replaces it"
-
-// testerCredentialWaits is the last error of a start of the tester's step whose row names the
-// implementer's claim, re-roled onto it, in a pod whose launchers predate the credential wait, as
-// the outbox's reroleWaitsForCredential writes it: the pod holds the slot and the role.
-var testerCredentialWaits = pods.StartWaitsForPodPrefix + "tester of " + podUpdateIssue + ": the pod " + podUpdatePod +
-	" was built before its launchers waited for a new role's credential; its update round or its release replaces it"
-
-// keyedToken is the claim token of the rig's issue whose agent is named agent.
-func keyedToken(t *testing.T, agent claim.Role) claim.Token {
-	t.Helper()
-	token, err := claim.NewToken(podUpdateProject, podUpdateIssue, agent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return token
-}
 
 // podBuiltBeforeChecker is the pod-update rig over roles whose issue pod, podUpdatePod, the runtime
 // says was built without the checker (runtime.IssuePodRoles).
@@ -57,37 +39,51 @@ func podBuiltBeforeChecker(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 	return newPodUpdateRigWith(t, podUpdateRigOptions{podLacks: map[claim.Role]string{checkerRole: podUpdatePod}}, roles...)
 }
 
-// startWaits queues a start of role on the rig's issue whose last try left lastError, as the
-// outbox leaves a start on its backoff, due a day from now so no lane runs it meanwhile. Its row
-// names no claim. Its created_at is the store's now(), Postgres's clock, which is not the rig's: the
-// walk dates the wait by its own clock at the first sweep that reads the start waiting
-// (dateStartWaits), and reads that date against the moment of a decline of the pod (waitBegan,
-// podKeepStands).
-func (r *podUpdateRig) startWaits(role claim.Role, lastError string) {
+// startWaits queues a start of role on the rig's issue and ends its first try (startTried), as
+// the outbox leaves a start on its backoff, and answers its row. Its created_at is the rig's clock
+// at the queueing, as the store's now() dates a row it queues, so a row's age reads on the clock
+// the walk reads a decline by.
+func (r *podUpdateRig) startWaits(role claim.Role, lastError string, waits bool) int64 {
 	r.t.Helper()
-	r.startWaitsAs(role, "", lastError)
+	var id int64
+	if err := r.pool.QueryRow(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
+		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'generation', 1), 0,
+		now() + interval '1 day', '', $3) returning id`, podUpdateIssue, string(role), r.clock.Now()).Scan(&id); err != nil {
+		r.t.Fatalf("queue the start of %s: %v", role, err)
+	}
+	r.startTried(id, lastError, waits)
+	return id
 }
 
-// startWaitsAs is startWaits of a row that names the claim token, "" for none; its created_at is
-// the store's now(), as startWaits' is.
-func (r *podUpdateRig) startWaitsAs(role claim.Role, token claim.Token, lastError string) {
+// startTried ends a try of the start row id as the outbox's retry ends one
+// (record.Store.RetryOutbox), due a day from now so no lane runs it meanwhile. lastError is the
+// text the try leaves for people to read, and waits whether the try ended in a wait for the pod,
+// which the retry records in the row's awaits_pod_since at the rig's clock, as the outbox's
+// retryAt hands it the daemon's, and keeps from an earlier wait of the row. A try that ended
+// another way clears it, and its row waits for nothing whatever its text says. That column is all
+// the walk reads a start's wait and its date by (startsWaitingForPod, waitBegan).
+func (r *podUpdateRig) startTried(id int64, lastError string, waits bool) {
 	r.t.Helper()
-	if _, err := r.pool.Exec(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'generation', 1)
-			|| case when $4::text = '' then '{}'::jsonb else jsonb_build_object('claim', $4::text) end, 1,
-		now() + interval '1 day', $3)`, podUpdateIssue, string(role), lastError, string(token)); err != nil {
-		r.t.Fatalf("queue the start of %s that waits: %v", role, err)
+	var awaitsPodAt *time.Time
+	if waits {
+		at := r.clock.Now()
+		awaitsPodAt = &at
+	}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update outbox set lease_token = 'tried', lease_until = now() + interval '1 minute' where id = $1`, id); err != nil {
+			return err
+		}
+		return r.records.RetryOutbox(ctx, tx, id, "tried", time.Now().Add(24*time.Hour), lastError, awaitsPodAt)
+	}); err != nil {
+		r.t.Fatalf("end a try of the start row %d: %v", id, err)
 	}
 }
 
 // A pod built before the deployment defined the checker opens no round while the issue runs no
-// start of the checker that waits on it: with no start of it, with a start that waits on something
-// else, with a start whose pod the runtime says is another than the one the claims record, with a
-// start of a role the pod was built with, and with a start whose row names a claim whose slot the
-// pod holds, re-roled onto a role the pod holds, that waited for the credential wait of the slot's
-// launcher where the runtime now says that launcher waits. Each such pod keeps working until its
-// release. A launcher that still makes no credential wait opens the round for that last start
-// (TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun).
+// start of the checker that waits on it: with no start of it, with a start whose try ended another
+// way, with a start whose last error reads as the wait but whose try recorded none, with a start
+// whose pod the runtime says is another than the one the claims record, and with a start of a role
+// the pod was built with. Each such pod keeps working until its release.
 func TestARoleTheIssueRunsNoStartOfOpensNoRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -97,15 +93,13 @@ func TestARoleTheIssueRunsNoStartOfOpensNoRound(t *testing.T) {
 	}{
 		{name: "no start of the role", lacks: map[claim.Role]string{checkerRole: podUpdatePod}, start: func(*podUpdateRig) {}},
 		{name: "a start that waits on something else", lacks: map[claim.Role]string{checkerRole: podUpdatePod},
-			start: func(r *podUpdateRig) { r.startWaits(checkerRole, "Dispatch is down") }},
+			start: func(r *podUpdateRig) { r.startWaits(checkerRole, "Dispatch is down", false) }},
+		{name: "a start whose text reads as the wait but whose try recorded none", lacks: map[claim.Role]string{checkerRole: podUpdatePod},
+			start: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, false) }},
 		{name: "a start that waits on another pod", lacks: map[claim.Role]string{checkerRole: "another-pod"},
-			start: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits) }},
+			start: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) }},
 		{name: "a start of a role the pod holds", lacks: map[claim.Role]string{"critic": podUpdatePod},
-			start: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits) }},
-		{name: "a re-role whose slot and role the pod holds", lacks: map[claim.Role]string{checkerRole: podUpdatePod},
-			start: func(r *podUpdateRig) {
-				r.startWaitsAs(claim.RoleTester, keyedToken(r.t, claim.RoleImplementer), testerCredentialWaits)
-			}},
+			start: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -118,12 +112,10 @@ func TestARoleTheIssueRunsNoStartOfOpensNoRound(t *testing.T) {
 }
 
 // A start of the checker that waits on the pod opens the pod's update round at the first sweep,
-// over a reason of runtime.DriftRoles that names the role and the pod, and so does a start of the
-// tester whose row names the claim of a keyed agent that runs in the checker's slot, whose reason
-// names that slot, and a claim whose pod the runtime reads as built without its slot. None of the
-// reasons carries runtime.BreakingDrift: every role the pod was built with keeps working in it, so
-// the round's read keeps a pod that holds work (roundKeeps). The line that opens the round names
-// the kind.
+// over a reason of runtime.DriftRoles that names the role and the pod, and so does a claim whose
+// pod the runtime reads as built without its role. Neither reason carries runtime.BreakingDrift:
+// every role the pod was built with keeps working in it, so the round's read keeps a pod that holds
+// work (roundKeeps). The line that opens the round names the kind.
 func TestAStartThatWaitsOnThePodOpensARoundAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -131,11 +123,8 @@ func TestAStartThatWaitsOnThePodOpensARoundAtOnce(t *testing.T) {
 		drift func(*podUpdateRig)
 		want  string
 	}{
-		{name: "a start that waits", drift: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits) },
+		{name: "a start that waits", drift: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) },
 			want: "start of checker waits for pod " + podUpdatePod + ", built without checker"},
-		{name: "a keyed agent's start whose slot the pod lacks", drift: func(r *podUpdateRig) {
-			r.startWaitsAs(claim.RoleTester, keyedToken(r.t, checkerRole), keyedTesterWaits)
-		}, want: "start of tester waits for pod " + podUpdatePod + ", built without checker, the slot of the claim's agent"},
 		{name: "a claim of a role the pod lacks", drift: func(r *podUpdateRig) {
 			r.driftsBy(runtime.DriftReason{Kind: runtime.DriftRoles, Text: "roles implementer, tester, without checker"})
 		}, want: "roles implementer, tester, without checker"},
@@ -170,7 +159,7 @@ func TestAStartThatWaitsOnThePodOpensARoundAtOnce(t *testing.T) {
 func TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
-	rig.startWaits(checkerRole, checkerWaits)
+	rig.startWaits(checkerRole, checkerWaits, true)
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 
 	rig.tick()
@@ -201,12 +190,12 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOn(t *testing.T) {
 	rig := podBuiltBeforeChecker(t, member)
 	image := driftOf(runtime.DriftImage)
 	rig.driftsBy(image)
-	rig.startWaits(checkerRole, checkerWaits)
+	rig.startWaits(checkerRole, checkerWaits, true)
 	rig.sweepsSettled(2)
 
-	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(checkerRole, podUpdatePod, string(checkerRole))}}.String()
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want {
-		t.Errorf("the implementer records round %q for %q, want the open round %q kept, its reasons written again as %q",
+	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(checkerRole, podUpdatePod)}}.String()
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
+		t.Errorf("the implementer records round %q for %q, want the open round %q kept, its reasons written again as %q, with no mark of a drift that breaks",
 			c.UpdateRound, c.UpdateReasons, podUpdateRound, want)
 	}
 	if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) > 0 {
@@ -226,13 +215,16 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 	t.Parallel()
 	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
 	image := driftOf(runtime.DriftImage)
-	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(checkerRole, podUpdatePod, string(checkerRole))}}.String()
+	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(checkerRole, podUpdatePod)}}.String()
 	for _, tc := range []struct {
 		name   string
 		member podUpdateRole
 		read   func(*podUpdateRig)
 	}{
-		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon),
+		// The operator's suspension holds the pod (roundPodEnds), so the sweep does not replace the
+		// pod by issue and end the round in the same tick after podlessBootReading writes its
+		// reasons again.
+		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator),
 			read: func(r *podUpdateRig) { r.tick() }},
 		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
 			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod); err != nil {
@@ -247,7 +239,7 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 			rig := podBuiltBeforeChecker(t, member)
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			rig.rt.ScriptIssuePodDrift(podUpdateIssue, image)
-			rig.startWaits(checkerRole, checkerWaits)
+			rig.startWaits(checkerRole, checkerWaits, true)
 			tc.read(rig)
 			rig.awaitPosted(claim.RoleImplementer)
 
@@ -259,7 +251,7 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 					t.Errorf("the launch kept the pod %q, want no keep for drift that drains: a start waits on the pod", kept)
 				}
 			}
-			if c := rig.claimOf(claim.RoleImplementer); c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
+			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
 				t.Errorf("the implementer records round %q for %q, want its reasons written again as %q, with no mark of a drift that breaks",
 					c.UpdateRound, c.UpdateReasons, want)
 			}
@@ -267,33 +259,54 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 	}
 }
 
-// A start's wait is dated by the walk at the first sweep that reads it waiting, by the walk's own
-// clock, and not by its row: a start of the checker whose row was queued before a decline of the
-// pod was read, but which began to wait only after that read — its row took the place of another
-// role's, which keeps that row's created_at (record's EnqueueStart), or its last try failed for
-// another cause — opens the round over that decline, since no wait on the pod came before the
-// read. The control is the walk as it stood, which dated the wait by the row's created_at, before
-// the decline's read, and held the round back.
+// A start's wait is dated by its row's awaits_pod_since, the moment its first try that waits
+// ended, and not by when its row was queued: a start of the checker whose row was queued before a
+// decline of the pod was read, but which began to wait only after that read — its row took the
+// place of another role's, which keeps that row's created_at (record's EnqueueStart), or its last
+// try failed for another cause — opens the round over that decline, since no wait on the pod came
+// before the read. The control is the walk dating the wait by the row's created_at in place of its
+// awaits_pod_since, before the decline's read, which holds the round back.
 func TestAStartThatBeganToWaitAfterADeclineOpensTheRoundWhateverItsRowsAge(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
-	var row int64
-	if err := rig.pool.QueryRow(rig.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
-		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'generation', 1), 1,
-		now() + interval '1 day', 'the lane could not read the issue', $3) returning id`,
-		podUpdateIssue, string(checkerRole), rig.clock.Now()).Scan(&row); err != nil {
-		t.Fatalf("queue the start of the checker: %v", err)
-	}
+	row := rig.startWaits(checkerRole, "the lane could not read the issue", false)
 	rig.clock.advance(time.Minute)
 	declineWriters[0].write(rig, rig.clock.Now())
 	rig.tick()
 	rig.noRoundOver("while no start waits on the pod", claim.RoleImplementer)
 
 	rig.clock.advance(time.Minute)
-	if _, err := rig.pool.Exec(rig.ctx, `update outbox set last_error = $2 where id = $1`, row, checkerWaits); err != nil {
-		t.Fatalf("record the start's wait for the pod: %v", err)
-	}
+	rig.startTried(row, checkerWaits, true)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.wantPodWaitToldNothing("the round opened")
+}
+
+// A start's wait keeps its date across a restart of the daemon: the date is its row's
+// awaits_pod_since, which the store keeps, so the restarted walk reads the wait as begun when the
+// first daemon's try ended in it. A decline of the pod read after that wait began holds the round
+// back before the restart, and after it, whichever writer's row stands, as
+// TestAStartThatBeganToWaitAfterADeclineOpensTheRoundWhateverItsRowsAge reads the rule. The control
+// is the walk's own dating as it stood, a date in the walk's memory set at the first sweep that
+// reads the start waiting: the restarted walk dates the wait at its first sweep, after the
+// decline's read, and opens the round while the decline stands.
+func TestAStartsWaitKeepsItsDateAcrossARestart(t *testing.T) {
+	t.Parallel()
+	for _, writer := range declineWriters {
+		t.Run(writer.name, func(t *testing.T) {
+			t.Parallel()
+			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
+			rig.startWaits(checkerRole, checkerWaits, true)
+			rig.clock.advance(time.Minute)
+			writer.write(rig, rig.clock.Now())
+			rig.noRoundOver("while "+writer.name+" read after the start began to wait stands", claim.RoleImplementer)
+
+			next := rig.restart()
+			for _, token := range next.tokens {
+				next.rt.ScriptPodDrift(token)
+				next.rt.ScriptPodRepository(token, podUpdateRepo)
+			}
+			next.clock.advance(time.Minute)
+			next.noRoundOver("after the restart, while "+writer.name+" read after the start began to wait stands", claim.RoleImplementer)
+		})
+	}
 }

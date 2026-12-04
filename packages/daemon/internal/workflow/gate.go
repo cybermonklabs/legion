@@ -1120,11 +1120,13 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 
 // personHandover says which of three outcomes fact comes to as a person's handover of its root
 // (handoverDecision). A person's handover is an approval (not a changes request or a version) that
-// Dispatch names a person as having made (Actor.Person()), of the primary document of a root — no
-// parent — that carries the legion label and is parked (backlog or icebox) in Dispatch's view
-// (intake.DispatchArtifact.MayQueueHandover), whose tree is not live: it queues the root
-// (handoverQueued) unless the root's status changed after it, which refuses it (handoverRefused,
-// below). Every other fact is no handover (handoverNone). The approval is the person's newer act
+// Dispatch names a person as having made (Actor.Person()), of the primary document of a root (an
+// issue with no Dispatch parent) or of an issue at the top of a tree of its own (one whose parent is
+// of another project, whose own daemon runs that parent's tree), that carries the legion label and
+// is parked (backlog or icebox) in Dispatch's view (intake.DispatchArtifact.MayQueueHandover),
+// whose tree is not live: it queues the issue (handoverQueued) unless its status changed after it,
+// which refuses it (handoverRefused, below). Every other fact is no handover (handoverNone). The
+// approval is the person's newer act
 // than the park: a person who approves a parked labelled root's spec wants it run, whoever parked
 // it and whether or not it ran before. An unrecorded root is queued by the write; a recorded root
 // whose tree finished is re-admitted by it as a new generation, as a person's own todo re-admits
@@ -1145,8 +1147,9 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // of an earlier approval and not a new act of theirs.
 //
 // The controller's parked-root walk (skill://legion-controller/references/parked-decisions.md,
-// "The walk", step 3) repeats this decision in prose to skip the approvals it queues: a change to
-// what queues changes that step too.
+// "The walk", step 3) repeats this decision in prose to skip the approvals it queues, on an issue
+// with no parent or with a parent of another project: a change to what queues changes that step
+// too.
 //
 // The view is Dispatch's issue as it is when the fact is prepared, not as it was at the approval,
 // so it cannot say whether the park it shows came before the approval or after it. Dispatch's own
@@ -1593,11 +1596,10 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // tellGateMoved tells every worker holding a phase in the tree of key, and the tree's root
 // architect, that the design gate closed at version, or opened on the approval of version
 // approved, which Dispatch reports current for version where the two differ (dispatch://INFRA-6065
-// R3): one message to the claim of each holder's worker, each claim once (record.RoleMessage,
-// addressRoles: one keyed agent that holds two of the phases is told once), the way the daemon
-// reaches a role holder with something to read rather than work to do (tellChecks). A new version
-// of an approved spec closes the gate under workers already running on the old one, and until now
-// it told none of them: they went on building to a design the person was being asked about again
+// R3): one message per role topic (record.RoleMessage), the way the daemon reaches a role holder
+// with something to read rather than work to do (tellChecks). A new version of an approved spec
+// closes the gate under workers already running on the old one, and until now it told none of
+// them: they went on building to a design the person was being asked about again
 // (dispatch://INFRA-714/spec R5). The opening is told the same way, so a worker that was told to
 // expect a change hears that it landed.
 //
@@ -1615,7 +1617,7 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // reaches it only by the news it is owed, settleChildArchitectOpenings); that gate's merge hold
 // reaches the child's merger once it holds merging.
 //
-// Linger holds a member of a closed tree where it stood (record.TreeLingers): every claim of it is
+// Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of it is
 // suspended there, so a gate that moves then tells nobody, as a CI settlement tells nobody.
 //
 // The closed message is sent to each of them alike. The opening is decided for each of them by
@@ -1636,9 +1638,7 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // opening it was told: a later version that changes decision blocks alone then sends that holder
 // nothing (the daemon's settlementOf).
 //
-// A holder whose message token cannot be built is logged and skipped, and the rest are told; a
-// failed read of the phases rows that name each holder's claim fails the transaction, as it does
-// for every sender (addressRoles). The
+// A holder whose message token cannot be built is logged and skipped, and the rest are told. The
 // gate's state is the record this transaction writes; a message is what the record is worth
 // telling, and secondary to it. Aborting here would roll the gate's own move back for a name the
 // daemon could not spell - a tree whose root key is not an issue key is one such - which would
@@ -1674,7 +1674,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})
 	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients,
 		e.logUnnamable(ctx, "workflow: the design gate moved and this holder could not be named, so it is not told",
-			"tree", root.Tree, "step", string(step), "version", version, "open", open))
+			"tree", root.Tree, "step", string(step), "version", version, "open", open), nil)
 	if err != nil {
 		return err
 	}
@@ -2012,7 +2012,7 @@ func (e *Engine) putGateTold(ctx context.Context, tx pgx.Tx, gate record.DesignG
 	}
 	gates[step] = gate
 	if !released && (record.TreeGate{Steps: e.cfg.Steps, Rows: gates}).ToldOpen() {
-		if err := e.store.BaselineTold(ctx, tx, gate.Issue, record.AudienceArchitect, record.ToldAgent{}, gate.Issue, e.now()); err != nil {
+		if err := e.store.BaselineTold(ctx, tx, gate.Issue, gate.Issue, e.now()); err != nil {
 			return err
 		}
 	}

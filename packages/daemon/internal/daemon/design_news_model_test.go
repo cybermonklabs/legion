@@ -47,24 +47,25 @@ import (
 // Two steps reach what one claim alone cannot. In a hand-over, the child's next run after a re-entry
 // stops in testing while a person approves a version that changes the work, its tester takes the
 // phase task that tells it and completes in that turn, and the reviewer, a fresh agent of the run,
-// starts from the tester's record as every reader reads it, the tester's credit counted though it is
-// not final while the tester's turn runs (record.Store.BaselineTold); a person approves another
-// version, and the reviewer's phase start tells that one from there. A seed makes two: the first
-// tester's turn ends in a provider error once the reviewer has taken that news to its result, which
-// gives the tester's credit back on the tester's record alone; the second tester's turn runs on to
-// the end of the drive, under whatever clear comes, so a credit of a run that ended stands in the
-// next. And the tree root's architect is handed the task of a new entry that names two decisions a
-// person made while nobody could hear them and carries the architect's news, and a newer decision
-// replaces one of the two before the task is sent, so its send narrows it to the decision that stays
-// (supervise's currentRootTask, the daemon's rootTask) and renders its news again under the narrowed
-// text; the architect takes that task to its result.
+// starts from the tester's record as every reader reads it, the tester's credit, not final while the
+// tester's turn runs, copied onto the reviewer's record and bound to the tester's confirmation
+// (record.Store.BaselineAgentTold); a person approves another version, and the reviewer's phase start
+// tells that one from there. A seed makes two: the first tester's turn ends in a provider error once
+// the reviewer has taken that news to its result, which gives the tester's credit back on the
+// tester's record and the reviewer's copy of it, so the reviewer is owed the tester's version again;
+// the second tester's turn runs on to the end of the drive, under whatever clear comes, so a credit
+// of a run that ended stands in the next. And the tree root's architect is handed the task of a new
+// entry that names two decisions a person made while nobody could hear them and carries the
+// architect's news, and a newer decision replaces one of the two before the task is sent, so its
+// send narrows it to the decision that stays (supervise's currentRootTask, the daemon's rootTask)
+// and renders its news again under the narrowed text; the architect takes that task to its result.
 //
 // The test injects every failure itself, so the model knows what each step did. Each agent owns its
-// own record of what it took (spec v8 R12 of dispatch://INFRA-4113, record.DesignTold.Agent), so the
-// model follows each record of two told rows: of the child's holder row the reviewer's record, the
-// tester's, and the issue's own, which an agent whose entry wrote it no record of its own in the run
-// reads and credits (record.ToldRow); and the root's architect row, credited by the root's
-// architect. For each claim it follows what its agent was given, read from each prompt's own text,
+// own record of what it took (record.DesignTold.Agent), so the model follows each record of two
+// told rows: of the child's holder row the reviewer's record, the tester's, and the issue's own,
+// which an agent whose entry wrote it no record of its own in the run reads and credits
+// (record.ToldRow); and the root's architect row, credited by the root's architect. For each claim
+// it follows what its agent was given, read from each prompt's own text,
 // which record each prompt told, and which of those prompts it read; and what the claim store
 // credits each record with, read from the writes the store let through (newsModelStore): a confirmed
 // copy whose turn's result landed is final, the copy a confirmed delivery holds stands until then,
@@ -375,9 +376,10 @@ type newsModelRecord struct {
 	// from the seed, or once a write for an agent with no record of its own makes it.
 	written bool
 	// base is the version the record started the run from: for an agent's own record what its entry
-	// wrote (record.Store.BaselineTold), the version approved then for the first entry of a run and
-	// the record of the agent before it as every reader read it for each later one, and, for the
-	// entry a re-admission's promotion made while the clear left no gate, newsModelUnknown until the
+	// wrote (record.Store.BaselineAgentTold), the version approved then for the first entry of a run and
+	// the record of the agent before it as every reader read it for each later one, less each credit
+	// of that record it inherited that has been given back since (inherited), and, for the entry a
+	// re-admission's promotion made while the clear left no gate, newsModelUnknown until the
 	// reconcile has read it from the review history; for the architect's, the version it took at a
 	// registration; for the issue's own record, the version of the seed until the first clear; and
 	// for a record the run has not written, newsModelUnknown.
@@ -392,6 +394,46 @@ type newsModelRecord struct {
 	// and openSeq the number of the opening that stands now.
 	told    map[int]bool
 	openSeq int
+	// inherited is what a fresh agent's record took at its entry of the credits that were not final
+	// on the record it started from, nil for any other record and once each of those credits ended.
+	inherited *newsModelInherited
+}
+
+// newsModelInherited is what a fresh agent's record took at its entry (record.Store.BaselineAgentTold)
+// from the record it started from, as that record stood: its start and final credits (base) and
+// whether it was told the opening it held (told), number seq, as stored; and the credit of each
+// confirmed delivery whose turn had not run on it, copied and bound to that confirmation (credits).
+// While a copy's confirmation stands, base and told move the record's start (newsModelRecord.base,
+// told) through it; the delivery's final credit makes it a part of base and told; and its take-back
+// ends it, so the record's start falls back to what is left (start).
+type newsModelInherited struct {
+	base    int
+	told    bool
+	seq     int
+	credits []newsModelInheritedCredit
+}
+
+// newsModelInheritedCredit is one copied credit of a newsModelInherited: the delivery's claim and
+// confirmation it is bound to, and its links and openings on the record it was copied from.
+type newsModelInheritedCredit struct {
+	token       claim.Token
+	confirmedAt time.Time
+	links       []newsModelLink
+	opens       map[int]bool
+}
+
+// start sets rec's start of the run, and whether it holds the opening it took at its entry told,
+// from what it inherited: the stored start through every copied credit that stands.
+func (rec *newsModelRecord) start() {
+	in := rec.inherited
+	var links []newsModelLink
+	told := in.told
+	for _, credit := range in.credits {
+		links = append(links, credit.links...)
+		told = told || credit.opens[in.seq]
+	}
+	rec.base, _ = newsModelClosure(in.base, links)
+	rec.told[in.seq] = told
 }
 
 // newsModelAgent is one claim whose agent the model follows: what it was given and did, and what
@@ -703,13 +745,13 @@ func (m *newsModel) storedClaims() ([]supervise.Claim, map[claim.Token]*supervis
 // toldRows is every told row of the tree as every reader reads it (record.Store.TreeTold), by its
 // issue, audience and agent: a record the record does not hold reads as the zero row. A check and a
 // trace line each read it once.
-func (m *newsModel) toldRows() map[toldKey]record.DesignTold {
+func (m *newsModel) toldRows() map[record.ToldKey]record.DesignTold {
 	m.t.Helper()
-	rows := map[toldKey]record.DesignTold{}
+	rows := map[record.ToldKey]record.DesignTold{}
 	m.r.inTx(func(tx pgx.Tx) error {
 		told, err := m.r.records.TreeTold(m.r.ctx, tx, m.r.root)
 		for _, row := range told {
-			rows[toldKey{row.Issue, row.Audience, row.Agent}] = row
+			rows[record.ToldKey{Issue: row.Issue, Audience: row.Audience, Agent: row.Agent}] = row
 		}
 		return err
 	})
@@ -719,7 +761,7 @@ func (m *newsModel) toldRows() map[toldKey]record.DesignTold {
 // newNewsModel builds seed's run: the root in implementing and its child in testing at version 4
 // of the root's spec, every audience having taken 4, the child's reviewer brought into reviewing
 // and between turns, holding nothing. The reviewer's entry wrote its own record from the child's
-// own, at 4 (record.Store.BaselineTold: no step of its task ran before it), and the tester has none.
+// own, at 4 (record.Store.BaselineAgentTold: no step of its task ran before it), and the tester has none.
 // The child's tester and the root's architect have no claim until a step starts one. The review
 // history names, for each version, the one below it: every version of a run is approved when it is
 // saved.
@@ -770,7 +812,7 @@ func (m *newsModel) markOpenings(rows ...*newsModelRow) {
 	told := m.toldRows()
 	for _, row := range rows {
 		for _, rec := range row.records {
-			rec.openSeq = told[toldKey{row.issue, row.audience, rec.agent}].Opening
+			rec.openSeq = told[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}].Opening
 			rec.told[rec.openSeq] = true
 		}
 	}
@@ -868,7 +910,7 @@ func (m *newsModel) state() string {
 	parts := []string{fmt.Sprintf("approved %d", m.latest)}
 	for _, row := range m.rows() {
 		for _, rec := range row.records {
-			told := rows[toldKey{row.issue, row.audience, rec.agent}]
+			told := rows[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}]
 			took, known := told.Took(record.DesignStepSpec)
 			links, _ := m.standing(row, rec, stored)
 			parts = append(parts, fmt.Sprintf("%s took %s owed %t (opening %d); run %d written %t base %d final %v standing %v",

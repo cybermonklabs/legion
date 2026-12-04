@@ -46,7 +46,6 @@ else
 fi
 cd "$root"
 
-# The conflicted paths under the paths given (all of them with none), one per line.
 unmerged() {
   if [ "$vcs" = jj ]; then
     jj file list -r @ -T 'if(conflict, path ++ "\n")' -- "$@"

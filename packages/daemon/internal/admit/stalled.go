@@ -141,14 +141,14 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 //     pending notice again, and the mark is written only for a row that went into the outbox.
 //
 // The liveness clause reads the slots this pass already holds, what the caller handed over, the
-// P0 bound the pass admits under (bound, nil for none) and the trees R6 counts at work
-// (lineCanMove). Those trees are the set step 2 built where step 2 needed it, and are built here
-// otherwise, so the pass builds the set at most once and makes its one read at most once, and the
-// clause is answered only once a root has come through the bound, the measure and the
-// registration above.
+// pass's gate (the P0 bound it admits under, nil for none, and the signals it admits below P0 by:
+// passGate) and the trees counted at work (lineCanMove). Those trees are the set step 2 built where
+// step 2 needed it, and are built here otherwise, so the pass builds the set at most once and
+// makes its one read at most once, and the clause is answered only once a root has come through
+// the bound, the measure and the registration above.
 func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue,
 	facts record.LineFacts, slots []record.Slot, line []record.LineEntry, dropped []record.HeldIssue,
-	rows map[string]blockers.Row, floor stallFloor, bound *int,
+	rows map[string]blockers.Row, floor stallFloor, gate passGate,
 ) error {
 	if a.stalledTreeNotice <= 0 {
 		return nil
@@ -269,7 +269,9 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 			return err
 		}
 	}
-	canMove := a.lineCanMove(issues, holds, working, rows, bound)
+	// The measure asks whether the line could move, as the pass of an event judges it: a tick's
+	// own bar on a start below P0 (passGate.asEvent) must not read as a line that is stuck.
+	canMove := a.lineCanMove(issues, facts, holds, working, rows, gate.asEvent())
 	var stopped []record.Issue
 	named := 0
 	for _, root := range stalled {
@@ -396,16 +398,14 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // working states are never read; and a tree another claim keeps at work is at work whatever its
 // worker in ready is, so that worker is not judged either.
 //
-// What it costs: at most two batched reads, made only where some claim is left to judge: the
-// phases rows of those claims' issues, which name the claim of the worker on each phase's step
-// (phaseWorkers, workerEntries, record.WorkerClaimOf), and the runs of those workers
-// (record.Store.RoleRuns), the reads the tick's silent list makes for the same rule; and walks of
-// the pass's own records and of the claims quietTrees already read. It makes no read per tree or
-// per issue, and the caller builds it at most once per pass, at the first of its two readers the
-// pass reaches. Both are read inside the pass's own transaction, as the claims were. It reads no
-// phase row for the owed turn (workflow.PhaseWorkerOwedTurn), which the tick's list adds to leave
-// out a worker owed no turn: such a worker is stopped all the more, and R6 names
-// SilentPhaseWorker alone.
+// What it costs: at most one batched read of the runs of those claims' issues' phase workers
+// (phaseWorkers, record.Store.RoleRuns, the read the tick's silent list makes for the same
+// rule), made only where some claim is left to judge, and walks of the pass's own records and
+// of the claims quietTrees already read. It makes no read per tree or per issue, and the caller
+// builds it at most once per pass, at the first of its two readers the pass reaches. The run is
+// read inside the pass's own transaction, as the claims were. It reads no phase row
+// (workflow.PhaseWorkerOwedTurn), which the tick's list adds to leave out a worker owed no turn:
+// such a worker is stopped all the more, and R6 names SilentPhaseWorker alone.
 func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
 	claims []record.TreeClaim, now time.Time,
 ) (map[string]struct{}, error) {
@@ -659,8 +659,9 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 // waitsOnWorkOutsideItsTree says whether issue is a started issue that gave its slot back and
 // waits on work outside its own tree: an entry of the waiting line of the kind
 // record.LineWaitingOnIssue whose wait is still open (record.LineEntry.Waits, blockers.waitsOf),
-// and every open child of which the daemon has released (record.OpenChild.Released). An entry of
-// that kind whose wait has ended waits for a row like any other entry and is no such issue.
+// and each open child of it either released by the daemon (record.OpenChild.Released) or of
+// another project than issue's (claim.KeyOfProject). An entry of that kind whose wait has ended
+// waits for a row like any other entry and is no such issue.
 // Outside is read from the waiting tree's side: nothing that tree has still to do itself moves
 // the wait, though a released child it waits on is a member of the tree, whose own work is its
 // own workers'.
@@ -672,8 +673,8 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 // finishes, and nothing of this project's slots decides that. Each issue such a wait names is
 // one of three:
 //
-//   - an issue of another project, through a Dispatch blocked-by link, which moves on its own
-//     project's slots and workers;
+//   - an issue of another project, through a Dispatch blocked-by link or as an open child, which
+//     moves on its own project's slots and workers;
 //   - an issue of this project that a tree of this daemon runs: a child of the waiter's own tree
 //     the daemon has released, which is a member of that tree and is judged by the every-member
 //     rule like any other, or a member of another tree, through a blocked-by link, which is
@@ -694,19 +695,23 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 // a tree whose own act cannot move it. The hold reaches its architect and the controller through
 // its own held notice, and this measure reads the tree again once the blocker closes.
 //
-// A children-first wait on an open child the daemon has not released — a child the architect
-// filed and left unreleased — is none of these: releasing that child is the tree's own work,
-// which nothing but that architect does. Such a waiter is answered false here and read by
-// waitsByDesign as every other wait of the daemon's is, so a project that fails every term of
-// lineCanMove names its tree (the architect's ruling on cybermonklabs/legion#3715).
+// A children-first wait on an open child of the waiter's own project that the daemon has not
+// released — a child the architect filed and left unreleased — is none of these: releasing that
+// child is the tree's own work, which nothing but that architect does. Such a waiter is answered
+// false here and read by waitsByDesign as every other wait of the daemon's is, so a project that
+// fails every term of lineCanMove names its tree. An open child of another project (its key's
+// project not the waiter's, claim.KeyOfProject) is work outside the tree, as a released child is:
+// this daemon never releases it, since it runs as the top of a tree of its own in its own project,
+// once it has the legion label, and only its own architect or a person moves it, so no act of the
+// waiting tree can.
 //
 // A parent waiting in awaiting_children on its open children is read as that children-first
 // wait is (dispatch://INFRA-3320 R13): it stands in no line, since the phase keeps no slot, and
 // its wait is on its open children as the pass judged them (record.LineFacts.StartedParentWaits),
-// so it is answered true where it has an open child and the daemon has released every one, and
-// false where any is a child nobody released, which leaves it to waitsByDesign. One whose last
-// open child has gone waits on nothing here: the pass takes it back to the step its return takes
-// (workflow's ReturnFromChildren, record.ReturnStep).
+// so it is answered true where it has an open child and every one is released or of another
+// project, and false where any is a child of its own project nobody released, which leaves it to
+// waitsByDesign. One whose last open child has gone waits on nothing here: the pass takes it back
+// to the step its return takes (workflow's ReturnFromChildren, record.ReturnStep).
 func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 	var open []record.OpenChild
 	if issue.Phase == phase.AwaitingChildren {
@@ -721,8 +726,9 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 		}
 		open = h.childWaits[issue.Key].Open
 	}
+	project := claim.ProjectOfKey(issue.Key)
 	for _, child := range open {
-		if !child.Released {
+		if !child.Released && claim.KeyOfProject(project, child.Key) {
 			return false
 		}
 	}
@@ -772,14 +778,16 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     a holder never carries: it is an entry of the line that holds no slot
 //     (record.LineEntry.Holds);
 //  3. the free-slot term: some entry of the line waits on no other issue (blockers.LineWaitsOn,
-//     the rule the promotion itself reads per kind) and the promotion starts it under the cap and
-//     the P0 bound (capLets, the cap's half the promotion reads too, over the holders counted as
-//     it counts them, record.SlotHolders): it takes a row the holders below P0 hold fewer than
-//     the cap of, it is a P0 issue the bound lets in, or it takes none at all, as a queued root in
-//     accepting, retro or merging takes none and opens its tree whatever the cap says. The
-//     promotion this same pass runs after the measure starts that entry's work. A slot comes
-//     free without a worker
-//     where a started issue gives its row back to wait on another issue (releaseSlotsForWaits),
+//     the rule the promotion itself reads per kind) and the promotion starts it under the cap
+//     and the P0 bound (capLets, the cap's half the promotion reads too, under the pass's own
+//     rule — facts — over the holders counted as the promotion counts them,
+//     record.SlotHolders): it takes a row the holders the cap counts (record.SlotRule.CapCounted)
+//     hold fewer than the cap of, it takes none at all, as a queued root in accepting, retro or
+//     merging takes none and opens its tree whatever the cap says, or it starts outside the cap
+//     under a rule that starts a P0 there (record.SlotRule.StartsOutsideCap) while the P0 bound
+//     the pass admits under lets it in. The promotion this same pass runs after the measure
+//     starts that entry's work. A slot comes free without a worker where a started issue gives
+//     its row back to wait on another issue (releaseSlotsForWaits),
 //     which runs on this pass before the measure, so the two terms above can both fail on a
 //     project whose line is about to move; without this term such a project read as a deadlock
 //     on the very pass that promotes one of its issues. A line whose every entry waits on
@@ -796,8 +804,8 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //
 // It is answered once per pass, by the caller, and never per tree: the question is the
 // project's and its answer is the same for every tree of the pass.
-func (a *Admission) lineCanMove(issues []record.Issue, holds lineHolds, working map[string]struct{},
-	rows map[string]blockers.Row, bound *int,
+func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, holds lineHolds,
+	working map[string]struct{}, rows map[string]blockers.Row, gate passGate,
 ) bool {
 	if len(working) > 0 {
 		return true
@@ -816,7 +824,7 @@ func (a *Admission) lineCanMove(issues []record.Issue, holds lineHolds, working 
 		return true
 	}
 	for _, entry := range holds.line {
-		if len(blockers.LineWaitsOn(rows, entry)) == 0 && capLets(entry, held, a.cap, bound) {
+		if len(blockers.LineWaitsOn(rows, entry)) == 0 && a.capLets(entry, held, facts, gate) {
 			// An entry the promotion of this very pass starts: the line moves.
 			return true
 		}
@@ -881,14 +889,12 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // stalledTreeReason is what a stalled-tree notice tells the project's controller: the root, how
 // long the tree has been quiet, and, for each member of the tree (record.TreeMember), the phase
 // its record carries — `held` for a held issue — the role of each running step where that issue
-// stands (record.Issue.RunningAt over record.StandsAt, which is the phase a held issue was held
+// stands (record.Issue.RolesAt over record.StandsAt, which is the phase a held issue was held
 // from, and which at step is the role of the running step), whose turn its standing is, or that
 // the phase has no role, and the state of its pull request. It ends by telling the controller to
-// read the tree and decide. An issue standing at admitted is told as a phase no role works, as it
-// was before workflow.RoleFor named the architect there: that answer is for the readers that
-// start, resume or report the architect, and this notice keeps the words it had
-// (dispatch://INFRA-2614 R2). Accepting was the architect's before as well, so an issue standing
-// there names the architect, as it did. A stopped task's step is no running step, and a member held
+// read the tree and decide. An issue standing at admitted runs no step (record.RunningOf), so it
+// is told as a phase no role works, and an issue standing at accepting names the architect, whose
+// step the owner's acceptance is. A stopped task's step is no running step, and a member held
 // for its stopped task names the role of the step the stop ended all the same: stopped holds that
 // role by the member's key, which the caller reads from the plan rows (record.Store.StoppedStep).
 //
@@ -912,21 +918,12 @@ func stalledTreeReason(root string, measure record.TreeQuiet, members []record.I
 		root, measure.Quiet.Hours())
 	for _, member := range members {
 		fmt.Fprintf(&reason, "\n%s is in %s. ", member.Key, member.Phase)
-		// The architect works admitted, and this notice says what it said before that: no role
-		// works an issue standing there (dispatch://INFRA-2614 R2).
-		standsAt := record.StandsAt(member)
-		var roles []claim.Role
-		for _, step := range member.RunningAt(standsAt) {
-			if !slices.Contains(roles, step.Role) {
-				roles = append(roles, step.Role)
-			}
-		}
+		roles := member.RolesAt(record.StandsAt(member))
 		if role, ok := stopped[member.Key]; ok && len(roles) == 0 {
 			roles = append(roles, role)
 		}
-		if len(roles) == 0 || standsAt == phase.Admitted {
+		if len(roles) == 0 {
 			reason.WriteString("No role works this phase. ")
-			roles = nil
 		}
 		for _, role := range roles {
 			fmt.Fprintf(&reason, "The %s has the turn. ", role)

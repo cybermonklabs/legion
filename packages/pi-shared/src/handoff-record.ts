@@ -34,8 +34,6 @@ import { staleGitLockNote } from "./git-lock";
  * goes; the daemon refuses it `HANDOFF_STALE_ENTRY` when it is of an earlier phase entry, and
  * `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once a merge forward of the
  * issue's pull request has landed, since a completion naming no commit says nothing about a head.
- * A role of the deployment writes no record and always reports `@-` (`completedPhase`), which the
- * daemon refuses `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced.
  *
  * While the issue stands in implementing, the phase the implementer works, its round is the
  * commit its workspace stands on, `@-`, so its record and its branch are held to that commit:
@@ -107,7 +105,7 @@ export interface HandoffReport {
 export interface HandoffReportInput {
   /** The issue's phase, from its record (`read_record`'s `phase`). */
   readonly phase: LegionPhase;
-  /** The session's claim role: one of Legion's six or a role of the deployment. */
+  /** The session's claim role: one of Legion's six, or a role of the deployment. */
   readonly role: LegionStepRole;
   /** The pane's environment: `LEGION_WORKSPACE` and `LEGION_ISSUE`. */
   readonly env: NodeJS.ProcessEnv;
@@ -275,11 +273,13 @@ export async function findPushedBranchHead(input: {
  * (`packages/daemon/internal/phase/phase.go`,
  * `packages/daemon/internal/api/handoff.go`): the planner, the tester, the reviewer and the
  * merger each work one phase, which is the answer wherever the issue stands; the implementer
- * works implementing and retro, and has left retro once the issue stands past it in the
- * workflow's order (`phase.MovesBack(at, retro)`, which merging alone answers) and implementing
- * anywhere else; the architect leaves no phase, so its answer is the issue's; and a role of the
- * deployment works `step` (`phase.LeftBy`), which ends with no handoff record, so its completion
- * reports the commit the workspace stands on.
+ * works implementing and retro, and has left retro once the issue stands past it: in merging
+ * (`phase.MovesBack(at, retro)`) and in verifying, where a merged issue's close waits, which
+ * `phase.LeftBy` names beside it since verifying is outside `phase.Order`; and implementing
+ * anywhere else; the architect leaves no phase, so its answer is the issue's; and every other
+ * role, a role the deployment defines, works step alone, so step is its answer wherever the issue
+ * stands (`phase.LeftBy`). Step ends with no handoff (`FILE_BACKED` holds none), so such a role's
+ * completion goes with the commit the workspace stands on.
  */
 function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
   switch (role) {
@@ -293,7 +293,7 @@ function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
       return "merging";
     case "implementer":
       if (at === "implementing" || at === "retro") return at;
-      return at === "merging" ? "retro" : "implementing";
+      return at === "merging" || at === "verifying" ? "retro" : "implementing";
     case "architect":
       return at;
     default:

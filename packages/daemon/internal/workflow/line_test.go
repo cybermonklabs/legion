@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"testing"
 
@@ -26,10 +25,10 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
-	steps := record.NameAgents(nil, []record.PlanStep{
+	steps := []record.PlanStep{
 		{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-	}, nil)
+	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})
@@ -73,79 +72,6 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 	if !w.Stored || w.Task != "a" || !slices.Equal(w.Line, ownersLine) || len(w.Steps) != 2 || w.State != record.TaskWaiting || w.Place != (record.TaskPlace{}) {
 		t.Fatalf("the walk of %s with its run's plan = %+v, want task a on %v, waiting at no act", root.Key, w, ownersLine)
 	}
-}
-
-// A step of a role the deployment defines runs as the phase step, whatever its type: the walk of
-// the stored steps `implementer checker linter`, whose checker does review work and whose linter
-// does work of a type of the deployment's own, is the implementer's phase, step two times, then
-// Legion's own retro and merge. The line is read from each step's role, never from its type.
-func TestAWalkOfDeploymentStepsRunsThemAsStep(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := stepEngine(nil)
-	root := stepRoot(t, pool, phase.Implementing)
-	v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-		GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: stepClock}
-	task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
-	steps := record.NameAgents(nil, []record.PlanStep{
-		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: "checker", Type: "review"},
-		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 3, Role: "linter", Type: "security"},
-	}, nil)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
-	})
-
-	w := walkOf(t, pool, engine, root.Key)
-	want := []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
-	if !w.Stored || !slices.Equal(w.Line, want) || len(w.Steps) != 3 {
-		t.Fatalf("the walk of %s with the steps implementer checker linter = %+v, want the line %v", root.Key, w, want)
-	}
-}
-
-// A move of the task puts its running step at the place it moves to on the issue the caller holds,
-// so a reader of that issue after the move, in the same transaction, reads the running steps a
-// fresh read of the store gives: the implementer's at the first step, the reviewer's at the second
-// and the implementer's at the retro, which it works.
-func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := stepEngine(nil)
-	root := stepRoot(t, pool, phase.Implementing)
-	seedOwnersPlan(t, pool, root.Key, root.Generation)
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, root.Key)
-		if err != nil || issue == nil {
-			return fmt.Errorf("read %s: %v (recorded %t)", root.Key, err, issue != nil)
-		}
-		s, err := firstScope(ctx, tx, engine, *issue)
-		if err != nil {
-			return err
-		}
-		for _, move := range []struct {
-			to    phase.Phase
-			place record.TaskPlace
-			role  claim.Role
-		}{
-			{phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, "implementer"},
-			{phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "reviewer"},
-			{phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "implementer"},
-		} {
-			if err := engine.moveTask(ctx, tx, &s, move.to, move.place, record.TaskRunning); err != nil {
-				return err
-			}
-			read, err := engine.store.Issue(ctx, tx, root.Key)
-			if err != nil {
-				return err
-			}
-			if len(s.issue.Running) != 1 || s.issue.Running[0].Role != move.role || s.issue.Running[0].Phase != move.to ||
-				!slices.Equal(s.issue.Running, read.Running) {
-				t.Errorf("after the move to %s, the moved issue's running steps = %+v and a fresh read's = %+v, want the %s's step there",
-					move.to, s.issue.Running, read.Running, move.role)
-			}
-		}
-		return nil
-	})
 }
 
 // taskStands says why key's task does not stand at place in state with issues.phase the phase
@@ -211,7 +137,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, m := range moves {
-			move(t, pool, engine, key, m.trigger, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, key, m.trigger, "", record.PhaseRow{})
 			if err := taskStands(t, pool, engine, key, m.place, record.TaskRunning, m.phase); err != nil {
 				t.Fatalf("after %s: %v", m.trigger, err)
 			}
@@ -262,7 +188,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		engine := stepEngine(nil)
 		issue := child(t, pool)
 		seedOwnersPlan(t, pool, issue.Key, issue.Generation)
-		move(t, pool, engine, issue.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, issue.Key, TriggerGateOpened, "", record.PhaseRow{})
 		leaveAs(t, pool, engine, issue.Key, "backlog")
 		if err := taskStands(t, pool, engine, issue.Key, stepOne, record.TaskLeft, phase.Done); err != nil {
 			t.Fatal(err)
@@ -274,7 +200,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		engine := stepEngine(nil)
 		root := stepRoot(t, pool, phase.Admitted)
 		seedOwnersPlan(t, pool, root.Key, root.Generation)
-		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
 		leaveAs(t, pool, engine, root.Key, "backlog")
 		if err := taskStands(t, pool, engine, root.Key, stepOne, record.TaskLeft, phase.Done); err != nil {
 			t.Fatal(err)
@@ -370,8 +296,8 @@ func TestABackwardMoveReachesOnlyThePhasesOfTheTasksLine(t *testing.T) {
 	engine := stepEngine(nil)
 	root := stepRoot(t, pool, phase.Admitted)
 	seedOwnersPlan(t, pool, root.Key, root.Generation)
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 	reviewing := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
 	if err := taskStands(t, pool, engine, root.Key, reviewing, record.TaskRunning, phase.Reviewing); err != nil {
 		t.Fatal(err)
@@ -419,11 +345,11 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 1}, phase.Implementing)
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 2}, phase.Reviewing)
-	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 3}, phase.Testing)
 
 	result, err := intake.ApplyFact(t.Context(), pool, "api", "tester-back-to-reviewing",
@@ -435,9 +361,9 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 		t.Fatalf("the tester's move back to reviewing was refused: %+v", result.Refusal)
 	}
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 2}, phase.Reviewing)
-	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 3}, phase.Testing)
-	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerTesterPassed, "", record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceRetro}, phase.Retro)
 
 	// The twin: an issue with no plan rows, in testing, is refused the same move.
@@ -456,43 +382,46 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	}
 }
 
-// seedTwoDeploymentSteps writes the plan `implementer checker linter` of key's run, checker of the
-// type testing and linter of the type review, with its task running at step at, which runs as
-// step, and the issue standing there.
-func seedTwoDeploymentSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, at int) {
-	t.Helper()
-	seedStepsAt(t, pool, key, generation, at, map[string]string{"checker": "testing", "linter": "review"}, "implementer", "checker", "linter")
-}
-
-// A task moves to the place of the row it takes, not to the first place whose step runs as the
-// row's phase: in `implementer checker linter` both checker and linter run as step, so the
-// checker's pass moves the task from step 2 to step 3, still in step, and the linter's pass moves
-// it on to its retro. A move back from step 3 to step 2 stays in step and is a move back all the
-// same: it counts the task a pass under its pair, step-step.
-func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
+// A move of the task puts its running step at the place it moves to on the issue the caller holds,
+// so a reader of that issue after the move, in the same transaction, reads the running steps a
+// fresh read of the store gives: the implementer's at the first step, the reviewer's at the second
+// and the implementer's at the retro, which it works.
+func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 	t.Parallel()
-	t.Run("two passes", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := deploymentEngine()
-		root := stepRoot(t, pool, phase.Step)
-		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 2)
-
-		move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
-		assertWalksAt(t, pool, engine, root.Key, phase.Step, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
-		move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
-		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-	})
-
-	t.Run("a move back from step 3 to step 2", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := deploymentEngine()
-		root := stepRoot(t, pool, phase.Step)
-		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
-
-		move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
-		assertWalksAt(t, pool, engine, root.Key, phase.Step, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
-		if counts := taskCounts(t, pool, engine, root.Key, root.Generation); counts.Pass != 1 || !maps.Equal(counts.BackwardMoves, map[string]int{"step-step": 1}) {
-			t.Fatalf("after the move back from step 3 to step 2 the task counts %+v, want pass 1 and step-step 1", counts)
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedOwnersPlan(t, pool, root.Key, root.Generation)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", root.Key, err, issue != nil)
 		}
+		s, err := engine.standingScope(ctx, tx, *issue)
+		if err != nil {
+			return err
+		}
+		for _, move := range []struct {
+			to   phase.Phase
+			role claim.Role
+		}{
+			{phase.Implementing, claim.RoleImplementer},
+			{phase.Reviewing, claim.RoleReviewer},
+			{phase.Retro, claim.RoleImplementer},
+		} {
+			if err := engine.moveTask(ctx, tx, &s, move.to, record.TaskRunning); err != nil {
+				return err
+			}
+			read, err := engine.store.Issue(ctx, tx, root.Key)
+			if err != nil {
+				return err
+			}
+			if len(s.issue.Running) != 1 || s.issue.Running[0].Role != move.role || s.issue.Running[0].Phase != move.to ||
+				!slices.Equal(s.issue.Running, read.Running) {
+				t.Errorf("after the move to %s, the moved issue's running steps = %+v and a fresh read's = %+v, want the %s's step there",
+					move.to, s.issue.Running, read.Running, move.role)
+			}
+		}
+		return nil
 	})
 }

@@ -5,10 +5,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -53,25 +57,121 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 	}
 }
 
+// An implementer's completion the workflow holds for a pull request at its own commit is told to
+// the architect as a missing pull request is (pull-request-missing) when the pull request it waits
+// on stands at another head: one recorded there after the completion, by its opened or by a push,
+// and one the record held there when a completion the route applied with GitHub unread arrived.
+// The reason names both heads and what moves the issue on in a way the `legion` tool takes: where
+// the pull request's head holds the completion's commit, the implementer stands on that head and
+// completes there; where the commit is newer, it carries the pull request with an empty commit,
+// pushes it and completes there. A synchronize that moves no head tells nothing
+// again, and the push of the completion's commit moves the issue on and tells nothing.
+func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T) {
+	t.Parallel()
+	const handoff, pushed, later = "handoff", "pushed", "later"
+	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
+	told := func(t *testing.T, pool *pgxpool.Pool) []string {
+		t.Helper()
+		return outboxStrings(t, pool, "select payload->>'reason' from outbox where kind = 'notice' and issue = $1 and payload->>'kind' = 'pull-request-missing' order by id", "LEGION-208")
+	}
+	namesBoth := func(t *testing.T, reason, head string) {
+		t.Helper()
+		for _, want := range []string{"implementer completed at " + handoff, "is open at " + head,
+			"if " + head + " holds " + handoff + ", to stand on it", "`jj -R \"$LEGION_WORKSPACE\" new legion/LEGION-208@origin`), write its handoff record with `head` set to " + head,
+			"if " + handoff + " is newer, GitHub did not move the pull request onto the push", "-m 'LEGION-208: carry the pull request to the pushed commit'"} {
+			if !strings.Contains(reason, want) {
+				t.Fatalf("the pull-request-missing notice says %q, want it to say %q", reason, want)
+			}
+		}
+	}
+	seed := func(t *testing.T, implementer record.PhaseRow) *pgxpool.Pool {
+		t.Helper()
+		pool := migratedPool(t)
+		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
+			Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+		seedPhase(t, pool, implementer)
+		return pool
+	}
+	t.Run("a pull request recorded at another head after the completion", func(t *testing.T) {
+		t.Parallel()
+		pool := seed(t, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: handoff})
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		synchronized := func(before, head string, after time.Duration) intake.Fact {
+			return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", Before: before, HeadSHA: head, UpdatedAt: opened.Add(after)}
+		}
+		applyRefusingNothing(t, pool, engine, intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: pushed, UpdatedAt: opened})
+		assertPhase(t, pool, phase.Implementing)
+		reasons := told(t, pool)
+		if len(reasons) != 1 {
+			t.Fatalf("after #42 opened at %s the architect was told pull-request-missing %d times, want once: %q", pushed, len(reasons), reasons)
+		}
+		namesBoth(t, reasons[0], pushed)
+
+		// The synchronize of the head the record holds moves nothing and tells nothing again; the
+		// one that moves it to another head tells that head.
+		applyRefusingNothing(t, pool, engine, synchronized("", pushed, time.Minute), synchronized(pushed, later, 2*time.Minute))
+		assertPhase(t, pool, phase.Implementing)
+		if reasons = told(t, pool); len(reasons) != 2 {
+			t.Fatalf("after a synchronize at %s and one to %s the architect was told pull-request-missing %d times, want twice, once for the opened and once for the move: %q", pushed, later, len(reasons), reasons)
+		}
+		namesBoth(t, reasons[1], later)
+
+		applyRefusingNothing(t, pool, engine, synchronized(later, handoff, 3*time.Minute))
+		assertPhase(t, pool, phase.Testing)
+		if reasons = told(t, pool); len(reasons) != 2 {
+			t.Fatalf("after #42 moved to %s the architect was told pull-request-missing %d times, want the two before it: %q", handoff, len(reasons), reasons)
+		}
+	})
+	t.Run("a completion applied with GitHub unread on a pull request recorded at another head", func(t *testing.T) {
+		t.Parallel()
+		pool := seed(t, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
+			HeadSHA: pushed, HeadUpdatedAt: opened, Failing: []string{}})
+		applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
+			Claim: "implement-claim", Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1, GitHubUnread: true})
+		assertPhase(t, pool, phase.Implementing)
+		reasons := told(t, pool)
+		if len(reasons) != 1 {
+			t.Fatalf("after the unread completion at %s the architect was told pull-request-missing %d times, want once: %q", handoff, len(reasons), reasons)
+		}
+		namesBoth(t, reasons[0], pushed)
+	})
+}
+
 // The notice names the topic of the implementer to tell: the claim that works the implementer's
-// step, here key a's agent, `…-checker`, which the implementer's row names on its step, and not
-// a topic spelled from the role, which reaches the implementer's own claim.
+// step, here `…-checker`, which the implementer's row names on its step, and not a topic spelled
+// from the role, which reaches the implementer's own claim. An implementer whose row runs no step
+// is told on its own claim's topic.
 func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
-		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
 	const keyed = "legion-legion-legion-208-checker"
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: keyed, StepTask: "a", StepPlace: 1, Entry: 1, HandoffCommit: "handoff"})
-	fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
-	if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("apply the missing pull request: %v", err)
-	}
-	var reason string
-	if err := pool.QueryRow(context.Background(), `select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&reason); err != nil {
-		t.Fatalf("read the notice: %v", err)
-	}
-	if want := "envoy_publish to `notifications.role." + keyed + "`"; !strings.Contains(reason, want) {
-		t.Fatalf("the notice says %q, want it naming %q", reason, want)
+	for _, tc := range []struct {
+		name  string
+		row   record.PhaseRow
+		topic string
+	}{
+		{"the claim the implementer's row names on its step", record.PhaseRow{Claim: keyed, StepTask: "a", StepPlace: 1}, keyed},
+		{"the implementer's own claim, whose row runs no step", record.PhaseRow{Claim: keyed}, "legion-legion-legion-208-implementer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
+				Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+			row := tc.row
+			row.Issue, row.Role, row.Entry, row.HandoffCommit = "LEGION-208", claim.RoleImplementer, 1, "handoff"
+			seedPhase(t, pool, row)
+			fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
+			if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("apply the missing pull request: %v", err)
+			}
+			var reason string
+			if err := pool.QueryRow(context.Background(), `select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&reason); err != nil {
+				t.Fatalf("read the notice: %v", err)
+			}
+			// The topic is the one the notice names in backticks, whatever words it says around it.
+			if want := "`" + notify.RoleTopicPrefix + tc.topic + "`"; !strings.Contains(reason, want) {
+				t.Fatalf("the notice names no topic %q: %q", want, reason)
+			}
+		})
 	}
 }

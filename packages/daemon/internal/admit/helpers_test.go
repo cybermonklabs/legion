@@ -199,7 +199,7 @@ func assertEffects(t *testing.T, pool *pgxpool.Pool, want []effect) {
 
 // effects is the outbox as these tests compare it: every row in id order, its payload decoded,
 // with every task-less phase start and every step record left out. A phase worker's start is one
-// row, which carries the task and, in a phase that keeps a slot (record.PhaseKeepsSlot), waits
+// row, which carries the task and, in a phase that keeps a slot (record.SlotRule.PhaseKeepsSlot), waits
 // for the issue's admission slot (workflow.StartOrOwe); a start that names a phase and carries no
 // task is a role admission brings back beside it, which asks that role nothing. These assertions
 // are about the starts that carry work, as the workflow package's own helpers are. A start that
@@ -210,10 +210,9 @@ func assertEffects(t *testing.T, pool *pgxpool.Pool, want []effect) {
 // row of any other kind is still compared here.
 //
 // A supervise start carries the phase entry its task is of (record.SuperviseRequest.Entry),
-// which the transition raised on the role's phases row, one above the highest entry of every row
-// of the issue (workflow's enter): the
-// record counts the entries, so two runs of the same events write the same number and a
-// comparison of two runs reads it like any other field.
+// which the transition raised on the role's phases row: the record counts the entries a role has
+// been handed, so two runs of the same events write the same number and a comparison of two runs
+// reads it like any other field.
 //
 // The state lane's rows are left out too (notStateRows): these tests assert the effects of the
 // other lanes, and the state events are asserted where they are written.

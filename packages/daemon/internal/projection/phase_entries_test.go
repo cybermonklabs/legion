@@ -22,13 +22,18 @@ import (
 // (admit's resumeSlottedWorkers).
 //
 // The row of a role the issue has moved past is read by nothing: LEGION-20's planner stands on
-// an entry of its own and the issue's view carries its implementer's.
+// an entry of its own and the issue's view carries its implementer's. At step the two numbers are
+// the role's of the issue's running step, which the plan names and no phase does: LEGION-70's
+// checker.
 func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 	const project = "LEGION"
 	issue := func(key string, p phase.Phase, status string) record.Issue {
 		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Status: status,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key}
 	}
+	atStep := issue("LEGION-70", phase.Step, "in_progress")
+	atStep.Running = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: "checker",
+		Phase: phase.Step, Agent: "checker"}}
 	store := projectionStore{
 		issues: []record.Issue{
 			issue("LEGION-20", phase.Implementing, "in_progress"),
@@ -36,6 +41,7 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 			issue("LEGION-40", phase.Reviewing, "needs_review"),
 			issue("LEGION-50", phase.Planning, "in_progress"),
 			issue("LEGION-60", phase.Held, "in_progress"),
+			atStep,
 		},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-20": {
@@ -48,6 +54,7 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 			"LEGION-40": {{Issue: "LEGION-40", Role: claim.RoleReviewer, Claim: realToken("LEGION-40", claim.RoleReviewer), Entry: 2}},
 			"LEGION-50": {{Issue: "LEGION-50", Role: claim.RolePlanner, Entry: 1}},
 			"LEGION-60": {{Issue: "LEGION-60", Role: claim.RoleImplementer, Claim: realToken("LEGION-60", claim.RoleImplementer), Entry: 5}},
+			"LEGION-70": {{Issue: "LEGION-70", Role: "checker", Claim: realToken("LEGION-70", "checker"), Entry: 2}},
 		},
 	}
 	claims := []supervise.Claim{
@@ -61,6 +68,8 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 			Session: "ses_reviewer_40", GivenEntry: 1},
 		{Token: realToken("LEGION-60", claim.RoleImplementer), Issue: "LEGION-60", Role: claim.RoleImplementer, State: supervise.StateSuspended,
 			Session: "ses_implementer_60", GivenEntry: 5},
+		{Token: realToken("LEGION-70", "checker"), Issue: "LEGION-70", Role: "checker", State: supervise.StateIdle,
+			Session: "ses_checker_70", GivenEntry: 1},
 	}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})
@@ -79,6 +88,8 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 		// Held names no phase worker role (phase.RoleFor), so neither number is written,
 		// however far behind the claim of its last phase stands.
 		"LEGION-60": {PhaseEntry: 0, GivenEntry: 0},
+		// At step the role is the running step's, a role the deployment defines.
+		"LEGION-70": {PhaseEntry: 2, GivenEntry: 1},
 	} {
 		view, known := got.Issues[key]
 		if !known {

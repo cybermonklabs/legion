@@ -539,20 +539,6 @@ func valuesFrom[V ~string](since int, values ...V) []EnumeratedValue {
 	return recorded
 }
 
-// arrivedWith is values as a field that arrived at contract carries them: each value recorded at
-// the later of its own arrival and the field's, since a field carries no value older than itself
-// (EnumeratedFields says why the earliest arrival of a list is its field's own). It is how a later
-// key path of a field already enumerated elsewhere takes that field's list. contract may be an
-// entry's id: the lists it takes are frozen rows, each value of which arrived at or below
-// LastNumberedContract, so the entry is the later, and the registry resolves its id to its number.
-func arrivedWith(contract int, values []EnumeratedValue) []EnumeratedValue {
-	recorded := slices.Clone(values)
-	for i := range recorded {
-		recorded[i].Since = max(recorded[i].Since, contract)
-	}
-	return recorded
-}
-
 // waitAnswers is every value of `answeredBy`, which the two rows above share because they are
 // one field of the daemon's own `record.Answer` read through two answers. The eight values of
 // the eight acts that answered a root's wait before this daemon's floor are recorded from the
@@ -722,7 +708,9 @@ var claimViewStates = valuesFrom(ServingFloor,
 
 // floorRoles is every role a claim could hold at ServingFloor, named constant by constant. It
 // names each one rather than reading claim.Roles, as failureCauses does its causes, because these
-// lists record the contract a value arrived at.
+// lists record the contract a value arrived at. It is the domain of the four role rows below
+// deploymentRolesContract's entry, so that entry's band and its refusal of a registration decide
+// by it too (shaping.go's floorRole).
 var floorRoles = []claim.Role{
 	claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 	claim.RoleReviewer, claim.RoleMerger,
@@ -736,9 +724,9 @@ var floorRoles = []claim.Role{
 // of the four fields by that grammar. So the entry opens the four rows at its number
 // (EnumeratedField.OpenFrom), and the six stay their domain below it, where a reader still
 // parses each field with an enumeration of the six. A caller below the entry is served no
-// stranded claim, waiting wake or pause stop of a role outside the six (shaping.go's
-// withoutDeploymentRoleClaims), and no registration of a claim of such a role (claims.go's
-// register refuses it).
+// stranded claim, waiting wake, pause stop or worker of a role outside the six (shaping.go's
+// withoutDeploymentRoleClaims and withoutDeploymentRoles), and no registration of a claim of such
+// a role (claims.go's register refuses it).
 var claimRoles = valuesFrom(ServingFloor, floorRoles...)
 
 // wakeRoles is the same list of roles at the contract `wakesWaiting` arrived at: no wake of that

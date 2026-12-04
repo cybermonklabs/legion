@@ -30,7 +30,7 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 		Tree: "LEGION-208", Title: "Parent", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds // exactly what daemon.go wires
+	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
@@ -58,14 +58,13 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 		t.Fatalf("pending after the start = %+v, want the phase's task held for the worker coming up", p)
 	}
 
-	// The move: the parent waits on its children, and its row retires the stopped phase's task. The
-	// row names the stopped worker's claim, as StopForChildren writes it.
+	// The move: the parent waits on its children, and its row retires the stopped phase's task.
 	waiting := issue
 	waiting.Phase = phase.AwaitingChildren
 	waiting.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: stopped, Reason: "a child is open", Since: time.Now()}
 	putOutboxIssue(t, pool, records, waiting)
 	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
-		Op: "retire_task", Tree: issue.Tree, Role: claim.RoleImplementer, Claim: token, Generation: 1, Phase: phase.Implementing, Entry: 1,
+		Op: "retire_task", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1,
 	}, time.Now())); err != nil {
 		t.Fatalf("run the retirement: %v", err)
 	}

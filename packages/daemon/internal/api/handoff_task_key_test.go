@@ -23,7 +23,8 @@ type taskStanding struct {
 }
 
 // seedTaskPlan gives key, at generation 1, an owner's plan of one task, which runs the steps
-// implementer and tester, and stands it as s says, its pass on the task.
+// implementer and tester, each named for its agent as a plan's write names it (record.NameAgents),
+// and stands it as s says, its pass on the task.
 func seedTaskPlan(t *testing.T, h *harness, key string, s taskStanding) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()

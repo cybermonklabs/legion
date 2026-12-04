@@ -73,6 +73,65 @@ func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 	}
 }
 
+// StartHeldByChildren is the one rule of whether a task's start at a phase is held by its issue's
+// wait on its open children: the issue stands in awaiting_children holding a wait (issueStandsAt),
+// the task is running where the run has plan rows (StandingOfTask), and the phase matches the
+// task's own HeldStart where any task holds one (StoredPlan.HoldsStarts), else ChildrenWait.Start.
+func TestStartHeldByChildren(t *testing.T) {
+	wait := &ChildrenWait{Start: phase.Reviewing, Task: "Review.", Reason: "a child is open"}
+	waiting := Issue{Key: planIssue, Phase: phase.AwaitingChildren, ChildrenWait: wait}
+	multi := &StoredPlan{Tasks: []PlanTask{
+		{Task: "a", State: TaskRunning, HeldStart: HeldStart{Start: phase.Reviewing, Task: "Review a.", Reason: "a child is open"}},
+		{Task: "b", State: TaskRunning},
+		{Task: "h", State: TaskHeld, HeldStart: HeldStart{Start: phase.Reviewing, Task: "Review h.", Reason: "a child is open"}},
+	}}
+	one := &StoredPlan{Tasks: []PlanTask{
+		{Task: "a", State: TaskRunning},
+		{Task: "h", State: TaskHeld},
+	}}
+	for _, tc := range []struct {
+		name   string
+		issue  Issue
+		stored *StoredPlan
+		task   string
+		at     phase.Phase
+		want   bool
+	}{
+		{name: "issue not in awaiting_children even with ChildrenWait set",
+			issue: Issue{Key: planIssue, Phase: phase.Implementing, ChildrenWait: wait}, stored: multi, task: "a", at: phase.Reviewing, want: false},
+		{name: "issue in awaiting_children with nil ChildrenWait",
+			issue: Issue{Key: planIssue, Phase: phase.AwaitingChildren}, stored: multi, task: "a", at: phase.Reviewing, want: false},
+		{name: "multi-task plan, task holds that phase",
+			issue: waiting, stored: multi, task: "a", at: phase.Reviewing, want: true},
+		{name: "multi-task plan, task holds another phase",
+			issue: waiting, stored: multi, task: "a", at: phase.Testing, want: false},
+		{name: "multi-task plan, another task holds no start",
+			issue: waiting, stored: multi, task: "b", at: phase.Reviewing, want: false},
+		{name: "multi-task plan, empty phase is never held",
+			issue: waiting, stored: multi, task: "b", at: "", want: false},
+		{name: "multi-task plan, held task is not running",
+			issue: waiting, stored: multi, task: "h", at: phase.Reviewing, want: false},
+		{name: "multi-task plan, unknown task",
+			issue: waiting, stored: multi, task: "z", at: phase.Reviewing, want: false},
+		{name: "plan with no task-held starts, running task at ChildrenWait.Start",
+			issue: waiting, stored: one, task: "a", at: phase.Reviewing, want: true},
+		{name: "plan with no task-held starts, running task at another phase",
+			issue: waiting, stored: one, task: "a", at: phase.Implementing, want: false},
+		{name: "plan with no task-held starts, held task is not running",
+			issue: waiting, stored: one, task: "h", at: phase.Reviewing, want: false},
+		{name: "nil plan at ChildrenWait.Start",
+			issue: waiting, stored: nil, task: "default", at: phase.Reviewing, want: true},
+		{name: "nil plan at another phase",
+			issue: waiting, stored: nil, task: "default", at: phase.Implementing, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := StartHeldByChildren(tc.issue, tc.stored, tc.task, tc.at); got != tc.want {
+				t.Fatalf("StartHeldByChildren(%s, task %q, %q) = %t, want %t", tc.issue.Phase, tc.task, tc.at, got, tc.want)
+			}
+		})
+	}
+}
+
 // A plan whose tasks hold no one task that merges (two tasks no task needs, which plan.Supported
 // refuses at register_plan) has no pull request of its merge: each read of it answers none, and
 // the read of the merges of several issues answers the others' and none of its, rather than

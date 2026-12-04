@@ -130,6 +130,37 @@ func TestNoTriageWakeForAChildOrARecordedRoot(t *testing.T) {
 	}
 }
 
+// An issue under a Dispatch parent of another project is at the top of a tree of its own, since
+// that parent's own project's daemon runs the parent's tree: a person's label on such an unrecorded
+// issue in triage queues its todo as the person's handover, as it does for a root. An issue under a
+// parent of its own project is a child, and a person's label on it queues nothing.
+func TestAPersonsLabelQueuesATriageRootUnderAParentOfAnotherProject(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		parent string
+		want   []effect
+	}{
+		{"a parent of another project", "OTHR-17", []effect{
+			{kind: record.OutboxKindDispatchStatus, issue: "LEGION-307", payload: record.PersonHandoverStatusWrite("todo", "triage")},
+		}},
+		{"a parent of the same project", "LEGION-300", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+			apply(t, pool, admission, "labelled-by-a-person", intake.DispatchIssue{Key: "LEGION-307", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage",
+				Title: "Handed over by a person", Parent: tc.parent, Rank: "A", HandedOver: handed, LabelSetter: "user"}, engineStub{})
+
+			assertEffects(t, pool, tc.want)
+			assertWaiting(t, pool, nil)
+			if got := maybeIssue(t, pool, "LEGION-307"); got != nil {
+				t.Fatalf("the issue in triage was recorded: %#v", got)
+			}
+		})
+	}
+}
+
 // The stream can redeliver a NAK'd issue.created after a later event, under another event id,
 // recorded the root: by then the root is the daemon's, so the late creation wakes nobody.
 func TestALateCreationOfARecordedRootWakesNobody(t *testing.T) {
@@ -176,7 +207,7 @@ func TestOnlyAnIssueCarryingTheLegionLabelIsAdmitted(t *testing.T) {
 func TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-750", "A")
+	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
 
 	for _, event := range []intake.DispatchIssue{
 		{Key: "LEGION-TOP", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "ranked first, not handed over", Rank: "0"},
@@ -187,7 +218,7 @@ func TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder(t *testing.T) {
 	}
 	assertWaiting(t, pool, []string{"LEGION-B", "LEGION-C"})
 
-	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "A", HandedOver: handed}, engineStub{})
+	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "A", HandedOver: handed}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-B", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{"LEGION-C"})
 }
@@ -214,21 +245,21 @@ func TestAnUnlabeledChildOfAnAdmittedRootRunsInItsTree(t *testing.T) {
 func TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-750", "A")
+	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 	registerController(t, pool)
 
 	apply(t, pool, admission, "next-unlabeled", intake.DispatchIssue{Key: "LEGION-NEXT", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "next", Rank: "B"}, engineStub{})
 	assertWaiting(t, pool, nil)
-	apply(t, pool, admission, "active-unlabeled", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A"}, engineStub{})
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-750", Index: 0, AdmittedAt: fixedNow}})
+	apply(t, pool, admission, "active-unlabeled", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A"}, engineStub{})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-ACTIVE", Index: 0, AdmittedAt: fixedNow}})
 
 	// The only waiting root lost its label, so the finished tree's slot stays free: nothing starts,
 	// and the controller is woken about the free slot.
-	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "done", Title: "active", Rank: "A"}, engineStub{})
+	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "done", Title: "active", Rank: "A"}, engineStub{})
 	assertSlots(t, pool, nil)
 	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-750", payload: record.ControllerNotice{Kind: record.SlotFreeNotice}},
+		{kind: record.OutboxKindControllerNotice, issue: "LEGION-ACTIVE", payload: record.ControllerNotice{Kind: record.SlotFreeNotice}},
 	})
 
 	apply(t, pool, admission, "next-labeled", intake.DispatchIssue{Key: "LEGION-NEXT", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "next", Rank: "B", HandedOver: handed}, engineStub{})

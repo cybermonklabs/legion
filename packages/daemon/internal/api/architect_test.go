@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -59,6 +60,9 @@ type factRecorder struct {
 	mu      sync.Mutex
 	facts   []intake.Fact
 	refusal *intake.Refusal
+	// err, when set, is every apply's answer instead: the handler fails, so the fact's transaction
+	// rolls back (intake.ApplyFact) and the fact is not among facts.
+	err error
 	// told is each issue and task the completion route's hook was told of (HandoffCompleted), in
 	// order.
 	told []toldCompletion
@@ -73,6 +77,9 @@ type toldCompletion struct {
 func (r *factRecorder) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.err != nil {
+		return intake.Result{}, r.err
+	}
 	r.facts = append(r.facts, fact)
 	return intake.Result{Refusal: r.refusal}, nil
 }
@@ -97,14 +104,48 @@ func (r *factRecorder) completions() []toldCompletion {
 	return append([]toldCompletion(nil), r.told...)
 }
 
+// statusWrite is one status write Dispatch took: the issue, the status, and the issue's sequence
+// the write was made at. A write (SetStatusAt) lands only at the sequence of the reading it names,
+// which Dispatch holds to the issue's last_seq, so a person's move since the caller's read refuses
+// it.
 type statusWrite struct {
 	issue  string
 	status string
+	seq    int64
 }
 
 type statusRecorder struct {
+	// err, when set, is every status write's answer instead, Dispatch's trouble.
 	err    error
 	writes []statusWrite
+	// foreignOpen names, by issue, the open children of another project an acceptance write of that
+	// issue is refused for (409 FOREIGN_CHILD_OPEN), as Dispatch refuses it; acceptances is each
+	// acceptance write the fake took, as `<issue>=<status>`, which writes keeps as well.
+	foreignOpen map[string][]dispatch.ForeignChild
+	acceptances []string
+	// lostAnswer, when set, is the answer of an acceptance write the fake took all the same, as a
+	// write whose answer was lost on its way back (a timeout, a body cut short); and writeBackErr,
+	// when set, is the answer of every write fenced on a sequence that is no acceptance write, an
+	// acceptance's write back.
+	lostAnswer   error
+	writeBackErr error
+	// keys is each key the fake's keyed layer holds with its first run's answer, and keyedRuns
+	// how many keyed requests ran (SetAcceptanceStatus).
+	keys      map[string]keyedAnswer
+	keyedRuns int
+	// acceptanceCalls is every acceptance write sent, in order, and beforeAcceptance, when set,
+	// is asked of each before the fake's own keyed layer, with how many were sent so far: one it
+	// handles is answered as it says.
+	acceptanceCalls  []dispatch.AcceptanceWrite
+	beforeAcceptance func(write dispatch.AcceptanceWrite, attempt int) (dispatch.Issue, bool, error)
+	// beforeRead, when set, runs before each issue read: what someone does after the route read the
+	// record and before it reads Dispatch.
+	beforeRead func(ctx context.Context, issue string)
+	// before maps an issue key to a person's act in Dispatch that lands between the route's read
+	// of the issue and its status write of it: it runs once, at the start of the next status write
+	// of that issue, before Dispatch's fence compares the write's sequence, as interleaving does for
+	// the outbox's status row (internal/daemon).
+	before map[string]func()
 	// taken is every other Dispatch write the fake took, in order, as `<method> <issue or
 	// project>`: a message, a document upload, a role-holder publication, and a write of the
 	// gated steps, the design gates, a step, a step's rating, a step's experiment or a plan. It
@@ -145,6 +186,11 @@ type statusRecorder struct {
 	// reads is every issue and document read, in order: `issue:<key>`, `approval:<id>` and
 	// `plan:<id>@<version>`.
 	reads []string
+	// events is each issue's Dispatch event log, by key, as EventsAfter serves it: each event's
+	// seq, type, actor and payload. An issue it leaves out has none. eventsErr, when set, is every
+	// log read's answer instead, Dispatch's trouble.
+	events    map[string][]statusEvent
+	eventsErr error
 }
 
 // planVersion keys statusRecorder.plans: one version of one document.
@@ -188,12 +234,36 @@ func (r *statusRecorder) ListIssues(context.Context, string, []string) ([]dispat
 	return summaries, nil
 }
 
+// ListChildren answers Dispatch's list of an issue's children in every project: every issue the
+// fake knows whose parent is parent, in key order. No route of the daemon's API reads it, so it
+// records no read.
+func (r *statusRecorder) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	keys := make([]string, 0, len(r.issues))
+	for key, issue := range r.issues {
+		if issue.Parent != nil && *issue.Parent == parent {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	children := make([]dispatch.IssueSummary, 0, len(keys))
+	for _, key := range keys {
+		issue := r.issues[key]
+		children = append(children, dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
+			HandedOver: issue.HandedOver, LastSeq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy,
+			ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread})
+	}
+	return children, nil
+}
+
 // ParkedLabelled answers no issue: no route of the API prepares a person's approval.
 func (r *statusRecorder) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
 
-func (r *statusRecorder) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (r *statusRecorder) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	if r.beforeRead != nil {
+		r.beforeRead(ctx, key)
+	}
 	r.reads = append(r.reads, "issue:"+key)
 	if err, fails := r.readFails[key]; fails {
 		return dispatch.Issue{}, err
@@ -205,31 +275,157 @@ func (r *statusRecorder) GetIssue(_ context.Context, key string) (dispatch.Issue
 	return issue, nil
 }
 
-// SetStatus answers as Dispatch's PATCH does: the issue as the write left it, its sequence moved on
-// by the one event every status write makes, the issue's own status included. The fake keeps the
-// written issue, so a later read sees the write.
-func (r *statusRecorder) SetStatus(_ context.Context, issue, status string) (dispatch.Issue, error) {
+// SetStatusAt answers as Dispatch's PATCH with expected_sequence does: a write whose reading is
+// not at the issue's last_seq is refused 409 ISSUE_CHANGED and changes nothing, since Dispatch
+// compares the two for equality (packages/envoy/internal/dispatch/api/issue_patch.go); any other
+// is written at the issue's sequence. It first takes the issue's before act, a person's move
+// between the caller's read and its write.
+func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
+	r.actBefore(reading.Key)
+	if r.writeBackErr != nil {
+		return dispatch.Issue{}, r.writeBackErr
+	}
+	if err := r.changedSince(reading); err != nil {
+		return dispatch.Issue{}, err
+	}
+	return r.write(reading.Key, status), nil
+}
+
+// changedSince is Dispatch's refusal of a write fenced on reading's sequence where the issue the
+// fake keeps stands at another one (409 ISSUE_CHANGED), and r.err, Dispatch's trouble, before it.
+func (r *statusRecorder) changedSince(reading dispatch.Issue) error {
 	if r.err != nil {
-		return dispatch.Issue{}, r.err
+		return r.err
 	}
-	r.writes = append(r.writes, statusWrite{issue: issue, status: status})
-	written, ok := r.issues[issue]
+	if reading.LastSeq != r.issues[reading.Key].LastSeq {
+		return &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
+	}
+	return nil
+}
+
+// actBefore runs the act a case gave key's next status write (before), once.
+func (r *statusRecorder) actBefore(key string) {
+	if act, ok := r.before[key]; ok {
+		delete(r.before, key)
+		act()
+	}
+}
+
+// write is a status write Dispatch took, at the sequence the issue stands at: it answers the issue
+// as the write left it, its sequence moved on by the one event every status write makes, the
+// issue's own status included. The fake keeps the written issue, so a later read sees the write.
+func (r *statusRecorder) write(key, status string) dispatch.Issue {
+	written, ok := r.issues[key]
 	if !ok {
-		written = dispatch.Issue{Key: issue}
+		written = dispatch.Issue{Key: key}
 	}
+	r.writes = append(r.writes, statusWrite{issue: key, status: status, seq: written.LastSeq})
 	written.Status = status
 	written.LastSeq++
 	if r.issues == nil {
 		r.issues = map[string]dispatch.Issue{}
 	}
-	r.issues[issue] = written
+	r.issues[key] = written
+	return written
+}
+
+// moved is a person's move of key to status in Dispatch: the one event it makes moves the issue's
+// sequence on by one.
+func (r *statusRecorder) moved(key, status string) {
+	issue := r.issues[key]
+	issue.Status, issue.LastSeq = status, issue.LastSeq+1
+	r.issues[key] = issue
+}
+
+// eventWithoutStatus is an event of key in Dispatch that leaves its status as it is, a comment or
+// a role-holder change: it moves the issue's sequence on by one, and no status event follows it.
+func (r *statusRecorder) eventWithoutStatus(key string) {
+	issue := r.issues[key]
+	issue.LastSeq++
+	r.issues[key] = issue
+}
+
+// SetAcceptanceStatus is Dispatch's keyed PATCH as the acceptance makes it. A key the fake holds
+// answers its first run's answer again, replayed. Otherwise the request runs, judged in Dispatch's
+// order: r.err, Dispatch's trouble, answers it unstored, as the keyed layer stores no 5xx and no
+// transport failure; then 409 ISSUE_CHANGED where the issue stands at another sequence than the
+// request's; then Dispatch's 409 FOREIGN_CHILD_OPEN where foreignOpen names children of the issue;
+// and otherwise the write is taken and kept as write keeps a status write, and in acceptances. Each
+// stored answer names the key back. lostAnswer, once a write is taken, is answered in its place,
+// unstored, as an answer lost on its way back; keyedRuns counts the requests that ran.
+func (r *statusRecorder) SetAcceptanceStatus(_ context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	r.acceptanceCalls = append(r.acceptanceCalls, write)
+	r.actBefore(write.Issue)
+	if r.beforeAcceptance != nil {
+		if issue, handled, err := r.beforeAcceptance(write, len(r.acceptanceCalls)); handled {
+			return issue, err
+		}
+	}
+	if held, ok := r.keys[write.Key]; ok {
+		var refusal *dispatch.Error
+		if errors.As(held.err, &refusal) {
+			replayed := *refusal
+			replayed.Replayed = true
+			return dispatch.Issue{}, &replayed
+		}
+		return held.issue, nil
+	}
+	if r.err != nil {
+		// A handler's coded 4xx is the key's stored answer, naming the key back; a 5xx and a
+		// transport failure are stored by no keyed layer, and name nothing back.
+		var refusal *dispatch.Error
+		if errors.As(r.err, &refusal) && refusal.Code != "" && refusal.Status/100 == 4 {
+			echoed := *refusal
+			echoed.Echoed = true
+			return dispatch.Issue{}, &echoed
+		}
+		return dispatch.Issue{}, r.err
+	}
+	r.keyedRuns++
+	issue := dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}
+	store := func(written dispatch.Issue, err error) (dispatch.Issue, error) {
+		if r.keys == nil {
+			r.keys = map[string]keyedAnswer{}
+		}
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) {
+			refusal.Echoed = true
+		}
+		r.keys[write.Key] = keyedAnswer{issue: written, err: err}
+		return written, err
+	}
+	if err := r.changedSince(issue); err != nil {
+		return store(dispatch.Issue{}, err)
+	}
+	if children := r.foreignOpen[issue.Key]; len(children) > 0 {
+		return store(dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen,
+			Message: issue.Key + " has an open child of another project", Issues: children})
+	}
+	written := r.write(issue.Key, write.Status)
+	r.acceptances = append(r.acceptances, issue.Key+"="+write.Status)
+	store(written, nil)
+	if r.lostAnswer != nil {
+		return dispatch.Issue{}, r.lostAnswer
+	}
 	return written, nil
 }
 
-// SetStatusAt is the fenced write, which no architect route makes: the daemon's own queued writes
-// take it, and they run in the outbox.
-func (r *statusRecorder) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
-	return dispatch.Issue{}, errors.New("the architect routes write no status at a sequence")
+// sentKeys is each key an acceptance write was sent under, once, in the order first sent.
+func (r *statusRecorder) sentKeys() []string {
+	var keys []string
+	for _, call := range r.acceptanceCalls {
+		if !slices.Contains(keys, call.Key) {
+			keys = append(keys, call.Key)
+		}
+	}
+	return keys
+}
+
+// keyedAnswer is the first answer the fake's keyed layer stored for a key: the issue a write that
+// landed left, or the refusal its request met.
+type keyedAnswer struct {
+	issue dispatch.Issue
+	err   error
 }
 
 func (r *statusRecorder) HandOver(context.Context, dispatch.Issue, string) error {
@@ -247,8 +443,32 @@ func (r *statusRecorder) PostMessage(_ context.Context, key, _ string) error {
 func (r *statusRecorder) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
-func (r *statusRecorder) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
-	return nil, nil
+
+// EventsAfter answers each event of key's log after seq, in order, as Dispatch encodes one, or
+// eventsErr where it is set.
+func (r *statusRecorder) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+	if r.eventsErr != nil {
+		return nil, r.eventsErr
+	}
+	var events []json.RawMessage
+	for _, event := range r.events[key] {
+		if event.seq <= after {
+			continue
+		}
+		encoded, err := json.Marshal(map[string]any{"issue_key": key, "seq": event.seq, "type": "issue.updated",
+			"actor": map[string]string{"kind": event.kind, "id": event.id}, "payload": map[string]any{"changed": []string{"status"}}})
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, encoded)
+	}
+	return events, nil
+}
+
+// statusEvent is one status change of an issue's Dispatch log: its sequence and its actor.
+type statusEvent struct {
+	seq      int64
+	kind, id string
 }
 
 // Approval answers Dispatch's document read. A document this fake knows that the case under test
@@ -358,6 +578,20 @@ func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispa
 	return nil
 }
 
+// IssueResults and IssueResultsAt answer the issue's results with no check.
+func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+
+// IssueChildren answers that the issue has no child. No route of this package reads an issue's
+// children.
+func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
+	return nil, nil
+}
+
 // UploadArtifact answers an upload with the slug Dispatch files the name under, and keeps no
 // document. No route of this package writes a document of an issue's.
 func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) (string, error) {
@@ -381,7 +615,8 @@ func newArchitectHarness(t *testing.T, grants *credential.Grants, refusal *intak
 
 // newArchitectHarnessGating is newArchitectHarness for a deployment gating steps, which is what
 // register_gate resolves a registration's step against; nil steps take the shipped default, the
-// one step spec.
+// one step spec. The server is the daemon of testDispatchProject, and its log is the harness's
+// (serverLog).
 func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -392,17 +627,20 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 	// the approval; a test that reads other issues replaces the map.
 	facts, statuses := &factRecorder{refusal: refusal}, &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", LastSeq: 7}}}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Supervisor:    h.supervisor,
-		BootTokens:    h.tokens,
-		Project:       testProject,
-		OperatorToken: testOperatorToken,
-		Controller:    h.store,
-		Steps:         steps,
-		Grants:        grants,
-		Pool:          h.store.Pool(),
-		Record:        record.NewStore(),
-		Handlers:      []intake.Handler{facts},
-		Dispatch:      statuses,
+		Supervisor:          h.supervisor,
+		BootTokens:          h.tokens,
+		Project:             testProject,
+		DispatchProject:     testDispatchProject,
+		OperatorToken:       testOperatorToken,
+		Controller:          h.store,
+		Steps:               steps,
+		Grants:              grants,
+		Pool:                h.store.Pool(),
+		Record:              record.NewStore(),
+		Handlers:            []intake.Handler{facts},
+		Dispatch:            statuses,
+		AcceptanceRetryWait: time.Millisecond,
+		Log:                 slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	return h, facts, statuses
 }
@@ -646,8 +884,14 @@ func TestArchitectRoutesRefuseWrongRoleAndForeignTree(t *testing.T) {
 // refused, and nothing applies. The root's architect owns every issue of its tree, and a
 // sub-architect its own.
 func TestSignOffAndRetryAreTheOwningArchitects(t *testing.T) {
-	h, facts, _ := newArchitectHarness(t, nil, nil)
+	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")
+	// sign_off reads each issue's Dispatch status before it writes retro there, and the record has
+	// taken the event that showed it, so the status is no move the daemon has not taken.
+	for _, key := range []string{"LEGION-209", "LEGION-210"} {
+		statuses.issues[key] = dispatch.Issue{Key: key, Status: "needs_review", LastSeq: 3}
+		recordSaw(t, h, key, "in_progress", "needs_review", 3)
+	}
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	subArchitect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
 	for n, route := range []struct {
@@ -741,8 +985,12 @@ func TestTheArchitectsBackwardMoveNamesItsIssue(t *testing.T) {
 // notice router decides (record.OwningArchitect): the root architect the reviewer's phase-finished
 // notice reaches may accept it and retry it, and a sub-architect still may not.
 func TestABrokenParentChainIsTheTreeRootArchitects(t *testing.T) {
-	h, facts, _ := newArchitectHarness(t, nil, nil)
+	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
+	// sign_off reads each issue's Dispatch status before it writes retro there.
+	for _, key := range []string{"LEGION-211", "LEGION-212"} {
+		statuses.issues[key] = dispatch.Issue{Key: key, Status: "needs_review", LastSeq: 3}
+	}
 	unrecorded := "LEGION-999"
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -784,23 +1032,34 @@ func TestABrokenParentChainIsTheTreeRootArchitects(t *testing.T) {
 	}
 }
 
+// A refused fact is answered with its refusal, and the grant still authenticates a repeated call.
+// sign_off writes retro in Dispatch before its fact, so a refusal of the fact writes back the
+// status Dispatch showed before that write.
 func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T) {
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
-	h, _, _ := newArchitectHarness(t, credential.New(func() time.Time { return now }),
+	h, _, statuses := newArchitectHarness(t, credential.New(func() time.Time { return now }),
 		&intake.Refusal{Status: http.StatusConflict, Code: "PHASE_HELD", Message: "phase is held"})
+	statuses.issues["LEGION-208"] = dispatch.Issue{Key: "LEGION-208", Status: "needs_review", LastSeq: 7}
 	seedTree(t, h, "LEGION-208")
+	recordSaw(t, h, "LEGION-208", "needs_review", "needs_review", 7)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	grant := architect.grant(t)
 	now = now.Add(time.Minute)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
 		"grantId": grant, "issue": "LEGION-208",
 	}, nil), http.StatusForbidden, "GRANT_EXPIRED")
+	if len(statuses.writes) != 0 {
+		t.Fatalf("a sign-off refused before its fact wrote %+v to Dispatch, want nothing", statuses.writes)
+	}
 
 	now = now.Add(-time.Minute)
 	grant = architect.grant(t)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
 		"grantId": grant, "issue": "LEGION-208",
 	}, nil), http.StatusConflict, "PHASE_HELD")
+	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
+		t.Fatalf("Dispatch writes of a sign-off whose fact was refused = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
+	}
 	// The grant still authenticates a repeated call, and the repeated fact is refused again rather
 	// than answered as though it had applied.
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
@@ -827,11 +1086,11 @@ func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *t
 	seedTree(t, h, "LEGION-208")
 	root, child := "LEGION-208", "LEGION-209"
 	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress"},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root},
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "triage", Parent: &child},
-		"LEGION-211": {Key: "LEGION-211", ResolvedRepo: "acme/widgets", Status: "in_progress", Parent: &root},
-		"LEGION-212": {Key: "LEGION-212", ResolvedRepo: "acme/widgets", Status: "backlog"},
+		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
+		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5},
+		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "triage", Parent: &child, LastSeq: 6},
+		"LEGION-211": {Key: "LEGION-211", ResolvedRepo: "acme/widgets", Status: "in_progress", Parent: &root, LastSeq: 8},
+		"LEGION-212": {Key: "LEGION-212", ResolvedRepo: "acme/widgets", Status: "backlog", LastSeq: 9},
 	}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
@@ -845,7 +1104,7 @@ func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *t
 	if len(response.Released) != 2 || response.Released[0] != "LEGION-209" || response.Released[1] != "LEGION-210" {
 		t.Fatalf("released = %#v", response.Released)
 	}
-	if len(statuses.writes) != 2 || statuses.writes[0] != (statusWrite{issue: "LEGION-209", status: "todo"}) || statuses.writes[1] != (statusWrite{issue: "LEGION-210", status: "todo"}) {
+	if len(statuses.writes) != 2 || statuses.writes[0] != (statusWrite{issue: "LEGION-209", status: "todo", seq: 5}) || statuses.writes[1] != (statusWrite{issue: "LEGION-210", status: "todo", seq: 6}) {
 		t.Fatalf("Dispatch writes = %#v", statuses.writes)
 	}
 
@@ -871,6 +1130,76 @@ func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *t
 	}
 }
 
+// release_children's walk of a child's Dispatch chain ends before the first ancestor of another
+// project, as the daemon's own read of a queued root's chain does (daemon's chainOf): that
+// ancestor's own project's daemon runs its tree, so an issue under it is at the top of a tree of
+// its own, and the architect of a live tree of the issue's project above that ancestor does not
+// reach it. A child that reaches the tree through its own project's issues alone is released, the
+// control.
+func TestWaveReleaseEndsTheChainBeforeAnAncestorOfAnotherProject(t *testing.T) {
+	h, _, statuses := newArchitectHarness(t, nil, nil)
+	root, foreign := "LEGION-1", "OTHR-6"
+	seedTree(t, h, root)
+	statuses.issues = map[string]dispatch.Issue{
+		root:        {Key: root, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
+		foreign:     {Key: foreign, Project: "OTHR", ResolvedRepo: "acme/other", Status: "in_progress", Parent: &root, LastSeq: 4},
+		"LEGION-12": {Key: "LEGION-12", Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &foreign, LastSeq: 5},
+		"LEGION-13": {Key: "LEGION-13", Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 6},
+	}
+	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+
+	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
+		"grantId": architect.grant(t), "issues": []string{"LEGION-12"},
+	}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+	if len(statuses.writes) != 0 {
+		t.Fatalf("Dispatch writes after the refusal = %#v, want none: LEGION-12's chain ends before %s, an issue of another project", statuses.writes, foreign)
+	}
+
+	if recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
+		"grantId": architect.grant(t), "issues": []string{"LEGION-13"},
+	}, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("the release of LEGION-13, a child of %s, = %d: %s", root, recorder.Code, recorder.Body)
+	}
+	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-13", status: "todo", seq: 6}) {
+		t.Fatalf("Dispatch writes = %#v, want LEGION-13 written todo alone", statuses.writes)
+	}
+}
+
+// release_children's refusal of an issue whose walk ends before a parent of another project says
+// why, and what runs the issue: the issue at the top of a tree of its own, which the daemon of its
+// own project runs once that issue has the legion label and is todo. An issue under such an issue
+// is told the issue at the top of the tree it is in. The issue of another project itself is refused
+// before the walk (issueOfOwnProject), so its own project's daemon alone releases or runs it.
+func TestReleaseOfAChildOfAnotherProjectNamesItsProject(t *testing.T) {
+	h, _, statuses := newArchitectHarness(t, nil, nil)
+	root, foreign, top := "LEGION-208", "OTHR-5", "LEGION-210"
+	seedTree(t, h, root)
+	statuses.issues = map[string]dispatch.Issue{
+		root:         {Key: root, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "in_progress"},
+		foreign:      {Key: foreign, Project: "OTHR", ResolvedRepo: "acme/other", Status: "in_progress", Parent: &root},
+		top:          {Key: top, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &foreign},
+		"LEGION-211": {Key: "LEGION-211", Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &top},
+	}
+	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+
+	for _, tc := range []struct{ issue, message string }{
+		{issue: top, message: "LEGION-210 is outside the architect tree LEGION-208: its parent OTHR-5 is of another project, " +
+			"so LEGION-210 is at the top of a tree of its own, which the daemon of its own project, LEGION, runs once LEGION-210 has the legion label and is todo"},
+		{issue: "LEGION-211", message: "LEGION-211 is outside the architect tree LEGION-208: it is under LEGION-210, whose parent OTHR-5 is of another project, " +
+			"so LEGION-210 is at the top of a tree of its own, which the daemon of its own project, LEGION, runs once LEGION-210 has the legion label and is todo"},
+	} {
+		refusedSaying(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
+			"grantId": architect.grant(t), "issues": []string{tc.issue},
+		}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE", tc.message)
+	}
+	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
+		"grantId": architect.grant(t), "issues": []string{foreign},
+	}, nil), http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT")
+	if len(statuses.writes) != 0 {
+		t.Fatalf("Dispatch writes after the refusals = %#v, want none", statuses.writes)
+	}
+}
+
 // release_children writes one child at a time, so a Dispatch failure part way through leaves the
 // earlier children released and answers 502. The architect's retry is the whole wave again, and a
 // child already todo is exactly what this call produces: it is released, not refused, and is not
@@ -881,9 +1210,9 @@ func TestWaveReleaseRetryFinishesAWaveAPartialFailureLeftHalfReleased(t *testing
 	seedTree(t, h, "LEGION-208", "LEGION-209") // the first attempt's todo event recorded LEGION-209
 	root := "LEGION-208"
 	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress"},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "todo", Parent: &root},    // the first attempt released it
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root}, // its write is the one that failed
+		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
+		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "todo", Parent: &root, LastSeq: 6},    // the first attempt released it
+		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5}, // its write is the one that failed
 	}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 
@@ -899,7 +1228,7 @@ func TestWaveReleaseRetryFinishesAWaveAPartialFailureLeftHalfReleased(t *testing
 	if len(response.Released) != 2 {
 		t.Fatalf("released = %#v, want the whole wave", response.Released)
 	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-210", status: "todo"}) {
+	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-210", status: "todo", seq: 5}) {
 		t.Fatalf("Dispatch writes = %#v, want only the child the failed attempt had not released", statuses.writes)
 	}
 }
@@ -912,9 +1241,9 @@ func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
 	seedTree(t, h, "LEGION-208")
 	root := "LEGION-208"
 	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress"},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root},
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root},
+		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
+		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5},
+		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 6},
 	}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 
@@ -930,7 +1259,7 @@ func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
 	if want := []string{"LEGION-209", "LEGION-210"}; !reflect.DeepEqual(response.Released, want) {
 		t.Errorf("released = %#v, want %#v", response.Released, want)
 	}
-	if want := []statusWrite{{issue: "LEGION-209", status: "todo"}, {issue: "LEGION-210", status: "todo"}}; !reflect.DeepEqual(statuses.writes, want) {
+	if want := []statusWrite{{issue: "LEGION-209", status: "todo", seq: 5}, {issue: "LEGION-210", status: "todo", seq: 6}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Errorf("Dispatch writes = %#v, want each child written once: %#v", statuses.writes, want)
 	}
 }
@@ -945,7 +1274,11 @@ func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
 func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")
-	setIssue(t, h, "LEGION-210", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
+	setIssue(t, h, "LEGION-210", func(issue *record.Issue) {
+		issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
+	})
+	// Dispatch shows the done child at its own sequence, which the rerun reads and writes it at.
+	statuses.issues["LEGION-210"] = dispatch.Issue{Key: "LEGION-210", Status: "done", LastSeq: 4}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	rerun := func(issue string) *httptest.ResponseRecorder {
 		return h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": issue}, nil)
@@ -954,7 +1287,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	if recorder := rerun("LEGION-210"); recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
 		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
 	}
-	want := statusWrite{issue: "LEGION-210", status: "todo"}
+	want := statusWrite{issue: "LEGION-210", status: "todo", seq: 4}
 	if len(statuses.writes) != 1 || statuses.writes[0] != want {
 		t.Fatalf("Dispatch writes = %#v, want %#v", statuses.writes, want)
 	}
@@ -991,6 +1324,10 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	refused(t, rerun("LEGION-210"), http.StatusConflict, "TREE_LINGERING")
 	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.LingerUntil = phase.Implementing, nil })
 
+	// The harness's handler only records the fact, so the record still holds the child done after
+	// the rerun's todo. A person moves it back to done in Dispatch, so each rerun below reads the
+	// status the record holds and reaches the write that Dispatch fails.
+	statuses.moved("LEGION-210", "done")
 	statuses.err = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
 	refused(t, rerun("LEGION-210"), http.StatusBadGateway, "UNAVAILABLE")
 	statuses.err = errors.New("connection refused")
@@ -999,7 +1336,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	if len(statuses.writes) != 1 {
 		t.Fatalf("Dispatch writes after refusals = %#v, want only the rerun", statuses.writes)
 	}
-	wantFacts := []intake.Fact{intake.DispatchIssue{Key: want.issue, Seq: 1, Type: "issue.updated", Status: want.status, DaemonActor: true, StatusMove: true, ClaimKnown: true}}
+	wantFacts := []intake.Fact{intake.DispatchIssue{Key: want.issue, Seq: 5, Type: "issue.updated", Status: want.status, DaemonActor: true, StatusMove: true, ClaimKnown: true}}
 	if got := facts.recorded(); !reflect.DeepEqual(got, wantFacts) {
 		t.Fatalf("facts = %#v, want the route's own write, as its event, and nothing for a refused write: %#v", got, wantFacts)
 	}
@@ -1268,9 +1605,9 @@ const rootArchitect208 = claim.Token("legion-legion-legion-208-architect")
 // A root architect ends its own tree before its first phase starts: a human decided no change at
 // the design gate, or the issue is moot. The route takes the reason; nothing else ends an admitted
 // root from the architect's side, since sign_off needs the production check and a backward move
-// needs a phase worker.
+// needs a phase worker. It writes done in Dispatch before it applies the close.
 func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
-	h, facts, _ := newArchitectHarness(t, nil, nil)
+	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	closed := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
@@ -1280,7 +1617,10 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 		t.Fatalf("close = %d: %s", closed.Code, closed.Body)
 	}
 	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.CloseRoot{Issue: "LEGION-208", Reason: "The human decided no change is needed.", By: architect.token}) {
-		t.Fatalf("close facts = %#v", got)
+		t.Fatalf("close facts = %#v, want the close", got)
+	}
+	if want := []string{"LEGION-208=done"}; !slices.Equal(statuses.acceptances, want) {
+		t.Fatalf("acceptance writes = %q, want %q", statuses.acceptances, want)
 	}
 
 	// A child is not the root, a sub-architect of the tree is not the root's architect, and a
@@ -1297,25 +1637,31 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 		"grantId": worker.grant(t), "issue": "LEGION-208", "reason": "moot",
 	}, nil), http.StatusForbidden, "ARCHITECT_REQUIRED")
 
-	// The close posts the reason as a message before it writes the status, so a reason whose one
-	// block passes Dispatch's bound is refused here, naming the bound and how far over it is.
-	// Nothing is recorded: no fact reached the intake, so no outbox row carries the close.
+	// The close's row posts the reason as a message once the route has written done, so a reason
+	// whose one block passes Dispatch's bound is refused here, naming the bound and how far over it
+	// is. Nothing is written or recorded: Dispatch takes no write, no fact reached the intake, and
+	// no outbox row carries the close.
 	overBlock := strings.Repeat("x", dispatchbody.BlockUnits)
+	// The first close's set-back stands, since this harness's fact handler records the fact and
+	// drops nothing; the refused close adds no row to it.
+	before := outboxRowsOf(t, h, "LEGION-208")
 	refusal := refused(t, h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 		"grantId": architect.grant(t), "issue": "LEGION-208", "reason": overBlock,
 	}, nil), http.StatusBadRequest, "CLOSE_REASON_TOO_LONG")
 	if want := "block 1 (text) is 48 characters over the 32000-character block limit"; !strings.Contains(refusal, want) {
 		t.Fatalf("refusal = %q, want it naming %q", refusal, want)
 	}
-	if got := facts.recorded(); len(got) != 1 {
-		t.Fatalf("the refused close applied %#v, want nothing beyond the first close recorded", got[1:])
+	if got := facts.recorded(); len(got) != 1 || len(statuses.acceptances) != 1 {
+		t.Fatalf("the refused close applied %#v and wrote %q, want nothing beyond the first close", got[1:], statuses.acceptances[1:])
 	}
-	if rows := outboxRowsOf(t, h, "LEGION-208"); rows != 0 {
-		t.Fatalf("outbox rows after the refused close = %d, want none", rows)
+	if rows := outboxRowsOf(t, h, "LEGION-208"); rows != before {
+		t.Fatalf("outbox rows after the refused close = %d, want the %d before it", rows, before)
 	}
 
 	// The bound is on a block, not on the reason: one written as blocks Dispatch takes is applied
-	// whole, however long it is.
+	// whole, however long it is. The record takes the first close's done, as its fact makes the
+	// daemon's take it, so the done Dispatch shows is no move the daemon has not taken.
+	recordSaw(t, h, "LEGION-208", "done", "done", 8)
 	long := strings.TrimSuffix(strings.Repeat(strings.Repeat("y", 6665)+"\n\n", 6), "\n\n")
 	closedLong := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 		"grantId": architect.grant(t), "issue": "LEGION-208", "reason": long,
@@ -1484,15 +1830,19 @@ func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTas
 
 // TestOwnerActsNameTheirTask is the table test of the three owner routes — POST /legion/v1/signoff,
 // POST /legion/v1/phase/backward and POST /legion/v1/phase/retry (retry and escalate) — across the
-// four task cases:
+// six task cases:
 //   - no task named with one task at the act: taken;
 //   - no task named with two tasks at the act: refused 409 TASK_REQUIRED, naming both tasks, nothing moved;
 //   - a named task not at the act (standing elsewhere or absent from the plan): refused 409
 //     TASK_NOT_AT_PHASE, naming where it stands, nothing moved;
-//   - a named task at the act: taken on that task alone, leaving the other task at the act.
+//   - a named task at the act: taken on that task alone, leaving the other task at the act;
+//   - a named task on a run with no plan rows, which holds no task: refused 409 TASK_NOT_AT_PHASE,
+//     saying the issue has no plan of tasks, nothing moved;
+//   - no task named on a run with no plan rows: taken on the issue, as before plans.
 //
-// It also covers a phase worker's move back naming its own task (taken) vs another task (refused
-// 400 TASK_NOT_GRANTS).
+// It also covers a phase worker's move back naming its own task (taken) vs another task, or a task
+// while its agent runs no step (refused 400 TASK_NOT_GRANTS), and on a run with no plan rows naming
+// a task (refused 409 TASK_NOT_AT_PHASE, no fact recorded) or none (taken).
 func TestOwnerActsNameTheirTask(t *testing.T) {
 	acceptingSteps := func(impl, test claim.Agent) []struct {
 		role, key string
@@ -1523,23 +1873,20 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			{role: "reviewer", typ: plan.TypeReview, agent: rev},
 		}
 	}
-	deployment := func() plan.Deployment {
-		roles := plan.BuiltinRoles()
-		for name, base := range map[string]string{
-			"implementer-2": "implementer", "implementer-3": "implementer",
-			"tester-2": "tester", "reviewer-2": "reviewer",
-		} {
-			roles[name] = plan.RoleDef{Name: name, Type: roles[base].Type}
-		}
-		return plan.Deployment{Roles: roles}
-	}
 	newActHarness := func(t *testing.T, key string, issuePhase phase.Phase, hold *record.Hold, seeds ...ownerActTaskSeed) (*harness, liveClaim) {
 		t.Helper()
 		h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Deployment: deployment()})
+			Steps: config.DesignGateRootIssues.Steps()})
 		h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: key, Project: testProject, Title: key, Phase: issuePhase, Hold: hold, Generation: 1, Status: "in_progress", Rank: "U"})
-		seedOwnerActPlan(t, h, key, seeds...)
+		// The sign_off route reads the issue in Dispatch before the workflow judges the act
+		// (acceptStatus): Dispatch shows it at the status the record holds, so no move stands
+		// between the two, and a refusal of the judgement writes nothing there.
+		h.handoffs.issues = map[string]dispatch.Issue{key: {Key: key, Status: "in_progress", LastSeq: 1}}
+		// No seed is a run with no plan rows.
+		if len(seeds) > 0 {
+			seedOwnerActPlan(t, h, key, seeds...)
+		}
 		return h, newLiveClaim(t, h, key, claim.RoleArchitect)
 	}
 
@@ -1552,6 +1899,11 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		seedTwo   func(t *testing.T, key string) (*harness, liveClaim)
 		checkA    func(t *testing.T, h *harness, key string)
 		checkHeld func(t *testing.T, h *harness, key string, ids ...string)
+		// noPlan and noPlanHold are where the act's issue stands on a run with no plan rows, and
+		// noPlanTaken checks that issue after the act that names no task.
+		noPlan      phase.Phase
+		noPlanHold  *record.Hold
+		noPlanTaken func(t *testing.T, issue *record.Issue)
 	}
 	acts := []actSpec{
 		{
@@ -1587,6 +1939,12 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 					if got := tasks[id]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
 						t.Fatalf("task %s = %+v, want still running at step 2", id, got)
 					}
+				}
+			},
+			noPlan: phase.Accepting,
+			noPlanTaken: func(t *testing.T, issue *record.Issue) {
+				if issue.Phase == phase.Accepting || issue.Hold != nil {
+					t.Fatalf("%s after sign_off stands at %s (hold %+v), want past accepting", issue.Key, issue.Phase, issue.Hold)
 				}
 			},
 		},
@@ -1625,6 +1983,12 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 					}
 				}
 			},
+			noPlan: phase.Accepting,
+			noPlanTaken: func(t *testing.T, issue *record.Issue) {
+				if issue.Phase != phase.Implementing || issue.Hold != nil {
+					t.Fatalf("%s after backward move stands at %s (hold %+v), want implementing", issue.Key, issue.Phase, issue.Hold)
+				}
+			},
 		},
 		{
 			name:    "retry_or_escalate/retry",
@@ -1659,6 +2023,13 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 					if got := tasks[id]; got.State != record.TaskHeld || got.HoldReason != "" {
 						t.Fatalf("task %s = %+v, want still held with no reason", id, got)
 					}
+				}
+			},
+			noPlan:     phase.Held,
+			noPlanHold: &record.Hold{From: phase.Reviewing},
+			noPlanTaken: func(t *testing.T, issue *record.Issue) {
+				if issue.Phase != phase.Reviewing || issue.Hold != nil {
+					t.Fatalf("%s after retry stands at %s (hold %+v), want reviewing with no hold", issue.Key, issue.Phase, issue.Hold)
 				}
 			},
 		},
@@ -1697,10 +2068,32 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 					}
 				}
 			},
+			noPlan:     phase.Held,
+			noPlanHold: &record.Hold{From: phase.Reviewing},
+			noPlanTaken: func(t *testing.T, issue *record.Issue) {
+				if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldEscalated {
+					t.Fatalf("%s after escalate stands at %s (hold %+v), want held with reason escalated", issue.Key, issue.Phase, issue.Hold)
+				}
+			},
 		},
 	}
 
 	const key = "LEGION-208"
+	noPlanWords := func(task string) string {
+		return fmt.Sprintf("%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", key, task, key)
+	}
+	// unmoved fails unless key stands at at with hold, as seeded, and the outbox holds the outbox rows
+	// of key it held before the refused call.
+	unmoved := func(t *testing.T, h *harness, at phase.Phase, hold *record.Hold, outbox int) {
+		t.Helper()
+		got := readIssue(t, h, key)
+		if got.Phase != at || (got.Hold == nil) != (hold == nil) || hold != nil && (got.Hold.From != hold.From || got.Hold.Reason != hold.Reason) {
+			t.Fatalf("%s after the refused call stands at %s (hold %+v), want %s (hold %+v)", key, got.Phase, got.Hold, at, hold)
+		}
+		if rows := outboxRowsOf(t, h, key); rows != outbox {
+			t.Fatalf("the refused call left %d outbox rows of %s, want the %d before it", rows, key, outbox)
+		}
+	}
 	for _, act := range acts {
 		t.Run(act.name+"/one task, no task named", func(t *testing.T) {
 			h, architect := act.seedOne(t, key)
@@ -1742,6 +2135,24 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			act.checkA(t, h, key)
 			act.checkHeld(t, h, key, "b")
 		})
+		t.Run(act.name+"/no plan rows, task named refused TASK_NOT_AT_PHASE", func(t *testing.T) {
+			h, architect := newActHarness(t, key, act.noPlan, act.noPlanHold)
+			outbox := outboxRowsOf(t, h, key)
+			msg := refused(t, h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, "a"), nil),
+				http.StatusConflict, "TASK_NOT_AT_PHASE")
+			if want := noPlanWords("a"); msg != want {
+				t.Fatalf("TASK_NOT_AT_PHASE message = %q, want %q", msg, want)
+			}
+			unmoved(t, h, act.noPlan, act.noPlanHold, outbox)
+		})
+		t.Run(act.name+"/no plan rows, no task named taken", func(t *testing.T) {
+			h, architect := newActHarness(t, key, act.noPlan, act.noPlanHold)
+			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s naming no task with no plan rows = %d: %s", act.name, resp.Code, resp.Body)
+			}
+			act.noPlanTaken(t, readIssue(t, h, key))
+		})
 	}
 
 	t.Run("phase worker backward move names its own task or is refused TASK_NOT_GRANTS", func(t *testing.T) {
@@ -1762,7 +2173,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		seedWorkerTwo := func(t *testing.T) (*harness, *factRecorder, liveClaim) {
 			t.Helper()
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Deployment: deployment()})
+				Steps: config.DesignGateRootIssues.Steps()})
 			h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: key, Project: testProject, Title: key, Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"})
 			seedOwnerActPlan(t, h, key,
@@ -1821,6 +2232,58 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			}
 			if got := tasks["b"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
 				t.Fatalf("task b = %+v, want unchanged at step 2", got)
+			}
+		})
+
+		t.Run("worker whose agent runs no step naming a is refused TASK_NOT_GRANTS", func(t *testing.T) {
+			h, facts, _ := seedWorkerTwo(t)
+			reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
+			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+				"grantId": reviewer.grant(t), "to": "implementing", "reason": "wrong task", "task": "a",
+			}, nil)
+			if got := facts.recorded(); len(got) != 0 {
+				t.Errorf("the refused backward move applied %#v, want no fact recorded", got)
+			}
+			msg := refused(t, resp, http.StatusBadRequest, "TASK_NOT_GRANTS")
+			if want := fmt.Sprintf("a phase worker moves only the task of its own step of %s, and its agent runs no step of %s, so not %q", key, key, "a"); msg != want {
+				t.Fatalf("TASK_NOT_GRANTS message = %q, want %q", msg, want)
+			}
+		})
+
+		seedWorkerNoPlan := func(t *testing.T) (*harness, *factRecorder, liveClaim) {
+			t.Helper()
+			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()})
+			h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: key, Project: testProject, Title: key, Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"})
+			return h, facts, newLiveClaim(t, h, key, claim.RoleTester)
+		}
+
+		t.Run("worker on a run with no plan rows naming a is refused TASK_NOT_AT_PHASE", func(t *testing.T) {
+			h, facts, tester := seedWorkerNoPlan(t)
+			outbox := outboxRowsOf(t, h, key)
+			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+				"grantId": tester.grant(t), "to": "implementing", "reason": "tests failed", "task": "a",
+			}, nil)
+			if got := facts.recorded(); len(got) != 0 {
+				t.Errorf("the refused backward move applied %#v, want no fact recorded", got)
+			}
+			if msg := refused(t, resp, http.StatusConflict, "TASK_NOT_AT_PHASE"); msg != noPlanWords("a") {
+				t.Fatalf("TASK_NOT_AT_PHASE message = %q, want %q", msg, noPlanWords("a"))
+			}
+			unmoved(t, h, phase.Testing, nil, outbox)
+		})
+
+		t.Run("worker on a run with no plan rows naming no task moves the issue", func(t *testing.T) {
+			h, _, tester := seedWorkerNoPlan(t)
+			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+				"grantId": tester.grant(t), "to": "implementing", "reason": "tests failed",
+			}, nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("worker backward move naming no task with no plan rows = %d: %s", resp.Code, resp.Body)
+			}
+			if got := readIssue(t, h, key); got.Phase != phase.Implementing {
+				t.Fatalf("%s after the worker's backward move stands at %s, want implementing", key, got.Phase)
 			}
 		})
 	})

@@ -166,16 +166,12 @@ func isUntypedContainer(nodeType string) bool {
 	return false
 }
 
-// carryUnchangedChild carries the ids of a pair of unchanged children: none for a text run, and
-// every block's that takes one for an element.
 func (c blockIDCarrier) carryUnchangedChild(next, live normalizedChild) {
 	if !next.isText() {
 		c.carryUnchanged(next.element, live.element)
 	}
 }
 
-// carryUnchanged gives each block of next, which is unchanged from live (unchangedNode) and so has
-// its shape, the id of the block at its place in live (carryID).
 func (c blockIDCarrier) carryUnchanged(next, live *Node) {
 	if next.Type == "text" {
 		return
@@ -262,7 +258,8 @@ func unchangedNode(next, live *Node) bool {
 // answer itself apart (attrsEqualOutsideServerState); and a typed block's that names no id but for
 // its id, which is then carried like an untyped block's, and the whole of its server state, the
 // answer included. The answer is held apart there because an upload resets a typed block's server
-// state and the settlement writes it back from the ask row (docs.setAskServerAttributes), and an
+// state and the settlement writes back, from the ask's node, what the stored bytes keep of it
+// (docs.rollWindowAskAttributes while another build serves, docs.keptAskState once one does), and an
 // agent composing a document body cannot know the answer a person gave: an answered ask whose
 // question text is unchanged must still read as unchanged, or it takes a fresh id, orphans the row
 // holding that answer and opens a second row on the same question.

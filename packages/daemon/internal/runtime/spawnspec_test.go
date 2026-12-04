@@ -51,6 +51,8 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 			`spawn legion-omp-legion-99-tester: the claim token of omp/LEGION-43/tester is legion-omp-legion-43-tester`},
 		{"a token that names no agent of an issue", func(s *SpawnSpec) { s.Claim = claim.ControllerToken("omp") },
 			`spawn legion-omp-controller: the claim token names no agent of an issue`},
+		{"a token naming a slot reserved for the pod", func(s *SpawnSpec) { s.Claim = "legion-omp-legion-43-testpg" },
+			`spawn legion-omp-legion-43-testpg: the claim token names no agent of an issue`},
 		{"no role prompt", func(s *SpawnSpec) { s.Prompt.RolePromptPaths = nil }, "spawn legion-omp-legion-43-tester: no role prompt"},
 		{"an Env name that is not a variable name", func(s *SpawnSpec) { s.Env["BAD NAME"] = "x" }, `spawn legion-omp-legion-43-tester: Env name "BAD NAME" is not an environment variable name`},
 		{"a variable the runtime sets", func(s *SpawnSpec) { s.Env["LEGION_TREE"] = "OTHER-1" }, "spawn legion-omp-legion-43-tester: Env sets LEGION_TREE, which the runtime sets itself"},
@@ -68,7 +70,7 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		{"an architect on Claude Code", func(s *SpawnSpec) {
 			s.Role, s.Claim, s.Backend = claim.RoleArchitect, "legion-omp-legion-43-architect", BackendClaude
 		}, "spawn legion-omp-legion-43-architect: the architect does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger and each role of the deployment: " +
-			"the architect's loop and the controller's are proven only on Oh My Pi, and Claude Code runs the phase workers, whose loops Legion's live proofs cover"},
+			"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code, and none covers a role of the deployment's"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := spawnSpec()
@@ -116,11 +118,6 @@ func TestASpecOfAnAgentOnItsSecondRoleIsValid(t *testing.T) {
 	want := `spawn legion-omp-infra-13-implementer: the claim token of omp/LEGION-43/implementer is legion-omp-legion-43-implementer`
 	if err := ValidateSpawnSpec(spec, owned); err == nil || err.Error() != want {
 		t.Errorf("the spec of an agent of another issue = %v, want %q", err, want)
-	}
-	spec = spawnSpec()
-	spec.Claim, spec.Role = "legion-omp-legion-43-tester", "Operator"
-	if err := ValidateSpawnSpec(spec, owned); err == nil || err.Error() != `spawn legion-omp-legion-43-tester: "Operator" is not a role` {
-		t.Errorf("the spec of a role no claim is on = %v, want the refusal of a name outside the role grammar", err)
 	}
 }
 
@@ -176,7 +173,7 @@ func TestValidateSpawnSpecHoldsTheControllersLaunchToItsOwnShape(t *testing.T) {
 			"spawn legion-omp-controller: Env carries ANTHROPIC_API_KEY, a credential-shaped name; a secret travels in Secrets, as a file"},
 		{"on Claude Code", func(s *SpawnSpec) { s.Backend = BackendClaude },
 			"spawn legion-omp-controller: the controller does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger and each role of the deployment: " +
-				"the architect's loop and the controller's are proven only on Oh My Pi, and Claude Code runs the phase workers, whose loops Legion's live proofs cover"},
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code, and none covers a role of the deployment's"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := controllerSpec()

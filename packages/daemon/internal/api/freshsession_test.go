@@ -33,8 +33,8 @@ import (
 )
 
 // freshSessionHarness is the one daemon both doors are driven against: the operator's bearer and
-// a controller grant on the same server, with the workflow's facts recorded. The start of a phase
-// worker whose process is gone reads the role that works the issue's phase from the issue itself.
+// a controller grant on the same server, with the workflow's facts recorded and the role of each
+// phase known (phase.RoleFor), which the start of a phase worker whose process is gone reads.
 func freshSessionHarness(t *testing.T, handler intake.Handler) *harness {
 	t.Helper()
 	return freshSessionHarnessStopping(t, handler, context.Background(), NewRouteDecisions())
@@ -911,9 +911,8 @@ func TestAFreshSessionRefusedForATurnThatStartedUnderItHoldsNoSuspension(t *test
 	}
 }
 
-// `controller` is no role the controller's own tool may name: the roles a claim can be on are
-// Legion's six and each role of the deployment, and the project's controller is none of them. The
-// refusal comes before the grant is
+// `controller` is no role the controller's own tool may name: the roles are the six a claim can
+// be on, and the project's controller is none of them. The refusal comes before the grant is
 // redeemed, as every check of this route's body does.
 func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
@@ -923,7 +922,7 @@ func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger; "+
 			"the project's controller is none of them, and its own agent takes no fresh session")
 }
 

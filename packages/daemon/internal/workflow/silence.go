@@ -41,8 +41,14 @@ const workerSilentNotice record.NoticeKind = "worker-silent"
 // which then writes the start row and the notice, since SilenceBound reads the configured bound
 // again. Such a worker's architect is told of the silence by the wait notice instead
 // (workerSilentWaiting), once it is past WaitSilenceBound. Every other refusal spends the fact.
+//
+// A silence of an architect's claim is an owner's (ownerSilent): no worker is started for it, and
+// what it can owe is the acceptance of the owner's its issue stands in.
 func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
-	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)
+	if fact.Role == claim.RoleArchitect {
+		return e.ownerSilent(ctx, tx, fact)
+	}
+	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role)
 	if err != nil || read == nil {
 		return intake.Result{}, err
 	}
@@ -104,7 +110,7 @@ const workerSilentWaitDid = "the daemon wrote no start row: the issue gave its a
 // The two cheap refusals come before the other reads because the sweep cannot make them: a
 // supervise.Claim carries no phase. The issue it answers stands at the phase the worker's step runs
 // as (IssueAtStep), which for an issue of one task is the issue's own.
-func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, swept claim.Token) (*phaseWorkerReading, error) {
+func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return nil, err
@@ -142,13 +148,10 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 		return nil, err
 	}
 	// The run is the run of the agent that works the role's step (record.WorkerClaim over the role's
-	// row PhaseWorkerOwedTurn read), a keyed agent on a step of another role included. A key that
-	// yields no claim token has no run, and is passed over as admission's resumeSlottedWorkers
-	// passes over one. A fact the sweep read off another claim of the role (swept) — two claims of
-	// one issue can hold one role — says nothing of the worker's quiet, and is passed over too; a
-	// fact that names no claim is the worker's.
+	// row PhaseWorkerOwedTurn read). A key that yields no claim token has no run, and is passed over
+	// as admission's resumeSlottedWorkers passes over one.
 	token, err := record.WorkerClaim(project, issue.Key, role, []record.PhaseRow{row})
-	if err != nil || swept != "" && swept != token {
+	if err != nil {
 		return nil, nil
 	}
 	run, err := e.store.RoleRun(ctx, tx, token, issue.Key, role, issue.Generation)
@@ -208,7 +211,7 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 	given := run.Claim.GivenEntry
 	behind := OwedEntry(run, root, row.Entry)
 	if behind {
-		if err := e.sendOwedEntry(ctx, tx, s, fact.Role, row, startMarks{}); err != nil {
+		if err := e.sendOwedEntry(ctx, tx, s, fact.Role, row, nil, startMarks{}); err != nil {
 			return err
 		}
 	} else {
@@ -222,7 +225,7 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 	}
 	// A held worker that stopped as its hold says is up between turns with no task, so the work
 	// goes with the hold, by the rule of every start (holdSentWorker).
-	if err := e.holdSentWorker(ctx, tx, issue, s.plan, fact.Role); err != nil {
+	if err := e.holdSentWorker(ctx, tx, issue, s.plan, fact.Role, nil); err != nil {
 		return err
 	}
 	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, row.Entry, given))
@@ -268,16 +271,12 @@ func workerSilentRecord(issue record.Issue, role claim.Role, lastStep time.Time,
 		issue.Key, role, issue.Phase, lastStep.UTC().Format(time.RFC3339), silent.Round(time.Minute), bound, did)
 }
 
-// workerBackgroundNotice is the notice of a worker waiting on background work of its own that
-// has stood too long, which the daemon tells of and never prompts.
-const workerBackgroundNotice record.NoticeKind = "worker-background-stalled"
-
 // workerBackgroundStalled applies one intake.WorkerBackgroundStalled, deciding on the record read
 // inside the fact's own transaction as workerSilent does, and returning store errors as it does.
 // It writes one notice and no start row: nothing in the daemon tells a long job from a hung one,
 // so the architect decides.
 func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact intake.WorkerBackgroundStalled) (intake.Result, error) {
-	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)
+	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role)
 	if err != nil || read == nil {
 		return intake.Result{}, err
 	}
@@ -293,7 +292,7 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 		return intake.Result{}, nil
 	}
 	found := workerBackgroundRecord(issue, fact.Role, fact.Kinds, fact.ReportedAt, now.Sub(fact.ReportedAt))
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerBackgroundNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
 		return intake.Result{}, err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker is waiting on background work that has stood past the bound; its architect is told",

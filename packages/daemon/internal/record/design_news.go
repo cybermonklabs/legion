@@ -14,7 +14,7 @@ type DesignAudience string
 const (
 	// AudienceHolder is an agent that holds a step of an issue: each such agent owns its own row,
 	// the record of what it took (DesignTold.Agent), so a delivery to one agent clears what that
-	// agent is owed and no other's (dispatch://INFRA-5760).
+	// agent is owed and no other's.
 	AudienceHolder DesignAudience = "holder"
 	// AudienceArchitect is a tree root's architect, for the whole tree.
 	AudienceArchitect DesignAudience = "architect"
@@ -30,25 +30,26 @@ const (
 // or nothing at all), which tells nobody anything. A credit reaches only a row that took the
 // version it counts from, and its give-back ends it alone (Postgres.TreeTold reads the row as its
 // credits make it). So it says what that agent was given, never what the daemon meant to give it.
-// Its first value is written at the agent's entry by the fresh agent's rule (Postgres.BaselineTold):
-// the record of the agent of its task's step that ran last before it, or, where there is none, the
-// issue's own record (Agent ""), or the approved versions its tree's gate stands at then. A tree
-// root's architect row is written from those its tree's first opening released (workflow's
-// putGateTold), or the gate a hand-over carried to it (admit's readmit). The rows go with the
-// issue's generation (Postgres.ClearGeneration), so the next generation takes its own records.
+// Its first value is written at the agent's entry by the fresh agent's rule
+// (Postgres.BaselineAgentTold): the record of the agent of its task's step that ran last before it,
+// or, where there is none, the issue's own record (Agent ""), or the approved versions its tree's
+// gate stands at then. A tree root's architect row is written from those its tree's first opening
+// released (workflow's putGateTold, Postgres.BaselineTold), or the gate a hand-over carried to it
+// (admit's readmit). The rows go with the issue's generation (Postgres.ClearGeneration), so the
+// next generation takes its own records.
 type DesignTold struct {
 	Issue    string
 	Audience DesignAudience
 	// Agent is the agent whose record a holder row is: the name of the agent of a step of the issue
 	// in the issue's generation (RunningStep.Agent). It is "" for the architect's row, and for the
 	// issue's own holder record: the record of a step of the key owner, whose agent has no name on
-	// the issue, and the row the upgrade to records of each agent left where no agent held the
-	// issue's phase. A holder agent with no row of its own reads and writes the issue's record
-	// (ToldRow; the SQL function design_news_recipient) until its entry writes it one.
+	// the issue, and the record store migration 20261201070351_design_news_agents keeps for an issue
+	// whose phase no agent holds. A holder agent with no row of its own reads and writes the issue's
+	// record (ToldRow; the SQL function design_news_recipient) until its entry writes it one.
 	Agent claim.Agent
 	// Session is the session of the agent's claim its record was written for, "" where none was
 	// known then; the first final credit of that agent names the session its turn ran in. An entry
-	// of the agent in another session starts it fresh (Postgres.BaselineTold).
+	// of the agent in another session starts it fresh (Postgres.BaselineAgentTold).
 	Session string
 	// Versions is the version of each step's document the audience took. A step with no entry is
 	// one the record does not know: a holder of work already in flight when this record began, whose
@@ -64,6 +65,15 @@ type DesignTold struct {
 	// owed opening is named by it, and a delivery carries the number it rendered the opening under
 	// (DeliveryOpening.Seq), so its credit tells that opening and no later one.
 	Opening int
+	// OpeningMark orders the last write of the row's opening among every such write, as every reader
+	// reads the row (TreeTold): the number the last settlement of the gate's opening on it drew
+	// (Postgres.SettleOpening, CloseOpenings), or, where a standing credit cleared the opening it
+	// carried, the number its delivery drew when the news its prompt carried was first written, from
+	// when the credit stands until a take-back or a retirement ends it, and for good once it is final.
+	// A fresh agent's record holds the mark of the record it was copied from
+	// (Postgres.BaselineAgentTold). It is 0 where no write has set the opening, as on every row the
+	// release before wrote.
+	OpeningMark int64
 	// ToldAt is when a write of its versions last touched the row: the baseline or the fill that
 	// wrote it, or the last raise, which sets it whether or not a version rose. A fill of a row
 	// already there keeps it. It is zero for a row that only the owed opening wrote.
@@ -363,10 +373,10 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 }
 
 // OwedNews is the one rule for what a tree owes of its approved design. Each agent of a member is
-// owed what its own record lacks (spec v8 R12 of dispatch://INFRA-4113, dispatch://INFRA-5760):
-// the agent of each of the member's running steps (newsAgents), each weighed on its own record
-// (ToldRow), and a member that runs no step on the issue's own record. An agent of a member is owed
-// news of a step only when every one of these holds:
+// owed what its own record lacks: the agent of each of the member's running steps, each weighed on
+// its own record (newsRecords, ToldRow), and a member that runs no step on every record of its
+// agents folded into one (foldedTold). An agent of a member is owed news of a step only when every
+// one of these holds:
 //
 //   - the tree is gated on the step (TreeSteps): the deployment gates it, or the root registered
 //     criteria beside a deployment that gates spec and not criteria;
@@ -378,12 +388,12 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 //     criteria the tree root alone, since its checks are the root's to prove;
 //   - the member is in the workflow (InWorkflow), its tree does not linger (Issue.Lingers on the
 //     tree's root, as TreeLingers reads it), and its phase has a holder, a phase whose work a role
-//     is named for: the role phase.RoleFor names, or at step a running step there (Issue.RunningAt:
-//     the role the plan names): not awaiting_person, done, held or awaiting_children, which a
-//     restart or the return from the children moves back into its phase, and not admitted, which
-//     RoleFor names the tree's architect for (dispatch://INFRA-2614) and which comes before any
-//     working phase of the member, so its first phase's holder takes its baseline at that phase's
-//     start (workflow's Engine.enter);
+//     is named for: the role phase.RoleFor names, or at step a running step there (Issue.WorkerAt:
+//     the role the plan names): not awaiting_person, verifying, done, held or awaiting_children,
+//     which a restart or the return from the children moves back into its phase, and not
+//     admitted, which RoleFor names the tree's architect for and which comes before any working
+//     phase of the member, so its first phase's holder takes its baseline at that phase's start
+//     (workflow's Engine.enter);
 //   - its pull request has not merged, in whatever phase it stands: merging is the usual case,
 //     but a pull request can merge while its issue still stands in reviewing, and merged work
 //     never moves back.
@@ -429,32 +439,14 @@ func OwedNews(facts NewsFacts) TreeNews {
 		return TreeNews{}
 	}
 	heldBack := lingers || !(TreeGate{Steps: facts.Steps, Rows: facts.Gates}).Open()
-	type holderKey struct {
-		issue string
-		agent claim.Agent
-	}
-	holders := make(map[holderKey]DesignTold, len(facts.Told))
-	var architect DesignTold
-	for _, told := range facts.Told {
-		switch {
-		case told.Audience == AudienceArchitect && told.Issue == tree:
-			architect = told
-		case told.Audience == AudienceHolder:
-			holders[holderKey{told.Issue, told.Agent}] = told
-		}
-	}
+	architect := ToldRow(facts.Told, tree, AudienceArchitect, "")
 	steps := TreeSteps(facts.Steps, facts.Gates)
 	var news TreeNews
 	for _, member := range facts.Members {
 		var reason UntoldReason
 		owed := false
-		for _, agent := range newsAgents(member) {
-			told, ok := holders[holderKey{member.Key, agent}]
-			if !ok {
-				if told, ok = holders[holderKey{member.Key, ""}]; !ok {
-					told = DesignTold{Issue: member.Key, Audience: AudienceHolder}
-				}
-			}
+		for _, weighed := range newsRecords(facts.Told, member) {
+			told := weighed.told
 			untaken := owedItems(steps, facts.Gates, told)
 			// DeleteFunc rewrites untaken's elements in place, so how many there were is read first.
 			owedAll := len(untaken)
@@ -470,7 +462,7 @@ func OwedNews(facts NewsFacts) TreeNews {
 				continue
 			}
 			owed = true
-			news.Members = append(news.Members, MemberNews{Issue: member.Key, Agent: agent, Phase: member.Phase, Items: items})
+			news.Members = append(news.Members, MemberNews{Issue: member.Key, Agent: weighed.agent, Phase: member.Phase, Items: items})
 		}
 		if owed {
 			continue
@@ -487,22 +479,63 @@ func OwedNews(facts NewsFacts) TreeNews {
 	return news
 }
 
-// newsAgents is each agent whose record of member OwedNews weighs: the agent of each of member's
-// running steps (Issue.Running, RunningStep.Agent), each once, in task id order, a held step's and
-// an architect's step's among them, so a member held or in accepting is named by the record of the
-// agent of the step it holds; and, for a member that runs no step, the issue's own record (agent
-// ""), which says why it is owed nothing (untold).
-func newsAgents(member Issue) []claim.Agent {
-	var agents []claim.Agent
+// newsRecord is one record OwedNews weighs a member on (newsRecords): the agent whose news it is
+// (MemberNews.Agent) and the record that agent is weighed on.
+type newsRecord struct {
+	agent claim.Agent
+	told  DesignTold
+}
+
+// newsRecords is each record OwedNews weighs member on: the own record (ToldRow) of the agent of
+// each of member's running steps (Issue.Running, RunningStep.Agent), each agent once, in task id
+// order, a held step's and an architect's step's among them, so a member held or in accepting is
+// named by the record of the agent of the step it holds; and, for a member that runs no step, every
+// holder record of the issue folded into one (foldedTold), under the issue's own record's agent
+// (""), which says why it is owed nothing (untold): each credit raised the record of the agent it
+// went to, and each write of the opening reached the record of the agent it was written for, so no
+// one of them holds what the issue took.
+func newsRecords(told []DesignTold, member Issue) []newsRecord {
+	var records []newsRecord
 	for _, step := range member.Running {
-		if !slices.Contains(agents, step.Agent) {
-			agents = append(agents, step.Agent)
+		if !slices.ContainsFunc(records, func(weighed newsRecord) bool { return weighed.agent == step.Agent }) {
+			records = append(records, newsRecord{agent: step.Agent, told: ToldRow(told, member.Key, AudienceHolder, step.Agent)})
 		}
 	}
-	if len(agents) == 0 {
-		return []claim.Agent{""}
+	if len(records) == 0 {
+		return []newsRecord{{told: foldedTold(told, member.Key)}}
 	}
-	return agents
+	return records
+}
+
+// foldedTold is every holder record of issue among told folded into one: each step at the highest
+// version any of them took, and a step none of them knows unknown; and the opening of the record
+// with the highest mark (DesignTold.OpeningMark), since an opening settles only the records of the
+// agents of open steps. Records tied at the highest mark hold one opening, and owe it if any of
+// them owes it. An issue with no holder record folds to the zero row, which knows no version and
+// owes no opening.
+func foldedTold(told []DesignTold, issue string) DesignTold {
+	folded := DesignTold{Issue: issue, Audience: AudienceHolder}
+	for _, row := range told {
+		if row.Issue != issue || row.Audience != AudienceHolder {
+			continue
+		}
+		for step, version := range row.Versions {
+			if took, known := folded.Versions[step]; known && took >= version {
+				continue
+			}
+			if folded.Versions == nil {
+				folded.Versions = map[DesignStep]int{}
+			}
+			folded.Versions[step] = version
+		}
+		switch {
+		case row.OpeningMark > folded.OpeningMark:
+			folded.OpeningMark, folded.OpeningOwed = row.OpeningMark, row.OpeningOwed
+		case row.OpeningMark == folded.OpeningMark:
+			folded.OpeningOwed = folded.OpeningOwed || row.OpeningOwed
+		}
+	}
+	return folded
 }
 
 // untold is why OwedNews owes member nothing, the first of the reasons that holds (UntoldReason),
@@ -532,7 +565,7 @@ func untold(member Issue, merged, heldBack, owes, other bool) UntoldReason {
 		return UntoldHeld
 	case member.Phase == phase.AwaitingChildren:
 		return UntoldAwaitingChildren
-	case heldBack || (phase.RoleFor(member.Phase) == "" && len(member.RunningAt(member.Phase)) == 0):
+	case heldBack || member.WorkerAt(member.Phase) == "":
 		return UntoldHeldBack
 	}
 	return ""

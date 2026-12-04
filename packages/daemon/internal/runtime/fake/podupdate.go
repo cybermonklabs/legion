@@ -118,7 +118,7 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftRea
 // pod IssuePod answers: runtime.ErrPodGone where that pod is not podUID, as the Sandbox runtime
 // answers a Sandbox that holds another pod or none, and nil for a pod a round's own replacement
 // took (roundTook), as PodDrift answers it. It fails as PodDrift fails (FailPodDrift).
-func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, _ []claim.Agent) (runtime.DriftReasons, error) {
+func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, _ []claim.Role) (runtime.DriftReasons, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "IssuePodDrift", Issue: issue})

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 var (
@@ -59,11 +58,11 @@ func completeTaskAct(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task
 		if err != nil {
 			return err
 		}
-		row, err := engine.phaseRow(ctx, tx, key, s.walk.RoleAt(s.walk.Place))
+		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.issue.Phase))
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, s, trigger, record.TaskPlace{}, row, pr, "")
+		return engine.transition(ctx, tx, s, trigger, "", row, pr, "")
 	})
 }
 
@@ -101,18 +100,23 @@ func assertNoClose(t *testing.T, pool *pgxpool.Pool, key string) {
 
 // An early merge makes only its task done, even in a lingering tree. The control omits the
 // last-task check: the running tree waits for its child, and the lingering tree writes a close.
+// A merge already in progress also closes if the task no longer has a live merge slot.
+// The other rows control for a task that still has its slot.
 func TestTheMergeOfOneTaskMakesItDoneAndTheIssueGoesOn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		lingers bool
+		name     string
+		lingers  bool
+		recorded bool
 	}{
-		{"runs", false},
-		{"lingers", true},
+		{name: "runs"},
+		{name: "lingers", lingers: true},
+		{name: "lingers after the task lost its live merge slot", lingers: true, recorded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
-			engine := definingAgents(returnEngine())
+			engine := returnEngine()
 			var issue record.Issue
 			number := 42
 			if tc.lingers {
@@ -127,6 +131,10 @@ func TestTheMergeOfOneTaskMakesItDoneAndTheIssueGoesOn(t *testing.T) {
 				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 			}
 			seedMergingPair(t, pool, issue, atMerge, stepPlace(1), false)
+			if tc.recorded {
+				bootBefore(t, pool, engine)
+				execSQL(t, pool, `update plan_tasks set needs = array['a'] where issue = $1 and generation = $2 and task = 'b'`, issue.Key, issue.Generation)
+			}
 			before := tasksOf(t, pool, engine, issue.Key)["b"]
 			mustTake(t, "merge a's pull request", applyFacts(t, pool, engine)("merged-a",
 				intake.PullRequestMerged{Repo: issue.GitHubRepo, Number: number, MergeSHA: "merge-a"}))
@@ -154,13 +162,25 @@ func TestTheMergeOfOneTaskMakesItDoneAndTheIssueGoesOn(t *testing.T) {
 // Only the merge that finishes an issue waits for the issues beneath it. A wait on every merge
 // leaves a at its merge, and no wait finishes b too soon. Reading the plan's single merging
 // task leaves b at its merge even after the child leaves, both at departure and at boot.
+// Both close paths also use a recorded merge when the plan no longer gives b its merge.
+// A settle during that wait keeps the merge open until it can end passed.
+// The plain rows control for a task that still has a merge under the current rule.
 func TestOnlyTheLastMergeWaitsForTheIssuesBeneath(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"child leaves", "boot sweep"} {
-		t.Run(path, func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		boot     bool
+		recorded bool
+	}{
+		{name: "child leaves"},
+		{name: "boot sweep", boot: true},
+		{name: "child leaves with a recorded merge outside the current merge set", recorded: true},
+		{name: "boot sweep with a recorded merge outside the current merge set", boot: true, recorded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := definingAgents(returnEngine())
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Retro)
 			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 			seedMergingPair(t, pool, root, atMerge, atRetro, false)
@@ -187,7 +207,24 @@ func TestOnlyTheLastMergeWaitsForTheIssuesBeneath(t *testing.T) {
 				t.Fatalf("pr-merged notices after b's merge = %+v, want one for the wait", notices)
 			}
 
-			if path == "boot sweep" {
+			if tc.recorded {
+				execSQL(t, pool, `update plan_tasks set needs = array['b'] where issue = $1 and generation = $2 and task = 'a'`, root.Key, root.Generation)
+				factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+					runs, err := factRunsOf(ctx)
+					if err != nil {
+						return err
+					}
+					if err := engine.settleRuns(ctx, tx, runs, []string{root.Key}, nil); err != nil {
+						return err
+					}
+					start, err := engine.store.StepStarts(ctx, tx, root.Key, atMerge.StepPlace("b"))
+					if err == nil && start.Run != record.RunOpen {
+						return fmt.Errorf("the settle left b's merge %s, want open while it waits for the child", start.Run)
+					}
+					return err
+				})
+			}
+			if tc.boot {
 				// Plant the departed child without running the departure's close.
 				leave(t, pool, heldParentChild, phase.Done, record.DoneStatus)
 				factTx(t, pool, engine, engine.sweepMerged)
@@ -214,7 +251,7 @@ func TestALastMergeWaitsForAnAdmittedChildThatStillRunsItsMerge(t *testing.T) {
 	for _, state := range []record.TaskState{record.TaskRunning, record.TaskHeld} {
 		t.Run(string(state), func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := definingAgents(returnEngine())
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Merging)
 			child := stepChild(t, pool, heldParentChild, phase.Admitted, nil)
 			seedTasks(t, pool, child.Key, child.Generation,
@@ -239,7 +276,7 @@ func TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted(t *testing
 	t.Parallel()
 	t.Run("held at a step", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := definingAgents(returnEngine())
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedMergingPair(t, pool, root, stepPlace(1), stepPlace(1), false)
 		apply := applyFacts(t, pool, engine)
@@ -248,11 +285,11 @@ func TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted(t *testing
 		})
 
 		completeTaskAct(t, pool, engine, root.Key, "b", TriggerImplementationReady)
-		assertIssueAt(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Implementing})
+		assertIssueAt(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Implementing, Since: new(engine.now())})
 		assertActContinues(t, pool, engine, root.Key, atRetro, phase.Retro, claim.RoleImplementer, "impl-b")
 		completeTaskAct(t, pool, engine, root.Key, "b", TriggerRetroCompleted)
 		assertPassedAct(t, pool, root.Key, "b", record.PlaceRetro)
-		assertIssueAt(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Implementing})
+		assertIssueAt(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Implementing, Since: new(engine.now())})
 		merge := assertActContinues(t, pool, engine, root.Key, atMerge, phase.Merging, claim.RoleMerger, "merger")
 
 		mustTake(t, "retry a's held step", apply("retry-a", intake.RetryOrEscalate{Issue: root.Key, Task: "a", Decision: intake.RetryDecision}))
@@ -266,7 +303,7 @@ func TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted(t *testing
 
 	t.Run("waiting for b to merge", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := definingAgents(returnEngine())
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		// Task c needs b, so b must explicitly set merges.
 		seedMergingPair(t, pool, root, atMerge, stepPlace(1), true,
@@ -293,7 +330,7 @@ func TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted(t *testing
 		}
 		ask := messages[0]
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			_, _, why, err := MergeForwardAt(ctx, engine.store, tx, engine.cfg.Deployment, root.Key, ask.PullRequest, ask.Role, ask.Claim, ask.Step, ask.Head)
+			_, _, why, err := MergeForwardAt(ctx, engine.store, tx, root.Key, ask.PullRequest, ask.Role, ask.Step, ask.Head)
 			if err == nil && why != "" {
 				t.Errorf("b's merge-forward ask is fenced out while c waits: %s", why)
 			}
@@ -331,11 +368,11 @@ func assertActContinues(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 		t.Fatalf("task b's %s starts = %+v, want exactly one", at, starts)
 	}
 	start := starts[0]
-	assertStartOf(t, start, key, "b", agent)
+	assertScopedStart(t, start, "b")
 	if step, ok := issue.StepOfAgent(agent); !ok || step.Held || step.Task != "b" || step.Phase != at {
 		t.Errorf("task b's %s running step for %s = %+v (found %t), want it unheld", at, agent, step, ok)
 	}
-	if !issue.HoldsStart(start) || !record.DeliveryHolds(&issue, role, supervise.Delivery{Phase: at, Generation: issue.Generation}) {
+	if !issue.HoldsStart(start) || !record.PhaseHolds(&issue, at, issue.Generation) {
 		t.Errorf("task b's %s work is fenced out while the issue is %s", at, issue.Phase)
 	}
 	if len(issueSuspensions(t, pool, key)) != 0 {
@@ -343,7 +380,7 @@ func assertActContinues(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	}
 	for _, op := range []string{"step_stop", "suspend"} {
 		for _, stop := range superviseRowsOf(t, pool, key, op) {
-			if stop.Claim == start.Claim || stop.Claim == "" && (stop.Role == "" || stop.Role == role) {
+			if token := agentClaim(t, key, claim.Agent(role)); stop.Claim == token || stop.Claim == "" && (stop.Role == "" || stop.Role == role) {
 				t.Errorf("task b's %s claim was stopped: %+v", at, stop)
 			}
 		}
@@ -405,7 +442,7 @@ func TestOnlyTheLastTasksRetroIsTheIssuesAcceptance(t *testing.T) {
 	fixture := func(t *testing.T, pair bool, aAt record.TaskPlace, live, pending bool) (*pgxpool.Pool, *Engine, record.Issue, string) {
 		t.Helper()
 		pool := migratedPool(t)
-		engine := definingAgents(gatedStepEngine(config.DesignGateRootIssues, nil))
+		engine := gatedStepEngine(config.DesignGateRootIssues, nil)
 		root := stepRoot(t, pool, phase.Implementing)
 		if pair {
 			seedMergingPair(t, pool, root, aAt, stepPlace(1), false)
@@ -460,7 +497,7 @@ func TestOnlyTheLastTasksRetroIsTheIssuesAcceptance(t *testing.T) {
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "a", record.TaskDone, atMerge)
 		assertTask(t, tasks, "b", record.TaskRunning, atRetro)
-		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), root.Key, "b", "impl-b")
+		assertScopedStart(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
 		assertRetroWait(t, pool, resting, false)
 	})
 
@@ -514,7 +551,15 @@ func TestOnlyTheLastTasksRetroIsTheIssuesAcceptance(t *testing.T) {
 	}
 
 	t.Run("a version makes the running retro the acceptance", func(t *testing.T) {
-		pool, engine, root, resting := fixture(t, true, stepPlace(1), false, true)
+		pool := migratedPool(t)
+		engine := gatedStepEngine(config.DesignGateRootIssues, nil)
+		root := stepRoot(t, pool, phase.Implementing)
+		// A stop acts on the role's claim. Give a a different role from b's retro so
+		// stopping a does not also stop b's worker.
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskRunning, place: stepPlace(1)})
+		resting := seedRetroWait(t, pool, root.Key, false)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return engine.store.HoldTask(t.Context(), tx, root.Key, root.Generation, "a", record.HoldEscalated)
 		})
@@ -538,7 +583,7 @@ func TestOnlyTheLastTasksRetroIsTheIssuesAcceptance(t *testing.T) {
 func TestAQueueRemovalOfOneTasksPullRequestReachesItsMerger(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedMergingPair(t, pool, root, stepPlace(1), atMerge, false)
 	apply := applyFacts(t, pool, engine)
@@ -580,7 +625,7 @@ func TestAQueueRemovalOfOneTasksPullRequestReachesItsMerger(t *testing.T) {
 func TestTheMergersMoveBackReturnsItsTaskAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Merging)
 	seedMergingPair(t, pool, root, atMerge, atMerge, false)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -599,7 +644,7 @@ func TestTheMergersMoveBackReturnsItsTaskAlone(t *testing.T) {
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
 	assertWaits(t, tasks, "a", atMerge, record.StepWaitNone)
-	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleMerger), root.Key, "a", "merger")
+	assertScopedStart(t, newestStart(t, pool, root.Key, claim.RoleMerger), "a")
 	// The hand-on ends a's wait, but the move back must change nothing else of a.
 	before.StepWait, before.StepWaitSince = record.StepWaitNone, nil
 	if !reflect.DeepEqual(tasks["a"], before) {
@@ -609,5 +654,43 @@ func TestTheMergersMoveBackReturnsItsTaskAlone(t *testing.T) {
 	if len(implementers) != starts+1 {
 		t.Fatalf("implementer starts after the merger moved b back = %d, want %d", len(implementers), starts+1)
 	}
-	assertStartOf(t, implementers[starts], root.Key, "b", "impl-b")
+	assertScopedStart(t, implementers[starts], "b")
+}
+
+// assertScopedStart checks the task's prompt and outbox key. A start with the role's ordinary
+// claim omits an explicit claim key (record.SuperviseClaimNamed).
+func assertScopedStart(t *testing.T, start record.SuperviseRequest, task string) {
+	t.Helper()
+	assertStartOf(t, start, task)
+	if start.PlanTask != task || start.Claim != "" {
+		t.Fatalf("start names task %q and claim %q, want task %q with the ordinary role claim", start.PlanTask, start.Claim, task)
+	}
+}
+
+func TestPhaseFinishedReadsTheMergingTasksPullRequest(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Merging)
+	seedMergingPair(t, pool, root, atMerge, atMerge, false)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		pr, err := engine.store.PullRequestOfTask(t.Context(), tx, root.Key, "a")
+		if err != nil {
+			return err
+		}
+		pr.State, pr.MergeSHA = record.PullRequestMerged, "merge-a"
+		return engine.store.PutPullRequest(t.Context(), tx, *pr)
+	})
+	for _, want := range []struct {
+		task     string
+		finished bool
+	}{{"a", true}, {"b", false}} {
+		onTask(t, pool, engine, root.Key, want.task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+			finished, err := PhaseFinished(ctx, engine.store, tx, s.issue)
+			if err == nil && finished != want.finished {
+				t.Errorf("PhaseFinished for task %s = %t, want %t", want.task, finished, want.finished)
+			}
+			return err
+		})
+	}
 }

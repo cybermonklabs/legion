@@ -495,64 +495,49 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 	}
 }
 
-// A step that waits for its agent is no running step (Issue.Running, pods.RunningColumn), so the
-// step role a write records for the issue (stepRoleObserved) is the role of the step that runs,
-// as the state route serves it, and never the role of a step that waits: tasks a and b of
-// LEGION-52, at step, stand at their second steps, a at its checker's, which waits for its agent,
-// and b at its linter's, which runs, a first in task id order. The route serves the linter, and a
-// move of b to its formatter's step queues one state change naming the step role from the linter to
-// the formatter, the route's own values.
-//
-// The fault it catches is the record's step role read from a step that waits, which the route does
-// not serve (its control: stepRoleObserved without the filter of the wait, under which the issue
-// records the checker, a's, and b's move queues no change, though the route's step role moved).
-func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
+// The route and the state events name one step role for an issue whose task its owner stopped at
+// a step, though a stopped task has no running step (record.Issue.Running): the route serves the
+// role the issue's last write recorded (record.Issue.ObservedStepRole), which is the value the
+// event compares (issues.observed_step_role). The checker's step 2 of `implementer checker linter`
+// runs, and the route names the checker; the stop holds the issue, task-stopped, from step, and
+// the one transaction that writes it queues a change of the phase alone, while the route still
+// names the checker after it.
+func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) {
 	r := newChangeRig(t)
-	issue := changeIssue("LEGION-52", phase.Step)
-	at := func(position int) record.TaskPlace {
-		return record.TaskPlace{Kind: record.PlaceStep, Position: position}
-	}
+	issue := changeIssue("LEGION-51", phase.Step)
+	checkerStep := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
 	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
 		r.put(t, issue)(ctx, tx)
-		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-52",
-			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-52-architect", GivenAt: time.Date(2026, 11, 30, 7, 0, 0, 0, time.UTC)}
-		var tasks []record.PlanTask
+		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-51",
+			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-51-architect", GivenAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
+			State: record.TaskRunning, Place: checkerStep}}
 		var steps []record.PlanStep
-		for _, task := range []struct {
-			id    string
-			roles []string
-		}{{"a", []string{"implementer", "checker"}}, {"b", []string{"implementer", "linter", "formatter"}}} {
-			tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.id, PlanVersion: 1, BlockText: "Check " + task.id + ".",
-				State: record.TaskRunning, Place: at(2)})
-			for position, role := range task.roles {
-				steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: position + 1, Role: role, Type: "testing"})
-			}
-			steps[len(steps)-len(task.roles)].Type = "implementation"
+		for position, role := range []string{"implementer", "checker", "linter"} {
+			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: position + 1, Role: role, Type: "testing"})
 		}
+		steps[0].Type = "implementation"
 		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			t.Fatalf("put the plan of %s: %v", issue.Key, err)
 		}
-		since := time.Date(2026, 11, 30, 7, 30, 0, 0, time.UTC)
-		if err := r.records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "a", record.StepWaitAgent, &since); err != nil {
-			t.Fatalf("task a's step of %s waits for its agent: %v", issue.Key, err)
-		}
 		r.put(t, issue)(ctx, tx)
 	})
-
-	got := r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
-		t.Helper()
-		if err := r.records.MoveTask(ctx, tx, issue.Key, issue.Generation, "b", at(3), record.TaskRunning); err != nil {
-			t.Fatalf("move task b of %s to its formatter's step: %v", issue.Key, err)
-		}
-		r.put(t, issue)(ctx, tx)
-	})
-	if got.before[stepRoleField] != `"linter"` {
-		t.Fatalf("the route serves the step role of %s as %s before b's move, want \"linter\": a's step waits", issue.Key, got.before[stepRoleField])
+	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
+		t.Fatalf("premise: the route serves %s's step role as %s with its task running at the checker's step, want \"checker\"", issue.Key, served)
 	}
-	from, to := assertMoved(t, issue.Key, got, stepRoleField)
-	if from[stepRoleField] != `"linter"` || to[stepRoleField] != `"formatter"` {
-		t.Fatalf("b's move of %s names its step role from %s to %s, want \"linter\" to \"formatter\"", issue.Key, from[stepRoleField], to[stepRoleField])
+
+	stop := func(ctx context.Context, tx pgx.Tx) {
+		t.Helper()
+		if err := r.records.StopTask(ctx, tx, issue.Key, issue.Generation, "a", "the owner stopped it"); err != nil {
+			t.Fatalf("stop the task of %s: %v", issue.Key, err)
+		}
+		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
+		r.put(t, issue)(ctx, tx)
+	}
+	assertMoved(t, issue.Key, r.commit(t, issue.Key, stop), record.StateFieldPhase)
+	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
+		t.Fatalf("after the stop the route serves %s's step role as %s, want \"checker\", the role the state events name", issue.Key, served)
 	}
 }
 

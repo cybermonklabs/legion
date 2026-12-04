@@ -132,10 +132,13 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // running task that waits for its agent, the one that waited longest first
 // (record.Store.AgentWaiters), is started where no running step of the issue holds its agent
 // (handOn). An issue the record does not hold has no step to start, and the hand-on goes on to the
-// next. An issue of a tree that lingers starts nothing, as no move does there, and neither does an
-// issue in awaiting_children, where no role works it (dispatch://INFRA-3320 R11): the return's
-// start of each step its wait holds waits for its agent then (ReturnFromChildren, Engine.start),
-// and the settle of that return hands the agent on.
+// next. An issue of a tree that lingers starts nothing, as no move does there. An issue in
+// awaiting_children hands agents on to the tasks that hold no start of the wait: where the plan's
+// tasks hold starts of their own (record.StoredPlan.HoldsStarts), a running task that holds none
+// works on at its own place while the issue waits on another task's start (record.StandingOfTask).
+// Only a waiting step whose own start the wait holds is skipped (handOn): the return out of
+// awaiting_children starts it then (ReturnFromChildren, Engine.start), and the settle of that
+// return hands any freed agent on.
 func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) error {
 	if len(keys) == 0 {
 		return nil
@@ -152,7 +155,7 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 		if err != nil {
 			return err
 		}
-		if issue == nil || issue.Phase == phase.AwaitingChildren {
+		if issue == nil {
 			continue
 		}
 		waiting, err := e.store.AgentWaiters(ctx, tx, key, issue.Generation)
@@ -178,15 +181,15 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 	return nil
 }
 
-// handOn starts the act of task id of the issue keyed key that waits for its agent, where no
-// running step of the issue holds that agent. It reads the issue and the task's scope again since
-// each start in the settle changes the issue's running steps. Engine.start ends the act's wait
-// where it waited longest (waitForAgent) and starts it under the agent's claim. It raises the
-// entry and uses the start kept on the task's row (record.PlanTask.WaitedStart): a move back's
-// report, reason and mark, a move forward's report of the step before, or a return's task as
-// written, each with the phase the move left. The role's handoff is cleared first, as it is before
-// a transition's start (clearHandoff): the role's phases row can hold the report of the act that
-// freed the agent.
+// handOn starts the act of task id that waits for its agent, if another act does not occupy
+// the agent. It reads the issue, scope and running steps again because each start in the same
+// settle can change them. It reads running steps against the task's own phase: the stored issue
+// can be in awaiting_children for another task and list none. An act whose start waits for
+// children neither occupies the agent (agentBusyIn) nor starts here.
+// Engine.start ends the wait and starts the act under its agent's claim, using the report, reason,
+// mark or return task saved in record.PlanTask.WaitedStart. No handoff is cleared: the start
+// that left the act waiting cleared its row already. A person's decision during the wait
+// stands; a review-App review during the wait decides nothing (earlierRound).
 func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -198,20 +201,22 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	}
 	w := &s.walk
 	agent := waitAgentOf(w, w.Place)
-	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || agent == "" {
+	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || agent == "" ||
+		record.StartHeldByChildren(*issue, s.plan, id, w.placePhase()) {
 		return nil
 	}
-	if _, busy := issue.StepOfAgent(agent); busy {
+	running, err := e.store.RunningSteps(ctx, tx, s.issue)
+	if err != nil {
+		return err
+	}
+	if _, busy := agentBusyIn(running, *issue, s.plan, agent, id); busy {
 		return nil
 	}
 	row, ok := s.plan.TaskOf(id)
 	if !ok {
 		return fmt.Errorf("hand agent %s of %s on to task %s: its plan holds no such task", agent, key, id)
 	}
-	role := w.RoleAt(w.Place)
-	if err := e.clearHandoff(ctx, tx, key, role); err != nil {
-		return err
-	}
+	role := w.endingRole(w.placePhase())
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
 		"place", placeWords(w.Place), "role", role, "agent", agent)
 	return e.start(ctx, tx, s, role, row.WaitedStart)
@@ -228,10 +233,10 @@ func (runs *factRuns) named() []string {
 }
 
 // nameMoveEnd names the end of the run issue stands in on w, the walk of its run, that a move on
-// trigger into to, the place of the move's row, ends: the table's own result for the trigger, the
-// step the work returns to, and the report handoff names (endOfTransition). The move names it on
-// the issue as it stood, before the write that moves it.
-func (e *Engine) nameMoveEnd(ctx context.Context, w Walk, issue record.Issue, trigger TriggerKind, to stepSite, handoff record.PhaseRow) error {
+// trigger into to ends: the table's own result for the trigger, the step the work returns to, and
+// the report handoff names (endOfTransition). The move names it on the issue as it stood, before
+// the write that moves it.
+func (e *Engine) nameMoveEnd(ctx context.Context, w Walk, issue record.Issue, trigger TriggerKind, to phase.Phase, handoff record.PhaseRow) error {
 	step, ok := standingStep(w, issue)
 	if !ok {
 		return nil
@@ -358,6 +363,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		generation uint64
 	}
 	plans := map[runOf]*record.StoredPlan{}
+	mergeSlots := map[runOf][]string{}
 	for _, row := range stored {
 		if row.Run != record.RunOpen {
 			continue
@@ -367,12 +373,13 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if err != nil {
 			return err
 		}
-		ranPlan, ok := plans[runOf{row.Issue, row.Generation}]
+		key := runOf{row.Issue, row.Generation}
+		ranPlan, ok := plans[key]
 		if !ok {
 			if ranPlan, err = e.store.Plan(ctx, tx, row.Issue, row.Generation); err != nil {
 				return err
 			}
-			plans[runOf{row.Issue, row.Generation}] = ranPlan
+			plans[key] = ranPlan
 		}
 		restarted := starting != nil && starting.issue == row.Issue && starting.place == row.Place
 		ended, err := e.runOver(ctx, tx, runs, run, now, ranPlan, restarted, read)
@@ -386,12 +393,24 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if now != nil {
 			stood = *now
 		}
-		// The run's own walk, at its generation, names the phase its place is the step of, so the
-		// end is written for the step of that run's plan, whichever run the issue stands in now:
-		// the walk of the run's task, read on its scope (scopeOrNoPlan).
+		// The end uses the walk of the run's task at its own generation. A retro or
+		// merge keeps its place on that walk after the task leaves the workflow.
+		var merging []string
+		if ranPlan != nil && (row.Place.Kind == record.PlaceRetro || row.Place.Kind == record.PlaceMerge) {
+			var ok bool
+			if merging, ok = mergeSlots[key]; !ok {
+				merging, err = e.mergeSlotsAsStood(ctx, tx, stood, ranPlan)
+				if err != nil {
+					return err
+				}
+				mergeSlots[key] = merging
+			}
+		}
 		stood.Generation = row.Generation
-		ran, onPlan := scopeOrNoPlan(stood, ranPlan, row.Place.Task)
-		stood, w := ran.issue, ran.walk
+		w, onPlan, err := walkOfRunEnd(stood.Key, ranPlan, row.Place.Task, merging)
+		if err != nil {
+			return err
+		}
 		stood.Hold = nil
 		var onWalk bool
 		if onPlan {
@@ -403,12 +422,25 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			}
 			continue
 		}
-		site := placeNamed(record.TaskPlace{Kind: row.Place.Kind, Position: row.Place.Place}, stood.Phase)
-		if err := e.endStep(ctx, tx, stood, w, site, runs.endOf(run)); err != nil {
+		if err := e.endStep(ctx, tx, stood, w, runs.endOf(run)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// walkOfRunEnd reads the walk of the run that ends. A planned step needs no
+// merge slots; a retro or merge uses the slots the run holds.
+func walkOfRunEnd(key string, stored *record.StoredPlan, task string, merging []string) (Walk, bool, error) {
+	if stored == nil {
+		return todaysWalk(), true, nil
+	}
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		return Walk{}, false, nil
+	}
+	w, err := walkOfTask(key, stored, row, merging)
+	return w, err == nil, err
 }
 
 // endOffWalk ends row, an open run that is over and whose place no step of the walk of its own
@@ -476,11 +508,20 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if now.Generation != run.generation {
 		return true, nil
 	}
-	s, onPlan := scopeOrNoPlan(now, stored, run.place.Task)
-	view, w := s.issue, s.walk
+	s, onPlan, err := scopeOrNoPlan(now, stored, run.place.Task)
+	if err != nil {
+		return false, err
+	}
 	if !onPlan {
 		return true, nil
 	}
+	if run.place.Kind == record.PlaceMerge {
+		s, err = e.scopeAtRecordedMerge(ctx, tx, s)
+		if err != nil {
+			return false, err
+		}
+	}
+	view, w := s.issue, s.walk
 	if step, ok := standingStep(w, view); !ok || step.place != run.place {
 		return true, nil
 	}
@@ -578,11 +619,10 @@ func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, me
 }
 
 // phaseAt is the phase whose step runs at place on w, the walk of the run: of its line (Walk.Line,
-// phase.Order for a run with no plan rows), the phase of the position whose step (placeOnWalk) is
-// at place, so of two steps that run as step, each its own.
+// phase.Order for a run with no plan rows), the phase whose step (placeOnWalk) is at place.
 func phaseAt(w Walk, place record.StepPlace) (phase.Phase, bool) {
-	for at, p := range w.Line {
-		if step, _, _, ok := placeOnWalk(w, placeNamed(placeAt(w.Line, at), p)); ok && step == place {
+	for _, p := range w.Line {
+		if at, _, _, ok := placeOnWalk(w, p); ok && at == place {
 			return p, true
 		}
 	}

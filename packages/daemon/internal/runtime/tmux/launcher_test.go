@@ -40,7 +40,7 @@ func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
 		if !slices.Equal(pairs, wantPairs) {
 			t.Errorf("Launch(resume %q) carries the pairs %q, want %q", resume, pairs, wantPairs)
 		}
-		if want := innerCommand(prefix, "/opt/oh-my-pi/18.0.3/omp", spec.Model, resume, promptFile); inner != want {
+		if want := innerCommand(prefix, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{ResumeSessionFile: resume}, promptFile); inner != want {
 			t.Errorf("Launch(resume %q) = %q, want %q", resume, inner, want)
 		}
 	}
@@ -69,9 +69,9 @@ func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
 	host := Host{StateDir: "/state", Legion: "/opt/legion"}
 	for _, tc := range []struct {
 		name    string
-		profile map[string]string // the profile variable the pane carries, if any
-		layout  string            // the directory made under XDG_DATA_HOME first, if any
-		root    string            // "home" or "data": the directory want is under
+		profile map[string]string
+		layout  string
+		root    string
 		want    string
 	}{
 		{"the default profile under the config root", nil, "", "home", ".omp/agent/sessions"},

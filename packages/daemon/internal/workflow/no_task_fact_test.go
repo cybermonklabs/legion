@@ -18,7 +18,7 @@ import (
 func TestABackwardMoveWithoutAStepNamesNoTaskWhileSeveralTasksMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Retro)
 	seedMergingPair(t, pool, root, atRetro, atRetro, false)
 	before := tasksOf(t, pool, engine, root.Key)
@@ -35,7 +35,7 @@ func TestABackwardMoveWithoutAStepNamesNoTaskWhileSeveralTasksMerge(t *testing.T
 func TestAPromotionOfARoleWithoutAStepNamesNoTaskWhileSeveralTasksMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedMergingPair(t, pool, root, stepPlace(1), stepPlace(1), false)
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -53,7 +53,7 @@ func TestAPromotionOfARoleWithoutAStepNamesNoTaskWhileSeveralTasksMerge(t *testi
 func TestACarriedPlanWriteNamesNoTaskWhileSeveralTasksMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	child := stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
 	seedMergingPair(t, pool, child, stepPlace(1), stepPlace(1), false)
 	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -129,7 +129,7 @@ func TestALineReadWithNoTaskAtTheIssuesPhaseNamesNoTaskWhileSeveralTasksMerge(t 
 func TestAPullRequestOpenedOnAnUnheldBranchNamesNoTaskWhileSeveralTasksMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting, merges: true},
@@ -148,7 +148,7 @@ func TestAPullRequestOpenedOnAnUnheldBranchNamesNoTaskWhileSeveralTasksMerge(t *
 func TestAPullRequestReadOnAnUnheldBranchNamesNoTaskWhileSeveralTasksMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedMergingPair(t, pool, root, stepPlace(1), stepPlace(1), false)
 	before := tasksOf(t, pool, engine, root.Key)

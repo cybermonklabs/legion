@@ -1,4 +1,5 @@
-import { type DispatchReadingSurface, mentionDrawn } from "@legion/contracts";
+import type { DispatchReadingSurface } from "@legion/contracts";
+import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
@@ -11,14 +12,14 @@ import {
   useMarkdownHeadline,
 } from "./markdown-engine";
 import { isPartyRoute } from "./party-references";
+import { citesPost } from "./post-citation";
 import { useProjectKeys } from "./project-keys";
 import { ReferenceHostIs } from "./reference-host";
 import { type KnownReferences, useKnownReferences } from "./reference-names";
 import {
   questionReferences,
-  questionsQuery,
+  useQuestionMap,
   useReferenceLabel,
-  useReferenceQuery,
   useReferenceTarget,
 } from "./reference-target";
 import { RecordIssue } from "./role-holders";
@@ -33,27 +34,43 @@ const NO_ADDRESSES: readonly string[] = [];
 
 /** What a reference reads as in plain words once its target has answered (`ReferenceName`): the
  *  name the painted link reads for it (`RefLink`), which for an issue is its title, which the
- *  projection writes after the issue's key as a project's issue list writes a key beside one
- *  (`markdown-engine.ts`'s `standingName`), and for a party's mention what the painted mention
- *  draws (`@legion/contracts`'s `mentionDrawn`): the mention sign and that name, or the sign and
- *  the party's short form where it exists with no name. A target Dispatch answered does not
- *  exist, or exists with no name of its own, has no name, and reads as the words its author
+ *  projection never writes: an issue reads as its key alone, with no status mark and no title
+ *  (`markdown-engine.ts`'s `standingName`); what it reads as where the text points at it by
+ *  words that are no address of it (`pointer`); and for a party's mention what the painted
+ *  mention draws (`@legion/contracts`'s `mentionDrawn`): the mention sign and that name, or the
+ *  sign and the party's short form where it exists with no name. A target Dispatch answered does
+ *  not exist, or exists with no name of its own, has no name, and reads as the words its author
  *  wrote (R8). Undefined while the target has not answered, and for one the reader may not see,
  *  where the projection keeps the words written, as the painted link does until its title
- *  resolves. */
+ *  resolves. An issue's answer carries its status beside its name, which a surface that draws
+ *  the status mark draws (`ReferenceName.status`). */
 function referenceAnswer(
   route: DispatchReferenceRoute,
-  { known, missing, title }: { known: boolean; missing: boolean; title: string | undefined }
+  {
+    known,
+    missing,
+    pointer,
+    status,
+    title,
+  }: {
+    known: boolean;
+    missing: boolean;
+    pointer: string | undefined;
+    status: string | undefined;
+    title: string | undefined;
+  }
 ): ReferenceName | undefined {
   if (missing) {
-    return { mention: undefined, name: undefined };
+    return { mention: undefined, name: undefined, pointer: undefined };
   }
-  if (title === undefined && !known) {
+  if (title === undefined && pointer === undefined && !known) {
     return undefined;
   }
   return {
     mention: isPartyRoute(route) ? mentionDrawn({ known, title }, shortForm(route)) : undefined,
     name: title,
+    pointer,
+    ...(status === undefined ? {} : { status }),
   };
 }
 
@@ -73,17 +90,32 @@ function OwnNameRead({
   route: DispatchReferenceRoute;
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
-  const { known, missing } = target;
+  const { known, missing, status } = target;
   // The projection names an address standing in a line: a deleted post by the deleted line, an
-  // edited one with its mark, as a link to it is named (`useReferenceLabel`).
-  const { text: title } = useReferenceLabel(route, target);
-  const answer = referenceAnswer(route, { known, missing, title });
+  // edited one with its mark, as a link to it is named (`useReferenceLabel`), and a post by its
+  // citation where the line writes its address, and by its title where it points at it by other
+  // words, a `#id`.
+  const { text: title } = useReferenceLabel(route, target, true);
+  const { text: titled } = useReferenceLabel(route, target, false);
+  const answer = referenceAnswer(route, { known, missing, pointer: titled, status, title });
   const name = answer?.name;
+  const pointer = answer?.pointer;
   const mention = answer?.mention;
+  const answeredStatus = answer?.status;
   const answered = answer !== undefined;
   useEffect(() => {
-    onName(address, answered ? { mention, name } : undefined);
-  }, [address, answered, mention, name, onName]);
+    onName(
+      address,
+      answered
+        ? {
+            mention,
+            name,
+            pointer,
+            ...(answeredStatus === undefined ? {} : { status: answeredStatus }),
+          }
+        : undefined
+    );
+  }, [address, answered, answeredStatus, mention, name, onName, pointer]);
   return null;
 }
 
@@ -91,8 +123,10 @@ function OwnNameRead({
  * What the page published answers for one reference (`reference-names.tsx`), by the one rule R8
  * is everywhere:
  *
- * - **A name the page's batched read gave it**: that name, which an issue's key is written before
- *   as a link to an issue reads (`standingName`).
+ * - **A name the page's batched read gave it**: that name, which an issue reads by its key
+ *   alone, as a link to an issue reads in plain words (`standingName`), an issue's status where
+ *   the read answered one, and for a post the name the store projected for a line that points at
+ *   it by words that are no address of it (`KnownReferences.pointers`).
  * - **Gone, or one the reader may not see, and ambiguous**: `null`, the words its author wrote,
  *   and no read of its own.
  * - **Asked for and not answered yet**, or answered with a reading the store has not projected
@@ -110,7 +144,15 @@ function publishedAnswer(
 ): ReferenceName | null | undefined {
   if (isPartyRoute(route)) return undefined;
   const name = known.names.get(address);
-  if (name !== undefined) return { mention: undefined, name };
+  if (name !== undefined) {
+    const status = known.statuses.get(address);
+    return {
+      mention: undefined,
+      name,
+      pointer: citesPost(route) ? known.pointers.get(address) : name,
+      ...(status === undefined ? {} : { status }),
+    };
+  }
   if (known.unnamed.has(address)) return undefined;
   return known.ambiguous.has(address) || known.gone.has(address) || known.asked.has(address)
     ? null
@@ -138,7 +180,9 @@ function useNameLookup(): NameLookup {
       const now = current.get(address);
       if (
         now?.name === name?.name &&
+        now?.pointer === name?.pointer &&
         now?.mention === name?.mention &&
+        now?.status === name?.status &&
         current.has(address) === (name !== undefined)
       ) {
         return current;
@@ -292,11 +336,10 @@ export function usePlainHeadline(
   const lookup = useNameLookup();
   const [asksQuestions, setAsksQuestions] = useState(false);
   // Asked once the projection says the line holds a `#id`, which is after it mounted
-  // (`useReferenceQuery`).
-  const questionRead = useReferenceQuery(
-    asksQuestions && source !== undefined ? questionsQuery(source) : undefined
-  );
-  const questions = useMemo(() => questionReferences(questionRead?.data), [questionRead?.data]);
+  // (`useReferenceQuery`): the map of the document `source`'s text belongs to, the one read every
+  // text bound to it draws from (`useQuestionMap`).
+  const questionMap = useQuestionMap(source, asksQuestions);
+  const questions = useMemo(() => questionReferences(questionMap), [questionMap]);
   const cited = useMemo(
     () => (markdown === undefined ? undefined : citedReferences(markdown, questions)),
     [markdown, questions]

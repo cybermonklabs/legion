@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // conflictRow is one claim an earlier boot left, for the session-conflict boot tests to seed.
@@ -45,6 +44,7 @@ func seedConflicts(t *testing.T, dsn, project string, rows []conflictRow, holds 
 		c := earlierBootClaim(project, row.token, row.issue, row.session, row.state, i+1)
 		c.SessionFile = row.file
 		if row.state == supervise.StateQueued {
+			c.Generation = 0 // This claim has not launched, rather than having been released for relaunch.
 			c.Locator = nil
 		}
 		if err := st.PutClaim(ctx, c); err != nil {
@@ -144,16 +144,8 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 		t.Errorf("%s, in a turn with its session held for no claim, is %s holding a suspension %t after the boot; want the boot to have served with its suspension held for the turn",
 			busy, got.State, got.SuspensionHeld)
 	}
-	// The boot restores the queued claim, a launch at generation 1 with no process, as
-	// launch_uncertain (supervisor.restore, supervise.Claim.ReleasedLaunch), and its relaunch pass
-	// puts it back to queued on a goroutine of its own once the daemon serves (relaunchUnfinished),
-	// so the read waits for that release rather than race it.
-	released := testwait.Until(t, string(queued)+" released from launch_uncertain by the boot's relaunch pass", func() (string, bool) {
-		state := d.claim(queued).State
-		return state, state != string(supervise.StateLaunchUncertain)
-	})
-	if released != string(supervise.StateQueued) {
-		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, in no state a suspension reaches", queued, released)
+	if got := d.claim(queued); got.State != string(supervise.StateQueued) {
+		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, in no state a suspension reaches", queued, got.State)
 	}
 	if got := d.claim(own); got.State != string(supervise.StateIdle) {
 		t.Errorf("%s, which holds its own session, is %s after the boot, want it idle as it was", own, got.State)
@@ -571,8 +563,8 @@ func abandonSession(t *testing.T, dsn string, token claim.Token, session string)
 // tmux process its locator names and this daemon's plugin contract: the boot re-adopts it rather
 // than launching it.
 func earlierBootClaim(project string, token claim.Token, issue, session string, state supervise.ClaimState, n int) supervise.Claim {
-	_, agent, _ := token.Cut()
-	role := claim.Role(agent)
+	slot, _ := token.Slot()
+	role := claim.Role(slot)
 	pane := strconv.Itoa(n)
 	return supervise.Claim{
 		Token: token, Project: project, Tree: issue, Issue: issue, Role: role, Generation: 1,

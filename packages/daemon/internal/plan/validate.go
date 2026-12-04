@@ -2,10 +2,12 @@ package plan
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -98,6 +100,7 @@ const (
 	readsBeforeImplementer
 	implementationAfter
 	noTaskBlock
+	numberedRole
 	missingParent
 	elementNames
 	elementNeed
@@ -118,12 +121,13 @@ var causeWords = [causes]string{
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
 	acceptanceNoKey:        "steps that name acceptance with no key",
-	stepKey:                "steps that name a key this release does not take",
+	stepKey:                "steps that name a key",
 	roleTwice:              "roles a task names at two steps",
 	noImplementer:          "tasks with no step implementer",
 	readsBeforeImplementer: "steps that read a pull request with no implementer step before them",
 	implementationAfter:    "steps of the type implementation after the step implementer",
 	noTaskBlock:            "plans with no task block",
+	numberedRole:           "roles the plan defines that share a name with an agent of another role",
 	missingParent:          "task blocks whose parent no typed block of the version holds",
 	elementNames:           "elements that name steps, owner or merges",
 	elementNeed:            "needs that name an element",
@@ -138,11 +142,10 @@ var causeWords = [causes]string{
 // counts the rest of that kind, right after the kind's last reason named. The reasons named keep
 // the order the checks find them in. Every cause of either check is added here with its kind, so
 // each kind a plan has is named at least once, and a plan whose blocks give a cause for each of
-// their items (each `needs` word that names no task, each role nobody defines, each step's key this
-// release does not take, each step that reads a pull request with no implementer before it) gets
-// a refusal of at most MostReasons + 1 reasons of each kind, however many items it holds: one
-// reason for each item answered a 1 MiB attribute in 34 MB (its `needs` words), 44 MB (roles) or
-// tens of MB (keyed steps).
+// their items (each `needs` word that names no task, each role nobody defines, each step's key,
+// each step that reads a pull request with no implementer before it) gets a refusal of at most
+// MostReasons + 1 reasons of each kind, however many items it holds: one reason for each item
+// answered a 1 MiB attribute in 34 MB (its `needs` words), 44 MB (roles) or 66 MB (keyed steps).
 type reasons struct {
 	named []namedReason
 	found [causes]int // the causes of each kind found, named or not
@@ -188,20 +191,22 @@ func (r *reasons) refusals() []Refusal {
 	return refusals
 }
 
-// Validate is what Legion cannot carry out in any release: a plan with no task; each task block
-// whose `parent` names an id of the plan's document that no typed block of the version holds
-// (Task.MissingParent), in the document's order; each element that names `steps`, `owner` or
-// `merges` (Element.Names), in the document's order, since Legion does not carry out an element;
-// for each task, each `needs` word that names an element (Task.ElementNeeds), then each `needs`
-// word that names no task of the plan (Task.Unresolved), then each `needs` word that is a
-// reference into another issue (Task.OutsideIssue), naming that issue, each in the block's order,
-// as FromBlocks fills them, then each step that names a role neither d nor the plan's own role
-// blocks define, refused once for each role at the first step that names it; then one cycle of
-// each set of tasks that need each other (cycles), named by its first task in id order with the
-// chain from that task. It refuses no plan for a step the plan lacks. The other refusals of a plan
-// no release carries out need an attribute or a block that Supported refuses in this release, so
-// the release that lifts that refusal adds them here. Its reasons are bounded as reasons bounds
-// each kind.
+// Validate is what Legion cannot carry out in any release: a plan with no task; each role the plan
+// defines that would share a name with an agent of another role (numberedRoleRefusals), in the
+// order of its role blocks; each task block whose `parent` names an id of the plan's document that
+// no typed block of the version holds (Task.MissingParent), in the document's order; each element
+// that names `steps`, `owner` or `merges` (Element.Names), in the document's order, since Legion
+// does not carry out an element; for each task, each `needs` word that names an element
+// (Task.ElementNeeds), then each `needs` word that names no task of the plan (Task.Unresolved),
+// then each `needs` word that is a reference into another issue (Task.OutsideIssue), naming that
+// issue, each in the block's order, as FromBlocks fills them, then each step that names a role
+// neither d nor the plan's own role blocks define, refused once for each role at the first step
+// that names it; then one cycle of each set of tasks that need each other (cycles), named by its
+// first task in id order with the chain from that task. It refuses no plan for a step the plan lacks. A role
+// block's name is judged here although Supported refuses every role block in this release, so that
+// no release takes such a name. The other refusals of a plan no release carries out need an
+// attribute or a block that Supported refuses in this release, so the release that lifts that
+// refusal adds them here. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -212,6 +217,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 	for _, role := range p.RoleBlocks {
 		defined[role] = true
 	}
+	numberedRoleRefusals(p, d, &found)
 	for _, task := range p.Tasks {
 		if task.MissingParent != "" {
 			found.add(missingParent, task.ID, func() string {
@@ -272,6 +278,48 @@ func Validate(p Plan, d Deployment) []Refusal {
 		})
 	}
 	return found.refusals()
+}
+
+// numberedRoleRefusals adds to found a refusal for each role the plan defines, in the order of its
+// role blocks, whose name is the name Legion gives a second or later agent of another role
+// (claim.NumberedAgentRole), of Legion's (claim.Roles), of the deployment's (d, Legion's roles of a
+// step among them) or of the plan's own, or a second or later agent of which Legion would name as
+// a role of the deployment: an agent of each role would hold one claim token, and so one slot and
+// one session. The settings loader refuses such a name among the deployment's own roles (config's
+// readRoles), so the deployment's roles alone give no refusal here.
+func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
+	if len(p.RoleBlocks) == 0 {
+		return
+	}
+	const held = ", so an agent of each role would hold one claim."
+	deployment := slices.Sorted(maps.Keys(d.Roles))
+	names := make([]claim.Role, 0, len(claim.Roles)+len(deployment)+len(p.RoleBlocks))
+	names = append(names, claim.Roles...)
+	for _, name := range deployment {
+		names = append(names, claim.Role(name))
+	}
+	for _, name := range p.RoleBlocks {
+		names = append(names, claim.Role(name))
+	}
+	for _, role := range p.RoleBlocks {
+		if of, ok := claim.NumberedAgentRole(role, names); ok {
+			found.add(numberedRole, "", func() string {
+				return fmt.Sprintf("the plan defines the role %s, the name Legion gives a second or later agent of the role %s%s",
+					quoted(role), quoted(string(of)), held)
+			})
+			continue
+		}
+		own := []claim.Role{claim.Role(role)}
+		for _, name := range deployment {
+			if _, ok := claim.NumberedAgentRole(name, own); ok {
+				found.add(numberedRole, "", func() string {
+					return fmt.Sprintf("the plan defines the role %s, whose second or later agent Legion would name %s, the deployment's role%s",
+						quoted(role), name, held)
+				})
+				break
+			}
+		}
+	}
 }
 
 // wordList is words joined as a sentence lists them: "a", "a and b", "a, b and c".
@@ -461,17 +509,20 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 }
 
 // Supported is what this release does not carry out yet: more than one task, more than one
-// task that no task needs (Sinks, over the task ids FromBlocks reads), more than one task that
-// merges (Merging), a role block, and, for each task, `needs`, `owner`, a task that is a part of
-// another (Places), the key owner on a role but acceptance, acceptance with a key but owner or
-// with none, a role named at two steps, no implementer, each step of a role that reads the
-// implementer's pull request with no implementer step before it, and each step after the
-// implementer's whose role d gives the type implementation, since Legion's retro is done by the
-// implementer. Any other key is taken: it names the agent of its steps (AgentOf). Its steps stand
-// in any other order: the planner at any place, the tester, the reviewer and the acceptance in any
-// order after the implementer, and a role of the deployment at any place. A task that names no
-// steps runs the project's default steps, which the configuration loader holds to these same
-// checks, so none of its step causes apply. Its reasons are bounded as reasons bounds each kind.
+// task that no task needs (Sinks), more than one task that merges (Merging), a role block, and,
+// for each task, `needs`, `owner`, a task that is a part of another (Places), each key but the
+// owner's on acceptance, acceptance with no key, a role named at two steps, no implementer, each
+// step of a role that reads the implementer's pull request with no implementer step before it,
+// and each step after the implementer's whose role d gives the type implementation, since
+// Legion's retro is done by the implementer. Its steps stand in any other order: the planner at
+// any place, the tester, the reviewer and the acceptance in any order after the implementer, a
+// role of the deployment of the type implementation before the implementer, and a role of the
+// deployment of another type at any place. A task that names no steps runs the project's default
+// steps, which the configuration loader holds to these same checks, so none of its step causes
+// apply. Its reasons are bounded as reasons bounds each kind. The role each write of an issue
+// records of its task's step (pods.StepRoleSQL) reads a run's one task, so a release that takes
+// more than one changes that read too; the read of an issue's running steps (pods.RunningColumn)
+// reads each of its tasks.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {
@@ -524,17 +575,15 @@ func taskReasons(t Task, d Deployment, found *reasons) {
 // The implementer's move on waits for that pull request (the workflow's guard hasOpenOrMergedPR),
 // so such a step with no implementer step before it has no pull request to read, and this release
 // refuses it; a later release that gives such a step another pull request to read takes it. A
-// role of the deployment reports pass or fail and reads no pull request, so it stands anywhere.
-// The role decides, never the step's type.
+// role of the deployment reports pass or fail and reads no pull request, so it needs no
+// implementer before it. The role decides, never the step's type.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
-// stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
-// names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
-// step order; each role named at two steps, at its first two; no implementer; each step of a role
-// that reads a pull request with no implementer step before it, in step order, named by its word
-// as the plan writes it; and each step after the implementer's whose role d gives the type
-// implementation, in step order. The owner does the accepting step in this release, so a key on
-// it but owner would name an agent Legion does not run it in.
+// stepReasons adds Supported's causes in the steps of t to found, in this order: each step's key,
+// in step order; each role named at two steps, at its first two; no implementer; each step of a
+// role that reads a pull request with no implementer step before it, in step order, named by its
+// word as the plan writes it; and each step after the implementer's whose role d gives the type
+// implementation, in step order.
 func stepReasons(t Task, d Deployment, found *reasons) {
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
@@ -547,8 +596,7 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 			found.yet(acceptanceNoKey, t.ID, func() string {
 				return fmt.Sprintf("step %d of task %s names acceptance with no key, which asks for a fresh agent of the role acceptance.", at, t.ID)
 			})
-		// The key owner and the role acceptance go together: either one without the other is refused.
-		case step.Key != "" && (step.Key == "owner") != (step.Role == "acceptance"):
+		case step.Key != "" && (step.Role != "acceptance" || step.Key != "owner"):
 			found.yet(stepKey, t.ID, func() string { return fmt.Sprintf("step %d of task %s names the key %s.", at, t.ID, quoted(step.Key)) })
 		}
 		if _, seen := firstAt[step.Role]; !seen {
@@ -572,23 +620,17 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 		found.yet(noImplementer, t.ID, func() string { return fmt.Sprintf("task %s has no step implementer.", t.ID) })
 	}
 	for i, step := range t.Steps {
-		if step.Role == "implementer" {
-			break
-		}
-		if readsPullRequest[step.Role] {
-			found.yet(readsBeforeImplementer, t.ID, func() string {
-				word := quoted(step.String())
-				return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
-					i+1, t.ID, word, word)
-			})
-		}
-	}
-	if implementerAt == 0 {
-		return
-	}
-	for i, step := range t.Steps[implementerAt:] {
-		at := implementerAt + i + 1
-		if step.Role != "implementer" && d.Roles[step.Role].Type == TypeImplementation {
+		at := i + 1
+		switch {
+		case implementerAt == 0 || at < implementerAt:
+			if readsPullRequest[step.Role] {
+				found.yet(readsBeforeImplementer, t.ID, func() string {
+					word := quoted(step.String())
+					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
+						at, t.ID, word, word)
+				})
+			}
+		case at > implementerAt && step.Role != "implementer" && d.Roles[step.Role].Type == TypeImplementation:
 			found.yet(implementationAfter, t.ID, func() string {
 				return fmt.Sprintf("task %s names %s at step %d, a step of the type implementation after the step implementer at step %d, and Legion's retro is done by the implementer in this release.",
 					t.ID, quoted(step.Role), at, implementerAt)

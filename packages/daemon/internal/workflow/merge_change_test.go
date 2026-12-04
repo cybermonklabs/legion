@@ -61,7 +61,7 @@ func TestAVersionThatChangesWhetherATaskMergesFollowsItsState(t *testing.T) {
 			t.Run(at.name+"/"+change.name, func(t *testing.T) {
 				t.Parallel()
 				pool := migratedPool(t)
-				engine := definingAgents(returnEngine())
+				engine := returnEngine()
 				standing := phase.Implementing
 				switch {
 				case at.state == record.TaskWaiting:
@@ -170,7 +170,7 @@ func assertMergeVersionRefusal(t *testing.T, result intake.Result, words string)
 func TestANeedDoesNotChangeTheMergeOfATaskThatSaysItMerges(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Retro)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: atRetro, merges: true})

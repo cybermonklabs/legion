@@ -192,12 +192,18 @@ type GitHubApp struct {
 	Installations     map[string]string
 }
 
-// GitHubApps holds the two App identities Legion needs: the implement App acts for the implementer,
-// the merger and each role of the deployment whose github_app is implement, the review App for
-// every other role, so Legion's reviewer never reviews as the account that wrote the change.
+// GitHubApps holds the two App identities Legion needs: the implement App acts for the implementer
+// and the merger, the review App for every other role, so a review never comes from the account
+// that wrote the change.
 type GitHubApps struct {
 	Implement GitHubApp
 	Review    GitHubApp
+	// OneAppForBothRoles is `github_apps.one_app_for_both_roles`, a test deployment's setting: one
+	// App runs every role, as the Claude Code test deployment's does in a Legion pod whose secrets
+	// broker serves no review App. The loader takes it only where both roles name one app_id, and
+	// the boot then takes one bot login for both roles where it would refuse it
+	// (daemon's appLoginsAtBoot). False, the default, changes nothing.
+	OneAppForBothRoles bool
 }
 
 // missingDispatchTokenFile is the one refusal of a Dispatch URL without its bearer, in the daemon's
@@ -387,18 +393,19 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar (plan.ParseSteps), a role or role:key. An entry is split at white space as
-// plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
-// of it (`"implementer "` is the step implementer). A list that is no list of non-empty strings, or
-// that names no step, is refused naming the key (readStrings, then the empty list); an entry of
-// white space alone, one of more than one step, or one whose role or key is no word of the role
-// grammar (roleWordShape), is refused by its place alone (roleEntryAt): a token pasted where a step
-// goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the entry
-// is never handed to it.
-// A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
-// the entry is the one step it names. It judges nothing else of the steps: the roles and types
-// they may name are the deployment's (`roles`, `role_types`), read in any order beside this key,
-// so checkDeploymentRoleKeys judges them once the whole file is read.
+// plan's grammar, a role or role:key. An entry is split at white space as plan.ParseSteps splits a
+// plan's steps (strings.Fields), so white space around a step is no part of it (`"implementer "`
+// is the step implementer). The entry is read here and never handed to plan.ParseSteps, whose own
+// refusal quotes the word: a token pasted where a step goes is no word of the grammar. A step
+// whose role and key fit the role grammar (roleWordShape) fits the plan's word for each (plan's
+// nameWord), so the entry is the one step it names. The loader then holds the list to the checks
+// a plan of the one task `default` with those steps passes against Legion's own roles
+// (plan.Refusals), so the steps a task with none runs are steps this release carries out. A list
+// that is no list of non-empty strings, or that names no step, is refused naming the key
+// (readStrings, then the empty list); an entry of white space alone, one of more than one step, or
+// one whose role or key is no word of the role grammar, is refused by its place alone, with the
+// grammar (roleEntryAt); and a list plan.Refusals refuses is refused naming the key, then every
+// reason plan.Refusals gives, joined.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -418,6 +425,15 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
 		}
 		steps = append(steps, plan.Step{Role: role, Key: stepKey})
+	}
+	task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
+	refusals := plan.Refusals(task, plan.Deployment{Roles: plan.BuiltinRoles()})
+	if len(refusals) > 0 {
+		reasons := make([]string, len(refusals))
+		for i, refusal := range refusals {
+			reasons[i] = refusal.Reason
+		}
+		return nil, fmt.Errorf("%s: %s", key, strings.Join(reasons, " "))
 	}
 	return steps, nil
 }
@@ -546,24 +562,40 @@ func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", key)
 	}
-	roles, err := describedMembers(value, key, "github_apps")
+	members, err := describedMembers(value, key, "github_apps")
 	if err != nil {
 		return nil, err
 	}
 	for _, role := range []string{"implement", "review"} {
-		if roles[role] == nil {
+		if members[role] == nil {
 			return nil, fmt.Errorf("%s.%s is required", key, role)
 		}
 	}
-	implement, err := readGitHubApp(roles["implement"], key+".implement")
+	implement, err := readGitHubApp(members["implement"], key+".implement")
 	if err != nil {
 		return nil, err
 	}
-	review, err := readGitHubApp(roles["review"], key+".review")
+	review, err := readGitHubApp(members["review"], key+".review")
 	if err != nil {
 		return nil, err
 	}
-	return &GitHubApps{Implement: implement, Review: review}, nil
+	apps := &GitHubApps{Implement: implement, Review: review}
+	oneApp, err := readBool(members["one_app_for_both_roles"], key+".one_app_for_both_roles")
+	if err != nil {
+		return nil, err
+	}
+	if oneApp == nil || !*oneApp {
+		return apps, nil
+	}
+	// The setting says one App runs both roles, so two ids are a file that says two things, which
+	// the boot would only find out after reading both Apps' logins from GitHub. The loader refuses
+	// it instead, so `legion config check` refuses it too.
+	if reviewID, implementID := strings.TrimSpace(review.AppID), strings.TrimSpace(implement.AppID); reviewID != implementID {
+		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names App %s and %s.implement App %s: the setting runs one App in both roles",
+			key, key, reviewID, key, implementID)
+	}
+	apps.OneAppForBothRoles = true
+	return apps, nil
 }
 
 func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
@@ -665,7 +697,8 @@ func ResolveGitHubApps(apps GitHubApps) (GitHubApps, error) {
 	if err != nil {
 		return GitHubApps{}, err
 	}
-	return GitHubApps{Implement: implement, Review: review}, nil
+	apps.Implement, apps.Review = implement, review
+	return apps, nil
 }
 
 func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {

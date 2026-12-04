@@ -80,7 +80,10 @@ func seedSessionClaims(t *testing.T, pool *pgxpool.Pool, claims ...ownerClaim) {
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, c := range claims {
-			token := ownerToken(t, c.issue, c.role)
+			token, err := claim.NewToken(project, c.issue, c.role)
+			if err != nil {
+				t.Fatalf("the %s claim token of %s: %v", c.role, c.issue, err)
+			}
 			var turn *time.Time
 			if c.turn {
 				turn = &fixedNow
@@ -93,20 +96,6 @@ func seedSessionClaims(t *testing.T, pool *pgxpool.Pool, claims ...ownerClaim) {
 			}
 		}
 	})
-}
-
-// ownerToken is the token of the claim of role on issue, as seedSessionClaims stores it.
-func ownerToken(t *testing.T, issue string, role claim.Role) claim.Token {
-	t.Helper()
-	project, err := claim.ProjectToken(testProject)
-	if err != nil {
-		t.Fatalf("project token: %v", err)
-	}
-	token, err := claim.NewToken(project, issue, role)
-	if err != nil {
-		t.Fatalf("the %s claim token of %s: %v", role, issue, err)
-	}
-	return token
 }
 
 // ownedMember is a record of the tree: key under parent ("" for the root), in phase at, with
@@ -605,21 +594,10 @@ func TestTheOwningArchitectsBacklogThenDoneEndsAtDone(t *testing.T) {
 		t.Fatalf("the outbox after the done = %#v, want the backlog's rows %#v first", rows, first)
 	}
 	reason := ownerChild + " is done"
-	// The close names each claim the record stores for the child by its token, and reaches each
-	// other role by the role alone (workflow's claimTargets).
-	stored := map[claim.Role]bool{}
-	for _, c := range treeClaims() {
-		if c.issue == ownerChild {
-			stored[c.role] = true
-		}
-	}
 	var closes []effect
 	for _, role := range claim.Roles {
-		request := record.SuperviseRequest{Op: "issue_close", Tree: ownerRoot, Role: role, Generation: 1, Reason: reason}
-		if stored[role] {
-			request.Claim = ownerToken(t, ownerChild, role)
-		}
-		closes = append(closes, effect{kind: record.OutboxKindSupervise, issue: ownerChild, payload: request})
+		closes = append(closes, effect{kind: record.OutboxKindSupervise, issue: ownerChild,
+			payload: record.SuperviseRequest{Op: "issue_close", Tree: ownerRoot, Role: role, Generation: 1, Reason: reason}})
 	}
 	after := []effect{
 		{kind: record.OutboxKindIssueSuspend, issue: ownerChild, payload: record.IssueSuspend{Tree: ownerRoot, Generation: 1, TreeGeneration: 1}},

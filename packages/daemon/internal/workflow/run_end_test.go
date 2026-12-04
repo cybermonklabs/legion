@@ -3,7 +3,9 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // Every move of the table that leaves a step names the end of the run it leaves: the result the
@@ -24,7 +27,7 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 	engine := stepEngine(nil)
 	moved := 0
 	for i, row := range Table {
-		from, _, _, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
+		from, _, _, runs := placeOnWalk(todaysWalk(), row.From)
 		if !runs {
 			continue
 		}
@@ -37,9 +40,9 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 		seedTreeLifecycle(t, pool, key)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 400 + i,
 			Branch: "legion/" + key, HeadSHA: "head", Failing: []string{}})
-		target := record.TaskPlace{}
+		target := phase.Phase("")
 		if row.Trigger == TriggerBackward {
-			target = row.ToPlace
+			target = row.To
 		}
 		var named StepEnd
 		var found bool
@@ -95,7 +98,7 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 	engine := stepEngine(nil)
 	held := 0
 	for i, row := range Table {
-		from, _, _, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
+		from, _, _, runs := placeOnWalk(todaysWalk(), row.From)
 		if !runs {
 			continue
 		}
@@ -108,9 +111,9 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 600 + i,
 			Branch: "legion/" + key, HeadSHA: "head", Failing: []string{}})
 		seedMirrorChild(t, pool, child, "todo", key)
-		target := record.TaskPlace{}
+		target := phase.Phase("")
 		if row.Trigger == TriggerBackward {
-			target = row.ToPlace
+			target = row.To
 		}
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			pr, err := engine.store.PullRequest(ctx, tx, key)
@@ -173,4 +176,25 @@ func TestAnUnmergedCloseEndsAMergeWhoseFenceIsAnEarlierLingers(t *testing.T) {
 		t.Fatalf("after the unmerged close past the deadline LEGION-209's merge is %+v then %+v, want its start and its end", start, end)
 	}
 	assertEnd(t, end, "merge", 0, 3, "stopped", nil)
+}
+
+// Parking ends a running retro on its original walk. Reading the current merge set
+// after the task leaves wrongly sends the end through the fallback for missing plan rows.
+func TestParkingEndsTheRetroOnTheWalkOfTheTaskThatLeft(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-209"
+	r := newRetroRig(t)
+	var logged testlog.Buffer
+	r.engine.log = slog.New(slog.NewTextHandler(&logged, nil))
+	r.root(t, phase.Implementing)
+	r.member(t, key, "LEGION-208", phase.Admitted, 43)
+	r.runTo(t, key, phase.Retro)
+	r.person(t, key, "backlog")
+	if text := logged.String(); strings.Contains(text, "a run on no step of the walk of its run is ended") {
+		t.Fatalf("the park ended a retro as off its walk:\n%s", text)
+	}
+	start, end := runOf(stepWrites(t, r.pool, key), "retro", 0)
+	if !isEnd(end) || end.ID != start.ID || resultOf(end) != string(ResultStopped) {
+		t.Fatalf("the retro after parking: start %+v, end %+v; want one stopped end on its start's record", start, end)
+	}
 }

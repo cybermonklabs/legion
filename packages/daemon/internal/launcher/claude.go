@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"golang.org/x/sys/unix"
 )
 
@@ -47,10 +48,10 @@ const tailWindow = 4096
 // boot timeout plus its stop grace (120 s + 10 s: runtime/sandbox's relaunch), whenever the
 // launcher is connected as that wait begins, which is every relaunch into a running pod. Only a
 // launcher that connects late in a new pod's boot window has less: at least the grace remains, and
-// the proof's half of it is still inside. Where the daemon kept the pod, the start also waits for
-// the slot's gh files to hold its credential (awaitGitHubCredential), and the start itself bounds
-// that wait: it ends at the bound the start names, which the daemon sets to what remains of its own
-// wait before the stop grace, or at a stop of the start's generation.
+// the proof's half of it is still inside. A start that names the credential its role's gh files
+// must hold also waits for them to hold it (awaitGitHubCredential), and the start itself bounds
+// that wait: it ends at the bound the start names, which its sender must set to end before its own
+// wait on the start does, at a stop of the start's generation, or at the end of its connection.
 var resumeLookupTimeout = 30 * time.Second
 
 // resumeLookupBackoff is the wait before each retry of a session table lookup that could not reach
@@ -70,7 +71,7 @@ func newSessionDial(env []string, clientURL string) (sessionDial, error) {
 	if clientURL != "" {
 		return sessionDial{clientURL: clientURL}, nil
 	}
-	if file := strings.TrimSpace(envValue(env, ompsessions.DSNFileVariable)); file != "" {
+	if file := strings.TrimSpace(shimwire.EnvValue(env, ompsessions.DSNFileVariable)); file != "" {
 		return sessionDial{dsnFile: file}, nil
 	}
 	return sessionDial{}, fmt.Errorf("%s names no file", ompsessions.DSNFileVariable)
@@ -212,14 +213,14 @@ type keptState struct {
 // resume, which must be `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl` for the session's own id
 // (claudelaunch.ResumeSession), and a fresh one is found once Claude Code writes it (find).
 func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*claudeKeeper, error) {
-	session := envValue(env, claudelaunch.SessionVariable)
-	if session == "" || envValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
+	session := shimwire.EnvValue(env, claudelaunch.SessionVariable)
+	if session == "" || shimwire.EnvValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
 		return nil, nil
 	}
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("keep Claude Code session %s: "+format, append([]any{session}, args...)...)
 	}
-	configDir := envValue(env, "CLAUDE_CONFIG_DIR")
+	configDir := shimwire.EnvValue(env, "CLAUDE_CONFIG_DIR")
 	if !filepath.IsAbs(configDir) {
 		return nil, refuse("CLAUDE_CONFIG_DIR %q is no absolute directory", configDir)
 	}
