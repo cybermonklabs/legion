@@ -270,43 +270,30 @@ func TestJSReadSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
-func TestProofFrontierGrantNamesOnlyTheTwoDurablesAndItsInbox(t *testing.T) {
-	grant, err := natsgrant.ProofFrontier(nil)
+func TestProofFrontierGrantNamesOnlyTheConfiguredDispatchDurablesAndItsInbox(t *testing.T) {
+	grant, err := natsgrant.ProofFrontier([]string{"EXAMPLE", "SECOND"})
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.Permissions{
 		Publish: []string{
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-status-export",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-status-export",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-status-export.>",
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-checker-main",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-checker-main",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-checker-main.>",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.>",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND.>",
 		},
 		Subscribe: []string{"_INBOX_proof_frontier.>"},
 	}, grant)
 }
 
-func TestProofFrontierGrantAddsOnlyTheNamedDispatchDurables(t *testing.T) {
-	want, err := natsgrant.ProofFrontier(nil)
-	require.NoError(t, err)
-	want.Publish = append(want.Publish,
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
-		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
-		"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.>",
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
-		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
-		"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND.>",
-	)
-	grant, err := natsgrant.ProofFrontier([]string{"EXAMPLE", "SECOND"})
-	require.NoError(t, err)
-	require.Equal(t, want, grant)
-}
-
 func TestProofFrontierGrantRefusesInvalidProjectLists(t *testing.T) {
 	for name, projects := range map[string][]string{
+		"nil list":       nil,
+		"empty list":     {},
 		"empty key":      {""},
 		"exchange scope": {"-"},
-		"wildcard":       {"EXAMPLE", "*"},
+		"wildcard":       {"*"},
+		"wildcard mixed": {"EXAMPLE", "*"},
 		"lowercase":      {"example"},
 		"repeated":       {"EXAMPLE", "EXAMPLE"},
 		"dotted":         {"EXAMPLE.SECOND"},

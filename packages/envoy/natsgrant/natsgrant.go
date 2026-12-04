@@ -926,38 +926,29 @@ func JSRead() Permissions {
 	}
 }
 
-const (
-	// ProofFrontierStatusExportDurable is the pre-provisioned status-export consumer.
-	ProofFrontierStatusExportDurable = "proof-frontier-status-export"
-	// ProofFrontierCheckerMainDurable is the pre-provisioned checker main branch consumer.
-	ProofFrontierCheckerMainDurable = "proof-frontier-checker-main"
-	// ProofFrontierInbox is the workload's reply prefix (nats.CustomInboxPrefix).
-	ProofFrontierInbox = "_INBOX_proof_frontier"
-)
+// ProofFrontierInbox is the workload's reply prefix (nats.CustomInboxPrefix).
+const ProofFrontierInbox = "_INBOX_proof_frontier"
 
-// ProofFrontier lets the proof-frontier service read consumer info, pull messages, and acknowledge
-// messages on two fixed pull consumers on ENVOY_NOTIFICATIONS and on proof-frontier-dispatch-<PROJECT>
-// for each explicitly listed project. Projects must be sorted, unique uppercase keys. An empty
-// list adds no Dispatch consumer. The deployment provisions the consumers and their filters. The
-// grant subscribes only under ProofFrontierInbox. Enable it only on the patched clustered hub
-// (NATS 2.15.3), never on the old rollback hub.
+// ProofFrontier grants consumer info, pull, and acknowledgement on ENVOY_NOTIFICATIONS
+// for proof-frontier-dispatch-<PROJECT> only. Projects must be nonempty, sorted, unique
+// uppercase keys. The grant subscribes only under ProofFrontierInbox. Use it only on
+// the patched NATS hub.
 func ProofFrontier(projects []string) (Permissions, error) {
+	if len(projects) == 0 {
+		return Permissions{}, errors.New("natsgrant: proof-frontier requires at least one project key")
+	}
 	if err := oauthwire.ValidProjects(projects); err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
 	}
 
-	publish := make([]string, 0, 3*(2+len(projects)))
-	addConsumer := func(durablePrefix, project string) {
-		publish = append(publish,
-			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durablePrefix+project,
-			jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+durablePrefix+project,
-			jsAck+bus.Stream+"."+durablePrefix+project+".>",
-		)
-	}
-	addConsumer(ProofFrontierStatusExportDurable, "")
-	addConsumer(ProofFrontierCheckerMainDurable, "")
+	const durablePrefix = bus.Stream + ".proof-frontier-dispatch-"
+	publish := make([]string, 0, 3*len(projects))
 	for _, project := range projects {
-		addConsumer("proof-frontier-dispatch-", project)
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+durablePrefix+project,
+			jsAPI+"CONSUMER.MSG.NEXT."+durablePrefix+project,
+			jsAck+durablePrefix+project+".>",
+		)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}, nil
 }

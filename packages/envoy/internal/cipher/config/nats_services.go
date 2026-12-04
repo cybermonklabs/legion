@@ -37,11 +37,10 @@ type NATSServiceKind string
 // deployment lists one jsread entry for each account its Legion pods run under. The leader
 // step-down service asks the leader of the notification stream, or of one of its consumers, to
 // step down, and reads nothing; a deployment lists one stepdown entry for each account its
-// step-down command runs under. The proof frontier service (natsgrant.ProofFrontier) pulls and
-// acknowledges messages from two fixed notification consumers and one Dispatch consumer per
-// project its entry names. A client asks for a stepdown entry with the CONNECT user
-// natscred.StepDownUser, and for every other kind with natscred.ServiceUser (User), so an
-// account may hold one stepdown entry beside one entry of another kind.
+// step-down command runs under. The proof-frontier service (natsgrant.ProofFrontier) reads only
+// the Dispatch consumer for each project its entry names. A client asks for a stepdown entry
+// with the CONNECT user natscred.StepDownUser, and for every other kind with natscred.ServiceUser
+// (User), so an account may hold one stepdown entry beside one entry of another kind.
 const (
 	NATSDispatch        NATSServiceKind = "dispatch"
 	NATSListener        NATSServiceKind = "listener"
@@ -74,9 +73,8 @@ type NATSService struct {
 	// Account is the platform account whose token the service presents, with its kind: a
 	// ServiceAccount subject, or a Google account address.
 	Account identity.Account
-	// AllProjects takes the kind's whole grant. For proof-frontier, true takes only the two
-	// fixed consumers, not any project's Dispatch consumer. When false, the grant uses Projects
-	// for edge-listener and proof-frontier, or the account's exchange projects for other kinds.
+	// AllProjects takes the kind's whole grant. When false, the grant uses Projects for
+	// edge-listener and proof-frontier, or the account's exchange projects for other kinds.
 	AllProjects bool
 	// Projects lists the project keys in an edge-listener or proof-frontier entry, sorted and
 	// unique. It is nil when the entry lists no keys.
@@ -116,7 +114,7 @@ const (
 // <kind>/<machine id or ->/<scope>=<account> entries, in order. Scope * takes the kind's whole
 // grant and - takes the projects the account's exchange entry lists. An edge listener lists
 // project keys instead: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>. A proof-frontier
-// entry uses * for its two fixed consumers or lists project keys to add Dispatch consumers.
+// entry also requires project keys: proof-frontier/-/<KEY>[,<KEY>…]=<account>.
 // The account is written as BROKER_API_ACCOUNTS writes one (ParseAccount). The parser refuses,
 // naming the entry: an entry of none of these forms or of an unknown kind; a dispatch, listener,
 // webhook-listener or edge-listener entry with no machine id, and a daemon, measure, jsread, proof-frontier,
@@ -132,9 +130,10 @@ const (
 // step-down of the notification stream, which serves every project, and cannot be held to
 // projects; an operator or probe entry with -, since the writer hold and the buckets command reach
 // no project's messages and no project scope can hold a stream create; a proof-frontier entry
-// with - or a non-Kubernetes account; a second operator, probe or proof-frontier entry; an
-// edge listener's entry with * or -; an edge-listener or proof-frontier project list with more
-// than oauthwire.MaxProjects keys, invalid keys, or repeated keys; an account ParseAccount
+// with *, -, an empty scope, or a non-Kubernetes account; a second operator, probe or
+// proof-frontier entry; an edge listener's entry with * or -; an edge-listener or
+// proof-frontier project list with more than oauthwire.MaxProjects keys, invalid keys,
+// or repeated keys; an account ParseAccount
 // refuses (a namespace's default account, a Google default or service-agent account); and
 // an account given twice for one CONNECT user (User), since one
 // account connects as one service for each user: two stepdown entries of one account, or two of
@@ -201,6 +200,12 @@ func parseNATSService(text string) (NATSService, error) {
 	switch {
 	case entry.Kind == NATSEdgeListener && (scope == allProjectsScope || scope == exchangeScope):
 		return NATSService{}, fmt.Errorf("%s entry %q gives an edge listener %s, and an edge listener serves only the projects its entry names: write them as <KEY>[,<KEY>…]", NATSServicesVariable, text, scope)
+	case entry.Kind == NATSEdgeListener || entry.Kind == NATSProofFrontier:
+		projects, err := serviceProjects(text, scope)
+		if err != nil {
+			return NATSService{}, err
+		}
+		entry.Projects = projects
 	case scope == allProjectsScope:
 		entry.AllProjects = true
 	case scope == exchangeScope:
@@ -211,17 +216,9 @@ func parseNATSService(text string) (NATSService, error) {
 			return NATSService{}, fmt.Errorf("%s entry %q holds the JetStream reader to its exchange projects, which its grant cannot be held to: its stream reads list every project's subjects, so write *", NATSServicesVariable, text)
 		case NATSStepDown:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the leader step-down service to its exchange projects, which its grant cannot be held to: it holds the leader step-down of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
-		case NATSProofFrontier:
-			return NATSService{}, fmt.Errorf("%s entry %q must use * for the fixed proof-frontier grant or list project keys to add Dispatch consumers", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}
-	case entry.Kind == NATSEdgeListener || entry.Kind == NATSProofFrontier:
-		projects, err := serviceProjects(text, scope)
-		if err != nil {
-			return NATSService{}, err
-		}
-		entry.Projects = projects
 	default:
 		return NATSService{}, form()
 	}

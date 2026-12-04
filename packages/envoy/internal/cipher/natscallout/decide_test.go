@@ -257,7 +257,7 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
 	now := time.Now()
 	expiry := now.Add(30 * time.Minute)
-	services, err := config.ParseNATSServices("proof-frontier/-/*=" + proofFrontierAccount)
+	services, err := config.ParseNATSServices("proof-frontier/-/EXAMPLE=" + proofFrontierAccount)
 	require.NoError(t, err)
 	deps := Deps{
 		Now: func() time.Time { return now },
@@ -271,7 +271,7 @@ func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
 	}
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("listed"))
 	require.NoError(t, err)
-	grant, err := natsgrant.ProofFrontier(nil)
+	grant, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
 	require.NoError(t, err)
 	require.Equal(t, Decision{
 		Name: "proof-frontier/" + proofFrontierAccount, Grant: grant, Expires: expiry,
@@ -280,8 +280,6 @@ func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
 	// The parser refuses this entry, and a programmatically assembled list must not admit it either.
 	googleEntry := services[0]
 	googleEntry.Account = identity.Account{Kind: google.Kind, Address: measureAccount}
-	exchangeEntry := services[0]
-	exchangeEntry.AllProjects = false
 	for _, row := range []struct {
 		name     string
 		services []config.NATSService
@@ -291,7 +289,6 @@ func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
 		{"not configured", nil, serviceRequest("listed"), labelServiceNotListed},
 		{"same name in another namespace", services, serviceRequest("other-pod"), labelServiceNotListed},
 		{"Google identity", []config.NATSService{googleEntry}, serviceRequest("google"), labelServiceNotListed},
-		{"exchange scope", []config.NATSService{exchangeEntry}, serviceRequest("listed"), labelHeldToProjects},
 		{"stepdown user", services, stepDownRequest("listed"), labelServiceNotListed},
 		{"unverified credential", services, serviceRequest("unverified"), labelServiceToken},
 		{"expired token", services, serviceRequest("expired"), labelTokenNotLive},
@@ -307,21 +304,25 @@ func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
 	}
 }
 
-func TestProofFrontierEntryWithInvalidScopeGetsNoGrant(t *testing.T) {
+func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		allProjects bool
 		projects    []string
 	}{
-		{"invalid project", false, []string{"*"}},
-		{"projects on the fixed grant", true, []string{"EXAMPLE"}},
+		{"no projects", false, nil},
+		{"wildcard scope", true, nil},
+		{"wildcard scope with projects", true, []string{"EXAMPLE"}},
+		{"exchange scope as a project", false, []string{"-"}},
+		{"wildcard as a project", false, []string{"*"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			entry := config.NATSService{
 				Kind: config.NATSProofFrontier, Account: inCluster(proofFrontierAccount),
 				AllProjects: test.allProjects, Projects: test.projects,
 			}
-			grant := serviceGrant(entry)
+			grant, err := scopeGrant(entry, serviceGrant(entry))
+			require.NoError(t, err)
 			require.Equal(t, natsgrant.Permissions{}, grant)
 			refusal := guard(grant)
 			require.NotNil(t, refusal)

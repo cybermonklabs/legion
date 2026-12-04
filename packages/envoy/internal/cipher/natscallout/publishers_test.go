@@ -130,11 +130,13 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 }
 
 // admittedServiceGrants applies scopeGrant and guard to the service's broadest grant for each
-// kind, both proof-frontier forms, and each grant of the operator's hold phases.
+// kind, and each grant of the operator's hold phases.
 func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
 	if kind == config.NATSEdgeListener {
 		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
+	} else if kind == config.NATSProofFrontier {
+		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{"EXAMPLE"}
 	}
 	var admitted []natsgrant.Permissions
 	admit := func(entry config.NATSService, grant natsgrant.Permissions) {
@@ -149,10 +151,6 @@ func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.Opera
 		return admitted
 	}
 	admit(entry, serviceGrant(entry))
-	if kind == config.NATSProofFrontier {
-		entry.AllProjects, entry.Projects = false, []string{"EXAMPLE"}
-		admit(entry, serviceGrant(entry))
-	}
 	return admitted
 }
 

@@ -5250,40 +5250,26 @@ broker refuses one with a machine id or with `-` at its start, naming the entry.
 private while `BROKER_NATS_SERVICES` lists a `jsread` entry. This repository's auth service holds
 no privacy rule for any kind; the rule is the deployment repository's (dispatch://INFRA-6425, R7).
 
-`natsgrant.ProofFrontier(projects)` grants only `CONSUMER.INFO`, `CONSUMER.MSG.NEXT`, and
-`$JS.ACK` on these pull consumers on `ENVOY_NOTIFICATIONS`:
+The `proof-frontier` service can read Dispatch issue events for the start page. List at most one
+`proof-frontier/-/EXAMPLE,SECOND=system:serviceaccount:<namespace>:<name>` entry in
+`BROKER_NATS_SERVICES`. The first `-` means no machine ID. List 1–16 distinct uppercase project
+keys. The scope cannot be `*`, `-`, or empty.
 
-- `proof-frontier-status-export` and `proof-frontier-checker-main`, in both configuration forms.
-- `proof-frontier-dispatch-<PROJECT>` for each project key the entry lists. The durable name
-  preserves the uppercase project key exactly.
+The grant allows consumer info, pull, and acknowledgement only for `proof-frontier-dispatch-<PROJECT>`
+on `ENVOY_NOTIFICATIONS`. Before adding the entry, verify that every listed durable exists on
+that stream, uses explicit acknowledgements, and has exactly the filter
+`notifications.dispatch.issue.<PROJECT>.>` with the same uppercase key as its name.
+The broker authorizes by durable name. It does not create consumers or check their filters.
 
-1. Deploy a broker that recognizes the entry form you use. Use only the patched NATS hub.
-2. Pre-provision each consumer with explicit acknowledgement. Verify the two fixed consumers
-   use their deployment's single source-branch filters. Give each Dispatch consumer the
-   exact filter `notifications.dispatch.issue.<PROJECT>.>` with the same uppercase key as its
-   durable name. The grant does not create consumers or configure their filters.
-3. Add the service entry. It grants access as soon as the broker loads it.
+Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE` from the configured
+non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_frontier`
+(`natsgrant.ProofFrontierInbox`). The grant subscribes only to `_INBOX_proof_frontier.>` and
+does not allow direct publishes to notification topics.
 
-Remove the entry before rolling the broker back to a version that does not recognize it.
-
-Use one `BROKER_NATS_SERVICES` entry:
-
-- `proof-frontier/-/*=system:serviceaccount:<namespace>:<name>` permits only the two fixed
-  consumers. `*` does not grant access to any Dispatch project.
-- `proof-frontier/-/EXAMPLE,SECOND=system:serviceaccount:<namespace>:<name>` also allows the
-  two Dispatch consumers for `EXAMPLE` and `SECOND`. List at most 16 exact uppercase project
-  keys, separated by commas, with no repetitions.
-
-The first `-` means no machine ID. The broker refuses `-` as a scope, arbitrary consumer names,
-Google identities, and static credentials. Use a dedicated, non-default ServiceAccount for this
-workload only. Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE`. Set the
-client reply prefix to `_INBOX_proof_frontier` (`natsgrant.ProofFrontierInbox`).
-
-The only subscription allowed is `_INBOX_proof_frontier.>`. Look up the consumer by name
-without requesting stream info. The grant does not allow stream or consumer enumeration,
-message-get APIs, stream or consumer edits, or direct publishes to notification topics.
-Server-generated replies are separate from direct publishes, as described under `released`
-above.
+Use the grant only on a patched NATS hub. Remove any wildcard `proof-frontier` entry before
+starting the new broker. Add the project-list entry only after the broker with the Dispatch-only
+grant is running. Remove it before rolling back to a broker without the Dispatch-only grant,
+even if that broker accepts the project-list entry.
 
 `natsgrant.StepDown()` is the leader step-down service's grant, a copy, entry for entry, of the
 lists of the static user `envoy-stepdown` the deployment repository renders today. It publishes

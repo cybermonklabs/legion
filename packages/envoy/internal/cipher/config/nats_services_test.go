@@ -212,18 +212,6 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, operator or probe")
 }
 
-func TestParseNATSServicesReadsTheProofFrontierKind(t *testing.T) {
-	const account = "system:serviceaccount:example-ns:example-proof-frontier"
-	const raw = "proof-frontier/-/*=" + account
-	services, err := ParseNATSServices(raw)
-	require.NoError(t, err)
-	require.Equal(t, []NATSService{
-		{Kind: NATSProofFrontier, Account: inCluster(account), AllProjects: true, Text: raw},
-	}, services)
-	require.Equal(t, "proof-frontier/"+account, services[0].Name())
-	require.Equal(t, natscred.ServiceUser, services[0].User())
-}
-
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-proof-frontier"
 	const raw = "proof-frontier/-/SECOND,EXAMPLE=" + account
@@ -232,16 +220,19 @@ func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
 	require.Equal(t, []NATSService{
 		{Kind: NATSProofFrontier, Account: inCluster(account), Projects: []string{"EXAMPLE", "SECOND"}, Text: raw},
 	}, services)
+	require.Equal(t, "proof-frontier/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
 }
 
 func TestParseNATSServicesRefusesInvalidProofFrontierEntries(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-proof-frontier"
-	const first = "proof-frontier/-/*=" + account
+	const first = "proof-frontier/-/EXAMPLE=" + account
 	for _, row := range []struct {
 		name, entry, why string
 	}{
-		{"machine id", "proof-frontier/host-a/*=" + account, "names a machine id"},
-		{"exchange scope", "proof-frontier/-/-=" + account, "must use * for the fixed proof-frontier grant"},
+		{"machine id", "proof-frontier/host-a/EXAMPLE=" + account, "names a machine id"},
+		{"wildcard scope", "proof-frontier/-/*=" + account, "is not a project key"},
+		{"exchange scope", "proof-frontier/-/-=" + account, "is not a project key"},
 		{"empty scope", "proof-frontier/-/=" + account, "is not a project key"},
 		{"empty key", "proof-frontier/-/EXAMPLE,=" + account, "is not a project key"},
 		{"wildcard mixed with keys", "proof-frontier/-/EXAMPLE,*=" + account, "is not a project key"},
@@ -250,10 +241,9 @@ func TestParseNATSServicesRefusesInvalidProofFrontierEntries(t *testing.T) {
 		{"dotted", "proof-frontier/-/EXAMPLE.SECOND=" + account, "is not a project key"},
 		{"too many keys", "proof-frontier/-/AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AN,AO,AP,AQ=" + account, "names at most 16"},
 		{"consumer selector", "proof-frontier/-/proof-frontier-dispatch-EXAMPLE=" + account, "is not a project key"},
-		{"Google account", "proof-frontier/-/*=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
-		{"Google account with projects", "proof-frontier/-/EXAMPLE=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
-		{"namespace default account", "proof-frontier/-/*=system:serviceaccount:example-ns:default", "default service account"},
-		{"static credential shape", "proof-frontier/-/*=nkey:example", "account system:serviceaccount:"},
+		{"Google account", "proof-frontier/-/EXAMPLE=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
+		{"namespace default account", "proof-frontier/-/EXAMPLE=system:serviceaccount:example-ns:default", "default service account"},
+		{"static credential shape", "proof-frontier/-/EXAMPLE=nkey:example", "account system:serviceaccount:"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, err := ParseNATSServices(row.entry)
