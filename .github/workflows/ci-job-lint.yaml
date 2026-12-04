@@ -248,10 +248,11 @@ jobs:
       # plugin that the whole-tree command does not load: its config is
       # packages/dispatch/biome/fixed-waits.json, which no Biome run finds by itself. The package's
       # census runs Biome with it over the package's test files, fails on each fixed wait its
-      # allow-list does not hold, and fails on an allow-list that adds an entry against the same
-      # allow-list at the merge base with main of the pull request's head, read from the event's
-      # payload, or on any other event of the checked-out commit
-      # (`packages/dispatch/e2e/tools/census/base.ts#resolveBase`). The census fetches main, that
+      # allow-list does not hold, and fails on an allow-list of the pull request's head that adds an
+      # entry against the same allow-list at the merge base with main of that head. The head is the
+      # event payload's `pull_request.head.sha`, and on any other event the checked-out commit
+      # (`packages/dispatch/e2e/tools/census/base.ts#resolveHead`,
+      # `packages/dispatch/e2e/tools/census/base.ts#resolveBase`). The census fetches main, that
       # head and the merge base from origin itself, anonymously, as the daemon API contract step
       # above fetches its base. On a pull request and a merge group that step's fetch without blobs
       # has made the checkout a partial clone by then, so the merge base the census reads holds no

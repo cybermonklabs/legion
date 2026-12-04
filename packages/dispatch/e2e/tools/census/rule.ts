@@ -10,8 +10,10 @@
  *  check, so a string literal or a comment is never read as code. A test is a call of `test` or
  *  `it` (or of one of their modifiers) whose first argument is its title and whose later
  *  arguments hold its body as a function; a describe is the same shape on `describe` or
- *  `test.describe`. `titlesOf` names the test that encloses a node by those calls, and
- *  `constValue` reads the value of the `const` a name binds, by the scopes around the name.
+ *  `test.describe`. `titlesOf` names the test that encloses a node by those calls,
+ *  `constValue` reads the value of the `const` a name binds, by the scopes around the name, and
+ *  `importOf` names the module and the export that a name or a member of a namespace binds, by
+ *  the file's imports, so a rule finds an import by what it is and not by its local name.
  *
  *  A shell file is read line by line (`shellParts`): a `#` that starts a word outside quotes
  *  drops the rest of its line, a line that ends in a backslash, `&&`, `||` or `|`, or leaves a
@@ -22,7 +24,8 @@
  *
  *  Nothing here reads the disk, the environment or git: each helper is pure over its arguments.
  *  Inside `parsingOnce`, `parseCode` keeps the syntax tree of each file it reads, so the rules the
- *  census runs over one tree share one parse of each file.
+ *  census runs over one tree share one parse of each file; the imports of each tree are read once
+ *  too, whichever rules ask.
  */
 
 import * as ts from "typescript";
@@ -198,8 +201,97 @@ export function withoutWrappers(expression: ts.Expression): ts.Expression {
   return at;
 }
 
+/** What a local name binds by import: the module's specifier as the file writes it, and the
+ *  export the name binds, `default` for a default import and `*` for the whole module. */
+export type Imported = { readonly module: string; readonly name: string };
+
+/** The specifier that a `require(…)` or an `import(…)` of a string loads, awaited or not. */
+function loadedModule(expression: ts.Expression): string | undefined {
+  const at = withoutWrappers(expression);
+  if (!ts.isCallExpression(at)) return undefined;
+  const loads =
+    at.expression.kind === ts.SyntaxKind.ImportKeyword ||
+    (ts.isIdentifier(at.expression) && at.expression.text === "require");
+  const [specifier] = at.arguments;
+  return loads && specifier !== undefined ? literalText(specifier) : undefined;
+}
+
+/** The imports `importsOf` has read, by syntax tree. */
+const importsByTree = new WeakMap<ts.SourceFile, ReadonlyMap<string, Imported>>();
+
+/** Each local name a file binds to a module, with that module and the export the name binds.
+ *  `import { a }` binds `a` to `a`, `import { a as b }` binds `b` to `a`, `import d` binds `d` to
+ *  `default` and `import * as n` binds `n` to `*`; a type-only import binds nothing. A variable,
+ *  at any scope, whose initializer is a `require` or an `import()` of a string, awaited or not,
+ *  binds its name to `*`, and each name its destructuring takes (`const { a, b: c } =
+ *  require("m")`) to the export it names. The read follows no scope: a name bound anywhere in the
+ *  file stands for its import everywhere in it, and the first binding of a name wins. */
+function importsOf(source: ts.SourceFile): ReadonlyMap<string, Imported> {
+  const known = importsByTree.get(source);
+  if (known !== undefined) return known;
+  const imports = new Map<string, Imported>();
+  const bind = (local: string, module: string, name: string): void => {
+    if (!imports.has(local)) imports.set(local, { module, name });
+  };
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement)) continue;
+    const clause = statement.importClause;
+    const module = literalText(statement.moduleSpecifier);
+    if (clause === undefined || clause.isTypeOnly || module === undefined) continue;
+    if (clause.name !== undefined) bind(clause.name.text, module, "default");
+    const bindings = clause.namedBindings;
+    if (bindings === undefined) continue;
+    if (ts.isNamespaceImport(bindings)) {
+      bind(bindings.name.text, module, "*");
+      continue;
+    }
+    for (const element of bindings.elements) {
+      if (!element.isTypeOnly) {
+        bind(element.name.text, module, (element.propertyName ?? element.name).text);
+      }
+    }
+  }
+  forEachNode(source, (node) => {
+    if (!ts.isVariableDeclaration(node) || node.initializer === undefined) return;
+    const module = loadedModule(node.initializer);
+    if (module === undefined) return;
+    if (ts.isIdentifier(node.name)) {
+      bind(node.name.text, module, "*");
+      return;
+    }
+    if (!ts.isObjectBindingPattern(node.name)) return;
+    for (const element of node.name.elements) {
+      const key = element.propertyName ?? element.name;
+      if (element.dotDotDotToken !== undefined || !ts.isIdentifier(element.name)) continue;
+      if (ts.isIdentifier(key) || ts.isStringLiteral(key))
+        bind(element.name.text, module, key.text);
+    }
+  });
+  importsByTree.set(source, imports);
+  return imports;
+}
+
+/** The module and the export an expression names by the imports of its file (`importsOf`), past
+ *  its wrappers: the export a name binds (`b` of `import { a as b }` names `a`), or a member of a
+ *  name bound to a whole module (`n.a` names `a`, where `n` is a namespace import, a default
+ *  import or a `require` or `import()` bound to a name, so `import fs from "node:fs"` reaches
+ *  `fs.readFileSync` as a CommonJS module's default does). Nothing for a name that binds no
+ *  import, for a name bound to a whole module, and for any other expression. */
+export function importOf(expression: ts.Expression): Imported | undefined {
+  const at = withoutWrappers(expression);
+  const imports = importsOf(at.getSourceFile());
+  if (ts.isIdentifier(at)) {
+    const bound = imports.get(at.text);
+    return bound?.name === "*" ? undefined : bound;
+  }
+  if (!ts.isPropertyAccessExpression(at) || !ts.isIdentifier(at.expression)) return undefined;
+  const bound = imports.get(at.expression.text);
+  if (bound === undefined || (bound.name !== "*" && bound.name !== "default")) return undefined;
+  return { module: bound.module, name: at.name.text };
+}
+
 /** Whether a declaration's name binds `wanted`: the name itself, or a name of a destructuring. */
-function bindsName(name: ts.BindingName, wanted: string): boolean {
+export function bindsName(name: ts.BindingName, wanted: string): boolean {
   if (ts.isIdentifier(name)) return name.text === wanted;
   return name.elements.some(
     (element) => !ts.isOmittedExpression(element) && bindsName(element.name, wanted)

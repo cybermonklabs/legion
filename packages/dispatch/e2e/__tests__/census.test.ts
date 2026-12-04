@@ -1,7 +1,7 @@
 /** Job: bun test cannot verify the census CLI's baseline comparisons, revision reads, or base
  *  resolution on its own, so these rows run the census command in scratch git repositories.
  *
- *  The rows G-1 through G-22, I-1 and B-1 through B-5 hold the command of `e2e/tools/census/`,
+ *  The rows G-1 through G-23, I-1 and B-1 through B-8 hold the command of `e2e/tools/census/`,
  *  and A-1 through A-10 and F-1 through F-4 its `fixed-waits` rule. G-22 holds that a rewrite
  *  with no `--rule` takes `fixed-waits` too, and that the check with no `--rule` does not. All
  *  planted rule inputs live in `fixtures/census/command.txt` (and F-1's in
@@ -545,10 +545,12 @@ test("G-12: base with no baseline file validates against base tree and pinned he
   const case1 = runCensus(repo, ["--rule", "stopped-write-note", "--base", baseSha]);
   expect(case1.exitCode).toBe(0);
 
-  // 2. A head line not at the base -> exit 1
+  // 2. A head line not at the base (and held by the checked tree) -> exit 1
+  writeFiles(repo.root, { [betaFile]: fixture("stopped-write-beta") });
   writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
   const case2 = runCensus(repo, ["--rule", "stopped-write-note", "--base", baseSha]);
   expect(case2.exitCode).toBe(1);
+  rmSync(join(repo.root, betaFile));
 
   // 3. A line with #3924 whose item is added at the pinned commit -> exit 0 printing "accepted by #3924"
   // Also count fetches via GIT_TRACE2_EVENT in a fresh shallow clone to prove one fetch per missing revision.
@@ -810,6 +812,54 @@ test("G-20: item held at merge base and pinned head but removed in working tree 
   expect(check.output).toContain("#3924");
 });
 
+test("G-23: landing rule warns on stale lines above base and tree, and fails on lines the tree holds above base", () => {
+  const repo = createRepo({
+    [alphaFile]: fixture("stopped-write-alpha"),
+    [inboxFile]: spyonFile(1),
+  });
+  const baseSha = git(repo.root, repo.env, ["rev-parse", "HEAD"]);
+
+  // Base holds no baselines; head lands baselines with an extra item (beta) and count (3, vs
+  // base 1 and tree 1) — the RelatedItems shape after main removed items post-seeding.
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
+  writeBaseline(repo.root, "spyon-api", [`${inboxFile}\t3`]);
+
+  const stale = runCensus(repo, [
+    "--rule",
+    "stopped-write-note",
+    "--rule",
+    "spyon-api",
+    "--base",
+    baseSha,
+  ]);
+  expect(stale.exitCode).toBe(0);
+  expect(stale.output).toContain(`stopped-write-note: stale: ${itemLine("beta")}`);
+  expect(stale.output).toContain(
+    `spyon-api: stale: ${inboxFile}: count 1 is below baseline allowance 3`
+  );
+  expect(stale.stderr).not.toContain("added entry");
+  expect(stale.stderr).not.toContain("raised count");
+
+  // When the checked tree itself holds the extra item and the raised count above base, landing fails.
+  writeFiles(repo.root, {
+    [betaFile]: fixture("stopped-write-beta"),
+    [inboxFile]: spyonFile(3),
+  });
+  const added = runCensus(repo, [
+    "--rule",
+    "stopped-write-note",
+    "--rule",
+    "spyon-api",
+    "--base",
+    baseSha,
+  ]);
+  expect(added.exitCode).toBe(1);
+  expect(added.stderr).toContain(
+    `stopped-write-note: added entry: ${itemLine("beta")} (not at base)`
+  );
+  expect(added.stderr).toContain(`spyon-api: raised count: ${inboxFile}\t3 (base count 1)`);
+});
+
 test("I-1: web-tests population matches the files bun test collects under --reporter=junit", () => {
   const repo = createRepo();
   const webSrc = join(repo.root, "packages", "dispatch", "web", "src", "i1");
@@ -999,14 +1049,15 @@ test("B-3: GITHUB_EVENT_NAME=pull_request in a depth=1 clone resolves head's mer
       GITHUB_EVENT_PATH: eventPath,
     });
     expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain(`base: ${newerMain} `);
     expect(result.stderr).toContain("added entry");
     expect(result.stderr).toContain(betaFile);
     expect(result.stderr).not.toContain(mainExtraFile);
   }
 
   // Case B: stacked PR whose target branch merged newer main after child forked.
-  // Base must be forkBase (where child forked from main), NOT parentTip or newerMain.
-  // So mainExtraFile (added in newerMain, absent at forkBase) is ALSO reported as an added entry!
+  // Base must be forkBase (where child forked from main), NOT parentTip or newerMain, and the
+  // baseline check compares childHead's baselines (alpha, beta) with forkBase's (alpha).
   {
     const clone = shallowClone("b3-stacked", origin, "pr-merge-ref");
     const eventPath = join(clone.scratch, "event.json");
@@ -1016,9 +1067,10 @@ test("B-3: GITHUB_EVENT_NAME=pull_request in a depth=1 clone resolves head's mer
       GITHUB_EVENT_PATH: eventPath,
     });
     expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain(`base: ${forkBase} `);
     expect(result.stderr).toContain("added entry");
-    // Proves comparison was against forkBase (which lacked mainExtraFile), not parentTip/newerMain
-    expect(result.stderr).toContain(mainExtraFile);
+    expect(result.stderr).toContain(betaFile);
+    expect(result.stderr).not.toContain(mainExtraFile);
   }
 });
 
@@ -1062,6 +1114,132 @@ test("B-5: no origin/main to fetch exits 1 naming main", () => {
   const result = runCensus(repo, ["--rule", "stopped-write-note"]);
   expect(result.exitCode).toBe(1);
   expect(result.output.toLowerCase()).toContain("main");
+});
+
+test("B-6: GITHUB_EVENT_NAME=pull_request on an open PR forked before baselines landed passes against main's baselines", () => {
+  const source = createRepo({ [alphaFile]: fixture("clean-web-test") });
+  const forkBase = commitAll(source, "main before baselines landed");
+
+  // Open PR (like #2813 or an unrelated Go PR) forked from forkBase and touches no baseline.
+  git(source.root, source.env, ["checkout", "-b", "open-pr", forkBase]);
+  writeFiles(source.root, { "packages/daemon/open-pr.go": "package daemon\n" });
+  const openPrHead = commitAll(source, "open PR unrelated change");
+
+  // Later on main, before the census lands, main holds an existing item; then the census lands its baseline.
+  git(source.root, source.env, ["checkout", "main"]);
+  writeFiles(source.root, { [alphaFile]: fixture("stopped-write-alpha") });
+  commitAll(source, "main gains an item before census lands");
+  writeBaseline(source.root, "stopped-write-note", [itemLine("alpha")]);
+  writeHeads(source.root, []);
+  const mainWithBaselines = commitAll(source, "main lands census baselines");
+
+  // GitHub checks out the synthetic merge commit merge(mainWithBaselines, openPrHead).
+  git(source.root, source.env, ["checkout", "-b", "open-pr-merge-ref", mainWithBaselines]);
+  git(source.root, source.env, ["merge", "--no-ff", "-m", "merge open PR into main", openPrHead]);
+
+  git(source.root, source.env, ["checkout", "main"]);
+  const origin = createBareOrigin(source);
+  git(source.root, source.env, [
+    "push",
+    "origin",
+    "open-pr-merge-ref:refs/heads/open-pr-merge-ref",
+  ]);
+  git(source.root, source.env, ["push", "origin", `${openPrHead}:refs/heads/open-pr`]);
+
+  const clone = shallowClone("b6-pre-baseline-pr", origin, "open-pr-merge-ref");
+  const eventPath = join(clone.scratch, "event.json");
+  writeFileSync(eventPath, JSON.stringify({ pull_request: { head: { sha: openPrHead } } }));
+  const result = runCensus(clone, ["--rule", "stopped-write-note"], {
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_EVENT_PATH: eventPath,
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr).not.toContain("added entry");
+});
+
+test("B-7: CENSUS_HEAD and --head name the commit whose baselines are compared with the base", () => {
+  const repo = createRepo({ [alphaFile]: fixture("stopped-write-alpha") });
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha")]);
+  const baseSha = commitAll(repo, "base with alpha");
+
+  // Head commit edits no baseline.
+  writeFiles(repo.root, { "packages/dispatch/web/src/unrelated.ts": "export const u = 1;\n" });
+  const headSha = commitAll(repo, "head touches no baseline");
+
+  // The checked tree adds beta and its baseline line.
+  writeFiles(repo.root, { [betaFile]: fixture("stopped-write-beta") });
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
+
+  // Without CENSUS_HEAD / --head, the checked tree's baselines are compared -> added entry.
+  const withoutHead = runCensus(repo, ["--rule", "stopped-write-note", "--base", baseSha]);
+  expect(withoutHead.exitCode).toBe(1);
+  expect(withoutHead.stdout).toContain("head: the checked tree ");
+  expect(withoutHead.stderr).toContain("added entry");
+  expect(withoutHead.stderr).toContain(betaFile);
+
+  // With CENSUS_HEAD, headSha's baselines (alpha alone) are compared with baseSha's -> exit 0.
+  const viaEnv = runCensus(repo, ["--rule", "stopped-write-note", "--base", baseSha], {
+    CENSUS_HEAD: headSha,
+  });
+  expect(viaEnv.exitCode).toBe(0);
+  expect(viaEnv.stdout).toContain(`head: ${headSha} `);
+  expect(viaEnv.stderr).not.toContain("added entry");
+
+  // With --head, the same.
+  const viaCli = runCensus(repo, [
+    "--rule",
+    "stopped-write-note",
+    "--base",
+    baseSha,
+    "--head",
+    headSha,
+  ]);
+  expect(viaCli.exitCode).toBe(0);
+  expect(viaCli.stdout).toContain(`head: ${headSha} `);
+  expect(viaCli.stderr).not.toContain("added entry");
+});
+
+test("B-8: pull_request fails on a baseline line the head adds even when the merge ref does not hold it", () => {
+  const source = createRepo({ [alphaFile]: fixture("stopped-write-alpha") });
+  writeBaseline(source.root, "stopped-write-note", [itemLine("alpha")]);
+  const forkBase = commitAll(source, "main with alpha");
+
+  // PR head adds beta and its baseline line.
+  git(source.root, source.env, ["checkout", "-b", "pr-head", forkBase]);
+  writeFiles(source.root, { [betaFile]: fixture("stopped-write-beta") });
+  writeBaseline(source.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
+  const prHead = commitAll(source, "pr adds beta and baseline line");
+
+  // Merge ref carries main's tree (alpha + alpha's baseline only; no beta item and no beta line).
+  git(source.root, source.env, ["checkout", "-b", "pr-merge-ref", forkBase]);
+  git(source.root, source.env, [
+    "merge",
+    "--no-ff",
+    "-s",
+    "ours",
+    "-m",
+    "merge ref without head baseline line",
+    prHead,
+  ]);
+
+  git(source.root, source.env, ["checkout", "main"]);
+  const origin = createBareOrigin(source);
+  git(source.root, source.env, ["push", "origin", "pr-merge-ref:refs/heads/pr-merge-ref"]);
+  git(source.root, source.env, ["push", "origin", `${prHead}:refs/heads/pr-head`]);
+
+  const clone = shallowClone("b8-head-only-baseline", origin, "pr-merge-ref");
+  const eventPath = join(clone.scratch, "event.json");
+  writeFileSync(eventPath, JSON.stringify({ pull_request: { head: { sha: prHead } } }));
+  const result = runCensus(clone, ["--rule", "stopped-write-note"], {
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_EVENT_PATH: eventPath,
+  });
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain(`base: ${forkBase} `);
+  expect(result.stdout).toContain(`head: ${prHead} `);
+  expect(result.stderr).toContain("added entry");
+  expect(result.stderr).toContain(betaFile);
+  expect(result.stderr).not.toContain("new item");
 });
 
 const waitsFile = "packages/dispatch/web/src/waits.test.ts";
@@ -1154,7 +1332,7 @@ test("A-5: a listed multi-line new Promise whose timer changes is a new item and
   writeFiles(repo.root, { [waitsFile]: fixture("wait-promise-60") });
   const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
   expect(result.exitCode).toBe(1);
-  expect(result.output).toContain(`fixed-waits: new item: ${entryOf(after).replace("\t", ": ")}`);
+  expect(result.output).toContain(`fixed-waits: new item: ${after.file}: ${after.content}`);
   expect(result.output).toContain(`fixed-waits: stale: ${entryOf(before)}`);
 });
 

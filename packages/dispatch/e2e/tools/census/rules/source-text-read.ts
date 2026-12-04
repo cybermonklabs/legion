@@ -10,7 +10,12 @@
  *  the name of the path binds in the file, followed as far as the consts go. Its content is the
  *  call's text. A comment or a string that names such a read is no call; a path of another kind
  *  (`package.json`, a `.json` fixture) is none, and so is a path the file does not build of
- *  literals (a parameter, a loop's variable, a property, a call of a function of its own).
+ *  literals (a parameter, a loop's variable, a property, a call of a function of its own). The
+ *  read is named as the file writes it, bare or as a member of any object (`fs.readFileSync`),
+ *  or as the export `readFileSync` or `readFile` of `node:fs`, `fs`, `node:fs/promises` or
+ *  `fs/promises` under any local name or through a namespace (`importOf`):
+ *  `import { readFileSync as readText }` makes `readText(…)` a read, and `readText` bound to an
+ *  export of another module, or a function of the file's own, is none.
  *
  *  A test that checks how source is written, and not what the code does, declares it on the line
  *  directly above the read: a comment that starts `census: checks how source is written:` and
@@ -27,6 +32,7 @@ import {
   calleeName,
   constValue,
   forEachNode,
+  importOf,
   isCodeFile,
   literalText,
   oneLine,
@@ -41,14 +47,21 @@ const sourceEndings = [".ts", ".tsx", ".mts", ".cts"];
 /** The calls whose path ends in their last argument, and those whose path is their first. */
 const pathJoins = new Set(["join", "resolve"]);
 const pathWrappers = new Set(["fileURLToPath", "URL", "pathToFileURL"]);
+const readNames = new Set(["readFileSync", "readFile"]);
+const fsModules = new Set(["node:fs", "fs", "node:fs/promises", "fs/promises"]);
 
-/** Whether a call reads a file: `readFileSync`, `readFile` (bare or of a module) or `Bun.file`. */
+/** Whether a call reads a file: `readFileSync` or `readFile` (bare, of any object, or of an fs
+ *  module under any local name) or `Bun.file`. */
 function isRead(call: ts.CallExpression): boolean {
   const callee = call.expression;
-  if (ts.isIdentifier(callee)) return callee.text === "readFileSync" || callee.text === "readFile";
+  if (ts.isIdentifier(callee) && readNames.has(callee.text)) return true;
+  const imported = importOf(callee);
+  if (imported !== undefined && fsModules.has(imported.module) && readNames.has(imported.name)) {
+    return true;
+  }
   if (!ts.isPropertyAccessExpression(callee)) return false;
   const name = callee.name.text;
-  if (name === "readFileSync" || name === "readFile") return true;
+  if (readNames.has(name)) return true;
   return name === "file" && ts.isIdentifier(callee.expression) && callee.expression.text === "Bun";
 }
 

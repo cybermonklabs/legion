@@ -1,5 +1,8 @@
 packages/dispatch/web/src/__tests__/ask-card.test.tsx	AskCard copies its dispatch:// reference under its issue, else under the owning document
+packages/dispatch/web/src/__tests__/event-feed-socket.test.tsx	a batch of events refreshes once its injected window passes, not before	#7125
+packages/dispatch/web/src/__tests__/event-feed-socket.test.tsx	a credential list from a configured broker is polled at the injected interval	#7125
 packages/dispatch/web/src/__tests__/sidebar.test.ts	sidebar never requests the full issue list
+packages/dispatch/web/src/components/DataTable.test.tsx	a real-clock scroll gives the virtualizer an inert reset delay	#7125
 packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx	Enter sends while the session is mid-turn
 packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	Agents keeps an issue-attached legacy reply on its issue message route
 packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	Agents loads only open issues when an optional picker is opened
@@ -20,6 +23,7 @@ packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	opening
 packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx	reads the agents list once for the whole list, not once per pending row
 packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	Deny on a box-approve request posts the code
 packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	ticking approve and pressing Approve sends scopes [approve] through the credential request's state write	#6606
+packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	ticking approve and pressing Approve sends scopes [approve] through the credential request's state write	#7045
 packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	ticking approve and pressing Approve sends scopes [approve] through the v1 approve route
 packages/dispatch/web/src/features/dashboard/ThreadItem.test.tsx	the reply control sends no agents read until the reader reaches it
 packages/dispatch/web/src/features/delivery/WindowControl.test.tsx	a custom range applies its whole UTC days
@@ -27,6 +31,7 @@ packages/dispatch/web/src/features/delivery/WindowControl.test.tsx	a preset call
 packages/dispatch/web/src/features/doc/ApprovalChip.test.tsx	clicking Approve posts an approved review and refreshes the issue and inbox
 packages/dispatch/web/src/features/going/ConversationView.test.tsx	Copy of an answer gives each time in it as the words it shows, never its link	#3924
 packages/dispatch/web/src/features/inbox/AskAnswerArea.test.tsx	opening the ask's @ picker reads the registry again, so a session started since the last poll is offered
+packages/dispatch/web/src/features/inbox/AskRecipients.test.tsx	the recipients are read again once their injected staleness passes, not before	#7125
 packages/dispatch/web/src/features/inbox/AssigneeFilter.test.tsx	the people are read on the first open and then kept, never on a render
 packages/dispatch/web/src/features/inbox/Inbox.test.tsx	an unchanged old Inbox cache does not refetch every thread on remount
 packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx	on a phone the item names the waiting lead document while the second is still being read
@@ -71,5 +76,6 @@ packages/dispatch/web/src/features/refs/reference-target.test.ts	hovering an ask
 packages/dispatch/web/src/features/refs/reference-target.test.ts	hovering an issue warms the full issue and its spec text, which the hover card shows
 packages/dispatch/web/src/features/refs/reference-target.test.ts	hovering an issue's document warms its issue summary and its text, not the full issue
 packages/dispatch/web/src/features/search/NewIssueOffer.test.tsx	offers words that matched nothing as a new issue and writes nothing until it is pressed
+packages/dispatch/web/src/features/shell/DeploymentResilience.test.tsx	waits for the injected interval before checking for another deployment on focus	#7125
 packages/dispatch/web/src/features/shell/DeploymentResilience.test.tsx	waits one minute before checking for another deployment on focus
 packages/dispatch/web/src/features/shell/DeploymentResilience.test.tsx	warms the headless Markdown renderer once after the first paint

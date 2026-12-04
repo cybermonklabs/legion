@@ -2,11 +2,14 @@ packages/dispatch/web/src/app-sign-out.test.tsx	stoppedWriteNote("the sign-out",
 packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx	stoppedWriteNote("the switch", "sent", { anew: "Picking a model or thinking level again sends a new switch.", })
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { again: "Upload", method: "POST", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { again: "Upload", stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { again: "Upload", stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { anew: "Uploading the file again is a new upload, which Dispatch may store a second time.", })
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { method: "POST", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/artifacts/DocumentWayBack.test.tsx	stoppedWriteNote("the removal of “Lauch notes”", "made", { again: "Remove", method: "DELETE", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/artifacts/DocumentWayBack.test.tsx	stoppedWriteNote("the removal of “Lauch notes”", "made", { again: "Remove", stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/artifacts/DocumentWayBack.test.tsx	stoppedWriteNote("the removal of “Lauch notes”", "made", { again: "Remove", stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx	stoppedWriteNote("the dismissal of this request", "made", { anew: "Pressing Dismiss again sends a new dismissal.", })
 packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	stoppedWriteNote("the approval", "made", { anew: "Pressing Approve again sends a new approval.", })
 packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	stoppedWriteNote("the denial", "made", { anew: "Pressing Deny again sends a new denial." })
@@ -21,6 +24,7 @@ packages/dispatch/web/src/features/doc/NameVersionDialog.test.tsx	stoppedWriteNo
 packages/dispatch/web/src/features/doc/ProofDocument.admission.test.tsx	stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", { anew: "Rebuilding again sends a new rebuild.", })
 packages/dispatch/web/src/features/document/DocumentPage.test.tsx	stoppedWriteNote("this agent's unsubscribe from “Design notes”", "made", { method: "DELETE", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/document/DocumentPage.test.tsx	stoppedWriteNote("this agent's unsubscribe from “Design notes”", "made", { stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/document/DocumentPage.test.tsx	stoppedWriteNote("this agent's unsubscribe from “Design notes”", "made", { stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/inbox/AskCard.stopped-writes.test.tsx	stoppedWriteNote("the hand-on of this question", "made", { method: "PUT", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/inbox/AskCard.stopped-writes.test.tsx	stoppedWriteNote("the hand-on of this question", "made", { stopped: new SendStoppedError(), })	#6606
 packages/dispatch/web/src/features/inbox/AskCard.stopped-writes.test.tsx	stoppedWriteNote("your answer", "saved", { anew: "The question has closed, and the record above shows how.", })
@@ -84,8 +88,10 @@ packages/dispatch/web/src/features/project/DocumentList.test.tsx	stoppedWriteNot
 packages/dispatch/web/src/features/project/IssueBoard.test.tsx	stoppedWriteNote("the move of CORE-1", "made", { anew: "The board is read again from Dispatch, and moving the card again sends a new move.", })
 packages/dispatch/web/src/features/project/IssuesTable.test.tsx	stoppedWriteNote("the epic “Committed once”", "made", { method: "POST", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/project/IssuesTable.test.tsx	stoppedWriteNote("the epic “Committed once”", "made", { stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/project/IssuesTable.test.tsx	stoppedWriteNote("the epic “Committed once”", "made", { stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/project/IssuesTable.test.tsx	stoppedWriteNote(`the change to ${key}`, "saved", { method: "PATCH", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/project/IssuesTable.test.tsx	stoppedWriteNote(`the change to ${key}`, "saved", { stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/project/IssuesTable.test.tsx	stoppedWriteNote(`the change to ${key}`, "saved", { stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/search/NewIssueOffer.test.tsx	stoppedWriteNote("its first criterion", "made", { anew: "Nothing here makes it again: open CORE-7 to see whether it was.", })
 packages/dispatch/web/src/features/search/NewIssueOffer.test.tsx	stoppedWriteNote("the new issue", "made", { anew: "Pressing Make a new issue again sends it as a new create.", })
 packages/dispatch/web/src/features/search/SendToAgentOffer.test.tsx	stoppedWriteNote(`your message to the agent on ${issueKey}`, "sent", { anew: "Pressing Send this to the agent again sends it as a new message.", })
@@ -93,15 +99,22 @@ packages/dispatch/web/src/features/settings/AgentTokensSection.test.tsx	stoppedW
 packages/dispatch/web/src/features/settings/AgentTokensSection.test.tsx	stoppedWriteNote("the new agent token", "made", { stopped: new SendStoppedError(), })	#6606
 packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.test.tsx	stoppedWriteNote("the architecture source", "saved", { method: "PUT", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.test.tsx	stoppedWriteNote("the architecture source", "saved", { stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.test.tsx	stoppedWriteNote("the architecture source", "saved", { stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.test.tsx	stoppedWriteNote("the refresh of the architecture source legion/arch for CORE", "made", { method: "POST", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.test.tsx	stoppedWriteNote("the refresh of the architecture source legion/arch for CORE", "made", { stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.test.tsx	stoppedWriteNote("the refresh of the architecture source legion/arch for CORE", "made", { stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.test.tsx	stoppedWriteNote("the removal of the architecture source legion/arch for CORE", "made", { method: "DELETE", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.test.tsx	stoppedWriteNote("the removal of the architecture source legion/arch for CORE", "made", { stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.test.tsx	stoppedWriteNote("the removal of the architecture source legion/arch for CORE", "made", { stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/settings/LegionDaemonsSection.test.tsx	stoppedWriteNote("the Legion daemon of ACME", "saved", { method: "PUT", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/settings/LegionDaemonsSection.test.tsx	stoppedWriteNote("the Legion daemon of ACME", "saved", { stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/settings/LegionDaemonsSection.test.tsx	stoppedWriteNote("the Legion daemon of ACME", "saved", { stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/settings/LegionDaemonsSection.test.tsx	stoppedWriteNote("the removal of ACME's Legion daemon", "made", { method: "DELETE", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/settings/LegionDaemonsSection.test.tsx	stoppedWriteNote("the removal of ACME's Legion daemon", "made", { stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/settings/LegionDaemonsSection.test.tsx	stoppedWriteNote("the removal of ACME's Legion daemon", "made", { stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/settings/ProjectsSection.test.tsx	stoppedWriteNote("the default assignee", "saved", { method: "PUT", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/settings/ProjectsSection.test.tsx	stoppedWriteNote("the default assignee", "saved", { stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/settings/ProjectsSection.test.tsx	stoppedWriteNote("the default assignee", "saved", { stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/settings/ProjectsSection.test.tsx	stoppedWriteNote("the new project", "made", { method: "POST", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/settings/ProjectsSection.test.tsx	stoppedWriteNote("the new project", "made", { stopped: new SendStoppedError(), })	#6606
+packages/dispatch/web/src/features/settings/ProjectsSection.test.tsx	stoppedWriteNote("the new project", "made", { stopped: new SendStoppedError(), })	#7045
