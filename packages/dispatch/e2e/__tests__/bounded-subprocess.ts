@@ -61,8 +61,7 @@
  * three per CPU, on a pod of 3 CPUs, from 2026-11-15 to 2026-11-16. Three readings are older, and
  * each names the run it came from: the driver's 3.59 s and the listing's 76.20 s and 78.4 s. A
  * later run may read more: a bound holds while it stays at least three times the largest reading
- * of its kind, and that is what a reader of a new run checks. The reading behind `twoStackBuild`
- * was taken from cold, on a pod with four cores.
+ * of its kind, and that is what a reader of a new run checks.
  *
  * - `short`, against 11.95 s: what the one `playwright test --help` of `playwright-argv.test.ts`
  *   cost. The other short commands, the two compare-recordings runs, the two `bun --eval`
@@ -78,8 +77,6 @@
  *   of its own, so the inner bound fires first and the inner message is what the reader sees. The
  *   30 s is the tool's own start and the work it does outside its two listings. The generation
  *   that `row-map.test.ts` waits for cost 45.23 s at most.
- * - `twoStackBuild`, against about nine minutes, measured from cold on that four-core pod. That
- *   child builds two stacks, and each stack is a Go build and an initdb.
  * - `edgeRun`, against 175.0 s: the slowest of 30 runs, one after another, of
  *   `e2e/acceptance/outside-edge-refusals.sh` against one stand-in edge of its tests, with their
  *   lists and probe bounds, on a dev box of 288 CPUs at a 1-minute load of 1,024 to 1,892 on
@@ -122,8 +119,7 @@
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
  * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child after 30 s, a listing
  * after 6 minutes, the generation after 6.5 minutes, a run of the Codex leg after 3 minutes, a run
- * of the public leg after 4 minutes, a run of the edge check after 9 minutes, and
- * the two-stack build after 30 minutes.
+ * of the public leg after 4 minutes, and a run of the edge check after 9 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
  * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
@@ -131,16 +127,14 @@
  * 140641118486, 140655511529 and 140663760909) on 2026-11-27, and the lane started 84 to 102 s
  * in. A stuck listing therefore fails about 8 minutes into the job, and a stuck run of the edge
  * check about 11: longer than any green run of the job, and inside its limit, so the job reports
- * the failure rather than losing it to a kill from outside. The largest row limit below the
- * two-stack row's is 1 110 000 ms, on the edge check's host-name row, which runs the check twice;
+ * the failure rather than losing it to a kill from outside. The largest row limit is
+ * 1 110 000 ms, on the edge check's host-name row, which runs the check twice;
  * a hung run of it fails at its own 540 s bound, and the row's limit fires only when the row itself
  * stalls outside its children. Each row that runs the edge check once states 570 000 ms, and the
  * two rows that start seven `short` children one after another state 450 000 ms (the first rows of
  * `harness-signin.test.ts` and of the `DISPATCH_E2E_PROCESSES` block of
  * `round-robin-proxy.test.ts`, each read from its lists through a spread the guard does not
- * total): a hung child of either fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
- * longer than the job and never fires there: that row skips unless `DISPATCH_E2E_PG_BIN` or
- * `DISPATCH_E2E_PG_IMAGE` names a Postgres, and no job of `ci.yaml` names either.
+ * total): a hung child of either fails at its own 60 s bound.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -158,8 +152,6 @@ export const bounds = Object.freeze({
   listing: 360_000,
   /** `bun e2e/tools/row-map.ts`, which starts two listings of its own. */
   generation: 390_000,
-  /** The `bun --eval` of `second-global-setup.test.ts`, which builds two stacks. */
-  twoStackBuild: 1_800_000,
   /** One run of `e2e/acceptance/outside-edge-refusals.sh` that probes a stand-in edge. */
   edgeRun: 540_000,
   /** One run of `e2e/acceptance/outside-agent-codex.sh` against the stand-ins of its tests. */

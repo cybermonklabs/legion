@@ -467,10 +467,9 @@ test("a kill takes a running child through child.kill, and what it started by pa
   // started that took the tokens' variable out of their environment, as `env -u` does, so the
   // child's pid alone finds each: the first in the table, and the last, which ended already.
   // Each is signalled, the one that ended as well, and all three are gone at read 2. The child
-  // gets SIGKILL, which no process can trap: the `bun --eval` of `e2e/global-setup.ts` that
-  // `second-global-setup.test.ts` bounds traps SIGTERM (`e2e/harness-pool.ts`), and ends only
-  // once its listener has stopped its stacks, or never where that listener cannot run, while
-  // the kill signals the child once.
+  // gets SIGKILL, which no process can trap: the `bun --eval` of `e2e/global-setup.ts` traps
+  // SIGTERM (`e2e/harness-pool.ts`), and ends only once its listener has stopped its stacks, or
+  // never where that listener cannot run, while the kill signals the child once.
   const [left, ended] = [process.pid + 2, process.pid + 3];
   const child: Listed = {
     pid: scriptedChild.pid,
