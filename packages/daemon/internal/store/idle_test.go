@@ -1562,14 +1562,14 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 }
 
 // Under the key by step a role can hold a phases row for each step it runs, so the idle view's
-// phasesOf reads each role's row now — the one record.PhaseRowOf picks over the rows — into
-// view.Phases, its claim and its step. The rows contrast the claims that read must pick the row now
-// over, including a highest-entry row a new generation cleared above an older row that still runs a
-// step.
-func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
+// phasesOf reads each role's row now — the one record.PhaseRowOf picks over those rows — into
+// view.Phases, with its claim and its step. The cases contrast rows that phasesOf must pick the row
+// now over, including a highest-entry row a new generation cleared above an older row that still
+// runs a step.
+func TestTheIdleViewReadsAnImplementersRowNowIntoPhases(t *testing.T) {
 	t.Parallel()
-	own := claim.Token("legion-legion-legion-208-implementer")
-	keyed := claim.Token("legion-legion-legion-208-implementer-2")
+	own := rootToken(claim.RoleImplementer)
+	numbered := secondAgentClaimToken(t, claim.RoleImplementer)
 	// row is one phases row of the implementer, by its step, its claim and its entry.
 	type row struct {
 		stepTask  string
@@ -1583,18 +1583,18 @@ func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
 	}{
 		{name: "the highest-entry row's claim decides over an older row of the own claim",
 			rows: []row{
-				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 2},
+				{stepTask: "a", stepPlace: 1, claim: numbered, entry: 2},
 				{stepTask: "a", stepPlace: 0, claim: own, entry: 1},
 			}},
 		{name: "rows level on one entry: the later step decides",
 			rows: []row{
-				{stepTask: "b", stepPlace: 1, claim: keyed, entry: 2},
+				{stepTask: "b", stepPlace: 1, claim: numbered, entry: 2},
 				{stepTask: "a", stepPlace: 1, claim: own, entry: 2},
 			}},
 		{name: "a highest-entry row a new generation cleared stands above an older row that runs a step",
 			rows: []row{
-				{stepTask: "", stepPlace: 0, claim: keyed, entry: 2},
-				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 1},
+				{stepTask: "", stepPlace: 0, claim: numbered, entry: 2},
+				{stepTask: "a", stepPlace: 1, claim: numbered, entry: 1},
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1604,7 +1604,7 @@ func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
 			for _, c := range []supervise.Claim{
 				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
 				{Token: own, Role: claim.RoleImplementer, State: supervise.StateFailed},
-				{Token: keyed, Role: claim.RoleImplementer, State: supervise.StateIdle},
+				{Token: numbered, Role: claim.RoleImplementer, State: supervise.StateIdle},
 			} {
 				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
 				if err := st.PutClaim(ctx, c); err != nil {

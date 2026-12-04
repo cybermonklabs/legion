@@ -55,6 +55,11 @@ func newPauseRig(t *testing.T, roles ...claim.Role) *pauseRig {
 	pool := isolatedOutboxPool(t)
 	st := outboxTreeStore(t, pool)
 	records := record.NewStore()
+	// The store reads a role's step worker as the daemon wires it (store.ReadWorkerClaimWith), so
+	// the cancel and the arm of a backstop act on the step's worker from the Postgres phases rows.
+	st.ReadWorkerClaimWith(func(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
+		return record.ReadWorkerClaim(ctx, records, tx, project, issue, role)
+	})
 	putOutboxIssue(t, pool, records, podIssueRecord())
 	r := &pauseRig{t: t, ctx: ctx, pool: pool, st: st, logs: &testlog.Buffer{}}
 	for _, role := range roles {
@@ -314,6 +319,29 @@ func TestAPauseStopMadeAgainWritesItsRecordsOnce(t *testing.T) {
 	}
 	if _, found, err := r.st.PausePodHoldOf(r.ctx, "LEGION", pauseIssue); err != nil || found {
 		t.Fatalf("a hold of %s's pod stands = %t, %v; want the ended one alone", pauseIssue, found, err)
+	}
+}
+
+// The pause's stop arms the open phase worker's backstop for the step's worker alone
+// (store.WorkerClaimReader, the one rule a release's arm and the backstop's cancel read too): where
+// a numbered agent `…-implementer-2` works the implementer's step, a stop of the role's own claim —
+// a second claim of the role, not the worker — arms none, so the role's one backstop row is not
+// taken by a non-worker claim ahead of the worker that owes the phase. The control is the role-keyed
+// arm the stop dropped, which armed one for any open-worker role's claim, the own claim included.
+func TestAPauseStopOfANonWorkerClaimOfTheRoleArmsNoBackstop(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t, claim.RoleImplementer)
+	held := r.pauseLegion()
+	// The implementer's step is worked by a numbered agent `…-implementer-2`: its phases row names it.
+	numbered := secondAgentToken(t, pauseIssue, claim.RoleImplementer)
+	if _, err := r.pool.Exec(r.ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
+		values ($1, 'implementer', $2, '', 0, '', 'a', 1, 1)`, pauseIssue, string(numbered)); err != nil {
+		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
+	}
+	// A stop of the role's own claim, which is not the step's worker, arms no backstop.
+	r.mustStop(r.claim(claim.RoleImplementer, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID})
+	if got := r.count(`select count(*) from pod_wake_backstops where issue = $1 and role = 'implementer'`, pauseIssue); got != 0 {
+		t.Fatalf("the own claim's stop armed %d implementer backstops, want none: the worker is the numbered agent", got)
 	}
 }
 

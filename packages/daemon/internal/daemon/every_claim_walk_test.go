@@ -29,9 +29,9 @@ import (
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk over an issue's claims
 // reaches a second claim of one role, not the role's own token alone: two claims of one issue can
-// hold one role (record.WorkerClaim), the agent of a key on a step beside the role's own claim of an
-// earlier version of the plan. Each row seeds two claims of a role — its own token and a keyed
-// agent's (a `…-<role>-2`) — drives the walk, and asserts the walk acts on the second claim: it
+// hold one role (record.WorkerClaim), a numbered agent `…-<role>-2` of it beside the role's own
+// claim. Each row seeds two claims of a role — its own token and a numbered
+// agent's — drives the walk, and asserts the walk acts on the second claim: it
 // stops, suspends, retires or releases it, names it in the row it builds, or, for the workspace
 // removal, waits while it is not retired.
 //
@@ -69,8 +69,8 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	}
 }
 
-// secondAgentToken is the token of a keyed agent of role on issue, the role's numbered name
-// (claim.NumberedAgentName): a second claim of the role beside its own token (record.WorkerClaim).
+// secondAgentToken is the token of a numbered agent of role on issue, the role's numbered name
+// `<role>-<n>` (claim.NumberedAgentName): a second claim of the role beside its own token (record.WorkerClaim).
 func secondAgentToken(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	return agentClaimToken(t, issue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
@@ -97,7 +97,7 @@ func markReaches(t *testing.T, mark store.IdleReleaseMark, op record.SuperviseOp
 }
 
 // twoClaimView is the idle view of issue whose pod holds two claims of the implementer role: the
-// role's own token and a keyed agent's (second), which works the role's step. decision names both in
+// role's own token and a numbered agent's (second), which works the role's step. decision names both in
 // the order the view read them, as IdleRelease and leftPodStops build it.
 func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView, workflow.IdleDecision) {
 	t.Helper()
@@ -116,7 +116,7 @@ func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView
 }
 
 // idleReleaseRowsReachesSecondClaim checks that the idle release's role-stop rows (idleReleaseRows)
-// name the second claim of a role: a release row whose claim is the keyed agent's. A read narrowed
+// name the second claim of a role: a release row whose claim is the numbered agent's. A read narrowed
 // to the role's own token would name it in no row.
 func idleReleaseRowsReachesSecondClaim(t *testing.T) {
 	t.Parallel()
@@ -150,7 +150,7 @@ func leftPodStopRowsReachesSecondClaim(t *testing.T) {
 
 // pauseStopRowReachesSecondClaim checks that a pause's stop of one claim (pause.StopRow) names the
 // second claim of a role in its pause_stop row: a pause asks one such row for every live claim, a
-// keyed agent's among them, and the row names the claim it stops. A read narrowed to the role's own
+// numbered agent's among them, and the row names the claim it stops. A read narrowed to the role's own
 // token would name it in no row.
 func pauseStopRowReachesSecondClaim(t *testing.T) {
 	t.Parallel()
@@ -176,7 +176,7 @@ func pauseStopRowReachesSecondClaim(t *testing.T) {
 
 // stopElsewhereReachesSecondClaim seeds two claims of the implementer of a child carried to a tree
 // of its own, both still running in the old tree, and checks that the start of the child in its own
-// tree (stopElsewhere) stops both: a read that named only the role's own token would leave the keyed
+// tree (stopElsewhere) stops both: a read that named only the role's own token would leave the numbered
 // agent's claim running in the old tree, and the start would launch the new tree's pod beside it.
 func stopElsewhereReachesSecondClaim(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -204,7 +204,7 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// secondAgentClaim launches a machine for a keyed agent of role on issue — the role's numbered name
+// secondAgentClaim launches a machine for a numbered agent of role on issue — the role's numbered name
 // (claim.NumberedAgentName), a second claim of the role beside its own token (record.WorkerClaim).
 func secondAgentClaim(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
@@ -254,7 +254,7 @@ func outboxReaches(t *testing.T, pool *store.Pool, key string, op record.Supervi
 }
 
 // retireLookReachesSecondClaim seeds a done child with an open production check whose checking
-// role's step a keyed agent works (the phases row names it), and checks that ending the look's task
+// role's step a numbered agent works (the phases row names it), and checks that ending the look's task
 // (RetireOpenLook, retireLook) enqueues a retire_look row naming that claim: a read narrowed to the
 // role's own token would name it in no row. The look's start (lookStart) and the check's close
 // (closeCheck's issue_close) name that same claim, so a look opened, retired and closed on a second
@@ -295,7 +295,7 @@ func retireLookReachesSecondClaim(t *testing.T) {
 }
 
 // removeWorkspaceWaitsForSecondClaim seeds a lingering tree whose child holds two implementer
-// claims — the role's own, retired, and a keyed agent's, still running — and checks that the
+// claims — the role's own, retired, and a numbered agent's, still running — and checks that the
 // workspace removal's guard (removeWorkspace, claimsOfIssue) waits while the second claim is not
 // retired and removes nothing. A guard narrowed to the role's own claim would see only the retired
 // own claim and remove the workspace while the second runs.
@@ -346,7 +346,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 }
 
 // releaseReachesSecondClaim seeds a pod whose implementer role holds two idle claims — the role's
-// own and a keyed agent's — and checks that the idle release suspends the second as released
+// own and a numbered agent's — and checks that the idle release suspends the second as released
 // (idleReleaseRows names each claim, the executor releases it). A release that named only the role's
 // own claim would leave the second running.
 func releaseReachesSecondClaim(t *testing.T) {

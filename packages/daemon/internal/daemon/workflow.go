@@ -2780,6 +2780,13 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, at phase.Phase, claims []pods.IdleClaim) error {
 		return record.FillIdleClaims(ctx, w.records, tx, issue, at, claims)
 	})
+	// The cancel and the arm of a role's backstop read the claim that works its step in Go, the
+	// one rule WorkerClaimReader states, and the store cannot import record either, so the daemon
+	// hands in the same reader the daemon's own arm uses (store.WorkerClaimReader,
+	// record.ReadWorkerClaim).
+	w.idleStore.ReadWorkerClaimWith(func(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
+		return record.ReadWorkerClaim(ctx, w.records, tx, project, issue, role)
+	})
 	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
 	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built

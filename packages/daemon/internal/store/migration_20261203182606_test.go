@@ -24,7 +24,7 @@ const releaseSuspendsClaimsRelease = "the release that marks a release's claims 
 // release never suspended. The backfill rewrites each mark in flight, whose suspended set holds
 // roles, to the tokens of the issue's claims that hold those roles, and adds pod_releases.claims.
 // The way back, the last paragraph of the migration's header (migrations.WayBack), writes each mark
-// back as the role each of its tokens names, the token's last part, so a keyed agent's token
+// back as the role each of its tokens names, the token's last part, so a numbered agent's token
 // `…-implementer-2` writes the role `implementer-2`; it drops pod_releases.claims and deletes the
 // version row. The negative control is the store before the migration, whose pod_releases hold no
 // claims column.
@@ -68,12 +68,12 @@ func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *t
 		t.Fatalf("the mark's suspended set after the migration = %v, want the tokens of the claims of its roles", got)
 	}
 
-	// A keyed agent's token, `…-implementer-2`, stands in the set where a second claim of a role
+	// A numbered agent's token, `…-implementer-2`, stands in the set where a second claim of a role
 	// worked a step (record.WorkerClaim). The way back writes each token back as the role its last
 	// part names (claim.Token.Cut), so the agent's token writes `implementer-2`.
 	if _, err := store.Pool().Exec(ctx, `update issue_releases set suspended = $1`,
 		[]string{"legion-legion-legion-208-implementer", "legion-legion-legion-208-implementer-2"}); err != nil {
-		t.Fatalf("name a keyed agent's token in the mark: %v", err)
+		t.Fatalf("name a numbered agent's token in the mark: %v", err)
 	}
 	block := wayBackOf(t, releaseSuspendsClaimsVersion, releaseSuspendsClaimsRelease)
 	lines := strings.Split(block, "\n")

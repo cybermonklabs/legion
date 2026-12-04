@@ -228,9 +228,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// entry its phases row names. An issue's view reads them off the claim of the worker on the
 	// role's step (record.WorkerClaim over the issue's phases rows): the claim the role's row names
 	// while that row runs a step of the issue's plan, and otherwise the role's own claim, which is
-	// the claim the admission pass weighs. Two claims can hold one role (record.WorkerClaim) — the agent of a key on a
-	// step of another role, beside that role's own claim of an earlier version of the plan — so
-	// the issue and the role do not name the claim, and the worker's token does.
+	// the claim the admission pass weighs. Two claims can hold one role (record.WorkerClaim: a
+	// numbered agent `<role>-<n>` of it beside the role's own claim) — so the issue and the role do
+	// not name the claim, and the worker's token does.
 	entries := make(map[claim.Token]claimEntry, len(in.Claims))
 	for _, current := range in.Claims {
 		entries[current.Token] = claimEntry{given: current.GivenEntry, handshake: current.Handshake}

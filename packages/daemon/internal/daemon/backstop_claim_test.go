@@ -19,28 +19,28 @@ import (
 )
 
 // The role's one backstop belongs to the claim that works its step (record.WorkerClaim): a release
-// of a pod whose implementer role holds two released claims — the role's own and a keyed agent
+// of a pod whose implementer role holds two released claims — the role's own and a numbered agent
 // `…-implementer-2` that works the step, its phases row names it — arms one backstop, for the
 // worker alone (armBackstops reads the worker, so the second released claim arms none). A suspend
 // of the role's own claim takes its release over and keeps the backstop, since the own claim is not
-// the worker (takeOverRelease, store's CancelPodBackstopsOf); a suspend of the keyed agent, the
+// the worker (takeOverRelease, store's CancelPodBackstopsOf); a suspend of the numbered agent, the
 // step's worker, drops it. The two suspends are each other's control.
 func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
 	own := mustClaimToken(t, pauseIssue, claim.RoleImplementer)
-	keyed := agentClaimToken(t, pauseIssue, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
-	for _, token := range []claim.Token{own, keyed} {
+	numbered := secondAgentToken(t, pauseIssue, claim.RoleImplementer)
+	for _, token := range []claim.Token{own, numbered} {
 		c := r.claim(claim.RoleImplementer, supervise.StateSuspended)
 		c.Token, c.ServedEntry, c.GivenEntry = token, 1, 1
 		r.putClaim(c)
 	}
-	// The implementer's step is worked by the keyed agent: its phases row now names that claim.
+	// The implementer's step is worked by the numbered agent: its phases row now names that claim.
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleImplementer,
-			Claim: keyed, StepTask: "a", StepPlace: 1, Entry: 1})
+			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
 	}); err != nil {
-		t.Fatalf("name the implementer's step for the keyed agent: %v", err)
+		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
 	}
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 		now: time.Now, log: quietLogger()}
@@ -62,21 +62,21 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 	// claim is not the step's worker.
 	runner.takeOverRelease(r.ctx, pauseIssue, own)
 	if open() != 1 {
-		t.Fatalf("a suspend of the own claim dropped the implementer backstop, want it kept: the worker is the keyed agent")
+		t.Fatalf("a suspend of the own claim dropped the implementer backstop, want it kept: the worker is the numbered agent")
 	}
-	// A suspend of the keyed agent, the step's worker, drops it.
-	runner.takeOverRelease(r.ctx, pauseIssue, keyed)
+	// A suspend of the numbered agent, the step's worker, drops it.
+	runner.takeOverRelease(r.ctx, pauseIssue, numbered)
 	if open() != 0 {
-		t.Fatalf("a suspend of the keyed agent left the implementer backstop, want it dropped: it works the step")
+		t.Fatalf("a suspend of the numbered agent left the implementer backstop, want it dropped: it works the step")
 	}
 }
 
-// A due backstop of a role whose step a keyed agent works wakes that agent (`…-implementer-2`), the
-// step's worker, not the role's first released claim: podBackstopDue reads the worker
-// (record.WorkerClaim, store's ReleasedClaimOfToken), so the start its wake queues names the keyed
-// agent. The pod holds two released claims of the implementer role; the release armed the backstop
-// for the keyed agent, and its fire brings that claim back. The control is the plant that reads the
-// role's first released claim by token, which wakes the role's own claim.
+// A due backstop of a role whose step a numbered agent works wakes that agent (`…-implementer-2`),
+// the step's worker, not the role's first released claim: podBackstopDue reads the worker
+// (record.WorkerClaim, store's ReleasedClaimOfToken), so the start its wake queues names the
+// numbered agent. The pod holds two released claims of the implementer role; the release armed the
+// backstop for the numbered agent, and its fire brings that claim back. The control is the plant
+// that reads the role's first released claim by token, which wakes the role's own claim.
 func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.T) {
 	t.Parallel()
 	w, pool, _ := wakeRuntime(t)
@@ -85,9 +85,9 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: pauseIssue, Title: "Workflow", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5})
 	own := mustClaimToken(t, pauseIssue, claim.RoleImplementer)
-	keyed := agentClaimToken(t, pauseIssue, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
-	// Two released claims of the implementer role; the keyed agent works the step.
-	for _, token := range []claim.Token{own, keyed} {
+	numbered := secondAgentToken(t, pauseIssue, claim.RoleImplementer)
+	// Two released claims of the implementer role; the numbered agent works the step.
+	for _, token := range []claim.Token{own, numbered} {
 		if err := w.idleStore.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
 			Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
 			SuspendedBy: supervise.SuspendedByReleased, Session: "ses-" + string(token)}); err != nil {
@@ -96,9 +96,9 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleImplementer,
-			Claim: keyed, StepTask: "a", StepPlace: 1, Entry: 1})
+			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
 	}); err != nil {
-		t.Fatalf("name the implementer's step for the keyed agent: %v", err)
+		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
 	}
 	// A release recorded, then its backstop armed and due (ArmPodBackstop refuses one with no arm
 	// time).
@@ -121,8 +121,8 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 	w.fireDueBackstops(ctx, time.Now().UTC())
 
 	woken := backstopWokeClaim(t, pool)
-	if woken != keyed {
-		t.Fatalf("the backstop's wake queued a start for %s, want the keyed agent %s that works the step", woken, keyed)
+	if woken != numbered {
+		t.Fatalf("the backstop's wake queued a start for %s, want the numbered agent %s that works the step", woken, numbered)
 	}
 }
 

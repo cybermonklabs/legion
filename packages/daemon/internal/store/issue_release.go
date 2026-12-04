@@ -234,7 +234,7 @@ func (m releaseMark) holds(row int64) bool { return row >= m.first && row <= m.l
 // suspended, its rule, its teardown's note and when the mark was written — which every row of the
 // release reads alike.
 func (m releaseMark) decision() ReleaseDecision {
-	return ReleaseDecision{Release: m.id, Suspended: m.claims(), SuspendsNoRole: m.suspendsNoRole(), Teardown: m.teardown, MarkedAt: m.markedAt}
+	return ReleaseDecision{Release: m.id, Suspended: m.suspended, SuspendsNoRole: m.suspendsNoRole(), Teardown: m.teardown, MarkedAt: m.markedAt}
 }
 
 // readReleaseMark reads the mark of issue's release and places row in it: held is false for a
@@ -269,11 +269,6 @@ func readReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string, row 
 		return releaseMark{}, false, nil
 	}
 	return mark, true, nil
-}
-
-// claims is the mark's suspended set, the claims it names in the order the stops recorded them.
-func (m releaseMark) claims() []ReleasedClaim {
-	return m.suspended
 }
 
 // suspendedTokens is the token of each claim the mark suspended, as the claim and pod tables hold

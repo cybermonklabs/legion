@@ -4024,11 +4024,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A linger, a park, a hand-over, a close and a stopped task all stop a claim through this
 		// one body, and each takes a released claim over: the machine re-stamps the suspension's
-		// source and this drops the backstop the release left for that claim where it works the
-		// role's step (record.WorkerClaim), so no later backstop acts on a claim this suspension now
-		// owns. A second claim of the role keeps the backstop, which is the step's worker's: a
-		// worker waiting on a deploy has nothing else to bring it back. The decline of an idle
-		// release stays: the issue comes back.
+		// source and this drops the backstop the release left for that claim, where it works the
+		// role's step (store.WorkerClaimReader, the one rule of which backstop a cancel drops), so no
+		// later backstop acts on a claim this suspension now owns. A second claim of the role keeps
+		// the backstop, which is the step's worker's. The decline of an idle release stays: the
+		// issue comes back.
 		r.takeOverRelease(ctx, row.Issue, token)
 		return nil
 	case "release":
@@ -4384,9 +4384,9 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 // machine only while the claim still stands in payload.Tree, waits for a stored claim in that tree
 // until its machine is available, and otherwise finishes without acting. The claim is the one the
 // row names, else its role's own token (record.SuperviseRequest.ClaimOf), which supervise reads
-// once and hands down: two claims of one issue can hold one role (record.WorkerClaim) — the agent of a key on a step of
-// another role, beside that role's own claim of an earlier version of the plan — and a row of the
-// old tree's close names each claim that is not its role's own (workflow's claimTargets).
+// once and hands down: two claims of one issue can hold one role (record.WorkerClaim: a numbered
+// agent of it, `<role>-<n>`, beside the role's own claim) — and a row of the old tree's close
+// names each claim that is not its role's own (workflow's claimTargets).
 // This row and a new-tree start run on the issue's lifecycle lane, so the claim cannot be
 // re-pointed between this check and the suspension. A stop this call completes wakes the old
 // tree's close rows; this row releases no tree resources itself.
@@ -6384,8 +6384,8 @@ func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload re
 // the latest pause ended, or in a project no pause has ended, keeps the bound its row was due at.
 // The pause is read as admit's readStallFloor reads it (store.OpenOrLastPauseTx), with the claim
 // of the look, in one read-only transaction: the claim the look's start reaches, the worker on the
-// check role's step (record.ReadWorkerClaim), since two claims of one issue can hold one role — the
-// agent of a key on a step of another role, beside that role's own claim — and the other's ready
+// check role's step (record.ReadWorkerClaim), since two claims of one issue can hold one role
+// (record.WorkerClaim: a numbered agent `<role>-<n>` of it beside the role's own claim), and the other's ready
 // says nothing of when the look's claim could take a turn. While the project is paused the row is
 // held and does not run, so a pause read open here began after the row was claimed, and the row
 // ends the look as it would have.

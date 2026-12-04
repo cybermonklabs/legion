@@ -270,17 +270,22 @@ func ownTokenSQL(project, issue, role string) string {
 // token from a row of its own rather than the start's would read a no-claim start of one role as
 // another's.
 func startNamesClaim(token string) string {
-	own := ownTokenSQL(`lower(split_part(outbox.issue, '-', 1))`, "outbox.issue", `coalesce(outbox.payload->>'role', '')`)
-	return `(outbox.payload->>'claim' = ` + token + ` or (coalesce(outbox.payload->>'claim', '') = '' and ` + token + ` = ` + own + `))`
+	return `(outbox.payload->>'claim' = ` + token + ` or (coalesce(outbox.payload->>'claim', '') = '' and ` + token + ` = ` + startOwnTokenSQL() + `))`
+}
+
+// startOwnTokenSQL is the own token of an outbox start's own role (ClaimOf), built from the start's
+// own row the way the claims table holds it (ownTokenSQL): the claim a start that names none is
+// read by, which startNamesClaim and startNamesClaimIn share so the two read one token.
+func startOwnTokenSQL() string {
+	return ownTokenSQL(`lower(split_part(outbox.issue, '-', 1))`, "outbox.issue", `coalesce(outbox.payload->>'role', '')`)
 }
 
 // startNamesClaimIn is startNamesClaim for any claim of tokens, an SQL expression of a text[]: a
 // start that names no claim is read by the role's own claim among tokens, and only it (ClaimOf),
-// its own token built from the claims row (ownTokenSQL).
+// its own token built from the start's own row (startOwnTokenSQL), not from a correlated claims row.
 func startNamesClaimIn(tokens string) string {
 	return `(outbox.payload->>'claim' = any(` + tokens + `) or (coalesce(outbox.payload->>'claim', '') = ''
-		and exists (select 1 from claims c where c.issue = outbox.issue and c.token = any(` + tokens + `)
-			and c.role = outbox.payload->>'role' and c.token = ` + ownTokenSQL("c.project", "c.issue", "c.role") + `)))`
+		and ` + startOwnTokenSQL() + ` = any(` + tokens + `)))`
 }
 
 // StartQueued is whether the outbox holds a `start` that brings issue's role back at generation:
@@ -299,7 +304,7 @@ func startNamesClaimIn(tokens string) string {
 // a claim it may not reach, and wherever the record owes nothing when it runs (the daemon's
 // startNewsOf). workflow's startsWork reads such a start as no start for the same reason. A row the
 // outbox has finished is deleted, so every row this reads is still to run.
-func (p *PodRecords) StartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, _ claim.Role, generation uint64) (bool, error) {
+func (p *PodRecords) StartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error) {
 	return startQueued(ctx, tx, issue, token, generation)
 }
 
@@ -466,6 +471,16 @@ func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, r
 		Role: string(role), Claim: string(token), Kind: kind, At: at, Pause: pause})
 	if err != nil || !taken {
 		return false, err
+	}
+	// The role's one backstop belongs to the claim that works its step (WorkerClaimReader), so a
+	// wake of a second claim of the role leaves it: that claim is no backstop's to cancel, and the
+	// worker it is armed for stays released.
+	worker, err := p.store.workerClaimTx(ctx, tx, p.project, issue, role)
+	if err != nil {
+		return false, err
+	}
+	if token != worker {
+		return true, nil
 	}
 	return true, CancelPodBackstops(ctx, tx, p.project, issue, role)
 }

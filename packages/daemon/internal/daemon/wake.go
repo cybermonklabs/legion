@@ -717,17 +717,6 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 		if !slices.Contains(workers, c.Role) {
 			continue
 		}
-		// The role's one backstop is the step worker's (record.WorkerClaim, store's
-		// CancelPodBackstopsOf and workflow's podBackstopDue read it too): a second released claim
-		// of the role, the role's own claim beside a keyed agent on its step, arms none, so a
-		// take-over of it leaves the worker's backstop.
-		worker, err := r.workerClaimOf(ctx, issue.Key, c.Role)
-		if err != nil {
-			return err
-		}
-		if c.Token != worker {
-			continue
-		}
 		if err := r.armBackstop(ctx, issue, c); err != nil {
 			return err
 		}
@@ -735,30 +724,28 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	return nil
 }
 
-// workerClaimOf is the claim of the agent that works role's step of issue now, read in a
-// transaction of its own (record.ReadWorkerClaim): what armBackstops reads to arm the role's one
-// backstop for the step's worker alone.
-func (r *outbox) workerClaimOf(ctx context.Context, issue string, role claim.Role) (claim.Token, error) {
-	var token claim.Token
-	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		token, err = record.ReadWorkerClaim(ctx, r.records, tx, r.project, issue, role)
-		return err
-	})
-	return token, err
-}
-
 // armBackstop arms the backstop of c, a released claim of the worker of one of issue's steps that
-// take work, where it gets one (getsBackstop) and no wake is bringing it back already
-// (armBackstops says why each).
+// take work, where c works the role's step (store.WorkerClaimReader: a second released claim of
+// the role, the role's own claim beside a numbered agent on its step, is no backstop's to arm, so
+// a take-over of it leaves the worker's), where it gets one (getsBackstop) and no wake is bringing
+// it back already (armBackstops says why each). It opens no transaction per released claim beyond
+// the one it reads the worker, the whole claim and the backstop verdict in.
 func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervise.Claim) error {
 	// The released-claim read carries no pending delivery, served entry or update round, which
 	// the run and the entry the claim serves are read from (getsBackstop,
 	// supervise.Claim.ServingAt), so the claim is read whole in the transaction that reads its
-	// role's record.
+	// role's record and the worker of its role's step.
 	var facts pods.IdleClaim
 	var gets bool
+	var worker claim.Token
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if worker, err = record.ReadWorkerClaim(ctx, r.records, tx, r.project, issue.Key, c.Role); err != nil {
+			return err
+		}
+		if c.Token != worker {
+			return nil
+		}
 		whole, err := store.ClaimTx(ctx, tx, c.Token)
 		if err != nil {
 			return err
@@ -767,6 +754,9 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 		return err
 	}); err != nil {
 		return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, c.Role, err)
+	}
+	if c.Token != worker {
+		return nil
 	}
 	if !gets {
 		r.log.Info("wake: the release of an issue's pod arms no backstop for an open step's role, which owes that step nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
@@ -962,9 +952,9 @@ func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, ge
 // takeOverRelease is what every path that suspends, stops or closes a claim does to a pod that
 // was released: it drops the open backstop the path has taken over, so no later backstop acts on
 // a claim this path owns. A `suspend` row names the claim it takes over, and drops the role's one
-// backstop only where that claim works the role's step (record.WorkerClaim, store's
-// CancelPodBackstopsOf): the backstop is the step's worker's, so a second claim of the role, or
-// another role of the pod waiting on a deploy with nothing but its own backstop, keeps it. An
+// backstop only where that claim works the role's step (store.WorkerClaimReader, the one rule of
+// which backstop a cancel drops): a second claim of the role, or another role of the pod waiting on
+// a deploy with nothing but its own backstop, keeps it. An
 // issue's close and a tree's close name no claim (forgetIdleRelease), and drop every backstop of
 // the issue, since the issue's work is over. The claim's own suspension source is re-stamped by
 // the machine (supervise's suspendedAgain), which is what takes it out of every released-claim
