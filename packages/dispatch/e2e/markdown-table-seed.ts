@@ -88,7 +88,7 @@ export function seededReferenceKeyOf(row: number, refs: readonly [string, string
 const BOTH_WORDS_ROWS: ReadonlySet<number> = new Set([2, 4, 10]);
 
 /** Deterministic Center value for row `row` (0..29). */
-function centerOf(row: number): string {
+export function seededCenterOf(row: number): string {
   if (row === 0) return "mid";
   if (BOTH_WORDS_ROWS.has(row)) return "**cobalt** check";
   if (row === 8) return "cobalt solo";
@@ -124,7 +124,7 @@ export function seededWideTable(refs: readonly [string, string, string]): string
       refCell,
       seededTeamOf(row),
       seededCodeOf(row),
-      centerOf(row),
+      seededCenterOf(row),
       sumOf(row),
     ];
   });

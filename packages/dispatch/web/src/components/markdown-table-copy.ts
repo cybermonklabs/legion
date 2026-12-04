@@ -47,13 +47,42 @@ export function shownTable(
   return table.type.create(table.attrs, header === null ? rows : [header, ...rows], table.marks);
 }
 
+/** A link target that is a Dispatch reference: the rule that writes `data-dispatch-href`
+ *  (`@legion/proof-editor`'s `dispatchHrefAttribute`) on a trimmed target. */
+const DISPATCH_REFERENCE = /^dispatch:\/\//i;
+
+/**
+ * The target of each `dispatch://` link `table` holds, in the order the serializer writes their
+ * elements, read from the model's link marks and never from the DOM: one per `a[data-dispatch-href]`
+ * the serializer writes. The schema ranks `link` first among the marks it serializes, so the
+ * serializer opens one link element for a run of inline siblings that carry the same link mark,
+ * and opens a new one where a sibling without it, a hard break among them, ends the run.
+ */
+function dispatchLinkTargets(table: ProseMirrorNode): string[] {
+  const targets: string[] = [];
+  table.descendants((node, _position, parent, index) => {
+    if (!node.isInline) return true;
+    const link = node.marks.find((mark) => mark.type.name === "link");
+    if (link === undefined) return false;
+    const previous = parent?.maybeChild(index - 1);
+    if (previous && link.isInSet(previous.marks)) return false;
+    const href = link.attrs.href;
+    const target = typeof href === "string" ? href.trim() : "";
+    if (DISPATCH_REFERENCE.test(target)) targets.push(target);
+    return false;
+  });
+  return targets;
+}
+
 /**
  * The clipboard of `table` with the body rows `order` names (`shownTable`): `text/plain` from the
  * headless editor's own Markdown writer, so its cells keep their marks, alignment, escaped pipes
  * and links' addresses as the document writes them, and `text/html` from the engine's serializer,
  * with no block id of the document in it. The serializer leaves a `dispatch://` link's `href`
  * empty and carries its address as `data-dispatch-href`, for the page to route; on the clipboard
- * the address is the link's `href`, so a paste keeps it.
+ * the address is the link's `href`, so a paste keeps it. That `href` is the link mark's own
+ * target (`dispatchLinkTargets`), a `dispatch://` reference, and never text read back from the
+ * DOM: a link element with no such target gets no `href`.
  */
 export function markdownTableClipboard(
   table: ProseMirrorNode,
@@ -61,12 +90,19 @@ export function markdownTableClipboard(
   engine: MarkdownTableCopyEngine,
   document: Document
 ): MarkdownTableClipboard {
-  const doc = table.type.schema.topNodeType.create(null, shownTable(table, order));
+  const shown = shownTable(table, order);
+  const doc = table.type.schema.topNodeType.create(null, shown);
   const holder = document.createElement("div");
   holder.append(engine.serializer.serializeFragment(doc.content, { document }));
   withoutBlockIds(holder);
-  for (const link of holder.querySelectorAll("a[data-dispatch-href]")) {
-    link.setAttribute("href", link.getAttribute("data-dispatch-href") ?? "");
+  const targets = dispatchLinkTargets(shown);
+  for (const [index, link] of [...holder.querySelectorAll("a[data-dispatch-href]")].entries()) {
+    const target = targets[index];
+    if (target === undefined) {
+      link.removeAttribute("href");
+    } else {
+      link.setAttribute("href", target);
+    }
   }
   return { html: holder.innerHTML, text: engine.serializeMarkdown(doc) };
 }

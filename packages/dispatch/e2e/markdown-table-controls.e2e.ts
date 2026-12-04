@@ -36,6 +36,7 @@ import {
   openSpecTables,
   SEEDED_HEADERS,
   SEEDED_ROW_COUNT,
+  seededCenterOf,
   seededCodeOf,
   seededMixedOf,
   seededReferenceKeyOf,
@@ -44,6 +45,7 @@ import {
 } from "./markdown-table-seed";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
 import { expectIssueReference } from "./reference-surfaces";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { touchDrag } from "./touch";
 import { asUser } from "./users";
@@ -168,7 +170,7 @@ async function dragResizeEdge(
     .nth(colIndex)
     .locator("[data-markdown-table-header-resize] > span");
   await handle.scrollIntoViewIfNeeded();
-  let box = await handle.boundingBox();
+  let box = await settledValue(`the resize edge of column ${colIndex}`, () => handle.boundingBox());
   if (box === null) throw new Error(`resize edge for column ${colIndex} is not visible`);
   const viewport = page.viewportSize();
   if (deltaX > 0 && viewport !== null && box.x + box.width / 2 + deltaX > viewport.width - 12) {
@@ -177,7 +179,9 @@ async function dragResizeEdge(
       const scrollBox = element.closest("[data-markdown-table-scroll]");
       if (scrollBox instanceof HTMLElement) scrollBox.scrollLeft += amount;
     }, shift);
-    box = await handle.boundingBox();
+    box = await settledValue(`the resize edge of column ${colIndex} scrolled into view`, () =>
+      handle.boundingBox()
+    );
     if (box === null) throw new Error(`resize edge for column ${colIndex} scrolled out of view`);
   }
   const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -341,6 +345,38 @@ test("each place draws the frame: posts", async ({ browser, page }, testInfo) =>
   );
 });
 
+/** A second person's reading of a table: their table, and the widths its columns started at. */
+interface PeerWidths {
+  readonly startWidths: readonly number[];
+  readonly table: Locator;
+}
+
+/** The second person's `table` in `place`, with its start widths read once they settle. */
+async function peerWidthsOf(table: Locator, place: string): Promise<PeerWidths> {
+  await expect(table, `${place}: the second person's table is visible`).toBeVisible();
+  const startWidths = await settledValue(`${place}: the second person's start widths`, () =>
+    headerWidths(table)
+  );
+  return { startWidths, table };
+}
+
+/** The second person's columns, where there is one, keep their start widths, after `step`. */
+async function expectPeerWidths(
+  peer: PeerWidths | undefined,
+  place: string,
+  step: string
+): Promise<void> {
+  if (peer === undefined) return;
+  const widths = await headerWidths(peer.table);
+  for (let col = 0; col < peer.startWidths.length; col += 1) {
+    expectPixels(
+      widths[col],
+      peer.startWidths[col],
+      `${place} (${step}): peer reader column ${col} keeps start width`
+    );
+  }
+}
+
 /** Runs the drag-resize assertions on one table (spec or comment), including mouse/touch, pen on
  *  desktop, 3em floor with text wrap, untouched sibling columns, optional peer isolation, and
  *  reload reset. */
@@ -349,15 +385,14 @@ async function expectDragResize(
   table: Locator,
   place: string,
   options?: {
-    readonly peerTable?: Locator;
-    readonly peerStartWidths?: readonly number[];
+    readonly peer?: PeerWidths;
     readonly reopenAfterReload?: () => Promise<Locator>;
   }
 ): Promise<void> {
   const phone = isPhone(page);
   const primaryMode: DragMode = phone ? "touch" : "mouse";
   await expect(table, `${place}: table is visible`).toBeVisible();
-  const startWidths = await headerWidths(table);
+  const startWidths = await settledValue(`${place}: the start widths`, () => headerWidths(table));
   const floor = await columnFloor(table, 1);
   expect(startWidths[1], `${place}: second column starts wider than 3em floor`).toBeGreaterThan(
     floor + COLUMN_STEP
@@ -374,25 +409,13 @@ async function expectDragResize(
       );
     }
   };
-  /** The peer reader's columns, where there is one, keep their start widths, after `step`. */
-  const expectPeer = async (step: string) => {
-    if (options?.peerTable === undefined || options.peerStartWidths === undefined) return;
-    const peerWidths = await headerWidths(options.peerTable);
-    for (let col = 0; col < options.peerStartWidths.length; col += 1) {
-      expectPixels(
-        peerWidths[col],
-        options.peerStartWidths[col],
-        `${place} (${step}): peer reader column ${col} keeps start width`
-      );
-    }
-  };
 
   // Drag 80 px right -> 80 px wider (2 px); sibling columns and peer reader stay unchanged.
   await dragResizeEdge(page, table, 1, 80, primaryMode);
   const wider = await headerWidths(table);
   expectPixels(wider[1], startWidths[1] + 80, `${place} (${primaryMode}): +80px drag`);
   expectSiblings(wider, "+80px");
-  await expectPeer("+80px");
+  await expectPeerWidths(options?.peer, place, "+80px");
 
   // Drag 1,000 px left -> 3em floor + padding, text wraps, sibling columns and peer unchanged.
   await dragResizeEdge(page, table, 1, -1_000, primaryMode);
@@ -403,7 +426,7 @@ async function expectDragResize(
     `${place} (${primaryMode}): text wraps inside 3em column`
   ).toBeGreaterThan(1);
   expectSiblings(narrowed, "-1000px");
-  await expectPeer("-1000px");
+  await expectPeerWidths(options?.peer, place, "-1000px");
 
   // On desktop Chromium, also verify CDP pen input (`pointerType: "pen"`).
   if (!phone) {
@@ -443,14 +466,10 @@ test("resize with mouse, pen and touch @phone", async ({ browser, page }, testIn
   const bob = await asUser(browser, "bob", { viewport: DESKTOP });
   try {
     const bobPage = await bob.newPage();
-    const bobTable = (await openSpecTables(bobPage, issue.key)).first();
-    const bobStartWidths = await headerWidths(bobTable);
+    const peer = await peerWidthsOf((await openSpecTables(bobPage, issue.key)).first(), "spec");
 
     const specTable = (await openSpecTables(page, issue.key)).first();
-    await expectDragResize(page, specTable, "spec", {
-      peerStartWidths: bobStartWidths,
-      peerTable: bobTable,
-    });
+    await expectDragResize(page, specTable, "spec", { peer });
 
     const commentTable = await openCommentTable(page, issue.key, comment.id);
     await expectDragResize(page, commentTable, "comment", {
@@ -473,13 +492,25 @@ test("resize with mouse, pen and touch @phone", async ({ browser, page }, testIn
 });
 
 /** Drives the Columns menu width controls with clicks alone (no held pointer moves) and then with
- *  the keyboard alone (Tab, Enter, arrow keys) on one table. */
-async function expectMenuResize(page: Page, table: Locator, place: string): Promise<void> {
+ *  the keyboard alone (Tab, Enter, arrow keys) on one table, reading Stage's width after each
+ *  step, and after each the second person's columns, where there is one, at their start widths. */
+async function expectMenuResize(
+  page: Page,
+  table: Locator,
+  place: string,
+  peer?: PeerWidths
+): Promise<void> {
   await expect(table, `${place}: table is visible`).toBeVisible();
   const frame = frameOf(table);
-  const startWidths = await headerWidths(table);
+  const startWidths = await settledValue(`${place}: the start widths`, () => headerWidths(table));
   const startWidth = startWidths[1];
   const floor = await columnFloor(table, 1);
+  /** Stage is `width` wide after `step`, and the second person's columns keep their start
+   *  widths. */
+  const expectStage = async (width: number, step: string) => {
+    expectPixels((await headerWidths(table))[1], width, `${place}: ${step}`);
+    await expectPeerWidths(peer, place, step);
+  };
 
   const columnsTrigger = frame.getByRole("button", { exact: true, name: "Columns" });
   await columnsTrigger.click();
@@ -492,48 +523,40 @@ async function expectMenuResize(page: Page, table: Locator, place: string): Prom
 
   // Narrower gives 24 px less.
   await narrower.click();
-  expectPixels(
-    (await headerWidths(table))[1],
-    startWidth - COLUMN_STEP,
-    `${place}: Narrower -24px`
-  );
+  await expectStage(startWidth - COLUMN_STEP, "Narrower -24px");
 
   // Wider gives 24 px more (back to start), then once more (+24 from start) so Default resets it.
   await wider.click();
-  expectPixels((await headerWidths(table))[1], startWidth, `${place}: Wider +24px`);
+  await expectStage(startWidth, "Wider +24px");
   await wider.click();
-  expectPixels((await headerWidths(table))[1], startWidth + COLUMN_STEP, `${place}: Wider +48px`);
+  await expectStage(startWidth + COLUMN_STEP, "Wider +48px");
 
   // Default width restores start width.
   await reset.click();
-  expectPixels(
-    (await headerWidths(table))[1],
-    startWidth,
-    `${place}: Default restores start width`
-  );
+  await expectStage(startWidth, "Default restores start width");
 
   // Narrower pressed until the width stops changing gives 3em plus its padding.
   const stepsToFloor = Math.ceil((startWidth - floor) / COLUMN_STEP);
   for (let step = 0; step < stepsToFloor; step += 1) {
     await narrower.click();
   }
-  expectPixels((await headerWidths(table))[1], floor, `${place}: Narrower stops at 3em floor`);
+  await expectStage(floor, "Narrower stops at 3em floor");
   await expect(narrower, `${place}: Narrower is held at 3em floor`).toHaveAttribute(
     "aria-disabled",
     "true"
   );
   // Pressing once more at the floor (held via aria-disabled) changes nothing.
   await narrower.click({ force: true });
-  expectPixels((await headerWidths(table))[1], floor, `${place}: extra Narrower click holds 3em`);
+  await expectStage(floor, "extra Narrower click holds 3em");
 
   // Restore start width and close the menu.
   await reset.click();
-  expectPixels((await headerWidths(table))[1], startWidth, `${place}: reset before keyboard pass`);
+  await expectStage(startWidth, "reset before keyboard pass");
   await page.keyboard.press("Escape");
   await expect(dialog, `${place}: Columns menu closes`).toHaveCount(0);
 
   // Keyboard alone (Tab, Enter, and arrow keys): move focus before the table, Tab to Columns,
-  // open the menu with Enter, navigate with arrows, and widen Stage with Enter.
+  // open the menu with Enter, and walk Stage's controls with the arrows, Enter on each.
   const beforeTarget =
     place === "spec"
       ? table.locator('xpath=ancestor::*[@contenteditable="true"][1]')
@@ -546,23 +569,35 @@ async function expectMenuResize(page: Page, table: Locator, place: string): Prom
   await expect(columnsTrigger, `${place}: Tab reaches Columns trigger`).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog, `${place}: Enter opens Columns menu`).toBeVisible();
-  // Focus starts on row 0 ("Make Recommendation narrower"). ArrowDown moves to row 1 ("Make Stage
-  // narrower"), ArrowRight moves to "Make Stage wider", and Enter widens Stage by 24 px.
+  // Focus starts on row 0 ("Make Recommendation narrower"). ArrowDown moves to the same place of
+  // row 1, "Make Stage narrower", ArrowRight to "Make Stage wider", ArrowLeft back, and ArrowRight
+  // twice from there to "Stage default width". The arrows stop only on a control the keyboard
+  // reaches (`focusableIn`): one given `tabindex="-1"` is passed over, and the walk fails there.
   await page.keyboard.press("ArrowDown");
   await expect(narrower, `${place}: ArrowDown moves to Stage narrower`).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expect(wider, `${place}: ArrowRight moves to Stage wider`).toBeFocused();
   await page.keyboard.press("Enter");
-  expectPixels(
-    (await headerWidths(table))[1],
-    startWidth + COLUMN_STEP,
-    `${place}: keyboard Enter widens Stage by 24 px`
-  );
+  await expectStage(startWidth + COLUMN_STEP, "keyboard Enter on Wider widens Stage by 24 px");
+  await page.keyboard.press("ArrowLeft");
+  await expect(narrower, `${place}: ArrowLeft moves back to Stage narrower`).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expectStage(startWidth, "keyboard Enter on Narrower narrows Stage by 24 px");
+  await page.keyboard.press("Enter");
+  await expectStage(startWidth - COLUMN_STEP, "keyboard Enter on Narrower again, 24 px less");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(reset, `${place}: ArrowRight twice moves to Stage default width`).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expectStage(startWidth, "keyboard Enter on Default width restores the start width");
   await page.keyboard.press("Escape");
+  await expect(dialog, `${place}: Escape closes the Columns menu`).toHaveCount(0);
 }
 
-// SLOW(>=2s): exercises click-only and keyboard-only Columns menu width controls on spec and comment.
-test("resize from Columns without a drag @phone", async ({ page }) => {
+// SLOW(>=2s): exercises click-only and keyboard-only Columns menu width controls on spec and
+// comment, with a second person reading each, and the stored Markdown and versions.
+test("resize from Columns without a drag @phone", async ({ browser, page }, testInfo) => {
+  test.setTimeout(120_000);
   if (!isPhone(page)) await page.setViewportSize(DESKTOP);
   await page.addInitScript(() => {
     window.__heldPointerMoves = 0;
@@ -578,20 +613,78 @@ test("resize from Columns without a drag @phone", async ({ page }) => {
   const { comment, issue } = await seedTableSpecAndComment({
     beforeTable: "[Before table](https://example.com)",
   });
+  const withCli = testInfo.project.name === "chromium";
+  const before = await snapshotDocument(issue.primary_artifact_id, issue.key, withCli);
 
-  const specTable = (await openSpecTables(page, issue.key)).first();
-  await expectMenuResize(page, specTable, "spec");
+  const bob = await asUser(browser, "bob", { viewport: DESKTOP });
+  try {
+    const bobPage = await bob.newPage();
+    const specPeer = await peerWidthsOf((await openSpecTables(bobPage, issue.key)).first(), "spec");
+    const specTable = (await openSpecTables(page, issue.key)).first();
+    await expectMenuResize(page, specTable, "spec", specPeer);
 
-  const commentTable = await openCommentTable(page, issue.key, comment.id);
-  await expectMenuResize(page, commentTable, "comment");
+    const commentPeer = await peerWidthsOf(
+      await openCommentTable(bobPage, issue.key, comment.id),
+      "comment"
+    );
+    const commentTable = await openCommentTable(page, issue.key, comment.id);
+    await expectMenuResize(page, commentTable, "comment", commentPeer);
+  } finally {
+    await bob.close();
+  }
 
   const heldMoves = await page.evaluate(() => window.__heldPointerMoves ?? 0);
   expect(heldMoves, "no pointer move with a button held occurred during menu resizing").toBe(0);
+
+  const after = await snapshotDocument(issue.primary_artifact_id, issue.key, withCli);
+  expect(after.markdown, "stored Markdown unchanged by the Columns menu").toBe(before.markdown);
+  expect(after.versions, "artifact versions unchanged by the Columns menu").toEqual(
+    before.versions
+  );
+  if (before.cliStdout !== undefined) {
+    expect(after.cliStdout, "dispatch doc-read unchanged by the Columns menu").toBe(
+      before.cliStdout
+    );
+  }
 });
+
+/** The second person's `table`, once its frame counts the seeded table's rows. */
+async function framedPeerTable(table: Locator): Promise<Locator> {
+  await expect(
+    frameOf(table).locator("[data-markdown-table-bar]"),
+    "the second person's frame counts the rows"
+  ).toContainText(`${SEEDED_ROW_COUNT} rows`);
+  return table;
+}
+
+/** The second person's table, where there is one, shows every row in the order of the document,
+ *  with no sort and no chip, after `step`: what one reader makes of the table's view reaches no
+ *  other reader. */
+async function expectPeerUntouched(
+  peerTable: Locator | undefined,
+  place: string,
+  step: string
+): Promise<void> {
+  if (peerTable === undefined) return;
+  const peerFrame = frameOf(peerTable);
+  expect(
+    await visibleColumnValues(peerTable, 9),
+    `${place} (${step}): the second person's rows are in the order of the document`
+  ).toEqual(Array.from({ length: SEEDED_ROW_COUNT }, (_, row) => seededCodeOf(row)));
+  await expect(
+    peerFrame.locator("th[aria-sort]"),
+    `${place} (${step}): the second person's table is sorted`
+  ).toHaveCount(0);
+  await expect(
+    control(peerFrame, CONTROL.chip),
+    `${place} (${step}): the second person's table shows a chip`
+  ).toHaveCount(0);
+}
 
 /** Runs all Verification k-sort checks on one table (spec or comment): mixed natural order + empty
  *  last + tie stability, reference sort stability across 5 s after title resolution, single-column
- *  replacement, header first, `aria-sort` + `columnheader` role, and sort chip clearing. */
+ *  replacement, header first, `aria-sort` + `columnheader` role, and sort chip clearing; after
+ *  each press, the second person's `peerTable` keeps the order of the document. */
 async function expectTableSort(
   page: Page,
   table: Locator,
@@ -600,7 +693,8 @@ async function expectTableSort(
     { readonly key: string; readonly status: "triage"; readonly title: string },
     { readonly key: string; readonly status: "triage"; readonly title: string },
   ],
-  place: string
+  place: string,
+  peerTable?: Locator
 ): Promise<void> {
   await expect(table, `${place}: table is visible`).toBeVisible();
   const frame = frameOf(table);
@@ -653,6 +747,7 @@ async function expectTableSort(
   );
   const ascChip = frame.getByRole("button", { name: /^Sorted by Mixed, A to Z/ });
   await expect(ascChip, `${place}: ascending sort chip`).toBeVisible();
+  await expectPeerUntouched(peerTable, place, "Mixed asc");
 
   // 2nd press -> descending.
   await mixedSort.click();
@@ -670,6 +765,7 @@ async function expectTableSort(
     frame.getByRole("button", { name: /^Sorted by Mixed, Z to A/ }),
     `${place}: descending sort chip`
   ).toBeVisible();
+  await expectPeerUntouched(peerTable, place, "Mixed desc");
 
   // 3rd press -> document order, aria-sort absent, chip gone.
   await mixedSort.click();
@@ -679,6 +775,7 @@ async function expectTableSort(
     docMixed
   );
   await expect(control(frame, CONTROL.chip), `${place}: sort chip gone`).toHaveCount(0);
+  await expectPeerUntouched(peerTable, place, "Mixed cleared");
 
   // Sort by Reference column: orders by issue keys (including the worded Dispatch link), and stays
   // identical 5 s later once reference names have drawn.
@@ -717,6 +814,7 @@ async function expectTableSort(
     await visibleReferenceKeys(table, 7),
     `${place}: Reference order unchanged 5 s later`
   ).toEqual(orderBeforeWait);
+  await expectPeerUntouched(peerTable, place, "Reference asc");
 
   // Press a second column's sort control -> removes Reference's sort and sorts by Team.
   const teamHeader = frame.getByRole("columnheader", { name: /^Team\b/ });
@@ -734,6 +832,7 @@ async function expectTableSort(
     ...Array(10).fill("Beta"),
     ...Array(8).fill("Gamma"),
   ]);
+  await expectPeerUntouched(peerTable, place, "Team asc");
 
   // Press the sort chip -> returns to document order and clears aria-sort.
   const teamChip = frame.getByRole("button", { name: /^Sorted by Team, A to Z/ });
@@ -752,21 +851,38 @@ async function expectTableSort(
   expect(await visibleColumnValues(table, 8), `${place}: Team document order restored`).toEqual(
     Array.from({ length: SEEDED_ROW_COUNT }, (_, row) => seededTeamOf(row))
   );
+  await expectPeerUntouched(peerTable, place, "Team chip");
 }
 
-// SLOW(>=2s): tests full sort cycles, 5 s reference stability, and chip clearing in spec and comment.
+// SLOW(>=2s): tests full sort cycles, 5 s reference stability, and chip clearing in spec and
+// comment, with a second person reading each after each press.
 // @webkit @firefox: WebKit and Firefox must expose `columnheader` with matching `aria-sort` states
 // and keep natural collator ordering on projected editor and post tables.
-test("sort cycles, stays stable and clears @phone @webkit @firefox", async ({ page }) => {
+test("sort cycles, stays stable and clears @phone @webkit @firefox", async ({ browser, page }) => {
+  test.setTimeout(120_000);
   if (!isPhone(page)) await page.setViewportSize(DESKTOP);
   const { comment, issue, refs } = await seedTableSpecAndComment();
   const before = await snapshotDocument(issue.primary_artifact_id, issue.key, false);
 
-  const specTable = (await openSpecTables(page, issue.key)).first();
-  await expectTableSort(page, specTable, refs, "spec");
+  const bob = await asUser(browser, "bob", { viewport: DESKTOP });
+  try {
+    const bobPage = await bob.newPage();
+    const bobSpec = await framedPeerTable((await openSpecTables(bobPage, issue.key)).first());
+    await expect(connectedDot(bobPage)).toHaveText("connected");
+    await expectPeerUntouched(bobSpec, "spec", "before the first press");
+    const specTable = (await openSpecTables(page, issue.key)).first();
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expectTableSort(page, specTable, refs, "spec", bobSpec);
 
-  const commentTable = await openCommentTable(page, issue.key, comment.id);
-  await expectTableSort(page, commentTable, refs, "comment");
+    const bobComment = await framedPeerTable(
+      await openCommentTable(bobPage, issue.key, comment.id)
+    );
+    await expectPeerUntouched(bobComment, "comment", "before the first press");
+    const commentTable = await openCommentTable(page, issue.key, comment.id);
+    await expectTableSort(page, commentTable, refs, "comment", bobComment);
+  } finally {
+    await bob.close();
+  }
 
   const after = await snapshotDocument(issue.primary_artifact_id, issue.key, false);
   expect(after.markdown, "stored Markdown unchanged after sorts").toBe(before.markdown);
@@ -775,13 +891,22 @@ test("sort cycles, stays stable and clears @phone @webkit @firefox", async ({ pa
 
 /** Runs all Verification k-search-filter checks on one table (spec or comment): initial closed
  *  state, shared `data-control` markers, two-word uppercase cross-cell search, 3-value list filter
- *  counts + option search + selection under search + chip removal, 25-value text filter, counts,
- *  Clear, and Close. */
-async function expectSearchAndFilter(page: Page, table: Locator, place: string): Promise<void> {
+ *  counts + option search + selection under search + chip removal, a search for a referenced
+ *  issue's key and the reference column's list of the three keys, the 25-value text filter on a
+ *  part of a value, counts, Clear, and Close; after each step the second person's `peerTable`
+ *  shows the 30 rows in the order of the document and no chip. */
+async function expectSearchAndFilter(
+  page: Page,
+  table: Locator,
+  refKeys: readonly [string, string, string],
+  place: string,
+  peerTable?: Locator
+): Promise<void> {
   await expect(table, `${place}: table is visible`).toBeVisible();
   const frame = frameOf(table);
   const bar = frame.locator("[data-markdown-table-bar]");
-  const docCodes = Array.from({ length: SEEDED_ROW_COUNT }, (_, row) => seededCodeOf(row));
+  const docRows = Array.from({ length: SEEDED_ROW_COUNT }, (_, row) => row);
+  const docCodes = docRows.map(seededCodeOf);
 
   // Before pressing Search and filter: no search box, no column filter, no control row.
   await expect(
@@ -805,6 +930,7 @@ async function expectSearchAndFilter(page: Page, table: Locator, place: string):
     SEEDED_HEADERS.length
   );
   await expect(bar, `${place}: open count`).toContainText("30 of 30 rows");
+  await expectPeerUntouched(peerTable, place, "Search and filter opened");
 
   // Type two words in capitals that appear together in 3 rows (in different cells) -> 3 rows show.
   const searchBox = frame.getByRole("searchbox", { name: "Search this table" });
@@ -815,6 +941,7 @@ async function expectSearchAndFilter(page: Page, table: Locator, place: string):
     })
     .toEqual(["delta-3", "delta-5", "delta-11"]);
   await expect(bar, `${place}: count after search`).toContainText("3 of 30 rows");
+  await expectPeerUntouched(peerTable, place, "two words searched");
 
   // Open the 3-value column (Team) filter -> lists 3 values with row counts; searching narrows it.
   const teamFilter = frame.getByRole("button", { name: /^Filter Team\b/ });
@@ -852,6 +979,7 @@ async function expectSearchAndFilter(page: Page, table: Locator, place: string):
     })
     .toEqual(["delta-3", "delta-11"]);
   await expect(bar, `${place}: count under search + Team filter`).toContainText("2 of 30 rows");
+  await expectPeerUntouched(peerTable, place, "Team filtered");
 
   // A shared Chip shows for that filter, and pressing it removes the filter.
   const teamChip = frame.getByRole("button", { name: "Remove Team: Alpha filter" });
@@ -867,8 +995,53 @@ async function expectSearchAndFilter(page: Page, table: Locator, place: string):
     })
     .toEqual(["delta-3", "delta-5", "delta-11"]);
   await expect(bar, `${place}: count back to 3 of 30`).toContainText("3 of 30 rows");
+  await expectPeerUntouched(peerTable, place, "Team chip removed");
 
-  // Open the 25-value column (Code) filter -> text box (not list), narrows rows by substring.
+  // A search for the key of one referenced issue keeps the rows that reference it: a reference
+  // reads as its address, whatever name it draws, the worded link of row 28 among them.
+  const [searchedKey] = refKeys;
+  const keyRows = docRows.filter((row) => seededReferenceKeyOf(row, refKeys) === searchedKey);
+  await searchBox.fill(searchedKey);
+  await expect
+    .poll(() => visibleColumnValues(table, 9), {
+      message: `${place}: a search for ${searchedKey} keeps the rows that reference it`,
+    })
+    .toEqual(keyRows.map(seededCodeOf));
+  await expect(bar, `${place}: count after the key's search`).toContainText(
+    `${keyRows.length} of 30 rows`
+  );
+  await expectPeerUntouched(peerTable, place, "a key searched");
+
+  // The filter of the column of references lists the three keys, each with its rows, and not the
+  // names the references draw.
+  const referenceFilter = frame.getByRole("button", { name: /^Filter Reference\b/ });
+  await referenceFilter.scrollIntoViewIfNeeded();
+  await referenceFilter.click();
+  const referenceList = page.getByRole("listbox", { name: "Reference options" });
+  await expect(referenceList, `${place}: Reference list filter opens`).toBeVisible();
+  await expect(referenceList.getByRole("option"), `${place}: 3 Reference options`).toHaveCount(3);
+  for (const key of refKeys) {
+    const rows = docRows.filter((row) => seededReferenceKeyOf(row, refKeys) === key).length;
+    await expect(
+      referenceList.getByRole("option", { name: `${key}, ${rows} rows` }),
+      `${place}: the Reference filter lists ${key} with its ${rows} rows`
+    ).toBeVisible();
+  }
+  await page.keyboard.press("Escape");
+  await expect(referenceList, `${place}: Reference filter closes`).toHaveCount(0);
+
+  // The search emptied: every row shows again.
+  await searchBox.fill("");
+  await expect
+    .poll(() => visibleColumnValues(table, 9), { message: `${place}: an empty search keeps all` })
+    .toEqual(docCodes);
+  await expect(bar, `${place}: count after the search is emptied`).toContainText("30 of 30 rows");
+  await expectPeerUntouched(peerTable, place, "search emptied");
+
+  // Open the 25-value column (Code) filter -> a text box (not a list), which keeps each row whose
+  // Code holds the typed text: "ta-2" is a part of eight rows' values and the whole of none.
+  const part = "ta-2";
+  const partRows = docRows.filter((row) => seededCodeOf(row).includes(part));
   const codeFilter = frame.getByRole("button", { exact: true, name: "Filter Code" });
   await codeFilter.scrollIntoViewIfNeeded();
   await codeFilter.click();
@@ -878,18 +1051,34 @@ async function expectSearchAndFilter(page: Page, table: Locator, place: string):
   ).toHaveCount(0);
   const codeInput = page.getByRole("textbox", { name: "Filter Code" });
   await expect(codeInput, `${place}: 25-value column draws text filter`).toBeVisible();
-  await codeInput.fill("delta-5");
+  await codeInput.fill(part);
   await page.keyboard.press("Escape");
   await expect
     .poll(() => visibleColumnValues(table, 9), {
-      message: `${place}: Code text filter keeps matching row`,
+      message: `${place}: the Code text filter keeps the rows whose Code holds "${part}"`,
     })
-    .toEqual(["delta-5"]);
-  await expect(bar, `${place}: count after Code text filter`).toContainText("1 of 30 rows");
+    .toEqual(partRows.map(seededCodeOf));
+  await expect(bar, `${place}: count after Code text filter`).toContainText(
+    `${partRows.length} of 30 rows`
+  );
   await expect(
-    frame.getByRole("button", { name: "Remove Code: delta-5 filter" }),
+    frame.getByRole("button", { name: `Remove Code: ${part} filter` }),
     `${place}: Code filter chip`
   ).toHaveAttribute("data-control", CONTROL.chip);
+  await expectPeerUntouched(peerTable, place, "Code filtered");
+
+  // The key searched again, under the Code filter: the rows that hold both.
+  await searchBox.fill(searchedKey);
+  const bothRows = partRows.filter((row) => keyRows.includes(row));
+  await expect
+    .poll(() => visibleColumnValues(table, 9), {
+      message: `${place}: the key's search under the Code filter`,
+    })
+    .toEqual(bothRows.map(seededCodeOf));
+  await expect(bar, `${place}: count under search + Code filter`).toContainText(
+    `${bothRows.length} of 30 rows`
+  );
+  await expectPeerUntouched(peerTable, place, "a key searched under the Code filter");
 
   // Also turn on a sort so Clear proves it removes search, filters, and sort together.
   const mixedHeader = frame.getByRole("columnheader", { name: /^Mixed\b/ });
@@ -900,6 +1089,7 @@ async function expectSearchAndFilter(page: Page, table: Locator, place: string):
     "aria-sort",
     "ascending"
   );
+  await expectPeerUntouched(peerTable, place, "Mixed sorted");
 
   // Clear removes search, filters, and sort; all 30 rows show in document order.
   await frame.getByRole("button", { exact: true, name: "Clear" }).click();
@@ -910,6 +1100,7 @@ async function expectSearchAndFilter(page: Page, table: Locator, place: string):
     .poll(() => visibleColumnValues(table, 9), { message: `${place}: all 30 rows restored` })
     .toEqual(docCodes);
   await expect(bar, `${place}: count back to 30 of 30`).toContainText("30 of 30 rows");
+  await expectPeerUntouched(peerTable, place, "Clear");
 
   // Apply search + sort again, then Close hides control row and filters and restores doc order.
   await searchBox.fill("COBALT LANTERN");
@@ -927,19 +1118,34 @@ async function expectSearchAndFilter(page: Page, table: Locator, place: string):
     .poll(() => visibleColumnValues(table, 9), { message: `${place}: Close restores doc order` })
     .toEqual(docCodes);
   await expect(bar, `${place}: closed bar shows 30 rows`).toContainText("30 rows");
+  await expectPeerUntouched(peerTable, place, "Close");
 }
 
 // SLOW(>=2s): exercises Search and filter, list and text column filters, chips, Clear and Close
-// across both a spec and a comment.
-test("search and filter values and counts @phone", async ({ page }) => {
+// across both a spec and a comment, with a second person reading each after each step.
+test("search and filter values and counts @phone", async ({ browser, page }) => {
+  test.setTimeout(120_000);
   if (!isPhone(page)) await page.setViewportSize(DESKTOP);
-  const { comment, issue } = await seedTableSpecAndComment();
+  const { comment, issue, refs } = await seedTableSpecAndComment();
+  const refKeys: readonly [string, string, string] = [refs[0].key, refs[1].key, refs[2].key];
 
-  const specTable = (await openSpecTables(page, issue.key)).first();
-  await expectSearchAndFilter(page, specTable, "spec");
+  const bob = await asUser(browser, "bob", { viewport: DESKTOP });
+  try {
+    const bobPage = await bob.newPage();
+    const bobSpec = await framedPeerTable((await openSpecTables(bobPage, issue.key)).first());
+    await expect(connectedDot(bobPage)).toHaveText("connected");
+    const specTable = (await openSpecTables(page, issue.key)).first();
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expectSearchAndFilter(page, specTable, refKeys, "spec", bobSpec);
 
-  const commentTable = await openCommentTable(page, issue.key, comment.id);
-  await expectSearchAndFilter(page, commentTable, "comment");
+    const bobComment = await framedPeerTable(
+      await openCommentTable(bobPage, issue.key, comment.id)
+    );
+    const commentTable = await openCommentTable(page, issue.key, comment.id);
+    await expectSearchAndFilter(page, commentTable, refKeys, "comment", bobComment);
+  } finally {
+    await bob.close();
+  }
 });
 
 /** The seeded table's columns the rows below read: Tag (one short word), Reference and Code (25
@@ -1361,8 +1567,10 @@ test("takes no edits but accepts peer changes", async ({ browser, context, page 
     const searchBox = frame.getByRole("searchbox", { name: "Search this table" });
     const clear = frame.getByRole("button", { exact: true, name: "Clear" });
     await expect(searchBox, "Search and filter puts the focus in its search box").toBeFocused();
-    // Every row's Recommendation reads "Ready", so the search keeps every row.
+    // Every row's Recommendation reads "Ready", so the search keeps every row, and the count alone
+    // cannot tell the search box got the keys: its value does.
     await page.keyboard.type("ready");
+    await expect(searchBox, "the search box took the typed word").toHaveValue("ready");
     await expect(bar).toContainText("30 of 30 rows");
     await unchanged("typed into the search box", clear);
     for (const _letter of "ready") await page.keyboard.press("Backspace");
@@ -1519,10 +1727,31 @@ test("takes no edits: keys typed into a copied cell after a refused Delete land 
  *  row 28's worded reference and row 18's empty Mixed cell. */
 const COPIED_ROWS = [7, 9, 17, 18, 19, 27, 28];
 
-// SLOW(>=2s): a comment sorted and filtered, three copies through the system clipboard and two
-// pastes into specs whose stored text is read back.
+/** Pastes the clipboard into the spec of `into` after its words, waits until its stored table's
+ *  rows are `codes`, in that order, and answers its stored text; `what` names the paste. */
+async function pasteIntoSpec(
+  page: Page,
+  into: { readonly key: string; readonly primary_artifact_id: string },
+  codes: readonly string[],
+  what: string
+): Promise<string> {
+  await openSpec(page, into.key, PASTE_HERE);
+  await placeCaret(page, "after", PASTE_HERE);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect
+    .poll(
+      async () => (await storedTableOf(into.primary_artifact_id)).rows.map((row) => row[CODE]),
+      { message: `${what}: the pasted table's rows are not its rows in their drawn order` }
+    )
+    .toEqual(codes);
+  return (await getArtifactText(into.primary_artifact_id)).markdown;
+}
+
+// SLOW(>=2s): a comment and a spec each sorted and filtered, four copies through the system
+// clipboard and three pastes into specs whose stored text is read back.
 test("copy visible rows in their drawn order", async ({ context, page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(150_000);
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.setViewportSize(DESKTOP);
   const { comment, issue } = await seedTableSpecAndComment();
@@ -1536,7 +1765,16 @@ test("copy visible rows in their drawn order", async ({ context, page }) => {
     spec: `${PASTE_HERE}\n`,
     title: "Pasted from a spec",
   });
+  // `force`: its title and its words are the other paste targets' own, which Dispatch would refuse
+  // as a likely duplicate.
+  const fromFilteredSpec = await createIssue({
+    force: true,
+    project: "CORE",
+    spec: `${PASTE_HERE}\n`,
+    title: "Pasted from a sorted and filtered spec",
+  });
   const header = [...SEEDED_HEADERS];
+  const sevenCodes = rowsByMixed(COPIED_ROWS).map(seededCodeOf);
 
   // A comment holds the seeded table, sorted by Mixed and filtered to 7 rows.
   const commentTable = await openCommentTable(page, issue.key, comment.id);
@@ -1546,7 +1784,6 @@ test("copy visible rows in their drawn order", async ({ context, page }) => {
   await commentFrame.getByRole("searchbox", { name: "Search this table" }).fill("middle");
   await filterTeam(page, commentFrame, "Gamma", 8);
   await expect(commentFrame.locator("[data-markdown-table-bar]")).toContainText("7 of 30 rows");
-  const sevenCodes = rowsByMixed(COPIED_ROWS).map(seededCodeOf);
   expect(await visibleColumnValues(commentTable, CODE), "the 7 rows, sorted by Mixed").toEqual(
     sevenCodes
   );
@@ -1566,69 +1803,55 @@ test("copy visible rows in their drawn order", async ({ context, page }) => {
   expectNoFrameWords(fromPost.htmlText, "the comment's text/html");
 
   // Pasted into a spec: its stored Markdown holds the header and the 7 rows in the sorted order.
-  await openSpec(page, fromComment.key, PASTE_HERE);
-  await placeCaret(page, "after", PASTE_HERE);
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("ControlOrMeta+V");
-  await expect
-    .poll(
-      async () =>
-        (await storedTableOf(fromComment.primary_artifact_id)).rows.map((row) => row[CODE]),
-      {
-        message: "the pasted table's rows are not the 7 rows in their drawn order",
-      }
-    )
-    .toEqual(sevenCodes);
-  const pasted = (await getArtifactText(fromComment.primary_artifact_id)).markdown;
+  const pasted = await pasteIntoSpec(page, fromComment, sevenCodes, "the comment's table");
   expect(storedTable(pasted).header, "the pasted table's header").toEqual(header);
   expectNoFrameWords(pasted, "the spec the comment's table was pasted into");
 
-  // A sorted editor table copies its sorted rows.
+  // A spec holds the seeded table, sorted by Mixed and filtered to the same 7 rows: its copy, and
+  // its paste into a spec, hold them in the same order. Without the frame's copy handler the
+  // editor copies its own table, all 30 rows in the order of the document.
   const specTable = (await openSpecTables(page, issue.key)).first();
   const specFrame = frameOf(specTable);
   await specFrame.getByRole("button", { name: "Sort by Mixed" }).click();
-  const sortChip = specFrame.getByRole("button", { name: /^Sorted by Mixed, A to Z/ });
-  await expect(sortChip).toBeVisible();
-  const sortedCodes = rowsByMixed(ALL_ROWS).map(seededCodeOf);
-  expect(await visibleColumnValues(specTable, CODE), "the spec's rows sorted by Mixed").toEqual(
-    sortedCodes
+  await specFrame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+  await specFrame.getByRole("searchbox", { name: "Search this table" }).fill("middle");
+  await filterTeam(page, specFrame, "Gamma", 8);
+  await expect(specFrame.locator("[data-markdown-table-bar]")).toContainText("7 of 30 rows");
+  expect(await visibleColumnValues(specTable, CODE), "the spec's 7 rows, sorted").toEqual(
+    sevenCodes
   );
-  const fromSorted = await copyTable(page, specTable, "editor");
-  expect(codesOf(fromSorted.text), "the sorted spec table's text/plain").toEqual(sortedCodes);
-  expect(codesOf(fromSorted.htmlText), "the sorted spec table's text/html").toEqual(sortedCodes);
-  expect(fromSorted.header, "the sorted spec table's text/html header").toEqual(header);
-  expectNoFrameWords(fromSorted.text, "the sorted spec table's text/plain");
-  expectNoFrameWords(fromSorted.htmlText, "the sorted spec table's text/html");
+  const fromFiltered = await copyTable(page, specTable, "editor");
+  expect(codesOf(fromFiltered.text), "the filtered spec table's text/plain").toEqual(sevenCodes);
+  expect(codesOf(fromFiltered.htmlText), "the filtered spec table's text/html").toEqual(sevenCodes);
+  expect(fromFiltered.header, "the filtered spec table's text/html header").toEqual(header);
+  expectNoFrameWords(fromFiltered.text, "the filtered spec table's text/plain");
+  expectNoFrameWords(fromFiltered.htmlText, "the filtered spec table's text/html");
+  const pastedFiltered = await pasteIntoSpec(
+    page,
+    fromFilteredSpec,
+    sevenCodes,
+    "the filtered spec table"
+  );
+  expect(storedTable(pastedFiltered).header, "the pasted filtered table's header").toEqual(header);
+  expectNoFrameWords(pastedFiltered, "the spec the filtered spec table was pasted into");
 
-  // A spec table with nothing on copies every row in the order of the document.
-  await sortChip.click();
-  await expect(sortChip).toHaveCount(0);
-  await expect(specFrame).toHaveAttribute("data-markdown-table-active", "false");
+  // A spec table with nothing on, in a page of its own, copies every row in the order of the
+  // document.
+  const plainTable = (await openSpecTables(page, issue.key)).first();
+  await expect(frameOf(plainTable)).toHaveAttribute("data-markdown-table-active", "false");
   const documentCodes = ALL_ROWS.map(seededCodeOf);
-  const fromPlain = await copyTable(page, specTable, "editor");
+  const fromPlain = await copyTable(page, plainTable, "editor");
   expect(codesOf(fromPlain.text), "the untouched spec table's text/plain").toEqual(documentCodes);
   expect(codesOf(fromPlain.htmlText), "the untouched spec table's text/html").toEqual(
     documentCodes
   );
-  await openSpec(page, fromSpec.key, PASTE_HERE);
-  await placeCaret(page, "after", PASTE_HERE);
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("ControlOrMeta+V");
-  await expect
-    .poll(
-      async () => (await storedTableOf(fromSpec.primary_artifact_id)).rows.map((row) => row[CODE]),
-      {
-        message: "the pasted untouched table's rows are not in the order of the document",
-      }
-    )
-    .toEqual(documentCodes);
-  const pastedPlain = (await getArtifactText(fromSpec.primary_artifact_id)).markdown;
+  const pastedPlain = await pasteIntoSpec(page, fromSpec, documentCodes, "the untouched table");
   expect(storedTable(pastedPlain).header, "the pasted untouched table's header").toEqual(header);
   expectNoFrameWords(pastedPlain, "the spec the untouched table was pasted into");
 });
 
 // SLOW(>=2s): edits of a cell and a header stored, a row emptied and deleted, a copy through the
-// system clipboard, and two presses on a reference that each open its issue.
+// system clipboard, and three presses on a reference that each open its issue.
 test("an inactive table does today what it did before @phone", async ({ context, page }) => {
   test.setTimeout(120_000);
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -1729,6 +1952,30 @@ test("an inactive table does today what it did before @phone", async ({ context,
   await expect(copiedReference, "the copied row draws no reference").toHaveCount(1);
   await copiedReference.click();
   await expect(page).toHaveURL(new RegExp(`/issues/${sortedKey}(?:[/?#]|$)`, "u"));
+
+  // And with only a filter on, Team's Gamma rows in the order of the document, in the copied row
+  // the filter keeps first.
+  table = (await openSpecTables(page, issue.key)).first();
+  const filterFrame = frameOf(table);
+  await filterFrame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+  const gammaRows = ALL_ROWS.filter((row) => row !== emptied && seededTeamOf(row) === "Gamma");
+  await filterTeam(page, filterFrame, "Gamma", gammaRows.length);
+  await expect(filterFrame).toHaveAttribute("data-markdown-table-active", "true");
+  await expect(filterFrame.locator("th[aria-sort]"), "a sort is on").toHaveCount(0);
+  await expect
+    .poll(() => visibleReferenceKeys(table, REFERENCE), { message: "the Gamma rows' references" })
+    .toEqual(gammaRows.map((row) => seededReferenceKeyOf(row, refKeys)));
+  const filteredKey = seededReferenceKeyOf(gammaRows[0] ?? 0, refKeys);
+  const filteredReference = table
+    .locator("tbody[data-markdown-table-projected] > tr")
+    .first()
+    .locator(":scope > td")
+    .nth(REFERENCE)
+    .locator("a")
+    .first();
+  await expect(filteredReference, "the filtered copied row draws no reference").toHaveCount(1);
+  await filteredReference.click();
+  await expect(page).toHaveURL(new RegExp(`/issues/${filteredKey}(?:[/?#]|$)`, "u"));
 });
 
 /**
@@ -2019,7 +2266,7 @@ test("keyboard reaches every table control and the scrolling box", async ({ brow
 
 /** The state the rows below make of a table and read again: the widths of its columns, rounded,
  *  Mixed's sort, the Code of each row that shows, whether the Alpha filter's chip and the open
- *  control row show, and the count. */
+ *  control row show, the count, and the words in the search box (null with no search box). */
 function tableState(table: Locator) {
   return table.evaluate((element) => {
     const frame = element.closest("[data-markdown-table-frame]");
@@ -2045,27 +2292,38 @@ function tableState(table: Locator) {
       count: /\d+ of \d+ rows|\d+ rows/u.exec(bar?.textContent ?? "")?.[0] ?? null,
       filterChip: frame?.querySelector('[aria-label="Remove Team: Alpha filter"]') != null,
       open: frame?.querySelector('[data-control="control-row"]') != null,
+      search:
+        frame?.querySelector<HTMLInputElement>('input[data-control="search-box"]')?.value ?? null,
       sort: mixed?.getAttribute("aria-sort") ?? null,
     };
   });
 }
 
+/** The search the rows below type: Center reads "mid" in row 0 and "Middle of row" in every row
+ *  but 2, 4, 8 and 10, and no other cell holds it. */
+const STATE_SEARCH = "mid";
+
 /** Widens the second column by 80 px, sorts by Mixed and opens Search and filter with Team's
- *  Alpha filter on; answers the widths and the state that make. */
+ *  Alpha filter on and a search typed; answers the widths and the state that make. */
 async function makeTableState(page: Page, table: Locator, place: string) {
   const frame = frameOf(table);
-  const start = await headerWidths(table);
+  const start = await settledValue(`${place}: the start widths`, () => headerWidths(table));
   await dragResizeEdge(page, table, 1, 80, "mouse");
   const widths = await headerWidths(table);
   expectPixels(widths[1], start[1] + 80, `${place}: the second column 80 px wider`);
   await frame.getByRole("button", { name: "Sort by Mixed" }).click();
   await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
   await filterTeam(page, frame, "Alpha", ALPHA_ROWS.length);
+  await frame.getByRole("searchbox", { name: "Search this table" }).fill(STATE_SEARCH);
+  const shown = ALPHA_ROWS.filter((row) =>
+    seededCenterOf(row).toLowerCase().includes(STATE_SEARCH)
+  );
   const state = {
-    codes: rowsByMixed(ALPHA_ROWS).map(seededCodeOf),
-    count: `${ALPHA_ROWS.length} of 30 rows`,
+    codes: rowsByMixed(shown).map(seededCodeOf),
+    count: `${shown.length} of 30 rows`,
     filterChip: true,
     open: true,
+    search: STATE_SEARCH,
     sort: "ascending",
   };
   await expect
@@ -2097,9 +2355,9 @@ function isMarked(locator: Locator): Promise<boolean> {
   );
 }
 
-// SLOW(>=2s): a spec and a comment each widened, sorted and filtered, both shown again after a tab
-// switch, the editor built again after the issue is left and come back to, the comment painted
-// again after its author's edit, and a reload.
+// SLOW(>=2s): a spec and a comment each widened, sorted, filtered and searched, both shown again
+// after a tab switch, the editor built again after the issue is left and come back to, the comment
+// painted again after its author's edit, and a reload.
 test("keeps its state through repaint and reload", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize(DESKTOP);
@@ -2109,12 +2367,13 @@ test("keeps its state through repaint and reload", async ({ page }) => {
     count: `${SEEDED_ROW_COUNT} rows`,
     filterChip: false,
     open: false,
+    search: null,
     sort: null,
   };
   const conversationTab = page.getByRole("tab", { name: "Conversation" });
   const specTab = page.getByRole("tab", { name: "Spec" });
 
-  // In a spec: a width, a sort and Search and filter open with one filter on.
+  // In a spec: a width, a sort, and Search and filter open with one filter on and a search typed.
   let specTable = (await openSpecTables(page, issue.key)).first();
   const spec = await makeTableState(page, specTable, "spec");
   await markElement(documentEditor(page));

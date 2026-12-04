@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import { render } from "@testing-library/react";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
+import { DOMSerializer, type Node as ProseMirrorNode } from "prosemirror-model";
 import { createElement } from "react";
 
 import {
@@ -145,6 +145,58 @@ test("a sorted and filtered table copies its header and shown rows in their orde
     expect(copied.text).not.toContain(word);
     expect(copied.html).not.toContain(word);
   }
+});
+
+/** A table whose links name a Dispatch reference in words of two marks, a `javascript:` target,
+ *  and a second Dispatch reference. */
+const LINKS_SOURCE = [
+  "| Name | Link |",
+  "| --- | --- |",
+  "| one | [**the** spec](dispatch://INFRA-12/spec) |",
+  "| two | [run](javascript:alert(1)) |",
+  "| three | [the ask](dispatch://INFRA-12/ask/a1) |",
+].join("\n");
+
+/** The links of a clipboard's HTML, each by its words: its `href`, absent where it has none. */
+function clipboardLinks(html: string): Record<string, string | null> {
+  const holder = document.createElement("div");
+  holder.innerHTML = html;
+  return Object.fromEntries(
+    [...holder.querySelectorAll("a")].map((link) => [link.textContent, link.getAttribute("href")])
+  );
+}
+
+test("a link to a javascript: target gives no href on the clipboard, and a dispatch:// link keeps its own", () => {
+  const { table } = sourceTable(LINKS_SOURCE);
+
+  const copied = markdownTableClipboard(table, null, engine, document);
+
+  // The engine's serializer gives the javascript: link an empty `href`, and no
+  // `data-dispatch-href`, which the copy leaves alone; each Dispatch reference takes its link
+  // mark's own target, the two-mark one among them, which the serializer draws as one element.
+  expect(clipboardLinks(copied.html)).toEqual({
+    run: "",
+    "the ask": "dispatch://INFRA-12/ask/a1",
+    "the spec": "dispatch://INFRA-12/spec",
+  });
+  expect(copied.html).not.toContain("javascript:");
+});
+
+test("a data-dispatch-href of javascript:alert(1) in the serialized HTML gives no href on the clipboard", () => {
+  const { table } = sourceTable(
+    ["| Name | Link |", "| --- | --- |", "| one | [run](javascript:alert(1)) |"].join("\n")
+  );
+  // A serializer that writes every link's target as its `data-dispatch-href`: the clipboard's
+  // `href` is never read back from that attribute.
+  const serializer = new DOMSerializer(engine.serializer.nodes, {
+    ...engine.serializer.marks,
+    link: (mark) => ["a", { "data-dispatch-href": String(mark.attrs.href), href: "" }],
+  });
+
+  const copied = markdownTableClipboard(table, null, { ...engine, serializer }, document);
+
+  expect(copied.html).toContain('data-dispatch-href="javascript:alert(1)"');
+  expect(clipboardLinks(copied.html)).toEqual({ run: null });
 });
 
 test("a copy of a framed post table, selected whole, writes the shown rows and no word of the frame", () => {
