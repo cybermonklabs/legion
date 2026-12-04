@@ -542,9 +542,10 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	}
 	// Null is a claim no let-go of whose process ended anything worth telling, but in the cases
 	// supervise's EndedWork lists; one that did records what it ended, for the next process to be
-	// told (supervise's EndedWork, recordEnd).
+	// told (supervise's EndedWork, recordEnd). A death that kept a numbered take also keeps its
+	// out-of-memory mark here (EndedWork.DeathOutOfMemory), whether or not it has a cause to tell.
 	var endedWork []byte
-	if c.EndedWork.Cause != "" {
+	if c.EndedWork.Cause != "" || c.EndedWork.DeathOutOfMemory {
 		encoded, err := json.Marshal(c.EndedWork)
 		if err != nil {
 			return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode what its last let-go ended: %w", c.Token, err)

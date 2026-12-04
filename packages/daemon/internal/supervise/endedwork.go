@@ -67,6 +67,10 @@ type EndedWork struct {
 	// names the `roles` container's memory limit (outOfMemoryNote). It is stored in the claim's
 	// JSON with the rest of the record, and an earlier daemon reading the row passes over the key.
 	Death runtime.DeathCauseKind `json:"death,omitempty"`
+	// DeathOutOfMemory records an out-of-memory death that left a numbered take pending.
+	// It is stored in ended_work so replay after a restart can mark the interrupted take.
+	// An earlier daemon reading this JSON ignores the unknown key.
+	DeathOutOfMemory bool `json:"deathOutOfMemory,omitempty"`
 	// FromOutside is whether the end this record is of was one from outside the pod: the runtime
 	// read it so (runtime.PodEndNotOurs) and the daemon recorded it so (endedFromOutside), before
 	// the take-back and the decision that follow. It is written where the record is made
@@ -280,6 +284,7 @@ func (e EndedWork) ranWork() bool { return e.Turn || e.TaskTurn || e.Background 
 // keeps it rather than dropping it. The cause, its death and whether the end was from outside the
 // pod are the newer's together, since the last two say what kind of end the cause names; so are
 // whether it was a death died judged (Died) and whether displaced judged it (Displaced).
+// The out-of-memory mark belongs to the newer death alone.
 func (e EndedWork) joined(newer EndedWork) EndedWork {
 	newer.Turn = newer.Turn || e.Turn
 	newer.TaskTurn = newer.TaskTurn || e.TaskTurn
@@ -379,33 +384,34 @@ const (
 // interruptedTask), so that task reads what ended the process and its number before the
 // runtime's detail (dispatch://INFRA-1117 R9, R11).
 func endDied(observation runtime.Observation) string {
-	account := strconv.Quote(deathAccount(observation))
+	account := deathAccount(observation)
 	plain := plainCause(observation.Cause)
 	if plain == "" {
-		return "the process died: " + account
+		return untypedEndDied(account)
 	}
 	told := plain + ". "
 	if note := diskNote(observation.Cause); note != "" {
 		told += note + " "
 	}
-	return told + runtimeDetail + account
+	return told + runtimeDetail + strconv.Quote(account)
 }
 
-// recordDeathCut records the cut that letGo makes when it cannot recover the gone verdict's
-// view of an awaiting take. The give-back has already untold any record that the take carried.
+func untypedEndDied(account string) string {
+	return "the process died: " + strconv.Quote(account)
+}
+
+// recordDeathCut records the cut that letGo makes for a take left with a charged death.
+// The give-back has already untold any record that the take carried.
 func (m *Machine) recordDeathCut() {
 	e := &m.claim.EndedWork
 	if e.standsFor(m.claim.Generation) {
-		if e.Death == "" && m.processGone && m.goneDeath.Cause.Kind != "" {
-			e.Cause, e.Death = endDied(m.goneDeath), m.goneDeath.Cause.Kind
-		}
 		e.TaskTurn, e.Told, e.ToldBy = true, false, ""
 		return
 	}
 	// died wrote LastDeathCause before it charged the death, so a replay has a cause to quote.
-	ended := EndedWork{At: m.deps.Clock.Now(), Cause: "the process died: " + strconv.Quote(m.claim.LastDeathCause),
+	ended := EndedWork{At: m.deps.Clock.Now(), Cause: untypedEndDied(m.claim.LastDeathCause),
 		Died: true, Generation: m.claim.Generation, TaskTurn: true}
-	if m.processGone {
+	if m.processGone && !m.goneDeath.Displaced {
 		ended.Cause, ended.Death = endDied(m.goneDeath), m.goneDeath.Cause.Kind
 	}
 	if e.Tells() {

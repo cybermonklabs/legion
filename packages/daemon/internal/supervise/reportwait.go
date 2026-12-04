@@ -262,10 +262,11 @@ func (m *Machine) takeAwaitsTurn() bool {
 	return p != nil && p.taken() && !m.takesTurnRan()
 }
 
-// deathKeptAwaitingTake reports whether died charged the death but left the take
-// waiting for its turn. letGo gives it back in the write that lets the process go.
-func (m *Machine) deathKeptAwaitingTake() bool {
-	return m.claim.chargedDeath() && m.takeAwaitsTurn()
+// deathKeptTake reports whether a charged death still holds an accepted take.
+// letGo gives it back with the process unless a received report already owes its finish.
+func (m *Machine) deathKeptTake() bool {
+	p := m.claim.Pending
+	return m.claim.chargedDeath() && p != nil && p.taken() && m.takePhase() != waitFinish
 }
 
 // reportToCome is whether the report that settles the take is still to come in phase w: its turn
@@ -359,9 +360,10 @@ func (m *Machine) logSuspensionWaits() {
 // wait (secondWaitNow), it requires Timeouts.TurnStart to be set and the claim's connection to
 // show every frame of its turns (connview.go). A take awaiting its turn after a put-back is
 // bounded by the turn-start wait instead, so no take is under the two bounds at once.
+// A charged death leaves the take for letGo instead.
 func (m *Machine) reportBounded() (*Delivery, bool) {
 	if m.deps.Timeouts.TurnStart <= 0 || m.awaitsAct || m.connSeen != viewWhole || !SaidReady(m.claim.State) ||
-		m.reportWaitNow() != waitReport {
+		m.claim.chargedDeath() || m.reportWaitNow() != waitReport {
 		return nil, false
 	}
 	if !m.workHeld() && !m.reportReaches() {

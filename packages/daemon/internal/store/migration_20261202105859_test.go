@@ -67,6 +67,34 @@ func TestTaskNumberSurvivesAStoreRestartWithEveryColumn(t *testing.T) {
 	sameClaim(t, onlyClaim(t, st), want)
 }
 
+func TestDeathOutOfMemorySurvivesAStoreRestart(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.DeathCharged = true
+	for _, tc := range []struct {
+		name, cause string
+	}{
+		{"without a cause", ""},
+		{"with a cause", "the roles container reached its memory limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want.EndedWork = supervise.EndedWork{Cause: tc.cause, DeathOutOfMemory: true}
+			if err := st.PutClaim(t.Context(), want); err != nil {
+				t.Fatal(err)
+			}
+			reopened := reopenStore(t, st)
+			got, found, err := reopened.ReadClaim(t.Context(), want.Token)
+			if err != nil || !found {
+				t.Fatalf("ReadClaim = found %t, err %v", found, err)
+			}
+			if e := got.EndedWork; e.Cause != tc.cause || !e.DeathOutOfMemory || e.Tells() != (tc.cause != "") {
+				t.Fatalf("stored end = %+v; want cause %q, out-of-memory mark and no telling without a cause", e, tc.cause)
+			}
+		})
+	}
+}
+
 func TestMigrationTaskNumbersAddsTheTakeColumnsAndFillsOnlyTurnStarted(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)

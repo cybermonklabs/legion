@@ -47,6 +47,8 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 		// A streaming answer starts the kept take's turn after a false compaction death.
 		{126, []takeWalkEvent{walkCompactStart, walkTurnStart, walkTakeTask, walkTurnEnd, walkCompactEnd,
 			walkTakeTask, walkCompactStart, walkFalseDeath, walkStreaming}},
+		// Boot replay keeps a typed out-of-memory death's mark after a late turn start.
+		{193, []takeWalkEvent{walkTakeTask, walkKeepOOMDeath, walkRestart, walkTurnStart, walkReplayDeath}},
 		// A foreign turn ends under compaction after the take's report retires its row.
 		// Restart must read the turn as closed even with no numbered row left.
 		{283, []takeWalkEvent{walkCompactStart, walkReplace, walkTakeTask, walkCompactEnd, walkTakeTask,
@@ -56,11 +58,22 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 			walkTurnEnd, walkCompactStart, walkHeldStop}},
 		// The suspension deadline can stop before the store accepts the owed finish.
 		{473, []takeWalkEvent{walkTakeTask, walkTurnStart, walkTurnEnd, walkHeldDeadline}},
+		// Replacing the pod after a late start records the cut under the charged death.
+		{617, []takeWalkEvent{walkTakeTask, walkKeepDeath, walkTurnStart, walkDisplacePod}},
+		// A replacement after restart must cite the untyped death, not the displacement.
+		{618, []takeWalkEvent{walkTakeTask, walkKeepDeath, walkRestart, walkDisplacePod}},
 		// Model rule: a report finishes its task even when the compaction still has to end.
 		{665, []takeWalkEvent{walkReplace, walkTakeTask, walkCompactStart, walkStreaming, walkTurnEnd, walkReport}},
+		// A replacement after restart adds the cut to the typed record without replacing it.
+		{674, []takeWalkEvent{walkTakeTask, walkKeepDeath, walkRestart, walkDisplacePod}},
 		// The turn end clears the streaming admission even after the task's HTTP finish.
 		{723, []takeWalkEvent{walkReplace, walkTakeTask, walkCompactStart, walkTurnStart, walkStreaming,
 			walkTurnEnd, walkAnsweredReport}},
+		// Boot replay records the untyped out-of-memory death and keeps its mark after a late start.
+		{839, []takeWalkEvent{walkCompactStart, walkReplace, walkCompactEnd, walkTakeTask,
+			walkKeepOOMDeath, walkRestart, walkTurnStart, walkReplayDeath}},
+		// Boot replay records a late-started take's cut even without an out-of-memory mark.
+		{999, []takeWalkEvent{walkTakeTask, walkKeepDeath, walkRestart, walkTurnStart, walkReplayDeath}},
 	} {
 		t.Run(fmt.Sprintf("seed-%d", tc.seed), func(t *testing.T) {
 			history := walkTake(t, tc.seed)
@@ -79,7 +92,7 @@ const (
 	walkRetireAndEnd      takeWalkEvent = "retire restored push row, end compaction, queue numbered task"
 	walkCompactStart      takeWalkEvent = "start compaction"
 	walkCompactEnd        takeWalkEvent = "end compaction"
-	walkRestart           takeWalkEvent = "restart during a compaction, then read a turn start"
+	walkRestart           takeWalkEvent = "restart the daemon"
 	walkHeldStop          takeWalkEvent = "hold stop and suspension, report, end compaction"
 	walkAnsweredReport    takeWalkEvent = "admit a foreign turn by answer, report, then end turn and compaction"
 	walkHeldDeadline      takeWalkEvent = "refuse a report's finish, start compaction, suspend at deadline"
@@ -88,6 +101,11 @@ const (
 	walkReportBound       takeWalkEvent = "missed report, false death and real death"
 	walkRealDeath         takeWalkEvent = "real death"
 	walkCloseAfterDeath   takeWalkEvent = "close the stream after a gone verdict, then retry relaunch"
+	walkKeepDeath         takeWalkEvent = "refuse the relaunch of a charged death with a kept take"
+	walkKeepOOMDeath      takeWalkEvent = "refuse the relaunch of an out-of-memory death with a kept take"
+	walkRetryDeath        takeWalkEvent = "retry the charged death after another gone report"
+	walkReplayDeath       takeWalkEvent = "replay the charged death at boot"
+	walkDisplacePod       takeWalkEvent = "replace the pod"
 	walkTurnStart         takeWalkEvent = "turn start"
 	walkStreaming         takeWalkEvent = "streaming answer after reconnect"
 	walkTurnEnd           takeWalkEvent = "turn end"
@@ -103,6 +121,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 	rng := rand.New(rand.NewPCG(seed, 0))
 	deathOrder := rand.New(rand.NewPCG(seed, 1))
 	extraOrder := rand.New(rand.NewPCG(seed, 2))
+	deathAftermath := rand.New(rand.NewPCG(seed, 3))
 	h := newBareTakeHarness(t)
 	h.manualTakes()
 	withWaits(&h.deps)
@@ -154,6 +173,8 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 		accepted, taskRan          bool
 		endedTurns, reportSequence uint64
 		lastAsked, atStart         TaskValue
+		keptDeath                  *runtime.Observation
+		restartedAfterDeath        bool
 	)
 	check := func(e takeWalkEvent) {
 		t.Helper()
@@ -192,13 +213,77 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 			Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit},
 		}}
 	}
+	checkKeptDeath := func(death runtime.Observation) {
+		t.Helper()
+		for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+			p, e := c.Pending, c.EndedWork
+			if p == nil || p.Number != number || p.taken() {
+				t.Fatalf("after the let-go, pending = %+v; want task %d back untaken", p, number)
+			}
+			if p.Interrupted != e.TaskTurn || p.Interrupted && (e.Cause == "" || !e.Died) {
+				t.Errorf("take interrupted = %t, end = %+v; want the cut and its death record to agree", p.Interrupted, e)
+			}
+			if p.Interrupted && e.Cause != endDied(death) {
+				t.Errorf("cut cites %q, want the death's cause %q", e.Cause, endDied(death))
+			}
+			if p.Interrupted && death.OutOfMemory && !p.OutOfMemory {
+				t.Errorf("out-of-memory death cut task %d without its out-of-memory mark", number)
+			}
+			if cut := taskRan || restartedAfterDeath; p.Interrupted != cut {
+				t.Errorf("take interrupted = %t, want %t (turn ran = %t, daemon restarted = %t)", p.Interrupted, cut, taskRan, restartedAfterDeath)
+			}
+		}
+	}
 	start := func(value TaskValue) {
 		running, sawTurn, atStart = true, true, value
 		taskRan = taskRan || accepted
 	}
 	check("")
-	for range takeWalkSteps {
+	for step := 0; step < takeWalkSteps || keptDeath != nil; step++ {
 		value, offered := h.taskValues().value(h.token)
+		if keptDeath != nil {
+			events := []takeWalkEvent{walkDisplacePod}
+			if restartedAfterDeath {
+				events = append(events, walkReplayDeath)
+			} else {
+				events = append(events, walkRetryDeath, walkRestart)
+			}
+			if !taskRan {
+				events = append(events, walkTurnStart)
+			}
+			e := events[deathAftermath.IntN(len(events))]
+			history = append(history, e)
+			h.advance(time.Nanosecond)
+			switch e {
+			case walkRestart:
+				h.restart()
+				restartedAfterDeath = true
+			case walkTurnStart:
+				start(value)
+				h.must(StreamTurnStart{Claim: h.token})
+			case walkRetryDeath, walkReplayDeath, walkDisplacePod:
+				refused.failing = false
+				switch e {
+				case walkDisplacePod:
+					h.observeDisplaced(runtime.Gone)
+				case walkRetryDeath:
+					report := *keptDeath
+					report.At = h.clock.Now()
+					h.must(RuntimeObservation{Observation: report})
+				case walkReplayDeath:
+					h.must(RecordedDeath{Claim: h.token, Generation: h.generation()})
+				}
+				h.wantState(StateLaunching)
+				checkKeptDeath(*keptDeath)
+				return
+			}
+			c := h.claim()
+			if !c.chargedDeath() || c.Pending == nil || !c.Pending.taken() {
+				t.Fatalf("after %q, charged = %t and pending = %+v; want the take kept until let-go", e, c.chargedDeath(), c.Pending)
+			}
+			check(e)
+			continue
+		}
 		var events []takeWalkEvent
 		if pushed {
 			events = append(events, walkReplace)
@@ -255,6 +340,14 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 			case 2:
 				e = walkAnsweredReport
 			}
+		}
+		if e == walkCloseAfterDeath && deathAftermath.IntN(2) == 0 {
+			e = walkKeepDeath
+			if deathAftermath.IntN(2) == 0 {
+				e = walkKeepOOMDeath
+			}
+		} else if e == walkRealDeath && finish == nil && deathAftermath.IntN(4) == 0 {
+			e = walkDisplacePod
 		}
 		history = append(history, e)
 		h.advance(time.Nanosecond)
@@ -397,6 +490,25 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 				wantEnd(c.EndedWork, generation)
 			}
 			return
+		case walkDisplacePod:
+			h.observeDisplaced(runtime.Gone)
+			h.wantState(StateLaunching)
+			return
+		case walkKeepDeath, walkKeepOOMDeath:
+			report := death()
+			report.Observation.Detail = "the worker stopped responding"
+			report.Observation.OutOfMemory = e == walkKeepOOMDeath
+			if deathAftermath.IntN(2) == 0 {
+				report.Observation.Cause.Kind = ""
+			}
+			refused.failing = true
+			if err := h.handle(report); err == nil {
+				t.Fatal("the lifecycle check did not refuse the relaunch")
+			}
+			if c := h.claim(); !c.chargedDeath() || c.Pending == nil || !c.Pending.awaitsStart() {
+				t.Fatalf("after the gone verdict, charged = %t and pending = %+v; want the awaiting take kept", c.chargedDeath(), c.Pending)
+			}
+			keptDeath = &report.Observation
 		case walkRealDeath, walkCloseAfterDeath:
 			generation := h.generation()
 			if e == walkCloseAfterDeath {
