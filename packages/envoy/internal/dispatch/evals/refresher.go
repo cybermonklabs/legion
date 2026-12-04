@@ -86,11 +86,12 @@ const RefresherLease = "eval-days"
 
 // RefresherGap is the least time between the starts of two passes that begin a batch of the walks
 // (walkBatch, gapBatch), whose part of a pass is the background work no change asks for: the
-// walks' days, the daily tick, the fold of the walked days' figures, the figures walk and the
+// walks' days, the daily tick, the fold of the walked days' figures, the figures walk, a rebuild's
+// build again of the days and end days its triggers queued (verifyQueued's check runs) and the
 // prune of the change log. It is also how long a process that found the lease held waits, plus up
 // to a tenth again, before it tries once more (duty.WokenLoop.Retry), how far on a pass that
-// failed asks for the next, and the longest a pass whose safe horizon held an event back waits for
-// the next (horizonRetry).
+// failed asks for the next, the longest a pass whose safe horizon held an event back waits for
+// the next (horizonRetry), and the most of their own time a pass gives a rebuild's refold runs.
 //
 // No gap holds a pass a change woke: the loop's MinGap is zero, so at most one pass runs and at
 // most one is owed, a change that commits while a pass runs earns the one pass after it, which
@@ -106,7 +107,12 @@ const RefresherLease = "eval-days"
 // batches are none of the gap's. The refold runs after the pass's pages, and, in a pass that builds
 // the gap's batch of the walks, after that batch's walks and the figures walk's batch too
 // (refresh): the pass that publishes a move or commits a settings rewrite begins the refold of
-// the cuts it marks once that work is done.
+// the cuts it marks once that work is done. Nor does a gap pace a rebuild's refold runs, which fold
+// the end days a default move's or a register write's refold record queued, the rebuild's side of
+// the stale cuts that write marks (verifyQueued): their batches are none of the gap's either, each
+// sized to the refold's budget, and a pass begins none once those it ran have taken one gap of
+// their own time, leaving the rest to the next pass, which the loop then starts at once
+// (runRefresher).
 //
 // A batch's walks stop between two days when a wake is owed (duty.WakeOwed), once the pass has
 // built a day, so a change waits behind one day's build rather than a whole batch. The owed pass,
@@ -132,7 +138,9 @@ const refresherPage = 1000
 // it and the rebuild's load on the database is spread over it, and the changes that arrive
 // meanwhile are answered between two of its days (RefresherGap). Every day is a transaction of its
 // own, of every owner key's rows the delivery walk writes of it or of the project's the Legion
-// walk does (walkWrite), or, in a rebuild, a batch is (stageWalk).
+// walk does (walkWrite), or, in a rebuild, a batch is (stageWalk). A rebuild's check runs take the
+// days its triggers queued as its walks take theirs (verifyQueued); its refold runs, of the end
+// days a refold record queued, take none of them, and fold at most walkBatch end days each.
 const walkBatch = 28
 
 // The cursors, one row of eval_days_cursor each, named for the feed they are read by (feedCursors).
@@ -177,9 +185,9 @@ type RefresherDeps struct {
 	// Writes is signalled when a person's write commits that the refresher's work yields to
 	// (flip_yield.go: a page's work after its settings rewrite, each day of a walk in the open,
 	// each project's fold of the figures of the days those walks wrote, a rebuild's batches, those
-	// of its walks, of its figures walks and its check runs, and its flip's first transaction), a
-	// save of the delivery settings or a move of a project's default repository: in the server the
-	// hub's handlers of delivery.SettingsChannel and api.DefaultRepositoryChannel
+	// of its walks, of its figures walks and its check and refold runs, and its flip's first
+	// transaction), a save of the delivery settings or a move of a project's default repository:
+	// in the server the hub's handlers of delivery.SettingsChannel and api.DefaultRepositoryChannel
 	// (PersonWrites.Note).
 	// nil is no signal, and the work yields to none.
 	Writes <-chan PersonWrite
@@ -187,14 +195,16 @@ type RefresherDeps struct {
 
 // refresherSchedule is the loop's pace and the clocks a pass builds and paces by, which a test
 // replaces: gap is RefresherGap, page refresherPage, batch walkBatch, refoldBudget
-// refoldBatchBudget, and now answers the moment whose UTC day is today. refoldBudget is about how
-// long each batch of a stale cut's refold after the pass's first takes, and each batch of a
-// project's figures walk after the project's first (refoldBatchDays), since each holds the locks
-// of the project's logged evals for its whole transaction; none, which a test's schedule leaves,
-// bounds no batch by time, and each such batch folds batch end days. wall is the clock the loop
-// paces itself by (when a pass starts, the gap since the last that began a batch of the walks,
-// the due times it asks for), the wall clock where it is nil, which a test moves by hand to begin
-// the next batch without waiting out the gap.
+// refoldBatchBudget, and now answers the moment whose UTC day is today. gap is also the most of
+// their own time a pass's refold runs of a rebuild take before it leaves the rest to the next
+// (refresh.gap, verifyQueued). refoldBudget is about how long each batch of a stale cut's refold
+// after the pass's first takes, and each batch of a project's figures walk after the project's
+// first, since each holds the locks of the project's logged evals for its whole transaction, and
+// each refold run of a rebuild after the first of its eval or project, as a refold's batch
+// (refoldBatchDays); none, which a test's schedule leaves, bounds no batch by time, and each such
+// batch folds batch end days. wall is the clock the loop paces itself by (when a pass starts, the
+// gap since the last that began a batch of the walks, the due times it asks for), the wall clock
+// where it is nil, which a test moves by hand to begin the next batch without waiting out the gap.
 type refresherSchedule struct {
 	gap          time.Duration
 	page         int
@@ -205,7 +215,8 @@ type refresherSchedule struct {
 }
 
 // serverRefresherSchedule is the pace the server runs the loop at, which holds each batch of a
-// stale cut's refold and of a project's figures walk to about 250 ms (refoldBatchBudget).
+// stale cut's refold, of a project's figures walk and of a rebuild's refold runs to about 250 ms
+// (refoldBatchBudget).
 var serverRefresherSchedule = refresherSchedule{
 	gap:          RefresherGap,
 	page:         refresherPage,
@@ -310,7 +321,7 @@ func earlier(a, b time.Time) time.Time {
 // walk builds up to a whole batch per gap however many passes the wakes cut it into. The loop keeps
 // one across its passes and begins a new one each RefresherGap; RefreshThrough and a test's pass
 // give each pass a new one, which builds a whole batch. The refold of a stale cut takes none of it
-// (refoldStaleCuts).
+// (refoldStaleCuts), and nor does a rebuild's refold run (verifyQueued).
 type gapBatch struct {
 	built map[walkKey]int
 }
@@ -576,7 +587,7 @@ func (r refreshed) sorted() []string {
 // would otherwise wait for an unrelated wake or the next UTC midnight.
 func (s *Store) refresh(ctx context.Context, deps RefresherDeps, sched refresherSchedule, seeds *seeding, batch *gapBatch) (refreshed, time.Time, error) {
 	r := s.newRefresh(deps.Build, sched.now().UTC(), sched.batch)
-	r.clock, r.refoldBudget = sched.now, sched.refoldBudget
+	r.clock, r.refoldBudget, r.gap = sched.now, sched.refoldBudget, sched.gap
 	// A person's write that waits now is one this pass's pages serve, since they read every change
 	// committed before them, so the pass takes it, and its work yields only to a write that comes
 	// later (flip_yield.go).
@@ -675,8 +686,8 @@ func (s *Store) refresh(ctx context.Context, deps RefresherDeps, sched refresher
 // newRefresh is the state of one pass that builds as build, as of now, batch days of each walk,
 // with a batch of its own (gapBatch), which refresh replaces with the loop's. Its clock stands at
 // now, which a caller that runs a page on its own keeps or replaces; refresh gives it the loop's
-// (refresherSchedule.now), so each page reads the time it runs at. It has no refold budget, which
-// refresh gives it from the schedule (refresherSchedule.refoldBudget).
+// (refresherSchedule.now), so each page reads the time it runs at. It has no refold budget and no
+// gap, which refresh gives it from the schedule (refresherSchedule.refoldBudget and gap).
 func (s *Store) newRefresh(build string, now time.Time, batch int) *refresh {
 	return &refresh{
 		store: s, build: build, now: now, today: measures.Midnight(now), batch: batch,

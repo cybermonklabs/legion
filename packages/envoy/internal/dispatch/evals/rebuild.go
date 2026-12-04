@@ -747,7 +747,7 @@ func (r *refresh) stageDays(ctx context.Context, rb *rebuildState, family dayFam
 				return err
 			}
 		}
-		if err := dropVerified(ctx, tx, rb.id, family.walk, verified); err != nil {
+		if err := dropVerified(ctx, tx, rb.id, family.walk, "", verified); err != nil {
 			return err
 		}
 		if err := r.queueFigureEnds(ctx, tx, rb, verified); err != nil {
@@ -979,10 +979,12 @@ func recordRebuildProgress(ctx context.Context, tx pgx.Tx, rb int64, progress wa
 }
 
 // dropVerified deletes, in tx, the days of family verified holds from the rebuild's queue of days
-// to verify: the pass built them again (verifyQueued).
-func dropVerified(ctx context.Context, tx pgx.Tx, rb int64, family string, verified []projectDay) error {
+// to verify: every row of each day where eval is "", and where it is an eval, that eval's rows
+// alone (a refold record's end days of it). The pass built them again, for every eval or for that
+// one (verifyQueued).
+func dropVerified(ctx context.Context, tx pgx.Tx, rb int64, family, eval string, verified []projectDay) error {
 	size := func(one *projectDay) int { return 4 + len(one.project) + 4 + 8 }
-	for chunk := range statementChunks(verified, paramBytes(2, family)+12, size) {
+	for chunk := range statementChunks(verified, paramBytes(2, family, eval)+12, size) {
 		projects, days := make([]string, len(chunk)), make([]time.Time, len(chunk))
 		for i, one := range chunk {
 			projects[i], days[i] = one.project, one.day
@@ -990,7 +992,8 @@ func dropVerified(ctx context.Context, tx pgx.Tx, rb int64, family string, verif
 		if _, err := tx.Exec(ctx, `
 			delete from eval_rebuild_reverify queued using unnest($3::text[], $4::date[]) as given(project_key, day)
 			where queued.rebuild_id = $1 and queued.family = $2 and queued.project_key = given.project_key and queued.day = given.day
-		`, rb, family, projects, days); err != nil {
+				and ($5 = '' or queued.eval_id = $5)
+		`, rb, family, projects, days, eval); err != nil {
 			return fmt.Errorf("drop %d verified days from the rebuild's queue: %w", len(chunk), err)
 		}
 	}
@@ -1119,7 +1122,7 @@ func (r *refresh) foldRebuild(ctx context.Context, rb *rebuildState) (bool, erro
 			}
 			if start.After(last) {
 				if err := r.store.inTx(ctx, "a rebuild's figures walk", func(tx pgx.Tx) error {
-					if err := unstageFigures(ctx, tx, rb.id, key.project, nil, nil); err != nil {
+					if err := unstageFigures(ctx, tx, rb.id, key.project, "", nil, nil); err != nil {
 						return err
 					}
 					return recordRebuildProgress(ctx, tx, rb.id, walkProgress{key: key, next: *start})
@@ -1142,7 +1145,7 @@ func (r *refresh) foldRebuild(ctx context.Context, rb *rebuildState) (bool, erro
 		}
 		days := int(end.Sub(*next)/(24*time.Hour)) + 1
 		if yielded, err := r.rebuildBatch(ctx, rb, batchFigures, key, days, func(ctx context.Context) error {
-			return r.stageFigures(ctx, rb, key.project, *next, end, &walkProgress{key: key, from: rb.walks[key], next: end.AddDate(0, 0, 1)}, nil)
+			return r.stageFigures(ctx, rb, key.project, "", *next, end, &walkProgress{key: key, from: rb.walks[key], next: end.AddDate(0, 0, 1)}, nil)
 		}); yielded || err != nil {
 			return yielded, err
 		}
@@ -1190,30 +1193,40 @@ type stagedDay struct {
 
 // stageFigures folds every stored figure of project whose range ends on a day from first through
 // last, and the day row of every day before one of those end days, as buildFigureEnds folds them,
-// of every cut the stored rows or rb's staged ones hold, over the stored rows overlaid with the
-// staged ones (readOverlayGroups), compares each with the stored figure, and stages, in one
-// transaction, each that moved or is new (`u`) and each stored one no row holds any more (`d`),
-// each beside the stored row it was staged against, after deleting what rb had staged of those
-// end days and days, and of every end day before them where progress begins its walk
-// (progress.from nil); with progress, where it is not nil, and dropping verified, the end days the
-// flip's pass folds again, from the queue of days to verify. It reads the stored figures before the
-// rows, which no lock holds still between the two reads: a readings write of a logged eval that
-// commits between them moves the stored figure the staged one was staged against, which the flip
-// then leaves as it stands (flipStatements), where a figure folded of the rows before the write and
-// staged against the figure after it would be written over the write's. Of a batch of the
-// rebuild (rebuildBatch: a batch of a figures walk, or a check run), the transaction is the batch's
-// last, so it makes the batch's check before the commit (writeWatch.beforeCommit), and the loop of
-// its cuts stops at a person's write's cancel.
-func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project string, first, last time.Time, progress *walkProgress, verified []projectDay) error {
+// of every eval of the project, or of eval alone where it is not "" (a refold record's end days of
+// that eval, verifyQueued), of every cut the stored rows or rb's staged ones hold, over the stored
+// rows overlaid with the staged ones (readOverlayGroups), compares each with the stored figure, and
+// stages, in one transaction, each that moved or is new (`u`) and each stored one no row holds any
+// more (`d`), each beside the stored row it was staged against, after deleting what rb had staged
+// of those end days and days, and of every end day before them where progress begins its walk
+// (progress.from nil), of eval alone where it is not "", so every other eval's staged figures
+// stand; with progress, where it is not nil, and dropping verified, the end days the flip's pass
+// folds again, from the queue of days to verify (dropVerified: every row of those days, or eval's
+// alone). It reads the stored figures before the rows, which no lock holds still between the two
+// reads: a readings write of a logged eval that commits between them moves the stored figure the
+// staged one was staged against, which the flip then leaves as it stands (flipStatements), where a
+// figure folded of the rows before the write and staged against the figure after it would be
+// written over the write's. Of a batch of the rebuild (rebuildBatch: a batch of a figures walk, or
+// a check run or refold run), the transaction is the batch's last, so it makes the batch's check
+// before the commit (writeWatch.beforeCommit), and the loop of its cuts stops at a person's write's
+// cancel.
+func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project, eval string, first, last time.Time, progress *walkProgress, verified []projectDay) error {
 	began := time.Now()
 	pool := r.store.database.Pool
-	entries, err := readEntries(ctx, pool, project, nil)
+	var only []string
+	if eval != "" {
+		only = []string{eval}
+	}
+	entries, err := readEntries(ctx, pool, project, only)
 	if err != nil {
 		return err
 	}
 	byID := entriesByID(entries)
 	evalIDs := slices.Sorted(maps.Keys(byID))
-	storedRanges, storedDays, err := readStoredFigures(ctx, pool, project, evalIDs, first, last)
+	if only != nil {
+		evalIDs = only
+	}
+	storedRanges, storedDays, err := readStoredFigures(ctx, pool, project, eval, evalIDs, first, last)
 	if err != nil {
 		return err
 	}
@@ -1298,7 +1311,7 @@ func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project st
 		if progress != nil && progress.from == nil {
 			from = nil
 		}
-		if err := unstageFigures(ctx, tx, rb.id, project, from, &last); err != nil {
+		if err := unstageFigures(ctx, tx, rb.id, project, eval, from, &last); err != nil {
 			return err
 		}
 		if err := stageRanges(ctx, tx, rb.id, project, ranges); err != nil {
@@ -1312,45 +1325,46 @@ func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project st
 				return err
 			}
 		}
-		if err := dropVerified(ctx, tx, rb.id, walkFigures, verified); err != nil {
+		if err := dropVerified(ctx, tx, rb.id, walkFigures, eval, verified); err != nil {
 			return err
 		}
 		return watchOf(ctx).beforeCommit()
 	}); err != nil {
 		return err
 	}
-	slog.Debug("dispatch: the eval day-row refresher staged a rebuild's figures", "project", project, "first_end", first.Format(time.DateOnly),
+	slog.Debug("dispatch: the eval day-row refresher staged a rebuild's figures", "project", project, "eval", eval, "first_end", first.Format(time.DateOnly),
 		"last_end", last.Format(time.DateOnly), "ranges", len(ranges), "days", len(days), "transaction_ms", time.Since(began).Milliseconds())
 	return nil
 }
 
-// unstageFigures deletes, in tx, what the rebuild rb had staged of project's figures: of the
-// ranges ending from from through through, and of the days before those end days, a bound that is
-// nil standing for none.
-func unstageFigures(ctx context.Context, tx pgx.Tx, rb int64, project string, from, through *time.Time) error {
+// unstageFigures deletes, in tx, what the rebuild rb had staged of project's figures, of every eval
+// or of eval alone where it is not "": of the ranges ending from from through through, and of the
+// days before those end days, a bound that is nil standing for none.
+func unstageFigures(ctx context.Context, tx pgx.Tx, rb int64, project, eval string, from, through *time.Time) error {
 	if _, err := tx.Exec(ctx, `
 		delete from eval_rebuild_range_figures where rebuild_id = $1 and project_key = $2
-			and end_day >= coalesce($3::date, '-infinity') and end_day <= coalesce($4::date, 'infinity')
-	`, rb, project, from, through); err != nil {
+			and end_day >= coalesce($3::date, '-infinity') and end_day <= coalesce($4::date, 'infinity') and ($5 = '' or eval_id = $5)
+	`, rb, project, from, through, eval); err != nil {
 		return fmt.Errorf("delete the staged range figures of %s a rebuild folds again: %w", project, err)
 	}
 	if _, err := tx.Exec(ctx, `
 		delete from eval_rebuild_day_figures where rebuild_id = $1 and project_key = $2
-			and day >= coalesce($3::date - 1, '-infinity') and day < coalesce($4::date, 'infinity')
-	`, rb, project, from, through); err != nil {
+			and day >= coalesce($3::date - 1, '-infinity') and day < coalesce($4::date, 'infinity') and ($5 = '' or eval_id = $5)
+	`, rb, project, from, through, eval); err != nil {
 		return fmt.Errorf("delete the staged day figures of %s a rebuild folds again: %w", project, err)
 	}
 	return nil
 }
 
-// readStoredFigures reads project's stored range figures ending first through last and its stored
-// day figures of the evals evalIDs of the days before them, by their keys: evalIDs, every eval of
-// the project, which no route bounds, in statements of at most statementBytes.
-func readStoredFigures(ctx context.Context, q delivery.Querier, project string, evalIDs []string, first, last time.Time) (map[rangeFigureKey]rangeFigureRow, map[dayFigureKey]dayFigureRow, error) {
+// readStoredFigures reads project's stored range figures ending first through last, of every eval
+// or of eval alone where it is not "", and its stored day figures of the evals evalIDs of the days
+// before them, by their keys: evalIDs, every eval of the project, or eval alone, which no route
+// bounds, in statements of at most statementBytes.
+func readStoredFigures(ctx context.Context, q delivery.Querier, project, eval string, evalIDs []string, first, last time.Time) (map[rangeFigureKey]rangeFigureRow, map[dayFigureKey]dayFigureRow, error) {
 	rows, err := q.Query(ctx, `
 		select repo, days, end_day, eval_id, deploy_repo, fold_key, figures, oldest_updated_at from eval_range_figures
-		where project_key = $1 and end_day >= $2 and end_day <= $3
-	`, project, first, last)
+		where project_key = $1 and end_day >= $2 and end_day <= $3 and ($4 = '' or eval_id = $4)
+	`, project, first, last, eval)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s's stored range figures: %w", project, err)
 	}
@@ -1564,15 +1578,24 @@ func readOverlayGroups(ctx context.Context, q delivery.Querier, rb int64, scope 
 
 // verifyQueued builds again, by rb's rules, every day a statement wrote in the open while rb ran
 // and after rb had built it (eval_rebuild_reverify, which the triggers of the day rows, the members
-// and the stored figures fill whatever process's statement it was), and stages what differs from
-// what stands, replacing what it had staged of the day: so the flip neither undoes a write in the
-// open nor writes it twice. It takes the queue as the walks take their days, what the pass's batch
-// (gapBatch) has left each walk of rb, a run of one transaction each, and stops before each for an
-// owed wake (yields): first the queued days of each walk of the day rows, in day order, staged
-// (stageDays) in a transaction that drops them from the queue and queues the end days of the
-// ranges that hold them (queueFigureEnds); then each project's queued end days, a run of
+// and the stored figures fill whatever process's statement it was), and every end day a `refold`
+// record queued (queueRefolds), and stages what differs from what stands, replacing what it had
+// staged of the day: so the flip neither undoes a write in the open nor writes it twice, and holds
+// what a default move or a definition change moved. It runs one transaction at a time, and stops
+// before each for an owed wake (yields). First the queued days of each walk of the day rows, as the
+// walks take their days, what the pass's batch (gapBatch) has left each walk of rb, in day order,
+// staged (stageDays) in a transaction that drops them from the queue and queues the end days of the
+// ranges that hold them (queueFigureEnds). Then each project's queued end days, a run of
 // consecutive ones at a time, folded again (stageFigures) in a transaction that drops them from the
-// queue. So no transaction holds more than a batch of days or of end days, and a pass that ends
+// queue: first those a refold record queued, of every eval of the project and then of each eval
+// alone, at a refold's pace and none of them of the gap's batch, as refoldStaleCuts folds a stale
+// cut (refold runs): the first run of each in the pass one end day, and each later one as many as
+// the schedule's budget holds at the time per end day of the run before it (refoldBatchDays), at
+// most the pass's batch size; once the refold runs of the pass have taken the schedule's gap
+// (refresh.gap), it begins none, and leaves their end days to the next pass. Then the others, as
+// the walks take their days (check runs). A day that holds a row of every eval (eval "") is folded
+// once, for every eval, with that row, which drops every row of the day, so no run of one eval
+// folds it. So no transaction holds more than a batch of days or of end days, and a pass that ends
 // between two leaves the queue holding what is left. Each run yields to a person's write
 // (rebuildBatch, flip_yield.go): one that waits holds it back, one that arrives while it runs rolls
 // it back whole, its days left on the queue and in the pass's batch, and the pass ends. A day whose
@@ -1590,7 +1613,7 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 		byWalk := map[string][]projectDay{}
 		for _, one := range queued[family.walk] {
 			walk := walkOf(family.walk, one.project).project
-			byWalk[walk] = append(byWalk[walk], one)
+			byWalk[walk] = append(byWalk[walk], one.projectDay)
 		}
 		if len(byWalk) == 0 {
 			continue
@@ -1632,30 +1655,51 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 	if queued, err = r.store.readQueued(ctx, rb.id, walkFigures); err != nil {
 		return false, err
 	}
-	byProject := map[string][]projectDay{}
+	byProject := map[string][]queuedDay{}
 	for _, one := range queued[walkFigures] {
 		byProject[one.project] = append(byProject[one.project], one)
 	}
+	var refolding time.Duration
 	for _, project := range slices.Sorted(maps.Keys(byProject)) {
-		ends := byProject[project]
 		key := walkKey{family: walkFigures, project: project}
+		records, ends := refoldEnds(byProject[project])
+		for _, eval := range slices.Sorted(maps.Keys(records)) {
+			days, size := records[eval], 1
+			for len(days) > 0 {
+				if r.gap > 0 && refolding >= r.gap {
+					left = true
+					break
+				}
+				if r.yields(ctx) {
+					return true, nil
+				}
+				folded := min(consecutive(days), size)
+				began := time.Now()
+				if yielded, err := r.rebuildBatch(ctx, rb, batchRefold, key, folded, func(ctx context.Context) error {
+					return r.stageFigures(ctx, rb, project, eval, days[0].day, days[folded-1].day, nil, days[:folded])
+				}); yielded || err != nil {
+					return yielded, err
+				}
+				took := time.Since(began)
+				refolding += took
+				r.walkBuilt++
+				size = refoldBatchDays(folded, took, r.refoldBudget, r.batch)
+				days = days[folded:]
+			}
+		}
 		spent := rebuildBatchKey(key)
 		for len(ends) > 0 {
 			if r.yields(ctx) {
 				return true, nil
 			}
-			run := 1
-			for run < len(ends) && ends[run].day.Equal(ends[run-1].day.AddDate(0, 0, 1)) {
-				run++
-			}
-			through, ok := r.batched.through(spent, r.batch, ends[0].day, ends[run-1].day)
+			through, ok := r.batched.through(spent, r.batch, ends[0].day, ends[consecutive(ends)-1].day)
 			if !ok {
 				left = true
 				break
 			}
 			folded := int(through.Sub(ends[0].day)/(24*time.Hour)) + 1
 			if yielded, err := r.rebuildBatch(ctx, rb, batchCheck, key, folded, func(ctx context.Context) error {
-				return r.stageFigures(ctx, rb, project, ends[0].day, through, nil, ends[:folded])
+				return r.stageFigures(ctx, rb, project, "", ends[0].day, through, nil, ends[:folded])
 			}); yielded || err != nil {
 				return yielded, err
 			}
@@ -1667,14 +1711,60 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 	return left, nil
 }
 
+// queuedDay is one row of a rebuild's queue (eval_rebuild_reverify): a project's day, the eval a
+// refold record's end day folds ("" for every eval of the project), and whether a refold record
+// queued it (refold), where a trigger, or the rebuild's own queue of the days it builds again,
+// queued every other.
+type queuedDay struct {
+	projectDay
+	eval   string
+	refold bool
+}
+
+// refoldEnds splits days, one project's queued end days in day order, into those a refold record
+// queued, by the eval they fold ("" for every eval), and the others, each folded for every eval
+// (verifyQueued). An end day of one eval that also holds a row of every eval, a record's or
+// another's, is in neither: it is folded with that row, for every eval.
+func refoldEnds(days []queuedDay) (map[string][]projectDay, []projectDay) {
+	every := map[time.Time]bool{}
+	for _, one := range days {
+		if one.eval == "" {
+			every[one.day] = true
+		}
+	}
+	records := map[string][]projectDay{}
+	var others []projectDay
+	for _, one := range days {
+		switch {
+		case one.eval == "" && !one.refold:
+			others = append(others, one.projectDay)
+		case one.eval == "" || !every[one.day]:
+			records[one.eval] = append(records[one.eval], one.projectDay)
+		}
+	}
+	return records, others
+}
+
+// consecutive is how many of days, in day order and none of them twice, run day after day from
+// the first, at least one.
+func consecutive(days []projectDay) int {
+	run := 1
+	for run < len(days) && days[run].day.Equal(days[run-1].day.AddDate(0, 0, 1)) {
+		run++
+	}
+	return run
+}
+
 // The batches that yield to a person's write (watchedBatch), as the lines a yield logs name them:
 // of the rebuild (rebuildBatch), a batch of a walk of its day rows (rebuildWalk), a batch of a
-// figures walk (foldRebuild) and a check run of verifyQueued; a day of a walk in the open
-// (walkBatch); and a project's fold of the figures of the days the walks wrote (foldWalked).
+// figures walk (foldRebuild), and a check run and a refold run of verifyQueued, a run of the end
+// days a refold record queued; a day of a walk in the open (walkBatch); and a project's fold of the
+// figures of the days the walks wrote (foldWalked).
 const (
 	batchWalk          = "walk"
 	batchFigures       = "figures walk"
 	batchCheck         = "check run"
+	batchRefold        = "refold run"
 	batchOpenWalk      = "open walk"
 	batchWalkedFigures = "walked figures"
 )
@@ -1692,19 +1782,19 @@ func (r *refresh) rebuildBatch(ctx context.Context, rb *rebuildState, kind strin
 }
 
 // readQueued is the days of each of families the rebuild rb's queue holds (eval_rebuild_reverify),
-// by family, in day order.
-func (s *Store) readQueued(ctx context.Context, rb int64, families ...string) (map[string][]projectDay, error) {
+// by family, in day order, each day's rows in the byte order of their projects and evals.
+func (s *Store) readQueued(ctx context.Context, rb int64, families ...string) (map[string][]queuedDay, error) {
 	rows, err := s.database.Pool.Query(ctx, `
-		select family, project_key, day from eval_rebuild_reverify where rebuild_id = $1 and family = any($2)
-		order by family, day, project_key collate "C"
+		select family, project_key, day, eval_id, refold from eval_rebuild_reverify where rebuild_id = $1 and family = any($2)
+		order by family, day, project_key collate "C", eval_id collate "C"
 	`, rb, families)
 	if err != nil {
 		return nil, fmt.Errorf("read the days the rebuild builds again: %w", err)
 	}
-	queued := map[string][]projectDay{}
+	queued := map[string][]queuedDay{}
 	var family string
-	var one projectDay
-	if _, err := pgx.ForEachRow(rows, []any{&family, &one.project, &one.day}, func() error {
+	var one queuedDay
+	if _, err := pgx.ForEachRow(rows, []any{&family, &one.project, &one.day, &one.eval, &one.refold}, func() error {
 		one.day = measures.Midnight(one.day)
 		queued[family] = append(queued[family], one)
 		return nil

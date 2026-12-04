@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -54,29 +53,33 @@ import (
 // does, and leaves the staged figures unused (stagedOf).
 //
 // A write that moves what a project's cuts read, or an eval's definition, while the rebuild builds
-// records the project in the rebuild's queue (family `refold`): a default move's page commit for
-// each project whose cut it marks (recordMovedRefolds), from the project's first figures end day,
-// and a register write that moves a logged eval's fold key (recordDefinitionRefold), from the
-// eval's. A short transaction of the refresher's own then queues the project's end days for the
-// rebuild's figures walk to fold again (queueRefolds), from the earliest first end day of the rows
-// it reads, of its stored figures and of its staged ones (a move can drop rows a project read, whose
-// figures the fold again then deletes), or from a register write's record's later day, through the
-// last: right after a move's commit, at the start of every pass, and in the flip's pass before it
-// reads the queue, so no record a process left between a commit and its queue stands past the next
-// pass. The flip's first transaction checks, as its last statement before its commit, that no such
-// record stands (refoldsQueued), under a lock a register write takes in share mode as it records one
-// (refoldLockNamespace), and rolls back where one does, logging the records it found: the next pass
-// queues them, folds them again and flips. Only a write that records one in the span from that
-// pass's queue to the flip's check holds the flip back, so the flip goes through in the first pass
-// whose span no such write falls in, whatever writes came before.
+// records it in the rebuild's queue (family `refold`): a default move's page commit records each
+// project whose cut it marks, every eval of it (recordMovedRefolds), and a register write that
+// moves a logged eval's fold key records that eval alone (recordDefinitionRefold). A short
+// transaction of the refresher's own then queues the record's end days for the rebuild's figures
+// walk to fold again (queueRefolds), of every eval of the project or of the one eval, from the
+// earliest first end day of the rows they read, of their stored figures and of their staged ones (a
+// move can drop rows a project read, whose figures the fold again then deletes), through the last:
+// right after a move's commit, at the start of every pass, and in the flip's pass before it reads
+// the queue, so no record a process left between a commit and its queue stands past the next pass.
+// The pass folds those end days at a refold's pace, before the other queued end days and none of
+// them of the gap's batch (verifyQueued). The flip's first transaction checks, as its last
+// statement before its commit, that no such record stands (refoldsQueued), under a lock a register
+// write takes in share mode as it records one (refoldLockNamespace), and rolls back where one does,
+// logging the records it found: the next pass queues them, folds them again and flips. Only a
+// write that records one in the span from that pass's queue to the flip's check holds the flip
+// back, so the flip goes through in the first pass whose span no such write falls in, whatever
+// writes came before.
 
 // refoldFamily is the family of a `refold` record of a rebuild's queue (eval_rebuild_reverify): a
-// project and the first end day from which its figures walk folds again (recordMovedRefolds,
-// recordDefinitionRefold, queueRefolds), which no trigger locks for.
+// project, the eval whose figures its figures walk folds again ("" for every eval of the project)
+// and refoldFirst (recordMovedRefolds, recordDefinitionRefold, queueRefolds), which no trigger
+// locks for.
 const refoldFamily = "refold"
 
-// refoldFirst is the day a default move's record names (recordMovedRefolds): before every start
-// queueRefolds takes a project's end days from (refoldStart), which it takes in its place.
+// refoldFirst is the day every `refold` record names (recordMovedRefolds,
+// recordDefinitionRefold): queueRefolds takes a record's end days from the start of its eval or
+// project (refoldStart), so the day keys the record and folds nothing.
 var refoldFirst = time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // refoldLockNamespace is the first key of the lock ("RFLD") that keeps a register write's
@@ -113,22 +116,21 @@ func refoldsQueued(ctx context.Context, tx pgx.Tx, rb int64) (int, error) {
 
 // recordDefinitionRefold records, in tx, a register write's that moved the fold key of
 // definition's eval (Store.Register), under the refold lock in share mode (refoldLockNamespace),
-// the eval's project and the first end day of its figures, the day after its first day row, in the
-// queue of the rebuild that is building where its figures walk folds the project (a `refold`
-// record): one statement, which inserts nothing where no rebuild builds. It takes no figures lock.
+// the eval and its project in the queue of the rebuild that is building where its figures walk
+// folds the project (a `refold` record of that eval alone, of refoldFirst): one statement, which
+// inserts nothing where no rebuild builds or the eval holds no day row. It takes no figures lock.
 func recordDefinitionRefold(ctx context.Context, tx pgx.Tx, definition Definition) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1, 0)`, refoldLockNamespace); err != nil {
 		return fmt.Errorf("take the lock of the rebuild's refold records: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into eval_rebuild_reverify (rebuild_id, project_key, family, day)
-		select w.rebuild_id, w.project_key, $3, first.day
+		insert into eval_rebuild_reverify (rebuild_id, project_key, family, day, eval_id, refold)
+		select w.rebuild_id, w.project_key, $3, $5, $2, true
 		from eval_rebuild_walks w
 		join eval_rebuilds b on b.id = w.rebuild_id and b.state = 'building'
-		cross join lateral (select min(d.day) + 1 as day from eval_days d where d.project_key = $1 and d.eval_id = $2) first
-		where w.family = $4 and w.project_key = $1 and first.day is not null
+		where w.family = $4 and w.project_key = $1 and exists (select 1 from eval_days d where d.project_key = $1 and d.eval_id = $2)
 		on conflict do nothing
-	`, definition.ProjectKey, definition.EvalID, refoldFamily, walkFigures); err != nil {
+	`, definition.ProjectKey, definition.EvalID, refoldFamily, walkFigures, refoldFirst); err != nil {
 		return fmt.Errorf("record the definition change of %s for the rebuild: %w", definition.EvalID, err)
 	}
 	return nil
@@ -136,18 +138,18 @@ func recordDefinitionRefold(ctx context.Context, tx pgx.Tx, definition Definitio
 
 // recordMovedRefolds records, in tx, a page's commit that publishes a move of the default
 // repositories, each of projects, those whose cuts the move marks, in the queue of the rebuild that
-// is building where its figures walk folds the project (a `refold` record of refoldFirst): one
-// statement, which inserts nothing where no rebuild builds. A move writes no day row and no stored
-// figure before its merge, so neither eval_rebuild_moved nor was_* sees what it moved; the record
-// has the rebuild fold the project's figures again under the new defaults before it flips. It takes
-// no figures lock.
+// is building where its figures walk folds the project (a `refold` record of every eval of the
+// project, "", of refoldFirst): one statement, which inserts nothing where no rebuild builds. A move
+// writes no day row and no stored figure before its merge, so neither eval_rebuild_moved nor was_*
+// sees what it moved; the record has the rebuild fold the project's figures again under the new
+// defaults before it flips. It takes no figures lock.
 func recordMovedRefolds(ctx context.Context, tx pgx.Tx, projects []string) error {
 	if len(projects) == 0 {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into eval_rebuild_reverify (rebuild_id, project_key, family, day)
-		select w.rebuild_id, w.project_key, $2, $3
+		insert into eval_rebuild_reverify (rebuild_id, project_key, family, day, refold)
+		select w.rebuild_id, w.project_key, $2, $3, true
 		from eval_rebuild_walks w join eval_rebuilds b on b.id = w.rebuild_id and b.state = 'building'
 		where w.family = $4 and w.project_key = any($1)
 		order by w.project_key collate "C"
@@ -162,110 +164,111 @@ func recordMovedRefolds(ctx context.Context, tx pgx.Tx, projects []string) error
 // commit; an error it answers rolls the transaction back (refolds_test.go).
 var refoldQueueHook func(ctx context.Context, tx pgx.Tx) error
 
-// queueRefolds queues, in a transaction of its own, for each project a `refold` record of the
-// building rebuild names, the project's end days from its start (refoldStart) through the last end
-// day figures are stored for (FigureLead days after today), for the rebuild's figures walk to fold
-// again (verifyQueued), and drops the records it read. A project's start is the earliest of three
-// first end days, so the fold again reaches every figure the record may have moved: that of the
-// rows it reads now (figuresStart's), that of its stored figures, and that of the figures the
-// rebuild staged of it. A move can drop rows a project read, so the rows it reads after the move can
-// begin later than the figures folded of the rows before it, stored and staged, which the fold again
-// then deletes (stageFigures stages each stored one no row holds any more, after deleting the staged
-// ones). Where a record's day is later than that start, the record's day is the start: only a
-// register write's record can be (recordDefinitionRefold names the first end day of its eval's
-// figures; a move's names refoldFirst, before every start), and no figure of another eval moved. A
-// record of a project with no start, no row and no figure, is dropped. It takes the figures lock of
-// each of those projects in the byte order of their keys first, as every queue insert takes it
-// (eval_rebuild_reverify_figures_locked), and inserts the end days in one statement. It logs, for
-// each project, its start and which of the four it is, how many end days it queued, and the
-// statement's time.
+// queueRefolds queues, in a transaction of its own, for each `refold` record of the building
+// rebuild, the end days of the record's scope, its eval (a register write's,
+// recordDefinitionRefold) or every eval of its project ("", a default move's, recordMovedRefolds),
+// from the scope's start (refoldStart) through the last end day figures are stored for (FigureLead
+// days after today), each under the record's eval and marked a refold record's (refold), for the
+// rebuild's figures walk to fold again at a refold's pace (verifyQueued), and drops the records it
+// read. An end day a trigger queued already (eval "", not a refold record's) takes the mark, so a
+// project's record folds it at a refold's pace too; a trigger's later insert of it does nothing. A
+// scope's start is the earliest of three first end days, so the fold again reaches every figure the
+// record may have moved: that of the rows it reads now (figuresStart's), that of its stored
+// figures, and that of the figures the rebuild staged of it. A move can drop rows a project read, so
+// the rows it reads after the move can begin later than the figures folded of the rows before it,
+// stored and staged, which the fold again then deletes (stageFigures stages each stored one no row
+// holds any more, after deleting the staged ones). A record of a scope with no start, no row and no
+// figure, is dropped. It takes the figures lock of each of those projects in the byte order of their
+// keys first, as every queue insert takes it (eval_rebuild_reverify_figures_locked), and inserts the
+// end days in one statement. It logs, for each scope, its project and eval, its start and which of
+// the three it is, how many end days it queued or marked a refold record's, and the statement's
+// time.
 func (r *refresh) queueRefolds(ctx context.Context) error {
 	pool := r.store.database.Pool
 	rows, err := pool.Query(ctx, `
-		select q.rebuild_id, q.project_key, q.day from eval_rebuild_reverify q join eval_rebuilds b on b.id = q.rebuild_id and b.state = 'building'
-		where q.family = $1 order by q.project_key collate "C", q.day
+		select q.rebuild_id, q.project_key, q.eval_id, q.day from eval_rebuild_reverify q join eval_rebuilds b on b.id = q.rebuild_id and b.state = 'building'
+		where q.family = $1 order by q.project_key collate "C", q.eval_id collate "C", q.day
 	`, refoldFamily)
 	if err != nil {
 		return fmt.Errorf("read the refold records of the rebuild: %w", err)
 	}
 	type record struct {
 		rebuild int64
-		project string
+		scope   refoldScope
 		day     time.Time
 	}
 	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record, error) {
 		var one record
-		err := row.Scan(&one.rebuild, &one.project, &one.day)
+		err := row.Scan(&one.rebuild, &one.scope.project, &one.scope.eval, &one.day)
 		return one, err
 	})
 	if err != nil || len(records) == 0 {
 		return err
 	}
 	rb := records[0].rebuild
-	firsts := map[string]time.Time{}
-	for _, one := range records {
-		if first, held := firsts[one.project]; !held || one.day.Before(first) {
-			firsts[one.project] = one.day.UTC()
-		}
-	}
-	var projects, sources []string
+	var scopes []refoldScope
+	var sources []string
 	var froms []time.Time
-	for _, project := range slices.Sorted(maps.Keys(firsts)) {
-		start, source, err := r.store.refoldStart(ctx, rb, project)
+	for index, one := range records {
+		if index > 0 && one.scope == records[index-1].scope {
+			continue
+		}
+		start, source, err := r.store.refoldStart(ctx, rb, one.scope.project, one.scope.eval)
 		if err != nil {
 			return err
 		}
 		if start == nil {
 			continue
 		}
-		from := *start
-		if firsts[project].After(from) {
-			from, source = firsts[project], refoldFromRecord
-		}
-		projects, sources, froms = append(projects, project), append(sources, source), append(froms, from)
+		scopes, sources, froms = append(scopes, one.scope), append(sources, source), append(froms, *start)
 	}
 	last := r.today.AddDate(0, 0, FigureLead)
-	queued := map[string]int64{}
+	queued := map[refoldScope]int64{}
 	var took time.Duration
 	if err := r.store.inTx(ctx, "the end days a refold record queues", func(tx pgx.Tx) error {
-		for _, project := range projects {
-			if err := lockProjectFigures(ctx, tx, project); err != nil {
+		projects, evals := make([]string, len(scopes)), make([]string, len(scopes))
+		for index, scope := range scopes {
+			projects[index], evals[index] = scope.project, scope.eval
+			if index > 0 && scope.project == scopes[index-1].project {
+				continue
+			}
+			if err := lockProjectFigures(ctx, tx, scope.project); err != nil {
 				return err
 			}
 		}
 		began := time.Now()
 		counts, err := tx.Query(ctx, `
 			with queued as (
-				insert into eval_rebuild_reverify (rebuild_id, project_key, family, day)
-				select $1, given.project_key, $2, end_day::date
-				from unnest($3::text[], $4::date[]) as given(project_key, first_day)
-				cross join generate_series(given.first_day, $5::date, interval '1 day') as end_day
-				order by given.project_key collate "C", end_day
-				on conflict do nothing
-				returning project_key
+				insert into eval_rebuild_reverify (rebuild_id, project_key, family, day, eval_id, refold)
+				select $1, given.project_key, $2, end_day::date, given.eval_id, true
+				from unnest($3::text[], $4::text[], $5::date[]) as given(project_key, eval_id, first_day)
+				cross join generate_series(given.first_day, $6::date, interval '1 day') as end_day
+				order by given.project_key collate "C", given.eval_id collate "C", end_day
+				on conflict (rebuild_id, project_key, family, day, eval_id) do update set refold = true where not eval_rebuild_reverify.refold
+				returning project_key, eval_id
 			)
-			select project_key, count(*) from queued group by project_key
-		`, rb, walkFigures, projects, froms, last)
+			select project_key, eval_id, count(*) from queued group by project_key, eval_id
+		`, rb, walkFigures, projects, evals, froms, last)
 		if err != nil {
-			return fmt.Errorf("queue the end days of %d projects' refold records: %w", len(projects), err)
+			return fmt.Errorf("queue the end days of %d refold records: %w", len(scopes), err)
 		}
-		var project string
+		var scope refoldScope
 		var n int64
-		if _, err := pgx.ForEachRow(counts, []any{&project, &n}, func() error {
-			queued[project] = n
+		if _, err := pgx.ForEachRow(counts, []any{&scope.project, &scope.eval, &n}, func() error {
+			queued[scope] = n
 			return nil
 		}); err != nil {
-			return fmt.Errorf("queue the end days of %d projects' refold records: %w", len(projects), err)
+			return fmt.Errorf("queue the end days of %d refold records: %w", len(scopes), err)
 		}
 		took = time.Since(began)
-		recordProjects, recordDays := make([]string, len(records)), make([]time.Time, len(records))
+		recordProjects, recordEvals, recordDays := make([]string, len(records)), make([]string, len(records)), make([]time.Time, len(records))
 		for index, one := range records {
-			recordProjects[index], recordDays[index] = one.project, one.day
+			recordProjects[index], recordEvals[index], recordDays[index] = one.scope.project, one.scope.eval, one.day
 		}
 		if _, err := tx.Exec(ctx, `
-			delete from eval_rebuild_reverify q using unnest($3::text[], $4::date[]) as given(project_key, day)
-			where q.rebuild_id = $1 and q.family = $2 and q.project_key = given.project_key and q.day = given.day
-		`, rb, refoldFamily, recordProjects, recordDays); err != nil {
+			delete from eval_rebuild_reverify q using unnest($3::text[], $4::text[], $5::date[]) as given(project_key, eval_id, day)
+			where q.rebuild_id = $1 and q.family = $2 and q.project_key = given.project_key and q.eval_id = given.eval_id and q.day = given.day
+		`, rb, refoldFamily, recordProjects, recordEvals, recordDays); err != nil {
 			return fmt.Errorf("drop %d refold records: %w", len(records), err)
 		}
 		if refoldQueueHook != nil {
@@ -275,44 +278,55 @@ func (r *refresh) queueRefolds(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	for index, project := range projects {
+	for index, scope := range scopes {
 		slog.Info("dispatch: the eval day-row refresher queued again the figures of a project a move or a definition change moved",
-			"rebuild", rb, "project", project, "from", froms[index].Format(time.DateOnly), "from_source", sources[index], "through", last.Format(time.DateOnly),
-			"end_days", queued[project], "statement_ms", took.Milliseconds())
+			"rebuild", rb, "project", scope.project, "eval", scope.eval, "from", froms[index].Format(time.DateOnly), "from_source", sources[index],
+			"through", last.Format(time.DateOnly), "end_days", queued[scope], "statement_ms", took.Milliseconds())
 	}
 	return nil
 }
 
-// The starts queueRefolds takes a project's end days from, as its log line names them: the first
-// end day of the rows the project reads (figuresStart's), of its stored figures, of the figures the
-// rebuild staged of it (refoldStart), and a register write's record's own day.
+// refoldScope is what a `refold` record folds again (queueRefolds) and what a batch of its end
+// days folds (verifyQueued): a project's eval, or every eval of the project where eval is "".
+type refoldScope struct {
+	project, eval string
+}
+
+// The starts queueRefolds takes a record's end days from, as its log line names them: the first
+// end day of the rows its scope reads (figuresStart's), of its stored figures and of the figures the
+// rebuild staged of it (refoldStart).
 const (
 	refoldFromRows   = "rows"
 	refoldFromStored = "stored figures"
 	refoldFromStaged = "staged figures"
-	refoldFromRecord = "record"
 )
 
-// refoldStart is the earliest of the three first end days queueRefolds folds project again from,
-// for the rebuild rb, and which it is (refoldFromRows, refoldFromStored, refoldFromStaged), nil
-// where none is: the day after the first listed day row the project reads (eval_project_owners, as
-// figuresStart reads it), after its first stored day figure, and after the first day figure rb
-// staged of it. One statement. A day figure is folded of each day that holds a row, so the day after
-// the first stored day figure is the first end day of every stored figure of the project, a range's
-// end day being the day after one of the days it holds; and the day after the first stored or staged
-// day figure is the first of the stored and the staged ones together, a staged range being folded of
-// rows or staged against a stored range, whose days hold a stored or a staged day figure. The day
-// figures are read by a range of their index of the project (eval_day_figures_eval_day), the staged
-// ones by one of their primary key, and the day rows as figuresStart reads them.
-func (s *Store) refoldStart(ctx context.Context, rb int64, project string) (*time.Time, string, error) {
+// refoldStart is the earliest of the three first end days queueRefolds folds eval of project again
+// from, every eval of the project where eval is "", for the rebuild rb, and which it is
+// (refoldFromRows, refoldFromStored, refoldFromStaged), nil where none is: the day after the first
+// listed day row of them the project reads (eval_project_owners, as figuresStart reads it, an owner
+// key's rows of the eval under the owner's eval id, evalIDAs), after their first stored day figure,
+// and after the first day figure rb staged of them. One statement. A day figure is folded of each
+// day that holds a row, so the day after the first stored day figure is the first end day of every
+// stored figure of them, a range's end day being the day after one of the days it holds; and the
+// day after the first stored or staged day figure is the first of the stored and the staged ones
+// together, a staged range being folded of rows or staged against a stored range, whose days hold a
+// stored or a staged day figure. The day figures are read by a range of their index of the project,
+// or of the eval (eval_day_figures_eval_day), the staged ones by one of their primary key, and the
+// day rows as figuresStart reads them.
+func (s *Store) refoldStart(ctx context.Context, rb int64, project, eval string) (*time.Time, string, error) {
+	rowsOf, figuresOf, args := "", "", []any{project, rb}
+	if eval != "" {
+		rowsOf, figuresOf, args = ` and d.eval_id = `+evalIDAs("o.owner", "$3", "o.project_key"), ` and eval_id = $3`, append(args, eval)
+	}
 	var rows, stored, staged *time.Time
 	if err := s.database.Pool.QueryRow(ctx, `
 		select
-			(select min(d.day) + 1 from eval_project_owners o join eval_days d on d.project_key = o.owner where o.project_key = $1 and d.listed),
-			(select min(day) + 1 from eval_day_figures where project_key = $1),
-			(select min(day) + 1 from eval_rebuild_day_figures where rebuild_id = $2 and project_key = $1)
-	`, project, rb).Scan(&rows, &stored, &staged); err != nil {
-		return nil, "", fmt.Errorf("read where %s's figures are folded again from: %w", project, err)
+			(select min(d.day) + 1 from eval_project_owners o join eval_days d on d.project_key = o.owner where o.project_key = $1 and d.listed`+rowsOf+`),
+			(select min(day) + 1 from eval_day_figures where project_key = $1`+figuresOf+`),
+			(select min(day) + 1 from eval_rebuild_day_figures where rebuild_id = $2 and project_key = $1`+figuresOf+`)
+	`, args...).Scan(&rows, &stored, &staged); err != nil {
+		return nil, "", fmt.Errorf("read where %s's figures of %q are folded again from: %w", project, eval, err)
 	}
 	var start *time.Time
 	source := ""

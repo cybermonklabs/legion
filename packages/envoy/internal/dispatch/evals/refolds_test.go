@@ -433,7 +433,7 @@ func TestARefoldRecordAProcessLeftIsQueuedByTheNextPass(t *testing.T) {
 		t.Fatalf("read the rebuild that is building: %v", err)
 	}
 	for _, one := range left {
-		start, _, err := plain.refoldStart(ctx, rb, one.project)
+		start, _, err := plain.refoldStart(ctx, rb, one.project, "")
 		if err != nil {
 			t.Fatal(err)
 		}
