@@ -189,8 +189,16 @@ func logPlugins(log *slog.Logger, plugins *runtime.PluginInstall, source string)
 // openSupervision hands the factory the address every pod dials (shimAddress).
 func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan) error {
 	p.stream = "tcp://" + net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.WorkerStreamPort))
+	// The holder a launch tells of a gateway-class mark it could not write through (launchMarks),
+	// made here and bound once the workflow is open: the factory is built before the workflow
+	// exists (daemon.run). A replaced runtime is handed it through the test's own seam, so a
+	// runtime that stands in for the Sandbox runtime's launch calls the daemon's own.
+	p.launchMarks = &launchMarks{}
 	if o.runtime != nil {
 		p.newRuntime, p.probe = o.runtime, o.probe
+		if o.launchMarkRefused != nil {
+			o.launchMarkRefused(p.launchMarks.refused)
+		}
 		return nil
 	}
 	boot, err := sandboxBootOf(cfg, reads)
@@ -216,6 +224,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
+	opts.LaunchMarkRefused = p.launchMarks.refused
 	// The deployment's roles (plan.deploymentApps), which the runtime's bundle source below is
 	// built over too (sandboxRuntime).
 	opts.DeploymentApps = p.deploymentApps
@@ -1027,5 +1036,47 @@ func leakCheckToken(apps appauth.Tokens, repository ghrepo.Repository) func(cont
 		default:
 			return "", fmt.Errorf("the daemon could not mint its read-only token for %s: %w", repository, err)
 		}
+	}
+}
+
+// launchMarks is the seam between the Kubernetes runtime, which prepareSandbox builds before the
+// workflow opens, and the workflow's queue of a gateway_class row (D5 of dispatch://INFRA-7650):
+// the runtime's launch tells it of each gateway-class mark it could not write before its try
+// failed (sandbox.Options.LaunchMarkRefused), and the boot binds it to the workflow's queue the
+// moment the workflow is open (plan.launchMarks, daemon.run), before the runtime is built. A daemon
+// under `runtime: kubernetes` always opens the workflow (config's checkKubernetesKeys refuses a
+// file that names no dispatch_url), so only a boot that skipped the bind leaves it unbound, and an
+// unbound holder logs each word it drops.
+//
+// It is filled once, on the boot's own goroutine, before any launch can tell it anything: there is
+// nothing to lock, and nothing ever replaces what was filled.
+type launchMarks struct {
+	queue func(context.Context, ...runtime.GatewayClassTarget) error
+	log   *slog.Logger
+}
+
+// bind gives the holder the workflow's queue of gateway_class rows
+// (workflowRuntime.enqueueGatewayClass) and the log a row it could not queue is told in.
+func (m *launchMarks) bind(queue func(context.Context, ...runtime.GatewayClassTarget) error, log *slog.Logger) {
+	m.queue, m.log = queue, log
+}
+
+// refused queues one gateway_class row for target, the launch's issue or the controller, naming
+// the uid of the Sandbox the launch wrote (none for a create whose answer the launch never read),
+// in a transaction of its own that wakes the row's lane as it commits, so the mark the launch could
+// not write lands at the row's pace whatever becomes of the launch and its budget. The launch calls
+// it on its own goroutine, so the queue takes a hold mark of its own (store.ForConcurrentWorker). It
+// answers nothing, since the launch fails either way: a row it could not queue is logged at Error
+// with the target, and the next start of the daemon finds that mark among its differences
+// (queueGatewayClassBoot).
+func (m *launchMarks) refused(ctx context.Context, target runtime.GatewayClassTarget) {
+	if m.queue == nil {
+		slog.Default().Error("daemon: the gateway-class write a launch could not make was not queued: the holder of the launch's word was never bound to the workflow (daemon.go, plan.launchMarks.bind)",
+			"issue", target.Issue, "controller", target.Controller, "uid", target.SandboxUID)
+		return
+	}
+	if err := m.queue(store.ForConcurrentWorker(ctx), target); err != nil {
+		m.log.Error("daemon: the gateway-class write a launch could not make was not queued; the daemon's next start finds the mark among its differences",
+			"issue", target.Issue, "controller", target.Controller, "uid", target.SandboxUID, "error", err)
 	}
 }

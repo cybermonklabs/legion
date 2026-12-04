@@ -382,6 +382,17 @@ type overrides struct {
 	// applied. nil, in production, is nothing. The fact reads its agents' totals first, so it is the
 	// seam a test waits on before it holds those reads.
 	taskConfirmedApplied func(token claim.Token, delivery string, err error)
+	// holdCatchUp runs once the boot's listing has applied and the gateway-class lane runs, before
+	// the catch-up of the roots that run or wait on a person (catchUpAwaiting), on the boot's own
+	// goroutine and on a context the daemon's stop ends; the catch-up begins once it returns. nil,
+	// in production, holds nothing. A test holds the catch-up there to read what runs before it
+	// ends (TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds).
+	holdCatchUp func(ctx context.Context)
+	// launchMarkRefused hands a test whose runtime is replaced (runtime) the callback the daemon
+	// gives the Sandbox runtime's launches for a gateway-class mark they could not write
+	// (sandbox.Options.LaunchMarkRefused, launchMarks), bound as the boot binds it, so the test's
+	// runtime calls it where the Sandbox runtime's relaunch would. nil, in production, hands nothing.
+	launchMarkRefused func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
 }
 
 // Run is the daemon. It refuses what it cannot run on before it touches anything — the
@@ -749,6 +760,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if plan.volumeReports != nil {
 			plan.volumeReports.bind(workflow.pool, workflow.handlers)
 		}
+		// A launch's word of a gateway-class mark it could not write queues its row through the
+		// workflow's records (launchMarks), bound before the runtime is built (openSupervision).
+		if plan.launchMarks != nil {
+			plan.launchMarks.bind(workflow.enqueueGatewayClass, log)
+		}
 	}
 	if cfg.Runtime.Name == "tmux" {
 		executable := o.paneLegion
@@ -897,6 +913,30 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
 				readinessAttempt(workflow.reconcile, admissionReconcileBound, dispatch.Unreachable))
 		}
+		// The gateway-class mark's step of the boot (D8 of dispatch://INFRA-7650), under a runtime
+		// that writes the mark (gatewayClassWriter): once the listing has applied, the runtime is
+		// told this boot's id, the counter of every write of the controller's mark, and the rows of
+		// the Sandboxes whose mark differs from their target's are queued (queueGatewayClassBoot).
+		// Supervision launches nothing before its start, after attach, so the runtime knows the id
+		// before the controller's first launch. The step reads the cluster's API server and the
+		// store, and every failure of it is waited out as an unreachable dependency is, logged at
+		// each attempt: a boot whose marks it cannot read is a boot that does not go on. Then the
+		// boot's own runner of the gateway-class lane starts (startGatewayClassLane), before the
+		// roots' catch-up, so a change of a record runs its row within R3's 30 seconds of its commit
+		// however long that catch-up runs; it runs on ctx, as the outbox attach builds runs to the
+		// daemon's stop, and workflow.stop ends it on every return before then.
+		if marks, writes := gatewayClassWriter(cfg, s.runtime); writes && err == nil {
+			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
+				readinessAttempt(func(attempt context.Context) error {
+					return workflow.queueGatewayClassBoot(attempt, marks)
+				}, bootTimeout, func(error) bool { return true }))
+			if err == nil {
+				workflow.startGatewayClassLane(ctx, marks)
+			}
+		}
+		if err == nil && o.holdCatchUp != nil {
+			o.holdCatchUp(probing)
+		}
 		// The catch-up of the roots that run or wait on a person is its own probe, after the
 		// reconcile that held them (holdForCatchUp). It reads Dispatch once or twice per root (the
 		// issue's latest sequence, its event log after the root's cursor, and the approval of a
@@ -992,8 +1032,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return workflow.replayTerminal(store.WithTransactionTracking(ctx), s.claims, bootTimeout)
 		}
 	}
+	// A daemon with the workflow told the runtime this boot's id at its step of the gateway-class
+	// mark, before attach (queueGatewayClassBoot). One without it records its boot only here, and
+	// tells the runtime first thing on start's goroutine, before supervision's start, whose restore
+	// and keeper make the controller's first launch: that launch writes the controller's mark at
+	// the boot's id, and refuses to write it before the runtime knows one (tellGatewayClassBoot).
+	var told func() error
+	if marks, writes := gatewayClassWriter(cfg, s.runtime); writes && workflow == nil {
+		told = func() error { return tellGatewayClassBoot(starting, marks, bootID, log) }
+	}
 	go func() {
-		err := s.start(starting, settle)
+		var err error
+		if told != nil {
+			err = told()
+		}
+		if err == nil {
+			err = s.start(starting, settle)
+		}
 		switch {
 		case ctx.Err() != nil:
 			// The signal came while the daemon booted, and cut its own steps short or would have: the
@@ -1511,6 +1566,11 @@ type plan struct {
 	// open hold the one holder. Nil under tmux, whose panes run in no pod, and for a replaced
 	// runtime, which is handed no such reading.
 	launchRounds *launchRounds
+	// launchMarks is how the Kubernetes runtime's launches tell the workflow of a gateway-class
+	// mark they could not write (launchMarks, prepareSandbox, sandbox.Options.LaunchMarkRefused):
+	// a pointer, so the runtime built inside openSupervision and the boot that binds it once the
+	// workflow is open hold the one holder. Nil under tmux, whose panes run in no pod.
+	launchMarks *launchMarks
 	// taskConfirmed tells the workflow each agent that took its task; nil without a workflow.
 	taskConfirmed func(c supervise.Claim)
 	// sessionLost and sessionStoreFault tell the workflow that a claim forgot its recorded session
@@ -3377,6 +3437,38 @@ func podStarts(cfg config.Config, clock supervise.Clock) *supervise.PodStarts {
 		return nil
 	}
 	return supervise.NewPodStarts(clock)
+}
+
+// gatewayClassWriter is the runtime's write of the gateway-class mark (D7 and D8 of
+// dispatch://INFRA-7650): rt itself under `runtime: kubernetes`, where rt writes it
+// (runtime.GatewayClassWriter, the Sandbox runtime), and none otherwise. tmux runs every role in a
+// pane of the host's, with no pod template to mark, so under it the boot queues no row for the
+// mark, no launch tells of one, no runner of the gateway-class lane of its own starts, and a
+// gateway_class row that PutIssue queued finishes with no act (outbox.gatewayClass). Every part of
+// the daemon that writes or queues the mark reads this one rule, as the idle release reads
+// idleRelease, so none decides otherwise.
+func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayClassWriter, bool) {
+	if cfg.Runtime.Name != "kubernetes" {
+		return nil, false
+	}
+	marks, ok := rt.(runtime.GatewayClassWriter)
+	return marks, ok
+}
+
+// tellGatewayClassBoot tells marks the id of a boot of a daemon that runs no workflow, the counter
+// every write of the controller's mark carries from then on (D2 and D8 of dispatch://INFRA-7650),
+// through the runtime's one call that takes it (GatewayClassDifferences). Such a daemon runs no
+// outbox, so it queues no row for the differences the runtime found, and its one line says how
+// many it left: the project's next boot with the workflow finds them again. A failure is the
+// start's, as a failure of supervision's start is.
+func tellGatewayClassBoot(ctx context.Context, marks runtime.GatewayClassWriter, bootID int64, log *slog.Logger) error {
+	differences, err := marks.GatewayClassDifferences(ctx, bootID)
+	if err != nil {
+		return fmt.Errorf("tell the runtime boot %d's id for the gateway-class mark: %w", bootID, err)
+	}
+	log.Info("legion daemon told the runtime its boot's id for the gateway-class mark; with no workflow it runs no outbox and queues no write of the differences the runtime found",
+		"boot", bootID, "differences", len(differences))
+	return nil
 }
 
 // reconcileBootOrphans retries only the boot reconciliation, boundedly. A listing error does not

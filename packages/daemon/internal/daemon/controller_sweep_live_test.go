@@ -160,6 +160,17 @@ func TestTheControllerOrphanSweepLive(t *testing.T) {
 	if r.rt, err = controllerSweepKindRuntime(ctx, cfg, listener, st, serveLiveLeakCheck(t), log, nil); err != nil {
 		t.Fatalf("the Sandbox runtime: %v", err)
 	}
+	// The driver launches the controller as the daemon's keeper does, and the launch writes the
+	// controller's gateway-class mark at the running boot's id, which it refuses to write before the
+	// runtime knows one (dispatch://INFRA-7650). The daemon tells it at its boot, once it has
+	// recorded the boot, so the driver records one and tells it the same way.
+	boot, err := st.RecordBoot(ctx, cfg.Project, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("record the driver's boot: %v", err)
+	}
+	if _, err := r.rt.(runtime.GatewayClassWriter).GatewayClassDifferences(ctx, boot); err != nil {
+		t.Fatalf("tell the Sandbox runtime boot %d's id: %v", boot, err)
+	}
 
 	// known is what each sweep is told of, read before the controller's claim is stored, so it
 	// names no controller claim: what a boot reconciliation that read its claims before the keeper

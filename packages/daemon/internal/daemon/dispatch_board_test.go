@@ -111,12 +111,14 @@ func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
 }
 
 // liveDispatchIssue is one issue as the board holds it: its status, its parent ("" for none),
-// whether it is handed to Legion, which its labels say, and its priorities, nil for an issue the
-// test gave none.
+// whether it is handed to Legion, which its labels say, its priorities, nil for an issue the test
+// gave none, and the sequence of its latest event, which its reads answer as `last_seq` (1 where the
+// test set none, sequence).
 type liveDispatchIssue struct {
 	status, parent string
 	handed         bool
 	priority       *liveDispatchPriority
+	seq            int
 }
 
 // liveDispatchPriority is an issue's priorities as a Dispatch that resolves them serves them (J1 of
@@ -166,11 +168,23 @@ func (b *liveDispatch) show(key, status string) {
 }
 
 // place puts key on the board at status under parent ("" for none), labelled for Legion when
-// handed. A priority given to key before stays with it, as a move in Dispatch leaves it.
+// handed. A priority and a sequence given to key before stay with it, as a move in Dispatch leaves
+// them.
 func (b *liveDispatch) place(key, status, parent string, handed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed, priority: b.issues[key].priority}
+	held := b.issues[key]
+	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed, priority: held.priority, seq: held.seq}
+}
+
+// sequence makes key's reads answer seq as its last event's sequence, as Dispatch answers an issue
+// whose log a change the daemon heard no event of has moved on.
+func (b *liveDispatch) sequence(key string, seq int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue := b.issues[key]
+	issue.seq = seq
+	b.issues[key] = issue
 }
 
 // prioritize gives key, which the board holds, the priorities its reads answer from then on. An
@@ -322,7 +336,7 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 	}
 	body := map[string]any{
 		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": "U",
-		"labels": liveDispatchLabels(issue.handed), "last_seq": 1, "resolved_repo": liveRepo,
+		"labels": liveDispatchLabels(issue.handed), "last_seq": max(1, issue.seq), "resolved_repo": liveRepo,
 	}
 	if issue.priority != nil {
 		maps.Copy(body, issue.priority.fields())

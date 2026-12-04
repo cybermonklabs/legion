@@ -119,8 +119,14 @@ type idleRigAdoption struct {
 // reaches only a process that starts after it is set. The daemon's boot starts the role process
 // of every pod of the rig, so a plan for that process is given to newIdleWakeRig, which sets it
 // before the boot; a plan for a woken process is set before its wake.
+//
+// HoldsTurn is a turn the test holds open: at its task the process sends agent_start, then asks
+// the rig's service when to end the turn (/agent/turn, idleRigAgents.releaseTurn) and sends
+// agent_end only once the test lets it, while its frame loop goes on answering the daemon. It is
+// read at each task, as TakeTurn is, and outranks it.
 type idleRigPlan struct {
 	TakeTurn                    bool     `json:"takeTurn"`
+	HoldsTurn                   bool     `json:"holdsTurn"`
 	Topics                      []string `json:"topics"`
 	Background                  []string `json:"background"`
 	StopDelaySeconds            int      `json:"stopDelaySeconds"`
@@ -148,12 +154,16 @@ type idleRigAgents struct {
 	plans   map[string]idleRigPlan
 	// plan is the plan a role with none of its own gets.
 	plan idleRigPlan
+	// turns is, by "<pod>/<role>", the release of the turn a role holds (idleRigPlan.HoldsTurn),
+	// closed once the test lets it end, and held how many such turns have asked when to end.
+	turns map[string]chan struct{}
+	held  map[string]int
 }
 
 func newIdleRigAgents(t *testing.T, pool *store.Pool) *idleRigAgents {
 	t.Helper()
 	a := &idleRigAgents{t: t, pool: pool, private: map[string]string{}, roles: map[string]*idleRigRole{},
-		plans: map[string]idleRigPlan{}, plan: idleRigPlan{TakeTurn: true}}
+		plans: map[string]idleRigPlan{}, plan: idleRigPlan{TakeTurn: true}, turns: map[string]chan struct{}{}, held: map[string]int{}}
 	server := httptest.NewServer(a)
 	t.Cleanup(server.Close)
 	a.url = server.URL
@@ -229,6 +239,8 @@ func (a *idleRigAgents) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.servePlan(w, r)
 	case "/agent/stopping":
 		a.stopping(w, r)
+	case "/agent/turn":
+		a.turn(w, r)
 	default:
 		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
 	}
@@ -335,6 +347,55 @@ func (a *idleRigAgents) stopping(w http.ResponseWriter, r *http.Request) {
 	seen.Stopping++
 	a.mu.Unlock()
 	writeIdleRigJSON(w, map[string]string{})
+}
+
+// turn answers a role process's held turn (idleRigPlan.HoldsTurn) once the test lets the turn end
+// (releaseTurn), counting it among the turns held as it arrives.
+func (a *idleRigAgents) turn(w http.ResponseWriter, r *http.Request) {
+	var request struct{ Pod, Role string }
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	a.mu.Lock()
+	key := idleRigKey(request.Pod, request.Role)
+	release, ok := a.turns[key]
+	if !ok {
+		release = make(chan struct{})
+		a.turns[key] = release
+	}
+	a.held[key]++
+	a.mu.Unlock()
+	select {
+	case <-release:
+	case <-r.Context().Done():
+		return
+	}
+	writeIdleRigJSON(w, map[string]string{})
+}
+
+// heldTurns is how many held turns the role's processes have begun.
+func (a *idleRigAgents) heldTurns(pod, role string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.held[idleRigKey(pod, role)]
+}
+
+// releaseTurn lets every held turn of the role end, the one open now and each one after it.
+func (a *idleRigAgents) releaseTurn(pod, role string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key := idleRigKey(pod, role)
+	release, ok := a.turns[key]
+	if !ok {
+		release = make(chan struct{})
+		a.turns[key] = release
+	}
+	select {
+	case <-release:
+	default:
+		close(release)
+	}
 }
 
 func (a *idleRigAgents) servePlan(w http.ResponseWriter, r *http.Request) {
@@ -1020,6 +1081,29 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 	plan, err := p.plan()
 	if err != nil {
 		return err
+	}
+	if plan.HoldsTurn {
+		if err := p.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
+			return err
+		}
+		// The turn ends once the test lets it, on a goroutine of its own, so the frame loop goes on
+		// answering the daemon while the turn is open, as Oh My Pi's does mid-turn.
+		go func() {
+			err := p.post(p.rig+"/agent/turn", map[string]any{"pod": p.pod, "role": p.role}, nil)
+			if err == nil {
+				err = p.writer.WriteFrame(shimwire.AgentEnd{})
+			}
+			if err == nil {
+				err = p.writer.WriteFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+			}
+			if err == nil {
+				err = p.reportActivity()
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "idle rig role process: the held turn of %s/%s: %v\n", p.pod, p.role, err)
+			}
+		}()
+		return nil
 	}
 	if plan.TakeTurn {
 		if err := p.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
