@@ -1527,7 +1527,7 @@ test("preserves unchanged list items when an earlier list disappears and the kep
   try {
     const one = await within(body).findByText("kept one");
     const two = within(body).getByText("kept two");
-    const list = one.parentElement;
+    const list = one.closest("ul");
     const oneText = one.firstChild;
     const twoText = two.firstChild;
 
@@ -1559,14 +1559,15 @@ test("preserves unchanged list items shared by many candidate lists", async () =
     const label = await within(body).findByText("old label 1");
     const list = label.closest("ul");
     const kept = list?.querySelector("li");
-    const text = kept?.firstChild;
+    if (kept == null) throw new Error("The original list is missing its first item.");
+    const text = kept.firstChild;
     expect(kept).toHaveTextContent("kept");
 
     view.rerender(<MarkdownBody markdown={"- kept\n- added"} />);
     expect(await within(body).findByText("added")).toBeInTheDocument();
     expect(body.querySelector("ul")).toBe(list);
     expect(within(body).getByText("kept")).toBe(kept);
-    expect(kept?.firstChild).toBe(text);
+    expect(kept.firstChild).toBe(text);
   } finally {
     view.unmount();
   }
@@ -2172,7 +2173,7 @@ describe("A long body parsed in the worker", () => {
     const tasks = new Map<number, () => void>();
     let nextId = -1;
     const nativeSetTimeout = window.setTimeout.bind(window);
-    const nativeClearTimeout = window.clearTimeout.bind(window);
+    const nativeClearTimeout = window.clearTimeout;
     const schedule = spyOn(window, "setTimeout").mockImplementation(((
       callback: TimerHandler,
       delay?: number,
@@ -2186,7 +2187,9 @@ describe("A long body parsed in the worker", () => {
       return id;
     }) as typeof window.setTimeout);
     const cancel = spyOn(window, "clearTimeout").mockImplementation((id) => {
-      if (id === undefined || !tasks.delete(id)) nativeClearTimeout(id);
+      if (typeof id !== "number" || !tasks.delete(id)) {
+        Reflect.apply(nativeClearTimeout, window, [id]);
+      }
     });
     const stepUntil = (done: () => boolean): void => {
       for (let step = 0; step < 20 && !done(); step += 1) {

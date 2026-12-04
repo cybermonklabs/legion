@@ -571,10 +571,11 @@ export function useRenderedMarkdown(
   );
 
   useLayoutEffect(() => {
-    const element = root.current;
-    if (element === null) {
+    const mounted = root.current;
+    if (mounted === null) {
       throw new Error("The Markdown element is unavailable.");
     }
+    const element = mounted;
     const active = painting.current;
     if (active !== undefined && active.element !== element) {
       painting.current = undefined;
