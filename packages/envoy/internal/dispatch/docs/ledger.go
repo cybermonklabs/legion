@@ -1181,18 +1181,19 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		captures = append(captures, flushCapture(flush))
 	}
 	// Each write leaves its room a shadow (roomShadow), installed by the commit under its state's
-	// lock, after the flushes' classes are marked stored. The shadow's document is the write's
-	// fork, so here is the last point the fork is the write's own, where its rendering is checked
-	// (checkRendering): once the commit drops the document's advisory lock, the room's worker
-	// stores the browser updates that lock held back and measures each on the shadow
-	// (roomShadow.measure), before the publish or after it. A write that has finished released its
-	// fork, so it has none to check.
+	// lock, after the flushes' classes are marked stored. The shadow holds no document: each
+	// measure rebuilds the state the write was made on from the document's committed rows and
+	// drops it again (roomShadow.rebuilt). Here is the last point the write's rendering is its
+	// own, where it is checked (checkRendering): once the commit drops the document's advisory
+	// lock, the room's worker stores the browser updates that lock held back and measures each
+	// on the shadow (roomShadow.measure), before the publish or after it. A write that has
+	// finished released its rendering, so it has none to check.
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
 		if l.service.checkRendering != nil && !write.finished {
 			l.service.checkRendering("commit", write)
 		}
-		if shadow := write.newShadow(); shadow != nil {
+		if shadow := write.newShadow(l.service); shadow != nil {
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
 	}

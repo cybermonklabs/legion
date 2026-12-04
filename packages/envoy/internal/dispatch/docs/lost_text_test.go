@@ -173,12 +173,15 @@ func aParkedDeleteAfterTheReadPoint(t *testing.T) {
 
 	edit := startEditInFlight(t, service, artifactID, agentInsertOp)
 	write := joinedLiveWrite(edit.ctx, artifactID)
-	if write == nil || write.fork == nil {
-		t.Fatal("the transaction holds no fork of the document once its operation ran")
+	if write == nil {
+		t.Fatal("the transaction holds no write once its operation ran")
 	}
+	// The document holding the write's own items: at the base the write's fork, at the head a
+	// document of its own built from the state its operations left (WriteStateForTest).
+	held := writeStateDocumentInEitherTree(t, service, edit.ctx, artifactID, write)
 	// The browser holds the write's own items, which the room does not, so its deletion of them
 	// parks there: the commit that carries it lands after the write's read point.
-	parkDeletionOfTheWritesText(t, service, artifactID, write.fork, agentInsertion)
+	parkDeletionOfTheWritesText(t, service, artifactID, held, agentInsertion)
 
 	_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
 	var lost *ErrEditLost
@@ -399,7 +402,8 @@ func threeSharedUpdatesOneOfWhichDoesNotApply(t *testing.T) {
 		{process: "task-d", holds: true, updates: sharedUpdateFrom(t, room, withoutTopLevelBlock("Alpha paragraph."))},
 	}
 
-	lost, err := lostWithSharedUpdates(logger, artifactID, write.loss, write.fork, answers)
+	judged := writeStateDocumentInEitherTree(t, service, edit.ctx, artifactID, write)
+	lost, err := lostWithSharedUpdates(logger, artifactID, write.loss, judged, answers)
 	if err != nil {
 		t.Fatalf("judge the write against the three shared updates: %v", err)
 	}
@@ -410,9 +414,29 @@ func threeSharedUpdatesOneOfWhichDoesNotApply(t *testing.T) {
 		t.Errorf("the log reads %q, want the middle process's updates named as left out", logged)
 	}
 	// The control: with the deletion left out, the two that apply lose nothing.
-	if lost, err := lostWithSharedUpdates(logger, artifactID, write.loss, write.fork, answers[:2]); err != nil || len(lost) != 0 {
+	if lost, err := lostWithSharedUpdates(logger, artifactID, write.loss, judged, answers[:2]); err != nil || len(lost) != 0 {
 		t.Errorf("the lost operations without the deletion are %v (%v), want none", lost, err)
 	}
+}
+
+// writeStateDocumentInEitherTree is a document holding the state write's operations left: the
+// write's own fork at the base (baseForkOf) and, at the head, where the write holds none, the
+// document the service builds from the state its operations left (WriteStateForTest, reached by
+// reflection so this file names no head-only symbol).
+func writeStateDocumentInEitherTree(t *testing.T, service *Service, ctx context.Context, artifactID string, write *liveWrite) *crdt.Doc {
+	t.Helper()
+	if fork := baseForkOf(write); fork != nil {
+		return fork
+	}
+	values, held := callServiceHookForTest(t, service, "WriteStateForTest", ctx, artifactID)
+	if !held || len(values) != 1 {
+		t.Fatal("neither tree gave a document holding the write's own items")
+	}
+	doc, _ := values[0].Interface().(*crdt.Doc)
+	if doc == nil {
+		t.Fatal("the write's state is no document")
+	}
+	return doc
 }
 
 // sharedUpdateFrom is the update one other process shares of its room: an edit made on a copy of

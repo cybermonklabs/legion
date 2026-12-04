@@ -429,12 +429,11 @@ func TestABatchNamesOnlyTheOperationsWhoseTextWentMissing(t *testing.T) {
 	}
 }
 
-// A transaction's fork is built again after one of its operations abandons it (rebuildFork), and
-// the transaction's own earlier writes are applied to the rebuilt fork. That apply is not local and
-// advances the fork's own client clock, and ygo then gives the document a new client ID at commit,
-// as Yjs's cleanupTransactions does. The lost-write check finds what a batch inserted by the
-// write's client ID (recordInsertedText), so an edit made after the rebuild must still be found
-// under the ID its fork now has: a browser that removes that edit's text before the version is
+// An operation that abandons its change leaves the write its earlier updates (liveOperation.
+// abandon), and the operations after it speculate with those updates as priors
+// (speculateOperation). The lost-write check finds what a batch inserted by the write's client
+// ID (recordInsertedText), so an edit made after such an abandon must still be found under the
+// ID the write authors by: a browser that removes that edit's text before the version is
 // rendered has the edit refused, not reported applied.
 func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	t.Parallel()
@@ -452,16 +451,16 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 		t.Fatalf("the heavy mark answered %v, want the growth refusal that abandons the fork", err)
 	}
 	write := joinedLiveWrite(edit.ctx, artifactID)
-	if write == nil || write.fork != nil || len(write.updates) == 0 {
-		t.Fatal("the refused mark left the transaction a fork, or no update of its own, so nothing here is rebuilt")
+	if write == nil || write.tree != nil || len(write.updates) == 0 {
+		t.Fatal("the refused mark left the transaction a rendering, or no update of its own, so nothing here is rebuilt")
 	}
 	if _, err := service.ApplyOps(edit.ctx, artifactID, []model.EditOp{{
 		Op: "replace", Find: "Bravo paragraph.", With: "Bravo paragraph edited.",
 	}}, lostEditAgent, nil); err != nil {
 		t.Fatalf("the edit after the rebuild: %v", err)
 	}
-	if write.fork == nil || write.fork.ClientID() != write.clientID {
-		t.Fatal("the write does not name the client ID its rebuilt fork authors items under")
+	if write.tree == nil {
+		t.Fatal("the edit after the abandon left the write no rendering of the state it made")
 	}
 	// The browser removes, in the room, the paragraph the edit after the rebuild rewrote.
 	edit.browserWrites(t, withoutTopLevelBlock("Bravo paragraph."))

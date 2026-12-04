@@ -837,6 +837,14 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 	if err != nil {
 		return "", documentSchemaError(err)
 	}
+	return b.readBackOf(written, markdown, offsets)
+}
+
+// readBackOf is readBack over a rendering of written its caller already holds: the markdown and
+// offsets an agent edit's splice wrote (spliceWritten), which are the very bytes and offsets a
+// whole render of written writes, so the edit reads its blocks back with no render of its own
+// (dispatch://INFRA-7453, section 6, the read-back row).
+func (b editBatch) readBackOf(written pmdoc.ValidDocument, markdown string, offsets []pmdoc.BlockOffset) (string, error) {
 	spans := make(map[string]pmdoc.BlockOffset, len(offsets))
 	for _, offset := range offsets {
 		if _, held := spans[offset.ID]; !held {

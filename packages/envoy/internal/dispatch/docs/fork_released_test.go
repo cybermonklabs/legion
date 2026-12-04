@@ -55,8 +55,8 @@ func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *te
 		if write.cold {
 			t.Fatal("the transaction forked the store, not the room its browser edits")
 		}
-		if write.fork != nil || len(write.updates) == 0 {
-			t.Fatalf("after the refusal the write holds a fork = %t and %d appended updates, want no fork and the first edit's", write.fork != nil, len(write.updates))
+		if write.tree != nil || len(write.updates) == 0 {
+			t.Fatalf("after the refusal the write holds a rendering = %t and %d appended updates, want no rendering and the first edit's", write.tree != nil, len(write.updates))
 		}
 		// The room commits a browser's edit, which moves it past the point the transaction read
 		// it at, so the fork the next operation needs cannot be built on that read again.

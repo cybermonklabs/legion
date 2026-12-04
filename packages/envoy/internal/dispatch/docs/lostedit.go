@@ -168,8 +168,13 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 	}
 	if len(lost) == 0 {
 		judged := merged
-		if judged == nil {
-			judged = write.fork
+		if judged == nil && sharedAnyUpdates(answers) {
+			// The write holds no document of its own, so the state its operations left is built
+			// here, and only where another process shared updates to judge it against: with
+			// none, lostWithSharedUpdates judges nothing (the recorder's `loaded`, tagged loss).
+			if judged, err = s.writeStateDocument(write); err != nil {
+				return err
+			}
 		}
 		if lost, err = lostWithSharedUpdates(s.logger, room, write.loss, judged, answers); err != nil {
 			return err
@@ -231,10 +236,17 @@ func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
 	if err := crdt.ApplyUpdateV1(merged, state, nil); err != nil {
 		return nil, fmt.Errorf("read the room for the lost-write check: %w", err)
 	}
-	// What the fork holds and the room does not: the write's own updates, and for a fork read
-	// from the store, whatever the store held that this room never took.
-	if err := crdt.ApplyUpdateV1(merged, crdt.EncodeStateAsUpdateV1(write.fork, merged.StateVector()), nil); err != nil {
-		return nil, fmt.Errorf("merge the write with the room for the lost-write check: %w", err)
+	// What the write holds and the room does not: its own updates, and for a write made on a
+	// document read from the store, whatever the store held that this room never took.
+	if write.private != nil {
+		if err := crdt.ApplyUpdateV1(merged, crdt.EncodeStateAsUpdateV1(write.private, merged.StateVector()), nil); err != nil {
+			return nil, fmt.Errorf("merge the write with the room for the lost-write check: %w", err)
+		}
+	}
+	for _, update := range write.priors() {
+		if err := crdt.ApplyUpdateV1(merged, update, nil); err != nil {
+			return nil, fmt.Errorf("merge the write with the room for the lost-write check: %w", err)
+		}
 	}
 	return merged, nil
 }

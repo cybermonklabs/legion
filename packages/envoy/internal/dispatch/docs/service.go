@@ -354,15 +354,21 @@ type Service struct {
 	// refreshes with it.
 	afterAnchorRefresh func(artifactID string, refreshed int)
 	// checkRendering runs where a write's rendering (liveWrite.tree, markdown, offsets) is to
-	// describe its fork, at names where: "fork" once forkLive has brought the fork up to date,
-	// "margin", "docTree" and "capture" as a margin write (applyMargin) or a read joined to the
-	// write's transaction takes the rendering in place of reading the fork (reuseRendering), and
-	// "commit" as the commit hands the fork to the room's shadow (Ledger.commit), the last point
-	// the fork is the write's own: the room's worker measures on the shadow the browser updates
-	// the transaction's advisory lock held back (roomShadow.measure), whether the write's publish
-	// has begun or not. Nil outside tests; tests use it to compare the rendering with a fresh read
-	// and render of the fork.
+	// describe the state its operations left, at names where: "fork" once writeDocument has
+	// found the document the write speculates on, "margin", "docTree" and "capture" as a margin
+	// write (applyMargin) or a read joined to the write's transaction takes the rendering in
+	// place of reading that state (reuseRendering), and "commit" as the commit leaves the room
+	// its shadow (Ledger.commit), the last point the rendering is the write's own: the room's
+	// worker measures on that shadow the browser updates the transaction's advisory lock held
+	// back (roomShadow.measure), whether the write's publish has begun or not. Nil outside
+	// tests; tests use it to compare the rendering with a fresh read and render of the write's
+	// state.
 	checkRendering func(at string, write *liveWrite)
+	// afterSpeculativeMutation runs inside each live operation's speculation, once its change
+	// has run and before anything else reads what the speculation left
+	// (SetAfterSpeculativeMutationForTest). Nil outside tests; tests use it to raise a panic
+	// there, which the operation must answer with the document left as it was.
+	afterSpeculativeMutation atomic.Pointer[func()]
 	// beforePublish runs as a committed write's publish begins (publishLiveWrite), after the
 	// pause armed there (PauseAfterCommit) and before the publish releases the fork. Nil outside
 	// tests; tests use it to read the write and its room as the publish finds them.
