@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,7 +24,8 @@ import (
 // `refold` record queued (queueRefolds), of its eval alone (recordDefinitionRefold) or of every
 // eval of its project (recordMovedRefolds), each folded in runs of up to the pass's batch of end
 // days, with no time budget and none of them of the gap's batch, each run under the watch of a
-// person's write (rebuildBatch), at most one gap of them a pass (refresh.gap).
+// person's write (rebuildBatch), which stops a run's fold of a cut before its next eval
+// (stageFigures), at most one gap of them a pass (refresh.gap).
 
 // refoldRunsBatch is the batch of the schedule the checks of the refold runs' size and bound give a
 // pass: small, so the end days of one record are more than one run.
@@ -627,6 +629,102 @@ func TestAPersonsWriteCancelsARefoldRunInFlight(t *testing.T) {
 	t.Logf("compared %d queued end days of EVAL's record, the rebuild's %d tables and the lines of the batches rolled back (%v)", len(queued), len(rebuildTables), rolledBack)
 	if len(failures) > 0 {
 		t.Fatalf("%d checks of a refold run a person's write cancelled hold another state than the one they should:\n\t%s", len(failures), strings.Join(failures, "\n\t"))
+	}
+}
+
+// evalFold is one call of foldEvalHook: the cut, the eval it folds next, its index among the cut's
+// evals and how many they are, and whether the work's context was done as it was called.
+type evalFold struct {
+	cut          figureCut
+	eval         string
+	index, evals int
+	done         bool
+}
+
+func (f evalFold) String() string {
+	return fmt.Sprintf("%s, eval %d of %d of the cut %q (deploy repository %q), context done %t", f.eval, f.index+1, f.evals, f.cut.repo, f.cut.deployRepo, f.done)
+}
+
+// TestAPersonsWriteDuringACutsFoldStopsTheRunBeforeTheCutsNextEval (the check before each eval's
+// fold): over the rebuild of EVAL held at its flip (holdRefoldRebuild), a default move's refold
+// record of EVAL queues its end days. The next pass's first refold run folds them, and as it is
+// about to fold the first eval of the first cut that holds more than one (foldEvalHook), a person's
+// write arrives, and the hook waits for the watch to cancel the run's context. The run then folds no
+// eval after the cancel: the hook is called for none, the cut's second eval among them. The pass ends
+// yielded with the rebuild building, it logs one line that it rolled a refold run back, at its fold
+// of a cut, and every end day of the run stands queued. The passes after it fold the end days and
+// flip. It logs the folds it compared, and fails where the write arrived at no cut of more than one
+// eval. Red where the fold of a cut checks for a cancel before each cut alone: the run folds the
+// cut's other evals after the cancel. Not parallel: it sets foldEvalHook, which every fold of a cut
+// calls, and reads the default logger's records.
+func TestAPersonsWriteDuringACutsFoldStopsTheRunBeforeTheCutsNextEval(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	r := newRefresherRig(t)
+	rb := r.holdRefoldRebuild(t, "eval-cancel-build", 0)
+	queued := r.queueRefold(t, rb, "", r.recordProjectRefold)
+	r.writes = NewPersonWrites()
+	guard := testwait.Context(t)
+	var arrival *evalFold
+	var after []evalFold
+	cancelled := false
+	foldEvalHook = func(ctx context.Context, cut figureCut, evals []string, index int) {
+		if watchOf(ctx) == nil {
+			return
+		}
+		one := evalFold{cut: cut, eval: evals[index], index: index, evals: len(evals), done: ctx.Err() != nil}
+		switch {
+		case arrival != nil:
+			after = append(after, one)
+			return
+		case index != 0 || len(evals) < 2:
+			return
+		}
+		arrival = &one
+		r.writes.Note(delivery.SettingsChannel)("")
+		select {
+		case <-ctx.Done():
+			cancelled = true
+		case <-guard.Done():
+		}
+	}
+	t.Cleanup(func() { foldEvalHook = nil })
+	seen := len(recorder.Records())
+	report, _ := r.pass(t)
+	foldEvalHook = nil
+	if arrival == nil {
+		t.Fatal("the pass's refold run folded no cut of more than one eval, and the check needs a person's write as it begins one")
+	}
+	var failures []string
+	if !cancelled {
+		failures = append(failures, "the run's context was not done after the person's write arrived at "+arrival.String()+", before the cut's next eval")
+	}
+	if len(after) > 0 {
+		failures = append(failures, fmt.Sprintf("the run folded %d evals after the cancel, the first %s", len(after), after[0]))
+	}
+	rolledBack := logLines(recorder.Records()[seen:], batchRolledBack)
+	if len(rolledBack) != 1 || rolledBack[0]["batch"].String() != batchRefold || rolledBack[0]["check_walk"].String() != r.project ||
+		rolledBack[0]["statement"].String() != "its fold of a cut" {
+		failures = append(failures, fmt.Sprintf("the pass logged the batches rolled back %v; want one, a refold run of %s at its fold of a cut", rolledBack, r.project))
+	}
+	if left := len(r.queuedEnds(t, rb)); left != len(queued) {
+		failures = append(failures, fmt.Sprintf("the pass whose refold run a person's write cancelled left %d end days queued, of the %d queued", left, len(queued)))
+	}
+	if !report.yielded || r.count(t, rebuildsBuilding) != 1 {
+		failures = append(failures, fmt.Sprintf("the pass whose refold run a person's write cancelled left yielded %t and %d rebuilds building; want true and 1",
+			report.yielded, r.count(t, rebuildsBuilding)))
+	}
+	for passes := 1; r.count(t, rebuildsFlipped) == 0; passes++ {
+		if passes > 10 {
+			failures = append(failures, "10 passes after the cancel left the rebuild unflipped")
+			break
+		}
+		r.pass(t)
+	}
+	t.Logf("compared the write's arrival at %s, the context done before the next eval %t, %d evals folded after the cancel (%v), the lines of the batches rolled back (%v) and %d queued end days",
+		arrival, cancelled, len(after), after, rolledBack, len(queued))
+	if len(failures) > 0 {
+		t.Fatalf("%d checks of a person's write during a cut's fold hold another state than the one they should:\n\t%s", len(failures), strings.Join(failures, "\n\t"))
 	}
 }
 
