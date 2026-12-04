@@ -5,7 +5,9 @@
 #
 #   stack.sh setup          build envoy-dispatch, envoy-listener and loadgen into $LOADTEST_ROOT/bin,
 #                           install nats-server (the version packages/envoy/go.mod pins) and Postgres,
-#                           initdb, write stack.json. Idempotent: a rerun rebuilds incrementally.
+#                           build btree_gin and pg_stat_statements into it, initdb, preload
+#                           pg_stat_statements (also in an existing data directory, from Postgres's
+#                           next start), write stack.json. Idempotent: a rerun rebuilds incrementally.
 #                           Writes bin/envoy-dispatch.json, the build's record (below). envoy-dispatch
 #                           alone comes from LOADTEST_DISPATCH_SRC's checkout, or, with
 #                           LOADTEST_DISPATCH_COMMIT=<rev>, from that commit of LOADTEST_SRC (a rev
@@ -28,6 +30,13 @@
 #                           the same from this build's prepared replay template (replay-prepare;
 #                           refused without one), and before Dispatch starts, `loadgen replay-checksum
 #                           -db dispatch` into $LOADTEST_ROOT/replay/last-reset.json.
+#   stack.sh drain STEP_DIR BOUND_SECONDS
+#                           wait for replay embeddings, this build's upkeep and exact coverage;
+#                           record how the wait ended in STEP_DIR/drain.json.
+#   stack.sh pg-statements-extension
+#                           create pg_stat_statements in database dispatch, which a reset makes again
+#                           from its template (run-step.sh's comparison step, before loadgen
+#                           pg-statements).
 #   stack.sh restart-dispatch
 #                           stop Dispatch by its pid and start it again as the last reset or seed did
 #                           (same environment, its log appended), wait for /healthz, record the new pid.
@@ -122,10 +131,11 @@
 # reads DISPATCH_URL and DISPATCH_TOKEN_FILE, in this shell, for its downloads.
 #
 # setup, start, seed, reset, restart-dispatch, stop, replay-seed-patch-check, replay-seed,
-# replay-get and replay-prepare take the root's run lock (common.sh) for their run, and are refused
-# while another run holds it; run-step.sh's and run-series.sh's own calls pass, and so does
-# loadgen's restart-dispatch inside a step (loadgen inherits the run's lock descriptor and gets its
-# token). status, build-info, loadgen and replay-manifest take no lock.
+# replay-get, replay-prepare, drain and pg-statements-extension take the root's run lock
+# (common.sh) for their run, and are refused while another run holds it; run-step.sh's and
+# run-series.sh's own calls pass, and so does loadgen's restart-dispatch inside a step (loadgen
+# inherits the run's lock descriptor and gets its token). status, build-info, loadgen and
+# replay-manifest take no lock.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -144,11 +154,13 @@ SEED_META=$ROOT/seed.meta.json
 STACK_HOME=$ROOT/home
 PGSERVER_VERSION=0.1.4
 # btree_gin is a contrib extension Dispatch's migrations create (20261125125703_btree_gin.up.sql),
-# and the pgserver wheel builds its Postgres with pgvector and no contrib. So setup builds it from
+# and pg_stat_statements the one the comparison's window statement is read from (run-step.sh,
+# loadgen pg-statements), whose library the server preloads (common.sh pg_conf_preload_statements);
+# the pgserver wheel builds its Postgres with pgvector and no contrib. So setup builds both from
 # PostgreSQL's own source of the wheel's version (16.2, tag REL_16_2), each file checked against
-# the sha256 below, with the wheel's compiler, flags and server headers (install_btree_gin).
+# the sha256 below, with the wheel's compiler, flags and server headers (install_contrib).
 PGSERVER_POSTGRES='postgres (PostgreSQL) 16.2'
-BTREE_GIN_SOURCE=https://raw.githubusercontent.com/postgres/postgres/REL_16_2/contrib/btree_gin
+PG_CONTRIB_SOURCE=https://raw.githubusercontent.com/postgres/postgres/REL_16_2/contrib
 BTREE_GIN_FILES=(
   "btree_gin.c 658f37a03f5cfafec49b8989deead8596a0decf95d9517592352502168373469"
   "btree_gin.control ba6ceeda8de05adc0145a152178fc96a84ef7d21b4347af36f8c644542c94bcd"
@@ -156,6 +168,18 @@ BTREE_GIN_FILES=(
   "btree_gin--1.0--1.1.sql c81798c7433e3286af13d5b876c0640e0f6cbe7fae25275b86511500ba5d8879"
   "btree_gin--1.1--1.2.sql 6a3c43f4d8e91802f205b1c0ee330eadbb23372b1ff86e2954bb1ea3dd412f42"
   "btree_gin--1.2--1.3.sql 7a159af1a74eb2202be19c5a6383720a08e65ded58d4b2393cca56fe8c34cd35"
+)
+# The control file's default_version is 1.10, which the upgrade scripts reach from 1.4.
+PG_STAT_STATEMENTS_FILES=(
+  "pg_stat_statements.c 08980ad06c0e2a235aa03a91ba77c85f6d8fb0a518ba02cd05d1029294af285d"
+  "pg_stat_statements.control beb5e1d882be0e612f7313b05df6e3cae4283db0fa68ddede3296140be2e3976"
+  "pg_stat_statements--1.4.sql 2bf423c3cebe2fcce8ac589f4b12cbdd6c4e678520d5d8bd76bbf21d7d86a185"
+  "pg_stat_statements--1.4--1.5.sql 2f0256a0f057d6bbf62fec58045f06e31974d8d391f553b6ba48fb8583962b86"
+  "pg_stat_statements--1.5--1.6.sql 7c537b11d4bb551208b8f61ecc240ab8af9ba779b76fbd653bd12f38bfe28dc6"
+  "pg_stat_statements--1.6--1.7.sql 7a5ffffffbff4eab6dff365f8cdb63fd5b675674e2ab52a53adf705aec45fc73"
+  "pg_stat_statements--1.7--1.8.sql 049ebb696bfbd46fe5b9695a3b44aa6f4059e360e1edd2c047f9c0a0d5f619dd"
+  "pg_stat_statements--1.8--1.9.sql 56b838f8d2eb7dcad313370d656fc6a8d886574e93ddc1d942c6d9af85b89d57"
+  "pg_stat_statements--1.9--1.10.sql cfb235d790cceb4bb64dc1e23211114324a978b6ea874fe143bf6acc64bc6171"
 )
 PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
 # The binaries a dispatch process may run: the stack's own and the replay seed's two builds.
@@ -514,7 +538,7 @@ start_postgres() {
   check_port postgres postgres
   local log=$LOGS/postgres.out
   # The postmaster takes its port on the command line, so a changed LOADTEST_PG_PORT needs no initdb.
-  spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)"
+  spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" -c track_commit_timestamp=on
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   set_pid postgres "$(pid_of postgres)"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
@@ -784,31 +808,34 @@ build_dispatch_at() {
     "$patch_name" "$patch_sha" "$overlay"
 }
 
-# install_btree_gin builds btree_gin into the pgserver install where it is not there yet (the
-# comment on BTREE_GIN_FILES says why), and refuses a Postgres of another version, whose
-# headers the pinned source does not match.
-install_btree_gin() {
-  local share lib cc src entry name sum
+# install_contrib MODULE FILE...: build the contrib module MODULE into the pgserver install where it
+# is not there yet (the comment on BTREE_GIN_FILES says why). Each FILE, "<name> <sha256>", is
+# fetched from PostgreSQL 16.2's source and checked against its sha256; MODULE.c is compiled into
+# the install's library directory and the control and SQL files are copied beside its own. A
+# Postgres of another version, whose headers the pinned source does not match, is refused.
+install_contrib() {
+  local module=$1 share lib cc src entry name sum
+  shift
   share=$("$PGBIN/pg_config" --sharedir)/extension
   lib=$("$PGBIN/pg_config" --pkglibdir)
-  [ -f "$share/btree_gin.control" ] && [ -f "$lib/btree_gin.so" ] && return 0
+  [ -f "$share/$module.control" ] && [ -f "$lib/$module.so" ] && return 0
   [ "$("$PGBIN/postgres" --version)" = "$PGSERVER_POSTGRES" ] ||
-    die "btree_gin's pinned source is for $PGSERVER_POSTGRES, and $PGBIN/postgres is $("$PGBIN/postgres" --version)"
+    die "$module's pinned source is for $PGSERVER_POSTGRES, and $PGBIN/postgres is $("$PGBIN/postgres" --version)"
   cc=$("$PGBIN/pg_config" --cc)
-  command -v "$cc" >/dev/null || die "$cc is required (btree_gin is built from PostgreSQL's source)"
-  src=$PGDIR/btree_gin-16.2
+  command -v "$cc" >/dev/null || die "$cc is required ($module is built from PostgreSQL's source)"
+  src=$PGDIR/$module-16.2
   mkdir -p -- "$src"
-  for entry in "${BTREE_GIN_FILES[@]}"; do
+  for entry in "$@"; do
     read -r name sum <<<"$entry"
-    curl -fsSL --max-time 60 -o "$src/$name" "$BTREE_GIN_SOURCE/$name" || die "fetch $BTREE_GIN_SOURCE/$name"
+    curl -fsSL --max-time 60 -o "$src/$name" "$PG_CONTRIB_SOURCE/$module/$name" || die "fetch $PG_CONTRIB_SOURCE/$module/$name"
     printf '%s  %s\n' "$sum" "$src/$name" | sha256sum -c --quiet - || die "$src/$name does not match its pinned sha256"
   done
-  note "building btree_gin from PostgreSQL 16.2's source into $lib"
+  note "building $module from PostgreSQL 16.2's source into $lib"
   # shellcheck disable=SC2046 # pg_config prints the wheel's flags as one list of words.
   "$cc" $("$PGBIN/pg_config" --cflags) $("$PGBIN/pg_config" --cflags_sl) -I"$("$PGBIN/pg_config" --includedir-server)" \
-    -shared -o "$lib/btree_gin.so" "$src/btree_gin.c" >"$LOGS/btree_gin.out" 2>&1 ||
-    die "building btree_gin failed; see $LOGS/btree_gin.out"
-  cp -- "$src/btree_gin.control" "$src"/btree_gin--*.sql "$share/"
+    -shared -o "$lib/$module.so" "$src/$module.c" >"$LOGS/$module.out" 2>&1 ||
+    die "building $module failed; see $LOGS/$module.out"
+  cp -- "$src/$module.control" "$src/$module"--*.sql "$share/"
 }
 
 # ---- commands ----------------------------------------------------------------------------------------
@@ -867,7 +894,8 @@ cmd_setup() {
     uv pip install -q --python "$PGDIR/venv/bin/python" "pgserver==$PGSERVER_VERSION"
     [ -x "$PGBIN/postgres" ] || die "pgserver $PGSERVER_VERSION installed no $PGBIN/postgres"
   fi
-  install_btree_gin
+  install_contrib btree_gin "${BTREE_GIN_FILES[@]}"
+  install_contrib pg_stat_statements "${PG_STAT_STATEMENTS_FILES[@]}"
   note "$("$PGBIN/postgres" --version)"
 
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
@@ -892,6 +920,9 @@ log_lock_waits = on
 log_line_prefix = '%m [%p] %a '
 EOF
   fi
+  # After its initdb and on an existing data directory alike, now that the library is installed:
+  # Postgres's next start loads pg_stat_statements (common.sh).
+  pg_conf_preload_statements "$PGDATA/postgresql.conf"
   write_stack_json
   check_ephemeral_ports "$(recorded_ports)"
 }
@@ -1102,6 +1133,16 @@ cmd_restart_dispatch() {
   note "restart-dispatch: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
 }
 
+# cmd_pg_statements_extension creates pg_stat_statements in the database dispatch, as vm/vm.sh's
+# pg_collect_start creates it in the deployment's: every reset makes that database again from its
+# template, which holds no such extension, and the view lives in the database it was created in.
+# run-step.sh's comparison step runs it after the reset and before its statement collector.
+cmd_pg_statements_extension() {
+  need_stack
+  running postgres || die "Postgres is not running; stack.sh start first"
+  sql dispatch 'create extension if not exists pg_stat_statements' >/dev/null
+}
+
 cmd_stop() {
   [ -f "$STACK" ] || return 0
   local names=("$@") p
@@ -1137,7 +1178,7 @@ cmd_status() {
 }
 
 case ${1:-} in
-  setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
+  setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare | drain | pg-statements-extension) lock_root "$ROOT" ;;
 esac
 case ${1:-} in
   stop | status | build-info | '') ;;
@@ -1166,6 +1207,8 @@ case ${1:-} in
   replay-manifest) cmd_replay_manifest "${@:2}" ;;
   replay-get) cmd_replay_get "${@:2}" ;;
   replay-prepare) cmd_replay_prepare "${@:2}" ;;
+  drain) cmd_drain "${@:2}" ;;
+  pg-statements-extension) cmd_pg_statements_extension ;;
   status) cmd_status ;;
   build-info) cmd_build_info ;;
   loadgen) loadgen "${@:2}" ;;

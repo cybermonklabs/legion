@@ -11,12 +11,14 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -182,6 +184,53 @@ func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
 	t.Logf("a wrong api-key: %v", err)
 }
 
+func TestTheStubEmbedderHoldsEachAnswerItsLatency(t *testing.T) {
+	const key = "stub-key"
+	const latency = 20 * time.Second
+	args := []string{"-listen", "127.0.0.1:0", "-cert-out", filepath.Join(t.TempDir(), "stub.pem"),
+		"-key-file", credentialFileAt(t, "embed-key", key), "-throttle-every", "2"}
+	handler := func(args []string) http.Handler {
+		t.Helper()
+		opts, err := stubEmbedArgs(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.lg = log.New(&syncBuffer{}, "", 0)
+		stub, err := newStubEmbed(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = stub.ln.Close() })
+		return stub.server.Handler
+	}
+	immediate := handler(args)
+	delayed := handler(append(args, "-latency", latency.String()))
+
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			handler http.Handler
+			key     string
+			status  int
+			wait    time.Duration
+		}{
+			{immediate, key, http.StatusOK, 0},
+			{delayed, "another-key", http.StatusUnauthorized, 0},
+			{delayed, key, http.StatusOK, latency},
+			{delayed, key, http.StatusTooManyRequests, 0},
+		} {
+			r := httptest.NewRequest(http.MethodPost, stubEmbedRoute+"?api-version="+stubEmbedAPIVersion,
+				strings.NewReader(`{"input":["a text"],"input_type":"document","dimensions":1536}`))
+			r.Header.Set(stubEmbedKeyHeader, tc.key)
+			w := httptest.NewRecorder()
+			start := time.Now()
+			tc.handler.ServeHTTP(w, r)
+			if got := time.Since(start); w.Code != tc.status || got != tc.wait {
+				t.Errorf("answer HTTP %d after %s, want HTTP %d after %s", w.Code, got, tc.status, tc.wait)
+			}
+		}
+	})
+}
+
 // TestStubEmbedThrottlesEveryNthBatch: -throttle-every makes the stub answer 429, which
 // embed.IsThrottled reads as the throttle the queue backs off from and retries.
 func TestStubEmbedThrottlesEveryNthBatch(t *testing.T) {
@@ -329,6 +378,7 @@ func TestRunStubEmbedRefusesWhatItCannotServe(t *testing.T) {
 		{[]string{}, "-key-file is required"},
 		{[]string{"-key-file", keyFile, "-listen", ""}, "-listen is required"},
 		{[]string{"-key-file", keyFile, "-throttle-every", "-1"}, "-throttle-every must be 0 or more"},
+		{[]string{"-key-file", keyFile, "-latency", "-1s"}, "-latency must be 0 or more"},
 		{[]string{"-key-file", keyFile, "extra"}, `unexpected argument "extra"`},
 	} {
 		err := runStubEmbed(c.args)

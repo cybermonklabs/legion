@@ -3,6 +3,7 @@ package main
 //ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_coverage_query.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
 //ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_statement.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
 //ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_settings.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
+//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/head_coverage_query.sql TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped reads it as the source oracle
 
 import (
 	"context"
@@ -16,13 +17,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,22 +54,24 @@ type coverageOracles struct {
 	before, route, routeSettings string
 }
 
+func readCoverageOracle(t *testing.T, name string) string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join(embedqueueTestdata, name))
+	if err != nil {
+		t.Fatalf("read embedqueue's frozen coverage text: %v", err)
+	}
+	return string(text)
+}
+
 // readCoverageOracles reads the two frozen statements and the route's settings from the files
 // embedqueue's tests embed (embedqueueTestdata), so the server's answers are held to the one
 // frozen text the package's own tests hold the report to, and not to a second copy.
 func readCoverageOracles(t *testing.T) coverageOracles {
 	t.Helper()
-	read := func(name string) string {
-		text, err := os.ReadFile(filepath.Join(embedqueueTestdata, name))
-		if err != nil {
-			t.Fatalf("read embedqueue's frozen coverage text: %v", err)
-		}
-		return string(text)
-	}
 	return coverageOracles{
-		before:        read("main_coverage_query.sql"),
-		route:         read("main_route_coverage_statement.sql"),
-		routeSettings: read("main_route_coverage_settings.sql"),
+		before:        readCoverageOracle(t, "main_coverage_query.sql"),
+		route:         readCoverageOracle(t, "main_route_coverage_statement.sql"),
+		routeSettings: readCoverageOracle(t, "main_route_coverage_settings.sql"),
 	}
 }
 
@@ -89,6 +96,7 @@ func coverageDatabase(t *testing.T) *store.Store {
 			t.Fatalf("seed the coverage corpus: %v\n%s", err, statement)
 		}
 	}
+	takeUpkeepLaneHold(t, database)
 	return database
 }
 
@@ -255,8 +263,8 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 		ages := got.OldestLackingSeconds == nil && oldest == nil ||
 			got.OldestLackingSeconds != nil && oldest != nil && max(*got.OldestLackingSeconds-max(*oldest, 0), max(*oldest, 0)-*got.OldestLackingSeconds) <= 2
 		if !ok || got.Items != items || got.Current != current || got.Failed != failed || got.Lacking != items-current-failed || !ages {
-			differences = append(differences, fmt.Sprintf("%s: the route answers %+v, %s items %d, current %d, failed %d, oldest %v",
-				kind, got, side, items, current, failed, oldest))
+			differences = append(differences, fmt.Sprintf("%s: the route answers items %d, current %d, lacking %d, failed %d, oldest %s; %s items %d, current %d, failed %d, oldest %s",
+				kind, got.Items, got.Current, got.Lacking, got.Failed, coverageAge(got.OldestLackingSeconds), side, items, current, failed, coverageAge(oldest)))
 		}
 		delete(kinds, kind)
 	}
@@ -265,13 +273,115 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 	}
 	for kind, got := range kinds {
 		if got != (model.SearchCoverageCounts{}) {
-			differences = append(differences, fmt.Sprintf("%s: the route answers %+v, %s no row: no item", kind, got, side))
+			differences = append(differences, fmt.Sprintf("%s: the route answers items %d, current %d, lacking %d, failed %d, oldest %s; %s no row: no item",
+				kind, got.Items, got.Current, got.Lacking, got.Failed, coverageAge(got.OldestLackingSeconds), side))
 		}
 	}
 	for kind, counted := range notIndexed {
 		differences = append(differences, fmt.Sprintf("%s: the route counts %d, %s no row", kind, counted, side))
 	}
 	return differences
+}
+
+// coverageAge prints an oldest lacking age by value, so a difference names the seconds and
+// not the address of the field that holds them.
+func coverageAge(seconds *int64) string {
+	if seconds == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%d s", *seconds)
+}
+
+func takeUpkeepLaneHold(t *testing.T, database *store.Store) *duty.Hold {
+	t.Helper()
+	leases := storetest.Leases(t, database.Pool)
+	hold, err := duty.TryHold(t.Context(), leases, upkeep.HoldName, uuid.New(), duty.HoldOptions{
+		TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second,
+	})
+	if err != nil || hold == nil {
+		t.Fatalf("take the search upkeep hold: %v", err)
+	}
+	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+	return hold
+}
+
+var upkeepCoveragePaths = []string{"/api/v1/search/coverage", "/api/v2/search-coverage"}
+
+func upkeepCoverageSource(t *testing.T) string {
+	t.Helper()
+	return readCoverageOracle(t, "head_coverage_query.sql")
+}
+
+func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
+		t.Fatal(err)
+	}
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := upkeep.ReserveLeases(callers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		upkeep.Run(worker, upkeep.Config{Leases: leases})
+	}()
+	testwait.Eventually(t, "coverage to activate before the server starts", func() bool {
+		gate, err := upkeep.ReadGate(ctx, database.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gate.On
+	})
+	stop()
+	testwait.Receive(t, "the search upkeep worker to stop", done)
+	takeUpkeepLaneHold(t, database)
+
+	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process.waitHealthy(t)
+	oracle := upkeepCoverageSource(t)
+	assert := func() {
+		t.Helper()
+		for _, path := range upkeepCoveragePaths {
+			data := process.call(t, http.MethodGet, path, "", http.StatusOK)
+			var report model.SearchCoverage
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			differences := statementDifference(t, tx, "upkeep source", oracle, "", report)
+			_ = tx.Rollback(ctx)
+			if len(differences) != 0 {
+				t.Errorf("%s:\n%s", path, strings.Join(differences, "\n"))
+			}
+		}
+	}
+	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COV","name":"Coverage"}`, http.StatusCreated)
+	created := process.call(t, http.MethodPost, "/api/v1/issues",
+		`{"project":"COV","title":"An issue with pending marks","spec":"Its initial spec","force":true}`, http.StatusCreated)
+	var issue model.Issue
+	if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
+		t.Fatalf("issue create returned %s: %v", created, err)
+	}
+	assert()
+	process.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		`{"name":"notes.md","content":"A separate document."}`, http.StatusCreated)
+	assert()
+	var waiting bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from search_upkeep_marks
+		where source = any($1) and source = 'issue_text' and key = $2)`, upkeep.OwnSources, issue.Key).Scan(&waiting); err != nil || !waiting {
+		t.Fatalf("the API write's issue mark did not wait for the worker: waiting=%t, %v", waiting, err)
+	}
 }
 
 // requireCoverageIsMains requires a 200 response with the kept counts and waits for them to

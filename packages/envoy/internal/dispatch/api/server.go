@@ -51,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -268,12 +267,6 @@ type Deps struct {
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
-	// AnswersLatency times each answers read this process serves, GET
-	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
-	// (sessionAnswersRoute, sessionAnswersV2Route), from the moment it enters the route's handler
-	// chain, as the access-log line times it (routeHandler), for the keyword fill's pause, which
-	// shares it (textversions); nil times none.
-	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is the entry chunk (`/assets/index-*.js`) of the dashboard build this process
 	// serves, "" when it serves none; GET /api/v1/dashboard/builds answers it as serving, and GET
 	// /api/v2/dashboard-builds marks the build whose entry it is as serving.
@@ -303,13 +296,12 @@ type Deps struct {
 	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
 	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
 	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
-	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
-	// server a fake standing at another moment than the wall clock therefore sends its marks from
-	// that fake. This clock also runs the keyed run bound (keyedHandlerLimit), the ticker for lease
-	// renewals (keyedLeaseRenewal, renewRequestKeyLease), and the slow-write hook's delay
-	// (waitSlowWrite). It runs the related-item check's meaning deadline (relatedMeaningAllowance)
-	// and cross-project grace (crossProjectGrace), its record and retry bounds
-	// (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
+	// (accesslog.HandlerOn). A test that hands the server a fake standing at another moment than the
+	// wall clock therefore sends its marks from that fake. This clock also runs the keyed run bound
+	// (keyedHandlerLimit), the ticker for lease renewals (keyedLeaseRenewal, renewRequestKeyLease),
+	// and the slow-write hook's delay (waitSlowWrite). It runs the related-item check's meaning
+	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record and
+	// retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
 	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
@@ -442,9 +434,6 @@ type DepsInput struct {
 	OutboxPublishes bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
-	// AnswersLatency times the answers reads for the keyword fill's pause; see
-	// Deps.AnswersLatency.
-	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is this process's dashboard entry chunk; see Deps.DashboardEntry.
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
@@ -556,7 +545,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerRosterUncached: input.ListenerRosterUncached,
 		OutboxPublishes:        input.OutboxPublishes,
 		Metrics:                input.Metrics,
-		AnswersLatency:         input.AnswersLatency,
 		DashboardEntry:         input.DashboardEntry,
 		BuildCommit:            input.BuildCommit,
 		Clock:                  input.Clock,
@@ -1429,13 +1417,6 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// version are put on the request before any of them, so every layer that refuses answers for
 	// the version, and the code behind reads the route rather than the path (withMountedRoute).
 	served := compressAnswers(handler)
-	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
-		// Just inside the access-log line, so the time of an answers read the keyword fill
-		// pauses on is the time the line records for it, every layer of the chain included. The
-		// line is timed on the server's clock, which a test hands the Latency too, so the two read
-		// one clock.
-		served = timedAnswersReads(s.deps.AnswersLatency, served)
-	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock())
 	if route.Version == apiV1 {
 		// Outermost of the writers, so the Link it sets when the status is written follows every

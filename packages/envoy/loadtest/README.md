@@ -15,7 +15,7 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `window-statement`, `upkeep-applied`, `pg-size`, `curves`, `step-check`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan`. It exits 2 for an unknown command or a usage error, 3 for `pg-statements`' refusal at its start (`exitStatus`), and 1 for any other error. |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
@@ -63,7 +63,9 @@ same step before and after its change, and compares the two rows.
 | `cgroup.go` | `loadgen cgroup-merge`: a step's `cgroup.json` from the cluster sampler's `cgroup.jsonl` (cores, working set and per-minute figures per container, and the sampler-gap failure) |
 | `vmsample.go` | `loadgen vm-sample`: one long-lived ssh per virtual machine, each running `vm/sample.sh`, every reading appended to the `cgroup.jsonl` that `cgroup-merge` already merges |
 | `cloudsqlcpu.go` | `loadgen cloudsql-cpu`: a step's Cloud SQL instance CPU and memory over its window, from Cloud Monitoring's `database/cpu/utilization` and `database/memory/total_usage` at their own 60 s alignment, as `cloudsql-cpu.json`. It is where the database's cores and bytes come from when the database is an instance and not a container, and pass criterion (h) reads it. |
-| `pgstats.go` | `loadgen pg-statements` and `loadgen pg-size`: the step's own `pg-statements.json` (the window's slowest statements, after a reset at its start, and the lock waits its samples of `pg_locks` saw) and `pg-size.json` (the database's size before and after the load) |
+| `pgstats.go` | `loadgen pg-statements` and `loadgen pg-size`: the step's own `pg-statements.json` (the window's slowest statements, after a reset at its start, the statements each `-keep <name>=<text>` names under `kept.<name>`, and the lock waits its samples of `pg_locks` saw) and `pg-size.json` (the database's size before and after the load). `pg-statements` ends its window on SIGTERM or once its `-stop-file` exists, creates its `-ready-file` after its reset and first read of `pg_locks`, and returns its two refusals at its start, a database with no `pg_stat_statements` and a view it cannot read, as `pgStatementsRefusal` (exit 3) and its usage errors as `usageError` (exit 2) |
+| `windowstatement.go` | `loadgen window-statement`: a comparison step's `window-statement.json`, the calls, total and mean time of the window statement over the step, from `pg-statements.json`'s `kept.window`, or why the step has none (Measuring a change, below) |
+| `upkeepapplied.go` | `loadgen upkeep-applied`: a step's `upkeep-applied.json`, the sums of its `dispatch upkeep: applied` lines of `dispatch.log` (Measuring a change, below) |
 | `cgrouptables.go` | How `tables` and `curves` read a step's `cgroup.json` and `step-failed.json` |
 | `curves.go` | `loadgen curves`: `CURVES.md`, `curves.csv`, `KNEES.md` and `refine.txt` from cluster step directories (the pass rule, the knee rule and the refinement factors) |
 | `stepcheck.go` | `loadgen step-check`: one step directory judged against acceptance A3 of dispatch://INFRA-988, one line per clause, exit 1 on a failed one (The step directory, below) |
@@ -86,6 +88,7 @@ same step before and after its change, and compares the two rows.
 | `replay_check.go` | `loadgen replay-check-seed` (each seeded document's version, version size changes, open anchored items, text and anchors against the bundle, the open-anchored-root distribution of the window's written documents, and `-out`, the results file stack.sh keeps), `replay-checksum` (row counts and an md5 of the versions and comment bodies) and `replay-logical-dump` (a seed with every uuid and timestamp masked, for `cmp`) |
 | `replay_plan.go` | The replay request source's plan (`loadgen run -source replay`, The replay below): the pure plan of a bundle's window (transactions, issue sampling, each logged write's CLI requests, read actions) and `loadgen replay-plan` |
 | `replay_run.go` | The replay's sending (`loadgen run -source replay`): the setup taken from the bundle before the step, id resolution through `public.loadtest_replay_ids` and the run's own responses, one connection and one 60 s deadline per action |
+| `replay_burst.go` | The optional title writes near the end of a replay window, and their outcome |
 | `replay_edit.go` | The replay's edit ops: from the logged diff (`replace` of changed words, `insert` of an added paragraph) or substitutes, each one Dispatch 35efd326's edit route accepts on the client's text (The replay below); `TestReplayEditsBundle` (with `LOADTEST_REPLAY_BUNDLE`) replays every edit `replay-plan` plans at rate 1 against a model of those rules |
 | `replay_record.go` | The replay's per-run record: `summary.json` `replay` (Dispatch's CPU over the window from `/proc`, cores at the full rate, idle-corrected, drain, writes, saturation) and `meta.json` `replay` |
 | `replay-seed-len16.patch` | The allocation-free `len16` that `stack.sh replay-seed` applies to Dispatch at 35efd326 for the seed, with its tests (The replay, below) |
@@ -95,15 +98,15 @@ same step before and after its change, and compares the two rows.
 | `routes-2026-10-26-1719Z.txt` | The default route mix |
 | `routes-spec-loop-2026-11-03.txt` | The spec loop's route mix: the seven routes of its driver's reads (Route mix, below) |
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
-| `stack.sh` | The local stack: `setup`, `start`, `seed`, `reset` (and `reset --replay`), `restart-dispatch`, `stop`, `status`, `build-info`, `loadgen`, `replay-seed-patch-check`, `replay-seed`, which seeds the LINUX replay, runs `replay-check-seed` and dumps the database only when it passed, and the replay's `replay-manifest`, `replay-get` and `replay-prepare` |
+| `stack.sh` | The local stack: `setup`, `start`, `seed`, `reset` (and `reset --replay`), `restart-dispatch`, `stop`, `status`, `build-info`, `loadgen`, `pg-statements-extension`, `replay-seed-patch-check`, `replay-seed`, which seeds the LINUX replay, runs `replay-check-seed` and dumps the database only when it passed, and the replay's `replay-manifest`, `replay-get` and `replay-prepare` |
 | `replay.sh` | The LINUX replay's `stack.sh` commands, sourced by it: `replay-seed-patch-check`, `replay-seed`, `replay-manifest`, `replay-get`, `replay-prepare` and the `reset --replay` that resets from a prepared template |
 | `run-step.sh` | The one command for a named step |
 | `run-series.sh` | The series of six steps, 0.25x to 10x |
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
-| `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
+| `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). The preload of `pg_stat_statements` that `stack.sh setup` adds to `postgresql.conf` (`pg_conf_preload_statements`). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
 | `*_test.go` | Unit tests. They need no Postgres and no NATS: `cd packages/envoy && go test ./loadtest/` |
-| `run-step.test.sh` | The test of the run lock, and of the refusals a step makes before its build: a `--replay` step's flags, CPU lists that overlap or that `taskset` refuses, a generator list too wide for the pod's CPU quota, and a `LOADTEST_GOMAXPROCS` (`--gomaxprocs`) other than the server list's CPU count; on a faked `stack.sh`, that a step beside the server list under a CPU quota runs `loadgen run` on the generator list `auto` gives, its list unset or `auto`, and on none without a quota; that a step `loadgen run` refused for a `GOMAXPROCS` other than that count closes on that refusal; that a step refused at a flag, at the lock another run holds, in its build, by its setup, at that refusal, or whose `loadgen run` ended before its window, leaves its not-run record, which never makes a later run of the step refuse it; that `wait_for_window` gives the start of the window a step opens, or the record within a second of the end of a step that opens none; and that the quiet-box gate, its readings faked through the faked `stack.sh`'s `loadgen box-busy`, starts a step on a quiet box at once, waits for a busy one and starts naming its readings, refuses one still busy past `LOADTEST_QUIET_WAIT` with every reading, the bar and the wait in its not-run record, and follows `LOADTEST_MAX_BUSY_BEFORE` and `LOADTEST_QUIET_WAIT`. It fakes `go` and `uv` and needs no stack: `cd packages/envoy && bash loadtest/run-step.test.sh` |
-| `common.test.sh` | The test of `lock_root`: a series step keeps the lock after its parent dies, a refusal names the live holder, a token without the holder's descriptor is refused, a lock held by a process that this PID namespace cannot see is refused as held (never as free), a caller takes the lock once its holder has ended, two callers waiting at once never name each other as the holder, and a record of another PID namespace whose pid runs here is refused without naming that pid. Also of the ports, the CPU lists' checks, the pod's CPU quota from cgroup v2, cgroup v1 or neither (`cpu_quota`, `quota_cpus`) and the generator's list it sizes (`generator_cpus`: `auto` and an unset list beside the server list under a quota, a list too wide for the quota refused, and no quota changing nothing), the decision whether a CPU pin binds (`affinity_verdict`, driven with given times) and the check around it (`check_cpu_affinity`, its timings faked: three tries, and the verdict kept for its boot alone and never when refused), Dispatch's `GOMAXPROCS`: its default, the refusal of one that is not the server list's CPU count, and the refusal of a step whose `meta.json` records one (`gomaxprocs`, `gomaxprocs_refusal`), `wait_for_window`: the window start, never an earlier run's, and the not-run record within a second of the end of a step that opens no window, and the quiet-box gate (`wait_for_quiet_box`, its readings and pauses faked): a start at once on a reading at or under the bar, pauses of 30 s while the box is busier, the refusal past `LOADTEST_QUIET_WAIT` naming every reading, and both variables followed. It needs no stack: `cd packages/envoy && bash loadtest/common.test.sh` |
+| `run-step.test.sh` | The test of the run lock, and of the refusals a step makes before its build: a `--replay` step's flags, CPU lists that overlap or that `taskset` refuses, a generator list too wide for the pod's CPU quota, and a `LOADTEST_GOMAXPROCS` (`--gomaxprocs`) other than the server list's CPU count; on a faked `stack.sh`, that a step beside the server list under a CPU quota runs `loadgen run` on the generator list `auto` gives, its list unset or `auto`, and on none without a quota; that a step `loadgen run` refused for a `GOMAXPROCS` other than that count closes on that refusal; that a step refused at a flag, at the lock another run holds, in its build, by its setup, at that refusal, or whose `loadgen run` ended before its window, leaves its not-run record, which never makes a later run of the step refuse it; that `wait_for_window` gives the start of the window a step opens, or the record within a second of the end of a step that opens none; that the quiet-box gate, its readings faked through the faked `stack.sh`'s `loadgen box-busy`, starts a step on a quiet box at once, waits for a busy one and starts naming its readings, refuses one still busy past `LOADTEST_QUIET_WAIT` with every reading, the bar and the wait in its not-run record, and follows `LOADTEST_MAX_BUSY_BEFORE` and `LOADTEST_QUIET_WAIT`; and that under `LOADTEST_COMPARISON_REPORTS=1` a comparison step creates `pg_stat_statements` after its reset, runs its statement collector through the drain, waits for its file before Dispatch stops and then writes both reports, records a collector's refusal at its start (exit 3) in `pg-statements-refused.json` and goes on, and fails on a collector's exit 2 or 1, while a step that is not a comparison, or a calibration step, starts no collector, and the Job asks its comparison steps alone for the reports. It fakes `go` and `uv` and needs no stack: `cd packages/envoy && bash loadtest/run-step.test.sh` |
+| `common.test.sh` | The test of `lock_root`: a series step keeps the lock after its parent dies, a refusal names the live holder, a token without the holder's descriptor is refused, a lock held by a process that this PID namespace cannot see is refused as held (never as free), a caller takes the lock once its holder has ended, two callers waiting at once never name each other as the holder, and a record of another PID namespace whose pid runs here is refused without naming that pid. Also of the ports, the CPU lists' checks, the pod's CPU quota from cgroup v2, cgroup v1 or neither (`cpu_quota`, `quota_cpus`) and the generator's list it sizes (`generator_cpus`: `auto` and an unset list beside the server list under a quota, a list too wide for the quota refused, and no quota changing nothing), the decision whether a CPU pin binds (`affinity_verdict`, driven with given times) and the check around it (`check_cpu_affinity`, its timings faked: three tries, and the verdict kept for its boot alone and never when refused), Dispatch's `GOMAXPROCS`: its default, the refusal of one that is not the server list's CPU count, and the refusal of a step whose `meta.json` records one (`gomaxprocs`, `gomaxprocs_refusal`), `wait_for_window`: the window start, never an earlier run's, and the not-run record within a second of the end of a step that opens no window, the quiet-box gate (`wait_for_quiet_box`, its readings and pauses faked): a start at once on a reading at or under the bar, pauses of 30 s while the box is busier, the refusal past `LOADTEST_QUIET_WAIT` naming every reading, and both variables followed, and `pg_conf_preload_statements`: the preload line added once to a `postgresql.conf` that lacks it, and a second call and a file that has it leaving the file byte for byte. It needs no stack: `cd packages/envoy && bash loadtest/common.test.sh` |
 | `cluster/cluster.sh` | The load test on a full-size copy in a Kubernetes namespace (Running on a cluster copy, below) |
 | `cluster/manifests/` | The copy's templates: `postgres.yaml`, `dispatch.yaml`, `listener.yaml`, `oidc-issuer.yaml` (the copy's own token issuer, Dispatch's identity at the copy's listener, below), `runner.yaml`, `secrets.yaml.tmpl`, and `nats.yaml`, the committed render of chart `nats/nats` 2.15.1 |
 | `cluster/render-nats.sh`, `cluster/nats-values.yaml`, `cluster/nats-2.15.1.tgz` | The render of `manifests/nats.yaml` from the chart's archive, vendored here so that no render downloads it and checked against its published sha256 before helm reads it, and from its values, with every image pinned by digest |
@@ -140,8 +143,9 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 - `uv`. `stack.sh setup` installs Python 3.12 and the `pgserver` wheel (0.1.4) with it. The wheel
   holds Postgres 16.2 and pgvector. The harness uses no Docker.
 - `gcc`, the compiler the wheel's `pg_config` names. The wheel holds no contrib extension, and
-  Dispatch's migrations create `btree_gin`, so `stack.sh setup` builds it from PostgreSQL 16.2's
-  source (each file checked against a pinned sha256) into the wheel's Postgres.
+  Dispatch's migrations create `btree_gin`, and the comparison's window statement is read from
+  `pg_stat_statements`, so `stack.sh setup` builds both from PostgreSQL 16.2's source (each file
+  checked against a pinned sha256) into the wheel's Postgres.
 - `jq`, `curl` and `flock` (util-linux), and `taskset` (util-linux) when a CPU list is set
   (Environment, below).
 - `git` is optional. Without it, `meta.json` and `seed.meta.json` record the build commit as
@@ -371,6 +375,10 @@ Poisson from the RNG seed, so two runs of one step with one seed offer the same 
    them.
 7. It copies the listener and NATS logs, and the log of the listener's latency proxy under
    `--envoy-rtt`, into the step directory and runs `loadgen tables` there.
+
+For replay steps on builds with the comparison coverage schema, `run-step.sh` reads Postgres
+counters after reset and lets embedding and coverage work finish after a successful `loadgen run`
+before stopping Dispatch. See [Measuring a change](#measuring-a-change).
 
 A step of a series skips steps 1 to 3: `run-series.sh` did them once, before its first step (Run
 the series, below).
@@ -809,7 +817,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 
 | Command | What it does |
 | --- | --- |
-| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener` and `loadgen` into `$LOADTEST_ROOT/bin`, with `bin/envoy-dispatch.json`, the build's record. Installs `nats-server` at the version that `packages/envoy/go.mod` pins, with `go install`. Installs Postgres with pgvector from the `pgserver` wheel, and builds `btree_gin` into it. Runs `initdb`. Writes `stack.json`. Each run does it again, incrementally. |
+| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener` and `loadgen` into `$LOADTEST_ROOT/bin`, with `bin/envoy-dispatch.json`, the build's record. Installs `nats-server` at the version that `packages/envoy/go.mod` pins, with `go install`. Installs Postgres with pgvector from the `pgserver` wheel, and builds `btree_gin` and `pg_stat_statements` into it (`install_contrib`). Runs `initdb`. Adds `shared_preload_libraries = 'pg_stat_statements'` to `postgresql.conf` where it lacks the line, also in an existing data directory, which Postgres's next start applies (`common.sh` `pg_conf_preload_statements`). Writes `stack.json`. Each run does it again, incrementally. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
@@ -821,19 +829,23 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 | `stack.sh stop [NAME...]` | Stops `dispatch`, `envoy_proxy`, `listener`, `nats`, `proxy` and `postgres`, or only the named ones. |
 | `stack.sh status` | Prints this root's ports and the `stack.json` that records them, each process's pid and ports, and the seed's migration, build commit, counts and event extension. |
 | `stack.sh build-info` | Prints the commit of the Dispatch checkout (`LOADTEST_DISPATCH_SRC`) and `true` or `false` for uncommitted changes in its tree, as `<commit> <dirty>`. `run-step.sh` records them in `meta.json`. |
+| `stack.sh pg-statements-extension` | Runs `create extension if not exists pg_stat_statements` in the database `dispatch`, which every reset makes again from its template. A comparison step runs it after its reset and before its statement collector (Measuring a change, below). |
 | `stack.sh loadgen ARGS...` | Runs `$LOADTEST_ROOT/bin/loadgen` with the stack's environment, from the root, with `LOADTEST_STACK_SH` (this script's path), the run's `LOADTEST_LOCK_TOKEN`, and, under `LOADTEST_SERVER_CPUS`, that list's CPU count as `LOADTEST_SERVER_CPU_COUNT` (`common.sh` `server_cpu_count`, the count Dispatch's `GOMAXPROCS` defaults to), without which `loadgen run` refuses a server list. `run-step.sh` and `run-series.sh` call `loadgen` this way. |
 
-`setup`, `start`, `seed`, `reset`, `restart-dispatch`, `stop`, `replay-seed`, `replay-get` and
-`replay-prepare` take the run lock for their run, and are refused while another run holds it (One
-run at a time, above).
+`setup`, `start`, `seed`, `reset`, `restart-dispatch`, `stop`, `replay-seed`, `replay-get`,
+`replay-prepare`, `drain` and `pg-statements-extension` take the run lock for their run, and are
+refused while another run holds it (One run at a time, above).
 
 The processes:
 
-- **Postgres** 16.2 with pgvector, from the `pgserver` wheel, and `btree_gin` built from
-  PostgreSQL 16.2's source. `initdb` adds the root report's settings: `max_connections 800`, `shared_buffers 1GB`, `fsync on`,
+- **Postgres** 16.2 with pgvector, from the `pgserver` wheel, and `btree_gin` and
+  `pg_stat_statements` built from PostgreSQL 16.2's source. `initdb` adds the root report's
+  settings: `max_connections 800`, `shared_buffers 1GB`, `fsync on`,
   `log_min_duration_statement 50ms`, `log_lock_waits on`. It also adds
   `track_commit_timestamp = on`, for the delivery latency from commit, and
-  `unix_socket_directories = ''`, for TCP only. Its logs are in `$LOADTEST_ROOT/pg/log`.
+  `unix_socket_directories = ''`, for TCP only. `setup` adds
+  `shared_preload_libraries = 'pg_stat_statements'`, which the statistics' view needs loaded at
+  the server's start. Its logs are in `$LOADTEST_ROOT/pg/log`.
 - **The latency proxy**, `loadgen proxy -rtt 1ms -stats 127.0.0.1:<proxy_stats>`. It holds each
   chunk for half the round trip in each direction. Dispatch reaches Postgres through it. In the
   root report, `-rtt 1ms` added about 4 ms per round trip: `select 1` took 4.18 ms p50 through the
@@ -1141,7 +1153,7 @@ resource:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen stub-embed -key-file <path> \
-  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0]
+  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0] [-latency 0s]
 ```
 
 Dispatch's own client is the contract (`internal/dispatch/embed/azure.go`): the stub serves the
@@ -1154,12 +1166,13 @@ writes to `-cert-out` as PEM, because Dispatch refuses an endpoint that is not a
 URL with a host and no query or fragment (`cmd/dispatch/embedder.go`); whoever starts Dispatch
 points `SSL_CERT_FILE` at that file and Dispatch trusts the stub with no other change.
 
-**The pace is Dispatch's own, never the stub's.**
+**The default pace is Dispatch's own.**
 `DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE` bounds what Dispatch spends — 1,000,000 for the
-production deployment — and background work gets two thirds of it. The stub answers as fast as it
-can hash, which is faster than that pace, so a seed waits on Dispatch's queue and not on this
-server. `-throttle-every n` answers 429 to every nth batch, which is the one way to exercise the
-queue's throttle path without a real quota.
+production deployment — and background work gets two thirds of it. By default the stub answers as
+fast as it can hash, which is faster than that pace, so a seed waits on Dispatch's queue and not on
+this server. `-latency <duration>` adds that delay to each successful answer after the request
+passes its checks. It defaults to zero and does not delay refusals. `-throttle-every n` answers 429
+to every nth batch, which is the one way to exercise the queue's throttle path without a real quota.
 
 `LOADTEST_DISPATCH_ENV` names a file of `NAME=value` lines that `stack.sh` appends to Dispatch's
 environment when it starts it. It is a file rather than a variable so a key never reaches another
@@ -1669,7 +1682,7 @@ holds the restored replay seed (`stack.sh replay-seed`'s dump), whose
 `loadgen run` reads that table once, over the stack's Postgres URL, before the window.
 
 ```bash
-# One replay step (setup, start, replay-get, replay-prepare, reset --replay, loadgen run, tables).
+# One replay step (setup, start, replay-get, replay-prepare, reset, loadgen run, drain, tables).
 # LOADTEST_REPLAY_ISSUE names the issue the bundle's and the seed's parts are file artifacts of:
 LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05 --replay --rate 0.05
 # The same on Dispatch at production's commit of 2026-10-26, Dispatch on one core:
@@ -1780,7 +1793,8 @@ cmp "$TMPDIR/stock.dump" "$TMPDIR/patched.dump"
 **Running a replay step.** `LOADTEST_REPLAY_ISSUE=<issue> run-step.sh <name> --replay [--rate F]
 [--reads RHO] [--read-mix M] [--uploads U] [--rng-seed N] [--from D --to D] [--roster N]
 [--keys-file FILE] [--warmup D] [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE]
-[--out DIR]` runs, in order (`LOADTEST_REPLAY_ISSUE` names the issue the manifest's parts are file
+[--from-dir DIR] [--drain-bound SECONDS] [--window-end-burst N] [--stub-latency D] [--out DIR]`
+runs in order (`LOADTEST_REPLAY_ISSUE` names the issue the manifest's parts are file
 artifacts of; a `--replay` step without it is refused before anything starts):
 
 1. `stack.sh setup` (incremental). `--dispatch-commit REV` builds `envoy-dispatch` alone from REV
@@ -1788,19 +1802,21 @@ artifacts of; a `--replay` step without it is refused before anything starts):
 2. `stack.sh start`. The synthetic seed (`dispatch_seed`) and its migration check are not used.
 3. `stack.sh replay-get --manifest FILE` (default `replay-2026-10-26.json`), which downloads the
    parts from `LOADTEST_REPLAY_ISSUE`; once done, it only checks the sha256 of the parts and the
-   bundle's files.
+   bundle's files. `--from-dir DIR` uses local parts instead of downloading them.
 4. `stack.sh replay-prepare`: this build's template, made once per build.
 5. `stack.sh reset --replay`, whose `last-reset.json` it copies into the step directory.
 6. `loadgen run -source replay -events 0 -requests 0 -replay-inputs $LOADTEST_ROOT/replay/bundle`,
    with `--rate`, `--reads`, `--read-mix`, `--uploads`, `--from`, `--to`, `--roster` and
    `--keys-file` as `-replay-rate`, `-replay-reads`, `-replay-read-mix`, `-replay-uploads`,
-   `-replay-from`, `-replay-to`, `-replay-roster` and `-replay-keys-file`, then `loadgen tables`.
+   `-replay-from`, `-replay-to`, `-replay-roster` and `-replay-keys-file`.
+7. For builds that support the comparison, `stack.sh drain` runs after a successful load, before
+   Dispatch stops. An unsuccessful `loadgen run` skips the drain. `loadgen tables` runs last.
 
 `--events`, `--sessions`, `--requests`, `--duration`, `--grace`, `--event-mix`, `--route-mix`,
 `--human` and `--live` are refused with `--replay`. A replay step opens 2 dashboard streams: the
 live sockets of the build under test, or its SSE streams when it serves no `/ws/live` (The
 dashboard stream, above). `summary.json` `config.dashboard` records which ran, and `config.live`
-their count. The flags `run-step.sh` keeps for itself:
+their count. The step's other options:
 
 | Flag | Default | What it sets |
 | --- | --- | --- |
@@ -1809,6 +1825,10 @@ their count. The flags `run-step.sh` keeps for itself:
 | `--gomaxprocs N` | the number of CPUs in `LOADTEST_SERVER_CPUS` when that is set, else nproc | `LOADTEST_GOMAXPROCS`, Dispatch's `GOMAXPROCS`. With the server list set, an N other than its CPU count is refused before anything starts (Environment, above). |
 | `--dispatch-commit REV` | the checkout | `LOADTEST_DISPATCH_COMMIT`: `envoy-dispatch` alone is built from REV; `loadgen`, the listener and the manifest's seed stay the same. Every step's `meta.json` records that build as `dispatch_commit`, `dispatch_binary_sha256` and `dispatch_build`, beside the checkout's `build_commit`. |
 | `--manifest FILE` | `replay-2026-10-26.json` | The manifest `replay-get` reads. |
+| `--from-dir DIR` | none | Read the manifest's parts from a local directory rather than fetching them from Dispatch. |
+| `--drain-bound SECONDS` | `1800` | Stop waiting for embedding and upkeep after this many seconds. The step fails if it reaches the bound. |
+| `--window-end-burst N` | `0` | Passes `-replay-window-end-burst N` to `loadgen run`. Requires `--replay` and a non-negative whole number. |
+| `--stub-latency D` | unset | Records the delay of the stub that serves the step, in whole seconds such as `2s`. Requires `--replay`. The Job configures the stub separately. |
 | `--out DIR` | `$LOADTEST_ROOT/runs/<name>` | The step directory. |
 
 Dispatch reaches Postgres directly (`LOADTEST_PG_DIRECT=1`) unless the environment sets
@@ -1874,12 +1894,25 @@ first. A null seed restores nothing. The pilot's 11 MB dump restored in 3 s.
 `dispatch_binary_sha256`. It refuses, before anything starts, a build whose `newest_migration` is
 older than the seed's migration (naming both) and a seed whose check did not pass. A template
 recorded complete for the same seed dump is reused. Otherwise it creates `dispatch_replay_<key>`
-from `dispatch_replay_seed`, restarts NATS on a fresh store and the listener, starts that build's
+from `dispatch_replay_seed` and repairs two things an older seed holds: a project whose creation
+names no person gets `person-seed` as its creator, a person who has signed in, since a build at or
+after migration `20261111210103` refuses a project with no default assignee; and an id map and
+anchors kept in a `loadtest` schema (`loadtest.replay_ids`, `loadtest.replay_anchors`) take the
+names loadgen reads, `public.loadtest_replay_ids` and `public.loadtest_replay_anchors`. It then
+restarts NATS on a fresh store and the listener, then starts
 Dispatch on it directly (it migrates the copy forward; `/healthz` within 1,800 s), waits for the
 block-index backfill (`document_block_versions` with a null version and `block_grammar_owed`
-empty, when they exist; at most 3,600 s, logged every 30 s), then `wait_quiet` (no owed work, then
-below 0.05 cores over 30 s), stops Dispatch and runs `vacuum analyze`. It installs no commit-time
-trigger. `replay/prepared/<key>.json` records `key`, `dispatch_commit`, `dispatch_binary_sha256`,
+empty, when they exist; at most 3,600 s, logged every 30 s). For the comparison, it also waits
+for the embedding backlog, up to 10,800 s, when an embedder is configured via
+`LOADTEST_DISPATCH_ENV`; `LOADTEST_PREPARE_DISPATCH_ENV`, when set, replaces that file for the
+prepare's Dispatch alone, which the comparison Job uses to give the unmeasured prepare a stub
+that answers at once and a quota of 100,000,000 tokens a minute while its steps keep 1,000,000. Then
+`wait_quiet` waits for no owed work and below 0.05 cores over 30 s, and Dispatch stops.
+The head (identified by `embedding_queue`) applies `internal/dispatch/store/kepttriggers/drop.sql`
+to the template only. Both comparison builds install the write and vector-store witnesses
+before `vacuum analyze`; historical builds that predate the comparison's coverage schema do
+not install the witnesses or drain. `replay/prepared/<key>.json` records `comparison`,
+`key`, `dispatch_commit`, `dispatch_binary_sha256`,
 `seed_dump_sha256`, `migration_before`, `migration_after`, `prepare_seconds`,
 `backfill_wait_seconds`, `quiet_wait_seconds`, `created_at` and `last_used_at`. The three most
 recently used templates are kept; older ones are dropped with their records. On the pilot seed
@@ -1905,11 +1938,18 @@ The flags of `loadgen run -source replay`:
 | `-replay-from`, `-replay-to` | `0`, `39m` | The sub-window, from 22:55:00: events with from <= offset < to. |
 | `-replay-roster` | `762` | Sessions registered with the listener: the bundle's roster ids it accepts as a session key, then `ses-replay-<n>`. |
 | `-replay-keys-file` | (none) | Replay only the issues the file lists (as `replay-seed -keys-file`). |
+| `-replay-window-end-burst` | `0` | Before the window, read the first N open issues in key order that the replay does not write. Refuse if fewer than N qualify. Starting 30 s before `window_end` (or at `window_start` if the window is shorter), patch each title to the seed title plus ` (window-end burst)`, with at most eight requests in flight. Zero sends none. |
+| `-stub-latency` | unset | Record the configured stub delay, without changing the stub. |
 
 With `-source replay`, `-events 0 -requests 0` are required, `-sessions` is refused (the roster is
 the sessions), `-duration` is ignored and set to to - from, the warm-up stays, and `-live` defaults
 to 2. Every bad input is refused by name before any connection; a `-replay-*` flag without
 `-source replay` is refused too.
+
+The burst takes the first N open issues in key order that the replay does not write. It edits them
+through the step's own Dispatch API client. These edits count as owed writes in `enqueue-lag.json`,
+but not as replay actions. A non-2xx answer, transport error or answer after `window_end` fails the
+step. The independent backlog reading starts at `window_end`.
 
 **Planning** is pure: one bundle, one set of flags, one `-rng-seed` and the document texts the
 build under test serves (The client's text is the build's, below) give one plan, which
@@ -2069,6 +2109,7 @@ Dispatch binary (`$LOADTEST_ROOT/bin/envoy-dispatch` until the next `stack.sh se
 | `cores_full_rate_idle_corrected` | `(dispatch_cpu_s - idle_cores_before × window_s) / window_s / rate_factor`. |
 | `drain_cpu_s` | Dispatch's CPU from the window's end until every action returned (at most 300 s). |
 | `writes` | By kind: `planned`, `sent`, `failed`. |
+| `succeeded` | `ids` is every action that finished successfully, sorted by `event_id` and its zero-based `index` among the event's actions. `sha256` hashes the compact JSON array of these ids. A skipped action or one with a failed request is absent. |
 | `skipped_missing_dep` | Actions (reads too) not sent for a missing object, by kind. |
 | `substitutes` | `quote`: anchored roots sent with a substitute quote; `edit`: versions (edits and uploads) whose content is a substitute. |
 | `edits` | Edit requests by derivation: `diff`, `substitute`. |
@@ -2096,14 +2137,14 @@ set, and null when neither hierarchy's files are there. The Dispatch that ran th
 `dispatch_commit` and `dispatch_binary_sha256` beside it, written once for every step, replay or
 not (The step directory, below); `replay.inputs.dispatch_commit` names the same commit.
 
-**Measuring a change.** This README states no merge rule: the work that asks for a measurement
-states its own. It states how to run a comparison and what to compare.
+### Measuring a change
 
-A change to Dispatch's write path is measured with six runs of one bundle, one set of flags, one
-`--gomaxprocs` and one `--rng-seed`: three with `--dispatch-commit` at the commit before the change
-and three at its head. The plans are equal unless the two builds serve different markdown for a
-document the window writes, which `replay.base_docs.documents` names on each side, so the runs
-differ only in Dispatch.
+The work that asks for a measurement sets its merge rule.
+
+Run six steps with one bundle, one set of flags, one `--rate`, one `--gomaxprocs` and one
+`--rng-seed`: three with `--dispatch-commit` at the commit before the change and three at its
+head. The plans are equal unless the two builds serve different markdown for a document
+the window writes, which `replay.base_docs.documents` names on each side.
 
 Run the six on one box in one session, interleaved base, head, base, head, base, head, never three
 of one build then three of the other. The absolute cores figure is a property of the machine and
@@ -2123,14 +2164,93 @@ done
 B is the commit before the change and H is its head; the six steps are `base-1`, `head-1`,
 `base-2`, `head-2`, `base-3`, `head-3`, in that order.
 
-What to compare, from each step's `summary.json` and `samples.json`:
+For the embedding and coverage comparison, prepare both builds' templates with a
+[stub embedder](#the-embedding-gate-and-the-stub-embedder) that answers at once. For the measured
+steps, give both builds the same `LOADTEST_DISPATCH_ENV` file, including the same model budget,
+and a stub that waits the same `--stub-latency` before each answer. The replay Job adds
+the same title writes at the window's end on both builds to leave work pending. The base template
+keeps its triggers; the head template applies `kepttriggers/drop.sql` after migrating and
+preparing its seed. That lets the head measure the work after commit without running the
+old triggers in each measured write as well.
+
+The Job at `jobs/compare-replay.yaml` runs all six steps in one pod, under gVisor so that the quiet
+box gate's `/proc/stat` is the pod's own and not the node's, with 48 GiB of memory for the sandbox's
+page cache, a 100 GiB scratch volume for the seed, both templates and a step's copy, and a 2 GiB
+`/dev/shm` for Postgres's parallel work. Supply `BUILD_NAMESPACE`,
+`BUILD_WORKER`, `BUILD_BUCKET`, `LABEL_DOMAIN`, `COMPARE_SESSION`, `COMPARE_RUN`, `COMPARE_IMAGE`,
+`BASE_COMMIT`, `HEAD_COMMIT`, `REPLAY_RATE`, `REPLAY_RNG_SEED`, `REPLAY_GOMAXPROCS`,
+`REPLAY_MODE` (`calibrate` or `compare`), and `REPLAY_STUB_LATENCY` for calibration
+(the pilot's starting delay in whole seconds, such as `20s`).
+`REPLAY_WINDOW_END_BURST` sets the starting number of title writes for both builds in compare
+mode, default 480. Calibration ignores it and sends no burst.
+Use a digest-pinned image with the tools in [Requirements](#requirements) and a non-root user
+at UID/GID 1000. The two
+commits must be full hashes that the public repository serves. Render only those inputs so
+the shell expressions in the manifest remain intact:
+
+```bash
+export LABEL_DOMAIN="${LABEL_DOMAIN:?Set LABEL_DOMAIN to the deployment label domain}"
+envsubst '${BUILD_NAMESPACE} ${BUILD_WORKER} ${BUILD_BUCKET} ${LABEL_DOMAIN} ${COMPARE_SESSION} ${COMPARE_RUN} ${COMPARE_IMAGE} ${BASE_COMMIT} ${HEAD_COMMIT} ${REPLAY_RATE} ${REPLAY_RNG_SEED} ${REPLAY_GOMAXPROCS} ${REPLAY_STUB_LATENCY} ${REPLAY_MODE} ${REPLAY_WINDOW_END_BURST}' \
+  <packages/envoy/loadtest/jobs/compare-replay.yaml >"$TMPDIR/compare-replay.yaml"
+KUBECONFIG="$MANAGER_KUBECONFIG" kubectl -n "$BUILD_NAMESPACE" create --dry-run=server -f "$TMPDIR/compare-replay.yaml"
+```
+
+The Job reads the staged replay list from `in/INFRA-7301/replay-2026-10-26/staged.jsonl` and
+checks each part's generation and SHA-256. It uploads `<step>.tar.gz` as soon as that step ends
+to `out/INFRA-7301/<run>/<pod UID>/`. Keep the six compared steps from one pod UID; if
+Kubernetes restarts the pod on another machine, its results go under a different UID.
+
+Before the first step, the Job prepares the base template and, in compare mode, the head
+template with the zero-latency stub. It then replaces that stub with one that serves the
+measured steps at the logged `--stub-latency`. The replacement has its own certificate but
+uses the same address and port: Dispatch includes them in the model identity and would
+otherwise re-embed the seed. Each step logs that it reused its prepared template. A missing
+template refuses preparation rather than using the delayed stub.
+
+Run the calibration first with `REPLAY_MODE=calibrate`. It runs a base pilot and doubles
+the starting latency until a pilot ends with pending embeddings, without reaching Dispatch's
+60 s Azure request deadline. At that delay it runs `cal-1`, `cal-2` and `cal-3`, all on the
+base; each must end with work pending. The Job uploads `calibration.json` alongside the step
+archives. `loadgen load-signal-bound` computes the keyword fill's default, `bound`: the
+smallest positive count that at most 1% of the three steps' one-second in-window database
+load readings reach or exceed. The other calibration fields still describe the distribution.
+For the comparison, set `REPLAY_MODE=compare`. Use the same rate, random seed and
+`GOMAXPROCS` as calibration, and the head commit that carries the measured bound. The Job
+starts both builds at `--stub-latency 2s` and `REPLAY_WINDOW_END_BURST=480` (five Azure batches).
+If any base run reads fewer than 288 pending texts (three batches of 96), or any run reads
+zero, the Job doubles the burst and repeats all six steps at that same delay. It logs each
+burst size and each step's pending count. A late or failed burst answer makes the Job retry that
+step once under a new name.
+
+Each step of the comparison also runs the window statement's collector and writes two reports,
+which the comparison's post gives beside the figures it compares: they are reports, and no gate
+reads them. The Job sets `LOADTEST_COMPARISON_REPORTS=1` for its comparison steps and for no
+calibration step, whose load signal counts each open transaction, as the collector's reads of
+`pg_locks` are. Under it, a step whose build serves the comparison's coverage creates
+`pg_stat_statements` in its database after the reset (`stack.sh pg-statements-extension`, since
+the reset makes the database again from its template), runs `loadgen pg-statements -keep
+window='insert into embedding_window_states'` on the stack's direct Postgres port, beside the
+samplers, from before the load to after the drain, and stops it by its stop file before Dispatch
+stops. `insert into embedding_window_states` is a text only the window statement holds, on both
+builds (`refs.windowsStatement`). A collector that refuses at its start (exit 3: the database
+holds no `pg_stat_statements`, or a view it cannot read) leaves `pg-statements-refused.json`, and
+the step goes on; one that exits otherwise before its first reading fails the step. After Dispatch
+stops, the step runs `loadgen window-statement` and `loadgen upkeep-applied`. A step run by hand
+for the comparison sets the variable too.
+
+What to compare from each step's files:
 
 | Read | Where | What it says |
 | --- | --- | --- |
 | The CPU | `summary.json` `replay.dispatch_cpu_s` | Dispatch's CPU-seconds over the window: the figure the three base runs and the three head runs are compared on. The spread is the highest base run's value less the lowest. |
-| The same work | `summary.json` `replay.end_state.sha256` | Equal hashes show the runs did the same work. Within one build they are always equal; across the two builds they are equal when neither replanned (`base_docs.replanned` false on both) and the builds' answers are the same, and can differ when the builds' renderings differ (The client's text is the build's, above). |
+| The same work | `summary.json` `replay.succeeded.sha256` and `replay.end_state.sha256` | Equal success hashes show that the same action ids succeeded. Read the ids to explain a mismatch. Equal end-state hashes also show those writes left the same documents and anchors. `base_docs.replanned` says when a build's served text changed the plan. |
 | Not saturated | `summary.json` `replay.saturated` | False in every one of the six runs that are compared. A saturated run measures the box's limit, not the change (A saturated run, below). |
 | Memory | `samples.json` `rss_kib` key `dispatch`, over the samples with `in_window` true | Dispatch's resident size during the window. It is the memory figure of a replay: a replay is compared on Dispatch's CPU, so it is run without `-heap-samples` and reads no heap profile in the window (Resources, below). |
+| Drain time | `drain.json` | Compare `embedding_drain_seconds_from_window_end` on runs with `reason: "drained"`: the time from `window_end` to the first empty `embed-pending` sample later than `pending_read_at`. Report `pending_at_window_end` for every run, the stub latency and each burst size tried. Each compared base run must have at least 288 pending texts, and each compared head run must have more than zero. `seconds` measures the drain step itself after `loadgen run`, separate from the replay's action drain. It includes the drain step's own reads even when nothing is pending: the coverage route's counts must match a read-only source count. The upkeep build also waits for marks of sources `issue_text`, `issue_item`, `count` and `window` to drain. |
+| Enqueue lag | `enqueue-lag.json` | At the head, compare `owed`, `misses`, `p95_seconds` and `p99_seconds`. Each receipt must name the same write transaction, issue and changed text hash. Writes with unchanged text owe nothing; a write with no receipt by the drain's end is a miss. Percentiles use the matched writes only. The base reports `available: false`. |
+| Postgres writes and size | `pg-counters-start.json` and `pg-counters-end.json` | Subtract the start values of `n_tup_ins`, `n_tup_upd` and `vectors_stored` from the end values. Divide the sum of inserted and updated embedding rows by vectors stored (check that the delta is nonzero). At each phase divide heap, TOAST and index bytes by `n_live_tup` and report `n_dead_tup`. On the head, also read the slot table's HOT updates versus all updates, the age table's heap bytes per live row and model-index bytes, and the mark table's size and dead rows. |
+| The window statement (a report) | `window-statement.json` | `calls` and `mean_ms` of each base and each head step: the sums over `pg-statements.json`'s `kept.window` rows of `pg_stat_statements` over the step, and the total over the calls. `measured` false gives no figure, and `reason` says why: the stack had no `pg_stat_statements` (`extension` false, from `pg-statements-refused.json`), or the collector's reset failed, so its counters can hold calls from before the step. The post says so for that step. |
+| The superseded issue marks (a report) | `upkeep-applied.json` | At the head: `batches`, the upkeep worker's committed batches; `issue_text_marks`, their `issue_text` marks; `superseded_marks`, those a later mark of the same issue followed within the batch; `superseded_markdown_bytes`, the bytes of markdown the worker read for them, both reads of a mark whose kept markdown won. Each is the sum of the `dispatch upkeep: applied` lines of the step's `dispatch.log`. The base has no such worker and reports no batch. |
 
 **A saturated run.** A run with `replay.saturated` true is discarded: it is not compared. Run it
 again in the same place of the interleave, under a new name and with the same flags: a saturated
@@ -2365,6 +2485,7 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `summary.json` | The step's results. Every table cell comes from it (The tables, below). `config.marker_nonce` is the run's marker nonce (Event kinds, above). `config.schedule` is the `--schedule`, absent without one. `config.dashboard` is the dashboard stream the build under test served, `live` or `sse` (The dashboard stream, above), and `config.live` their count. `config.server_cpus` and `config.generator_cpus` are `LOADTEST_SERVER_CPUS` and `LOADTEST_GENERATOR_CPUS`, the CPU lists the stack and `loadgen` were pinned to, the generator's as `check_cpu_lists` settled it, `""` when not pinned (Environment, above). `sessions.stream_consumers` is `ENVOY_NOTIFICATIONS`'s own `consumer_count` at the step's `start` and `end`, beside `sessions.registered`; a count `null`, with `start_error` or `end_error`, is a read that failed. `metrics` is the Pools and admission table's source; `box_busy_before` and `box_busy_gate` are `meta.json`'s two readings of the box, side by side (`null` when not read, the gate's for a step run without it); `resources.cpu_throttled_periods` and `resources.cpu_throttled_ms` are how often and how long CFS throttled the pod `loadgen run` runs in over the window, the server's too on the local stack and the runner pod alone on a cluster copy (`null` when `cpu.stat` was not read: Throttling, Environment, above). `pacing` is what the generators sent against their schedule, `set_aside` is there only when that sets the step aside, and `accept` is the API listener's accept backlog and the box's TCP opens (The set-aside rule, above). `recovery` is present only when the schedule has a drop: a segment whose factor is lower than the preceding segment's factor (Load schedule and recovery, above). `stack_exits` is there only when a stack process exited during the step: each entry's `name`, `pid` and `first_seen_gone`. Such a step failed. `events.commits_error` is there only when the run's commit rows could not be read (Delivery latency, above). Such a step failed too, and so did a step whose `sessions.stream_consumers.end` is above twice `sessions.registered` (Run one step, above). `live_reconnects`, `restart` and `comment_mentions` are `null` without `--live-resume`, `--restart-at` and `--mention-frac`. |
 | `TABLES.md` | The tables of this step. `loadgen tables` writes it. |
 | `meta.json` | Mode 600 (owner only). The step name and arguments (`args`: the normalized flag list, each flag given to `loadgen run` once as `-name=value` in name order, the URL of each of `-url`, `-listener`, `-nats-mon`, `-pprof` and `-metrics` read whole by Go's `net/url` and written without its userinfo and its `password` parameter, and `-nats` split at commas as nats.go splits it, each server without its own userinfo; the user name goes too, since nats.go takes a user name with no password as the NATS token. `-pg` is written from pgx's own parse of it (`pgconn.ParseConfig`, the parser `pgx.Connect` uses), never from the text given: `postgres://`, each host and port pgx would try, comma-separated (a port the URL leaves out as pgx fills it in, such as 5432), then `/` and the database, such as `postgres://127.0.0.1:15432/dispatch`; never its user, password, `sslpassword` or any other parameter, and `<redacted>` when pgx does not read it as a URL. The two tokens come only from their files (`-token-file`, `-listener-token-file`), and a Postgres URL with a password only from `-pg-file` (The guard, above); each of those flags is recorded as the path it names, which is no credential. No file of the step, and no line that `loadgen run` prints, holds a token, a URL password or a NATS token), `start`, `window_start`, `window_end`, `end`, `nproc`, CPU model, kernel, `box_busy_before` and `box_busy_before_window_s` (5), `box_busy_gate`, `box_busy_gate_readings` and `box_busy_gate_max` (the quiet-box gate's reading the step started on, every reading it took and its bar: A quiet box before each step, Environment, above; `null` for a step run without the gate), `gomaxprocs`, the `GOMAXPROCS` Dispatch runs with, read back from the running process's `/proc/<pid>/environ` (`unset` when its environment holds none; `""` when it could not be read, and then `gomaxprocs_error` says why: no Dispatch pid under `-allow-foreign`, or the read failed), beside `server_cpus` (`LOADTEST_SERVER_CPUS`, `""` unpinned) and `server_cpu_count` (its CPU count, `null` unpinned): with the list set, a step whose `gomaxprocs` is not that count is refused before its window (CPU pinning, Environment, above), `generator_cpus` (the list the generator ran on, as `check_cpu_lists` settled it; `""` unpinned), `cpu_quota` (the CPU quota of the pod `loadgen run` runs in, the server's too on the local stack and the runner's alone on a cluster copy: cgroup v2's `cpu.max` text, `max 100000` for none, else cgroup v1's `cpu.cfs_quota_us` and `cpu.cfs_period_us` as `<quota> <period>`, `-1 100000` for none; `null` when neither can be read) and `quota_cpus` (that quota in whole CPUs, rounded down; `null` without a quota: The pod's CPU quota, Environment, above), the Postgres version (`postgres_version`: empty when it could not be read, and then `postgres_version_error` says why), `build_commit` and `build_dirty` (the Dispatch checkout `stack.sh` built from), `dispatch_commit`, `dispatch_binary_sha256` and `dispatch_build` (the whole of `$LOADTEST_ROOT/bin/envoy-dispatch.json`: the Dispatch binary this step ran, which `--dispatch-commit`/`LOADTEST_DISPATCH_COMMIT` makes another commit than `build_commit`; empty, and `run.log` says so, when that file is absent), the seed meta, the `stack.json` path, `pg_direct` (always `false` under `-allow-foreign`, which takes nothing about the target from `stack.json`), `envoy_rtt` (`--envoy-rtt`; `""` without it, and always under `-allow-foreign`), `allow_foreign`, the pids at the start and `marker_nonce`. `box_busy_before` is the share of the box's CPU time, all CPUs, that was not idle or I/O wait over 5 s just before the step, from two `/proc/stat` reads: `run-step.sh` reads it with `loadgen box-busy` before its reset, after the quiet-box gate's own readings (`-box-busy-gate`, `-box-busy-gate-max`), and passes it as `-box-busy-before`; a `loadgen run` without that flag reads it itself (Requirements, above). `null` when `/proc/stat` gave no ticks. |
+| `meta.json` `window_end_burst` | Present for a burst. `issues` counts the selected issues and `suffix` gives the text appended to each seed title. `started_at` is when the burst began; `last_answer_at` is when the client finished reading the last response, if one arrived. `ok` counts 2xx answers, `failed` counts other answers and transport errors, `first_error` gives the first failure's text, if any, and `late` counts answers read after `window_end`. `stub_latency` is a separate field that records the delay when given. |
 | `run.log` | `loadgen run`'s log: the configuration with the schedule and the marker nonce, the guard, the dashboard choice (the stream count, `live` or `sse`, and the URL), the `meta: quiet-box gate:` line of the gate's readings and bar, a warning when `box_busy_before` is above 10%, the `meta:` line of Dispatch's `GOMAXPROCS` and the server CPU list (and the refusal of a step whose `GOMAXPROCS` is not that list's count), the sampler's metrics endpoint and pids, the NATS subscriptions, the registrations, the stream's consumer count at the step's start and at its end (or why that read failed), the window, the refetch routes under `--live-resume`, the restart's `restart:` lines, failed writes, the first three failed reads of each Postgres probe and of the 5 s sampler's Postgres, pprof, metrics and NATS reads (and each one's total, past three), the first three failed readings of the accept backlog (and their total, past three) or why it is not read at all, a failed read of the commit rows, of the transaction ids or of the Postgres version, the result line, the `pacing:` and `accept:` lines, the `SET ASIDE` line of a set-aside step, and the failure line when a stack process exited, the commit rows were not read or the stream gained more consumers over the step than its sessions allow. An endpoint that a line names is written without its URL password. |
 | `samples.json` | The 5 s samples: CPU ticks (each process's ticks across its pids) and RSS per process, `/proc/stat` ticks, Postgres connections by state, goroutines, pool waiters, the heap (every 15 s, under `-heap-samples` alone), Dispatch's `/metrics` (`metrics`: every `dispatch_*` series, keyed `name{label="value",...}` with the labels sorted by name), NATS `/varz`. With `--restart-at`, one more sample at the restart's start. The heap is `heap_live_bytes` and `heap_live_objects`: the sums of `inuse_space` and `inuse_objects` in Dispatch's binary heap profile (`/debug/pprof/heap`), which the runtime scales from its sampled records to estimates of the live heap as of its last GC. It is not runtime.MemStats `HeapInuse`, and the sampler never reads `?debug=1`: that text formats every heap record, grew past 500 MB, and its reads took 29% of Dispatch's CPU in the r16 replay. Without `-heap-samples`, which is the default, no sample holds a heap read at all and the harness asks Dispatch for no heap profile inside the window (Resources, below). An older run's `samples.json` holds `heap_inuse` (with `heap_alloc` and `heap_sys`, read in each sample, with no `heap_at`), runtime.MemStats from `?debug=1`; `loadgen curves` still reads it, under its own name. `failed_reads` names a sample's reads that failed (`postgres`, `goroutines`, `heap`, `metrics`, `nats`); their values in that sample are 0 (`metrics` absent, `nats` empty) and enter no statistic. A read that failed once the run had ended is neither named nor counted. Dispatch's pprof reads fail while `--restart-at` restarts it. The heap read runs on its own, one at a time with up to 2 minutes each, so a slow read of a large heap delays no sample: each read lands in the first sample after it ends, with its end in `heap_at`, and enters the window (`heap_in_window`, `resources.heap_live_mib`, `pprof_read_errors`) by that time. |
 | `arrivals.json` | The generators' arrivals per second (The set-aside rule, above): `warmup` and `window`, one entry per second of each counted from its own start (`second`), with `requests_scheduled`, `requests_sent`, `events_scheduled` and `events_sent`, every population and the replay's actions summed; then `requests_sent_after_window` and `events_sent_after_window`; then each kind's largest lateness, sent minus scheduled in ms, of the window's arrivals (`requests_max_lateness_ms`, `events_max_lateness_ms`) and of the warm-up's (`requests_warmup_max_lateness_ms`, `events_warmup_max_lateness_ms`), `null` for a span that held none. Scheduled is the second the schedule put an arrival in; sent is that second too unless the generator let it go more than 100 ms later, and then the second it let it go. |
@@ -2375,6 +2496,13 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `heap-start.pprof`, `heap-end.pprof` | Under `-source replay`: Dispatch's heap profile at the window's start and end (The replay, above). |
 | `end_state.json` | Under `-source replay`: the end state of every document the run wrote, read after the drain, and its sha256 (`replay.end_state`, The replay, above). |
 | `last-reset.json` | A `--replay` step's copy of `$LOADTEST_ROOT/replay/last-reset.json` (The replay, above). |
+| `embed-pending.json` | On a comparison replay, a one-second series of pending embedding counts with the database time of each read. The sampler starts before the load and runs through the drain. In `meta.json`, `pending_at_window_end` and `pending_read_at` hold the independent reading taken by the `window_end` timer. Each read timestamps the start of a read-only repeatable-read snapshot. At the base a count is the `embeddings` rows whose text has no stored vector and are not dead; at the head it is each item once: the queue rows that are not dead of items with no `issue_text` mark, and each marked issue whose queue row the worker's own decision (`upkeep.PlanIssueQueue` over `upkeep.ReadIssueTextStates`) would leave not dead. |
+| `load-signal.json` | On calibration replays, one reading per second during the window. Each `count` is the number of other client backends of the Dispatch database in a transaction, at the database time `at`. |
+| `drain.json` | On a comparison replay after a successful load: `start`, `end`, elapsed `seconds` and `reason` (`drained`, `bound`, or `error`). `detail` says what did not drain. `window_end_burst`, `stub_latency`, `pending_at_window_end` and `pending_read_at` copy the fields in `meta.json`. For a positive backlog, `embedding_drained_at` is the first empty sample later than `pending_read_at`, even during the load generator's grace period. `embedding_drain_seconds_from_window_end` is the time from `window_end` to that sample, rounded to milliseconds. |
+| `pg-counters-start.json`, `pg-counters-end.json` | Postgres table statistics and relation sizes after replay reset and after the drain. The end reading is after Dispatch stops, so its backends have flushed their statistics. The end value of `vectors_stored` counts the store witness's commits through the drain end. |
+| `enqueue-lag.json` | Owed and missed enqueues and p95/p99 commit lag on the head, through the drain end; `available: false` on the base. |
+| `window-statement.json`, `upkeep-applied.json` | On a comparison step run under `LOADTEST_COMPARISON_REPORTS=1`, after Dispatch stops: the window statement's `calls`, `total_ms` and `mean_ms` with `rows`, `source`, `extension`, `measured` and `reason` (`loadgen window-statement`), and the `batches`, `issue_text_marks`, `superseded_marks` and `superseded_markdown_bytes` of the step's `dispatch upkeep: applied` lines (`loadgen upkeep-applied`), the comparison's two reports (Measuring a change, above). |
+| `pg-statements.log`, `pg-statements-refused.json` | On such a step: the window statement collector's output, and, when it refused at its start (exit 3), its `exit_status` and the `first_line` of that output, which names the refusal. A step with the refusal has no `pg-statements.json`. |
 | `heap.txt` | The same heap profile as text (`/debug/pprof/heap?debug=1`), with the runtime's memory statistics (`# runtime.MemStats`, which `loadgen codepaths` reads). `loadgen run` fetches it once, after the window, the CPU profile, the goroutine dump and `heap.pprof`, so its 500 MB render falls outside the window and outside the CPU profile; on the VM deployment nothing else reads Dispatch's profiling port either (The profiling tunnel, below). Its fetch has 10 minutes, since with a heap of tens of GiB the text is over 500 MB; a fetch cut short leaves no `# runtime.MemStats` block, and `loadgen codepaths` then shows `-` in each row from runtime.MemStats, with a note saying why. |
 | `goroutines.txt` | Dispatch's goroutine dump (`debug=2`) at the end of the window, after the CPU profile. |
 | `goroutines.summary.txt` | The goroutines that wait for a pool connection, the goroutines in `events.(*Broker).Append`, other request and document goroutines, and the top states. |
@@ -2384,7 +2512,7 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `envelope-agent.<type>.json` | The same for an agent topic. `envelope-agent.send.json` is a listener send there, which carries no event type: a mention under `--mention-frac`. |
 | `relay-frames.csv` | Under consumer delivery, one row per relay frame: the session, the stored subject, the stream sequence, `Envoy-Delivered`, the store time and the receipt time (Unix ns), the event id, whether it was a duplicate, the frame's dedupe identity (the envelope's `event_id`, else its `dedupe_key`) and whether the session answered it `done`. |
 | `lost-pairs.json` | Only in a step whose accounting found a `lost` (write, session) pair (`events.by_class.<class>.lost`, Sessions, above): one record per pair, by commit time, earliest first. `lost` counts every lost pair of the step, `written` those below, `limit` the bound of 1,000, and `truncated` says the bound was reached and the later `lost - written` pairs were left out. Each pair carries `event_id`, `kind` and `marker` (the write's counter in the run; with `config.marker_nonce` it is the marker the write carried), the `issue` whose topic it was owed on, `commit_ns`, the `session` and its `class`, the session's own `sub_sent_ns`, `sub_ack_ns`, `unsub_sent_ns` and `unsub_ack_ns` (so a reader sees for itself that the commit fell inside the session's life and on neither edge of it), the write's `write_status` and `write_error`, `event_receipts` and `event_relay_frames` (the receipts of that event any session took, and those of them that came as a relay frame: both 0 says the event reached no session at all, above 0 says this session alone missed it), and `session_received` with `session_last_recv_ns` (what this session did take, and when it last took anything). A step that lost no pair writes no such file. |
-| `pg-statements.json` | Postgres's slowest statements over the step's window and the lock waits beside them, which R6 of dispatch://INFRA-988 asks for; `loadgen pg-statements` writes it (The step's Postgres readings, below). `statements` is the slowest by total time first, each with `query` (normalized by `pg_stat_statements`), `queryid`, `calls`, `total_ms`, `mean_ms`, `rows`, `shared_blks_read` and `shared_blks_hit`, a column the installed extension does not offer being null. `lock_waits` is one entry per (lock, waiter, blocker) its samples of `pg_locks` saw, each with `lock_type`, `target`, `mode`, `waiter_query`, `blocker_query`, `observations`, `first_seen`, `last_seen`, `seen_for_s` and, where the server has `pg_locks.waitstart`, `wait_ms_max` and `wait_ms_mean`, longest wait first. `reset` records the reset at the window's start — its `call`, `result_type`, `ok`, `at`, `returned` and `error` — so a step whose reset failed is not read as a step with few statements, and `lock_samples`, `lock_sample_failures`, `lock_interval_s` and `lock_wait_source` say how the waits were sampled. `loadgen step-check` reads it: the file must be there with at least one statement, and `lock_waits` must be there and may be empty, which is a step where nothing waited. |
+| `pg-statements.json` | Postgres's slowest statements over the step's window and the lock waits beside them, which R6 of dispatch://INFRA-988 asks for; `loadgen pg-statements` writes it (The step's Postgres readings, below). `statements` is the slowest by total time first, each with `query` (normalized by `pg_stat_statements`), `queryid`, `calls`, `total_ms`, `mean_ms`, `rows`, `shared_blks_read` and `shared_blks_hit`, a column the installed extension does not offer being null. `kept` holds, under each `-keep`'s name, the statements whose text holds its text, in the same shape, however far down the slowest they rank: `[]` for a text no statement held, and `{}` without a `-keep` (a comparison step's `kept.window`, Measuring a change, above). `lock_waits` is one entry per (lock, waiter, blocker) its samples of `pg_locks` saw, each with `lock_type`, `target`, `mode`, `waiter_query`, `blocker_query`, `observations`, `first_seen`, `last_seen`, `seen_for_s` and, where the server has `pg_locks.waitstart`, `wait_ms_max` and `wait_ms_mean`, longest wait first. `reset` records the reset at the window's start — its `call`, `result_type`, `ok`, `at`, `returned` and `error` — so a step whose reset failed is not read as a step with few statements, and `lock_samples`, `lock_sample_failures`, `lock_interval_s` and `lock_wait_source` say how the waits were sampled. `loadgen step-check` reads it: the file must be there with at least one statement, and `lock_waits` must be there and may be empty, which is a step where nothing waited. |
 | `pg-size.json` | The database's size in bytes at the step's start and at its end (`start_bytes`, `end_bytes`, with `start_at` and `end_at`), which R6 asks for; the two phases of `loadgen pg-size` write it. `end_bytes` is null until the end phase has run. `loadgen step-check` takes both above 0 and the end at or above the start: a step adds rows and drops no table. |
 | `dispatch.log` | Dispatch's log for the step. |
 | `listener.log`, `nats.log` | The listener's and NATS's logs since their restart in the reset. |
@@ -2474,7 +2602,10 @@ installed `pg_stat_statements`, the columns its version of the view offers, the
 `pg_stat_statements_reset` the server has and what that call returns, and whether `pg_locks`
 carries the `waitstart` Postgres 14 added — and resets the statistics, so the statements it
 reads at the end are this step's own. A database with no `pg_stat_statements`, or a view it
-cannot read a total time from, is refused there and then, with no file written.
+cannot read a total time from, is refused there and then, with no file written, and `loadgen`
+exits 3 for that refusal alone; it exits 2 for a usage error and 1 for any other failure, such as
+a server that does not answer, so a step tells a stack with no statement statistics from a
+collector that failed (Measuring a change, above).
 `pg_stat_statements.track` and `.max` are flags of the instance, and they carry no view: the
 extension belongs to the database it was created in, and every reset makes the step's database
 again from the template, so `vm/vm.sh` runs `create extension if not exists
@@ -2487,9 +2618,12 @@ Over the window it reads `pg_locks` every `-interval` (2 s), naming each waiter'
 the same scan as the run's own sampler does and never calling `pg_blocking_pids`. A lock wait
 that is over leaves no row, so the waits are sampled rather than read once, and each entry says
 how many samples saw it and how long it was in view beside the length `pg_locks.waitstart`
-gives. On SIGTERM or SIGINT it reads the window's `-top` (50) slowest statements, writes
-`pg-statements.json` and exits 0; a run killed before that leaves no file, which is how
-`loadgen step-check` tells a collector that never ran from one that ran and found nothing.
+gives. On SIGTERM or SIGINT, or once its `-stop-file` exists (read after each read of
+`pg_locks`), it reads the window's `-top` (50) slowest statements and every statement each
+`-keep <name>=<text>` names, writes `pg-statements.json` and exits 0; a run killed before that
+leaves no file, which is how `loadgen step-check` tells a collector that never ran from one that
+ran and found nothing. `-ready-file` names a file it creates once its reset and first read of
+`pg_locks` are done, which `run-step.sh` waits for, as it waits for its replay samplers'.
 
 `pg-size -phase start` writes the size before the load and `-phase end` adds the size after it
 to that same file. An end phase with no start file is refused rather than writing a start size

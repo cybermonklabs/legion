@@ -96,6 +96,10 @@
 # window start once meta.json names one, and returns 1 as soon as PID has ended without it, saying
 # why from the step's not-run record. A script that acts at a moment of the window waits with it.
 #
+# The window statement's collector (README.md, Measuring a change): pg_conf_preload_statements CONF
+# adds the line that loads pg_stat_statements at the server's start to a postgresql.conf that
+# lacks it, and leaves one that has it as it is; stack.sh setup runs it on the stack's Postgres.
+#
 # The replay's inputs (README.md, The replay): stack.sh replay-get and cluster.sh replay-prepare
 # both download and verify the manifest's parts with replay_fetch_parts and replay_get_bundle
 # below. The manifest names no issue; LOADTEST_REPLAY_ISSUE names the one the parts are file
@@ -1043,6 +1047,25 @@ wait_for_window() {
 
 # random_hex N: N random bytes in hex.
 random_hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
+
+# PG_PRELOAD_STATEMENTS: the postgresql.conf line that loads pg_stat_statements at the server's
+# start, which its view needs before any database can read it.
+PG_PRELOAD_STATEMENTS="shared_preload_libraries = 'pg_stat_statements'"
+
+# pg_conf_preload_statements CONF: add PG_PRELOAD_STATEMENTS to the postgresql.conf CONF, which
+# lacks the line, so the server's next start loads pg_stat_statements; a CONF that has the line is
+# left byte for byte as it is, so a second call changes nothing. stack.sh setup calls it once it
+# has built the library (install_contrib), for the comparison's window statement (run-step.sh,
+# loadgen pg-statements). A CONF that does not exist is refused.
+pg_conf_preload_statements() {
+  local conf=$1
+  [ -f "$conf" ] || die "$conf is not a file: no postgresql.conf to preload pg_stat_statements in"
+  grep -qxF -- "$PG_PRELOAD_STATEMENTS" "$conf" && return 0
+  # The line goes on a line of its own, also after a file whose last line has no newline.
+  [ ! -s "$conf" ] || [ -z "$(tail -c 1 -- "$conf")" ] || printf '\n' >>"$conf"
+  printf '%s\n' "# stack.sh: pg_stat_statements, for the comparison's window statement (loadgen pg-statements)." \
+    "$PG_PRELOAD_STATEMENTS" >>"$conf"
+}
 
 # SEED_COUNTS_SQL: the seed's counts that seed.meta.json records, one JSON object, the same for
 # stack.sh seed and cluster.sh seed, so the record tells a seed with the reference documents

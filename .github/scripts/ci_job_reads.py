@@ -2093,7 +2093,6 @@ UNIT_ALONE_TESTS = {
         "TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail",
     ],
     "internal/dispatch/embedqueue": [
-        "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses",
         "TestAWriteIsEmbeddedOnItsNotification",
         "TestReserveTokensSharesItsBudgetAcrossConnections",
         "TestScanPassReturnsWhenThePendingRowsFallDue",

@@ -64,7 +64,11 @@
 # the server list; auto without the server list is refused; (t) Linux's default ephemeral range
 # and a gVisor pod's (16000-65535) keep the blocks at 10000, a range that covers that block (one
 # from 11000, or from 10500) moves every default port below it, and a range with no room for 2000
-# ports above 1023 is refused naming both ranges unless every port variable is set.
+# ports above 1023 is refused naming both ranges unless every port variable is set; (u)
+# pg_conf_preload_statements adds the line that preloads pg_stat_statements to a postgresql.conf
+# that lacks it, after the file's own last line, which it keeps whole; a second call leaves the file
+# byte for byte as the first left it; a file that already has the line is unchanged; a missing file
+# is refused, and not made.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1179,6 +1183,36 @@ case_lock_wait_tries() {
   printf 'PASS: LOADTEST_LOCK_WAIT_TRIES sets how many times a caller tries a busy root'"'"'s lock, a value outside 1 to 36000 is refused by name, and the default is still the 3 s wait\n'
 }
 
+# case_preload_statements: pg_conf_preload_statements on a postgresql.conf as initdb leaves it,
+# with the commented default of shared_preload_libraries, and on one whose last line has no
+# newline: the line comes after the file's own lines, which stay as they were, once.
+case_preload_statements() {
+  local dir="${temporary_dir}/preload" line="shared_preload_libraries = 'pg_stat_statements'"
+  local lacks has original first
+  mkdir -p "$dir"
+  lacks="$dir/lacks.conf" has="$dir/has.conf" original="$dir/original.conf" first="$dir/first.conf"
+  printf "max_connections = 100\n#shared_preload_libraries = ''\t# (change requires restart)\nlog_lock_waits = on" >"$lacks"
+  cp "$lacks" "$original"
+  in_common -- pg_conf_preload_statements "$lacks"
+  ((rc == 0)) && cmp -s -n "$(wc -c <"$original")" "$original" "$lacks" &&
+    [[ $(sed -n 3p "$lacks") == "log_lock_waits = on" && $(tail -n 1 "$lacks") == "$line" && $(grep -cxF "$line" "$lacks") == 1 ]] ||
+    { fail "(u) pg_conf_preload_statements did not add '$line' once after the file's own lines: $(cat "$lacks")"; return; }
+  cp "$lacks" "$first"
+  in_common -- pg_conf_preload_statements "$lacks"
+  ((rc == 0)) && cmp -s "$first" "$lacks" ||
+    { fail "(u) a second pg_conf_preload_statements changed the file the first left: $(cat "$lacks")"; return; }
+  printf '%s\nmax_connections = 100\n' "$line" >"$has"
+  cp "$has" "$original"
+  in_common -- pg_conf_preload_statements "$has"
+  ((rc == 0)) && cmp -s "$original" "$has" ||
+    { fail "(u) pg_conf_preload_statements changed a file that had the line: $(cat "$has")"; return; }
+  in_common -- pg_conf_preload_statements "$dir/missing.conf"
+  ((rc != 0)) && [[ $out == *"$dir/missing.conf is not a file"* && ! -e "$dir/missing.conf" ]] ||
+    { fail "(u) pg_conf_preload_statements on a missing file was not refused, or made it"; return; }
+  out=""
+  printf 'PASS: pg_conf_preload_statements adds the preload line once to a postgresql.conf that lacks it, and leaves one that has it byte for byte\n'
+}
+
 failed=0
 case_orphaned_child || failed=$((failed + 1))
 case_stale_record || failed=$((failed + 1))
@@ -1201,7 +1235,8 @@ case_quiet_box || failed=$((failed + 1))
 case_cpu_quota || failed=$((failed + 1))
 case_generator_cpus || failed=$((failed + 1))
 case_ports_below_ephemeral_range || failed=$((failed + 1))
+case_preload_statements || failed=$((failed + 1))
 if ((failed > 0)); then
-  printf 'FAIL: %d of 21 cases failed\n' "$failed" >&2
+  printf 'FAIL: %d of 22 cases failed\n' "$failed" >&2
   exit 1
 fi

@@ -11,7 +11,7 @@ import (
 // TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector holds the recount's window
 // statement, the one statement of the counts that reads every window row, to the bitmap of its two
 // window indexes on the table an embedder change leaves: once the configured identity changes, the
-// coverage pass's identity step (dropForeignVectors) takes every vector the old identity made out
+// coverage pass's coverForeignVectors step takes every vector the old identity made out
 // of its row, so every window row leaves the embedded half for the other one until the queue has
 // embedded it again, which takes hours at production's size. Recounts run all that time, each
 // under its bound (coverageRecountTimeout) and starting at most 11 minutes less that bound after
@@ -42,12 +42,10 @@ func TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector(t *test
 
 	// The embedder changes: the identity step drops every vector the old identity made.
 	const newIdentity = "azure:example.services.ai.azure.com/embed-v-5-0"
-	var dropped int64
-	for _, kind := range windowCoverageKinds {
-		step := coverStep{&dropped, dropForeignVectors, []any{kind, newIdentity, coverageStatementRows}}
-		if err := step.run(ctx, Deps{Store: database}, kind); err != nil {
-			t.Fatalf("drop the old identity's vectors of %s: %v", kind, err)
-		}
+	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: newPlaceEmbedder(newIdentity)}))
+	dropped, err := coverForeignVectors(ctx, deps)
+	if err != nil {
+		t.Fatalf("drop the old identity's vectors: %v", err)
 	}
 	if dropped == 0 {
 		t.Fatalf("the identity step dropped no vector; the corpus holds none of another identity than %s", newIdentity)

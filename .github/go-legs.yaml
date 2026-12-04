@@ -333,6 +333,7 @@ packages/envoy:
       - internal/dispatch/pmdoc                 # 242 s
       - internal/dispatch/refs                  # 186 s
       - internal/dispatch/cireconcile           # 171 s
+      - internal/dispatch/upkeep                # 102 s
       - internal/dispatch/embedqueue            # 99 s
       - internal/dispatch/textversions          # 95 s
       - internal/dispatch/files                 # 40 s
@@ -537,6 +538,7 @@ packages/envoy:
       - internal/dispatch/delivery/deliveryseed
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/store/cmd/connections
+      - internal/dispatch/store/kepttriggers
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/lockstep
     # The Dispatch store, in two legs, a group of its tests each

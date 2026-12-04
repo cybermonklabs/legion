@@ -193,7 +193,7 @@ func runOnQueueClock(t *testing.T, queueClock *clocktest.Fake, calls func() int,
 func processBatchOnQueueClock(t *testing.T, queueClock *clocktest.Fake, calls func() int, deps Deps) (succeeded, failed int, blocked, throttled bool, err error) {
 	t.Helper()
 	runOnQueueClock(t, queueClock, calls, func() {
-		succeeded, failed, blocked, throttled, err = ProcessBatch(context.Background(), deps)
+		succeeded, failed, blocked, throttled, err = testBatch(t, context.Background(), deps)
 	})
 	return succeeded, failed, blocked, throttled, err
 }
@@ -229,7 +229,7 @@ func TestAnAzureThrottleRetriesTheWholeBatchAndNeverDeadLetters(t *testing.T) {
 		for _, id := range ids {
 			forceEligible(t, database, "issue", id)
 		}
-		succeeded, failed, blocked, throttled, err := ProcessBatch(context.Background(), deps)
+		succeeded, failed, blocked, throttled, err := testBatch(t, context.Background(), deps)
 		if err != nil || blocked || !throttled || succeeded != 0 || failed != len(ids) {
 			t.Fatalf("cycle %d: ProcessBatch = %d, %d, %v, %v, %v; want 0, %d, not blocked, throttled", cycle, succeeded, failed, blocked, throttled, err, len(ids))
 		}
@@ -253,7 +253,7 @@ func TestAnAzureThrottleRetriesTheWholeBatchAndNeverDeadLetters(t *testing.T) {
 	}
 	var dead, confirmed int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) filter (where dead), coalesce(sum(confirmed_failures), 0) from embeddings where kind = 'issue'
+		select count(*) filter (where dead), coalesce(sum(confirmed_failures), 0) from embedding_queue where kind = 'issue'
 	`).Scan(&dead, &confirmed); err != nil {
 		t.Fatalf("read rows: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestAnAzureThrottleRetriesTheWholeBatchAndNeverDeadLetters(t *testing.T) {
 	for _, id := range ids {
 		forceEligible(t, database, "issue", id)
 	}
-	succeeded, failed, _, throttled, err := ProcessBatch(context.Background(), deps)
+	succeeded, failed, _, throttled, err := testBatch(t, context.Background(), deps)
 	if err != nil || throttled || succeeded != len(ids) || failed != 0 {
 		t.Fatalf("ProcessBatch once Azure answers = %d, %d, %v, %v; want %d, 0", succeeded, failed, throttled, err, len(ids))
 	}
@@ -319,7 +319,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 		}
 		var row stored
 		if err := database.Pool.QueryRow(context.Background(),
-			`select attempt_count, next_attempt_at from embeddings where kind = 'issue' and id = 'THWR-1'`,
+			`select attempt_count, next_attempt_at from embedding_queue where kind = 'issue' and id = 'THWR-1'`,
 		).Scan(&row.attempts, &row.due); err != nil {
 			t.Errorf("read THWR-1 as its WARN is written: %v", err)
 		}
@@ -328,9 +328,9 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 
 	mustExec(t, database.Pool, `create function refuse_retry() returns trigger language plpgsql as $$
 		begin raise exception 'the test refuses every retry write'; end $$`)
-	mustExec(t, database.Pool, `create trigger refuse_retry before update of attempt_count on embeddings
+	mustExec(t, database.Pool, `create trigger refuse_retry before update of attempt_count on embedding_queue
 		for each row execute function refuse_retry()`)
-	_, failed, blocked, throttled, err := ProcessBatch(context.Background(), deps)
+	_, failed, blocked, throttled, err := testBatch(t, context.Background(), deps)
 	if err != nil || !blocked || !throttled || failed != 1 {
 		t.Fatalf("ProcessBatch with the retry write refused = %d failed, %v, %v, %v; want 1, blocked, throttled", failed, blocked, throttled, err)
 	}
@@ -341,9 +341,9 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 		t.Errorf("a refused retry write left %d throttled-group WARN lines (%v), want none: no retry was scheduled", len(lines), attrsOf(lines[0]))
 	}
 
-	mustExec(t, database.Pool, `drop trigger refuse_retry on embeddings`)
+	mustExec(t, database.Pool, `drop trigger refuse_retry on embedding_queue`)
 	forceEligible(t, database, "issue", "THWR-1")
-	if _, _, blocked, throttled, err := ProcessBatch(context.Background(), deps); err != nil || blocked || !throttled {
+	if _, _, blocked, throttled, err := testBatch(t, context.Background(), deps); err != nil || blocked || !throttled {
 		t.Fatalf("ProcessBatch with the retry write allowed = %v, %v, %v; want not blocked, throttled", blocked, throttled, err)
 	}
 	lines := passRecords(records, slog.LevelWarn, throttledGroupMessage)
@@ -390,8 +390,8 @@ func bedrockClientFor(server *httptest.Server) *embed.BedrockClient {
 func embeddingStates(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, embedded_hash is not distinct from content_hash, confirmed_failures, dead
-		from embeddings where kind = 'issue'`)
+		select e.id, e.embedded_hash is not distinct from e.content_hash, coalesce(q.confirmed_failures,0), coalesce(q.dead,false)
+		from embeddings e left join embedding_queue q using(kind,id) where e.kind = 'issue'`)
 	if err != nil {
 		t.Fatalf("read rows: %v", err)
 	}
@@ -455,7 +455,7 @@ func TestATextAzureFailsOnEveryTimeHoldsUpNoOtherText(t *testing.T) {
 	}
 	for cycle := 1; cycle < retry.DeadLetterAttempts; cycle++ {
 		forceEligible(t, database, "issue", "AZPO-1")
-		if _, _, _, _, err := ProcessBatch(context.Background(), deps); err != nil {
+		if _, _, _, _, err := testBatch(t, context.Background(), deps); err != nil {
 			t.Fatalf("cycle %d: ProcessBatch: %v", cycle, err)
 		}
 	}
@@ -588,7 +588,8 @@ func TestBatchSizeAndTokenCeilingFollowTheEmbeddersLimits(t *testing.T) {
 		t.Errorf("tokens_available = %v, want at most the embedder's 15,000 ceiling", available)
 	}
 
-	runOnQueueClock(t, queueClock, nil, func() { scan(ctx, deps) })
+	deps, _ = takeTestQueue(t, legacyQueueDeps(t, deps))
+	runOnQueueClock(t, queueClock, nil, func() { _ = scan(ctx, deps) })
 	if sizes := callSizes(embedder.calls[2:]); len(sizes) != 2 || sizes[0] != 2 || sizes[1] != 1 {
 		t.Errorf("the short rows went in calls of sizes %v, want [2 1]: MaxBatchTexts is 2", sizes)
 	}
@@ -838,7 +839,7 @@ func TestAFullBatchOfDenseTextIsEmbeddedWithinTheByteBudgetWithoutBisection(t *t
 	seedManyIssues(t, database, "DENS", limits.MaxBatchTexts, func(i int) string { return denseCJK(32_000, i) })
 	embedder := &timeoutEmbedder{placeEmbedder{identity: configuredIdentity, limits: limits}}
 
-	succeeded, failed, blocked, throttled, err := ProcessBatch(context.Background(), Deps{Store: database, Embedder: embedder})
+	succeeded, failed, blocked, throttled, err := testBatch(t, context.Background(), Deps{Store: database, Embedder: embedder})
 	if err != nil || succeeded != 96 || failed != 0 || blocked || throttled {
 		t.Fatalf("ProcessBatch = %d, %d, %v, %v, %v; want all 96 committed", succeeded, failed, blocked, throttled, err)
 	}

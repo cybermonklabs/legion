@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The columns pg_stat_statements offers, by version: 1.8 and later renamed total_time and
@@ -60,9 +65,25 @@ type fakePGStats struct {
 	lockReads   int
 	sizeReads   int
 	topAsked    int
+	keptAsked   []string
 	colsAsked   pgStatementColumns
 	closed      bool
 	waitstartOn bool
+
+	// readyFile, when a test names one, is the watcher's ready file, which must not exist yet at
+	// the reset or at the first read of pg_locks; readyEarly says it did.
+	readyFile  string
+	readyEarly bool
+}
+
+// checkNotReady records whether the ready file exists already. The caller holds mu.
+func (f *fakePGStats) checkNotReady() {
+	if f.readyFile == "" {
+		return
+	}
+	if _, err := os.Stat(f.readyFile); err == nil {
+		f.readyEarly = true
+	}
 }
 
 func (f *fakePGStats) database(context.Context) (string, error)      { return f.name, nil }
@@ -92,6 +113,7 @@ func (f *fakePGStats) callReset(_ context.Context, fn pgResetFunc) (string, erro
 	defer f.mu.Unlock()
 	f.resetCalls++
 	f.resetCall = pgResetCall(fn)
+	f.checkNotReady()
 	if f.resetErr != nil {
 		return "", f.resetErr
 	}
@@ -108,7 +130,22 @@ func (f *fakePGStats) topStatements(_ context.Context, cols pgStatementColumns, 
 	if f.statementsErr != nil {
 		return nil, f.statementsErr
 	}
-	return f.statements, nil
+	return f.statements[:min(top, len(f.statements))], nil
+}
+
+// keptStatements answers as pgKeptStatementsQuery does: the fake's statements, slowest first,
+// whose text holds text.
+func (f *fakePGStats) keptStatements(_ context.Context, _ pgStatementColumns, text string) ([]pgStatementRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keptAsked = append(f.keptAsked, text)
+	var kept []pgStatementRow
+	for _, s := range f.statements {
+		if strings.Contains(s.Query, text) {
+			kept = append(kept, s)
+		}
+	}
+	return kept, nil
 }
 
 func (f *fakePGStats) lockWaits(_ context.Context, waitstart bool) ([]pgLockObservation, error) {
@@ -117,6 +154,9 @@ func (f *fakePGStats) lockWaits(_ context.Context, waitstart bool) ([]pgLockObse
 	f.waitstartOn = waitstart
 	i := f.lockReads
 	f.lockReads++
+	if i == 0 {
+		f.checkNotReady()
+	}
 	if f.lockErr != nil {
 		return nil, f.lockErr
 	}
@@ -375,6 +415,160 @@ func TestPGStatementsCountsFailedLockReads(t *testing.T) {
 	}
 }
 
+// TestPGStatementsKeepsANamedStatementOutsideTheTop: a statement a -keep names is kept under its
+// name however far down the slowest it ranks, the top list keeps -top statements as before, and a
+// text no statement holds keeps an empty list, so a reader tells it from a -keep never given.
+func TestPGStatementsKeepsANamedStatementOutsideTheTop(t *testing.T) {
+	db := newFakePGStats()
+	window := pgStatementRow{Query: "with state as ( select $1 ), stamped as ( insert into embedding_window_states (kind, owner_key, block_state, written_at) select $2 )",
+		Calls: 300, TotalMs: 600, MeanMs: 2}
+	db.statements = append(db.statements, window)
+	out, f, raw, err := runPGStatementsAgainst(t, db, "-top", "1",
+		"-keep", "window=insert into embedding_window_states", "-keep", "none=insert into no_such_table")
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if len(f.Statements) != 1 || f.Statements[0].Query != "insert into events ($1)" {
+		t.Errorf("%s holds the top statements %+v, want the slowest one alone (-top 1)", out, f.Statements)
+	}
+	if kept := f.Kept["window"]; len(kept) != 1 || kept[0].Query != window.Query || kept[0].Calls != 300 || kept[0].TotalMs != 600 {
+		t.Errorf("%s keeps %+v under kept.window, want the third slowest statement, which holds the window's text", out, kept)
+	}
+	if kept, ok := f.Kept["none"]; !ok || len(kept) != 0 || !strings.Contains(string(raw), `"none": []`) {
+		t.Errorf("%s keeps %+v under kept.none (present: %t), want an empty list for a text no statement holds:\n%s", out, kept, ok, raw)
+	}
+}
+
+// TestPGStatementsRefusalsAreTyped: the two refusals at the watcher's start are
+// pgStatementsRefusal, which loadgen exits 3 for, and nothing else is: a failed reset lets the
+// watcher run on, and a failed read at the window's end is an error like any other.
+func TestPGStatementsRefusalsAreTyped(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		set     func(*fakePGStats)
+		refused bool
+	}{
+		{"no extension", func(db *fakePGStats) { db.extension = "" }, true},
+		{"a view it cannot read", func(db *fakePGStats) { db.statementCols = []string{"userid", "dbid", "query", "calls"} }, true},
+		{"a failed reset", func(db *fakePGStats) {
+			db.resetErr = errors.New("permission denied for function pg_stat_statements_reset")
+		}, false},
+		{"a failed read of the statements", func(db *fakePGStats) { db.statementsErr = errors.New("canceling statement") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newFakePGStats()
+			tc.set(db)
+			_, _, _, err := runPGStatementsAgainst(t, db)
+			if refused := errors.As(err, new(pgStatementsRefusal)); refused != tc.refused {
+				t.Fatalf("the error %v is a refusal: %t, want %t", err, refused, tc.refused)
+			}
+			want := 1
+			if tc.refused {
+				want = 3
+			}
+			if err != nil && exitStatus(err) != want {
+				t.Errorf("loadgen exits %d for %v, want %d", exitStatus(err), err, want)
+			}
+		})
+	}
+}
+
+// TestPGStatementsExitStatuses: the loadgen binary, run as a process, exits 2 for a usage error,
+// 3 for a database in which no pg_stat_statements extension was created, printing the refusal,
+// and 1 when no server answers, and writes no file in any of them.
+func TestPGStatementsExitStatuses(t *testing.T) {
+	_, dsn := openSamplerTestDB(t)
+	loadgen := cmdtest.Build(t, "loadgen")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		status int
+		says   string
+	}{
+		{"no -pg or -pg-file", []string{"-step", dir}, 2, "-pg or -pg-file is required"},
+		{"a database with no pg_stat_statements", []string{"-step", dir, "-pg-file", credentialFileAt(t, "pg-url", dsn+"\n")}, 3,
+			"has no pg_stat_statements extension"},
+		{"no server", []string{"-step", dir, "-pg", fmt.Sprintf("postgres://postgres@127.0.0.1:%d/dispatch?sslmode=disable", closed)}, 1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output, err := exec.Command(loadgen, append([]string{"pg-statements"}, tc.args...)...).CombinedOutput()
+			status := 0
+			if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+				status = exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if status != tc.status || !strings.Contains(string(output), tc.says) {
+				t.Errorf("loadgen pg-statements exited %d, want %d with %q in its output:\n%s", status, tc.status, tc.says, output)
+			}
+			if _, err := os.Stat(filepath.Join(dir, pgStatementsFileName)); err == nil {
+				t.Errorf("a watcher that exited %d wrote %s", status, pgStatementsFileName)
+			}
+		})
+	}
+}
+
+// TestPGStatementsStopsAtItsStopFile: the ready file appears once the reset and the first read of
+// pg_locks are done, the watcher samples on with no file written while the stop file is absent,
+// and once it appears the watcher writes the file and returns, as on SIGTERM.
+func TestPGStatementsStopsAtItsStopFile(t *testing.T) {
+	db := newFakePGStats()
+	dir := t.TempDir()
+	ready, stop, out := filepath.Join(dir, "ready"), filepath.Join(dir, "stop"), filepath.Join(dir, pgStatementsFileName)
+	db.readyFile = ready
+	withFakePGStats(t, db)
+	args := []string{"-step", dir, "-pg-file", credentialFileAt(t, "pg-url", "postgres://u:p@127.0.0.1:5432/dispatch\n"),
+		"-interval", "20ms", "-ready-file", ready, "-stop-file", stop}
+	done := make(chan error, 1)
+	go func() { done <- runPGStatements(args) }()
+	testwait.Eventually(t, "the watcher's ready file", func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	})
+	reads := func() (resets, locks int, early bool) {
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		return db.resetCalls, db.lockReads, db.readyEarly
+	}
+	if resets, locks, early := reads(); resets != 1 || locks < 1 || early {
+		t.Fatalf("the ready file appeared after %d resets and %d reads of pg_locks, and before them: %t; want after the reset and the first read", resets, locks, early)
+	}
+	testwait.Eventually(t, "three more reads of pg_locks", func() bool {
+		_, locks, _ := reads()
+		return locks >= 4
+	})
+	select {
+	case err := <-done:
+		t.Fatalf("the watcher returned before its stop file: %v", err)
+	default:
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Fatalf("the watcher wrote %s before its stop file", out)
+	}
+	if err := os.WriteFile(stop, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the watcher to end at its stop file", done); err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	var f pgStatementsOut
+	if err := readJSONFile(out, &f); err != nil {
+		t.Fatalf("the watcher wrote no file at its stop file: %v", err)
+	}
+	if len(f.Statements) != 2 || f.LockSamples < 4 {
+		t.Errorf("%s holds %d statements from %d samples, want the window's two from every sample", out, len(f.Statements), f.LockSamples)
+	}
+}
+
 // TestPGStatementsRefusesBadFlags: the flags and the URL are judged before any connection.
 func TestPGStatementsRefusesBadFlags(t *testing.T) {
 	dir := t.TempDir()
@@ -389,6 +583,9 @@ func TestPGStatementsRefusesBadFlags(t *testing.T) {
 		{[]string{"-step", dir, "-pg-file", file, "-interval", "0"}, "-interval must be above 0"},
 		{[]string{"-step", dir, "-pg", "not-a-url"}, "is not a Postgres URL"},
 		{[]string{"-step", dir, "-pg", "postgres://x/dispatch", "-pg-file", file}, "both give the same credential"},
+		{[]string{"-step", dir, "-pg-file", file, "-keep", "window"}, `-keep "window" is not <name>=<text>`},
+		{[]string{"-step", dir, "-pg-file", file, "-keep", "window="}, `-keep "window=" is not <name>=<text>`},
+		{[]string{"-step", dir, "-pg-file", file, "-keep", "window=a", "-keep", "window=b"}, "-keep names window twice"},
 	} {
 		if err := runPGStatements(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("runPGStatements(%v): want an error naming %q, got %v", tc.args, tc.want, err)

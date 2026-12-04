@@ -168,6 +168,8 @@ type replayOptions struct {
 	// sends the client's whole text. nil (loadgen replay-plan) keeps the bundle's text.
 	docTexts map[string]string
 	rngSeed  uint64
+
+	windowEndBurst int
 }
 
 // replayFlags are the replay's flags, shared by loadgen run and loadgen replay-plan.
@@ -176,10 +178,11 @@ type replayFlags struct {
 	rate, reads, uploads  *float64
 	from, to              *time.Duration
 	roster                *int
+	windowEndBurst        replayBurstCount
 }
 
 func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
-	return &replayFlags{
+	f := &replayFlags{
 		inputs:   fs.String("replay-inputs", "", "replay bundle directory (required with -source replay)"),
 		rate:     fs.Float64("replay-rate", 0.05, "rate factor F: the share of issues replayed, whole (0 < F <= 1)"),
 		reads:    fs.Float64("replay-reads", 1, "read actions before each write (a fraction is a Bernoulli draw)"),
@@ -190,11 +193,14 @@ func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
 		roster:   fs.Int("replay-roster", 762, "sessions registered with the listener (the bundle's roster first)"),
 		keysFile: fs.String("replay-keys-file", "", "replay only the issues this file lists"),
 	}
+	fs.Var(&f.windowEndBurst, "replay-window-end-burst", "number of copy issues to patch near the end of a replay window (default 0)")
+	return f
 }
 
 // options validates the flags, each refusal naming its input.
 func (f *replayFlags) options(rngSeed uint64) (replayOptions, error) {
 	o := replayOptions{inputs: *f.inputs, rate: *f.rate, reads: *f.reads, uploads: *f.uploads, from: *f.from, to: *f.to, roster: *f.roster, rngSeed: rngSeed}
+	o.windowEndBurst = int(f.windowEndBurst)
 	switch {
 	case o.inputs == "":
 		return o, fmt.Errorf("-replay-inputs is required with -source replay")
@@ -210,6 +216,8 @@ func (f *replayFlags) options(rngSeed uint64) (replayOptions, error) {
 		return o, fmt.Errorf("-replay-to must be after -replay-from")
 	case o.roster < 1:
 		return o, fmt.Errorf("-replay-roster must be at least 1")
+	case o.windowEndBurst < 0:
+		return o, fmt.Errorf("-replay-window-end-burst must be 0 or more")
 	}
 	mix, err := parseReadMix(*f.mix)
 	if err != nil {
@@ -313,6 +321,7 @@ type replayAction struct {
 	Kind    string
 	Write   bool
 	EventID int64
+	Index   int // position among this event's planned actions (reads, then write)
 	// Doc is the logged document the action's write lands on (an anchored root, a reply or
 	// resolve in an anchored thread, an edit, upload or create, an anchored ask, a typed ask's
 	// answer or resolve); "" when none. The run sends a document's writes in plan order.
@@ -630,6 +639,7 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 			for _, r := range reads {
 				pl.add(r)
 			}
+			act.Index = len(reads)
 			pl.add(act)
 			issuesWithWrites[act.Issue] = true
 			if act.Kind == rkIssueCreate {
@@ -1401,7 +1411,9 @@ func (pl *replayPlanner) planReads(key string, eventID int64, offset time.Durati
 	for j := range n {
 		u := replayUnit(pl.o.rngSeed, "read-kind", eid, strconv.Itoa(j))
 		at := max(pl.o.from, offset-time.Duration(n-j)*replayReadSpacing)
-		reads = append(reads, pl.readAction(key, pl.o.mix.pick(u), eid, j, at))
+		read := pl.readAction(key, pl.o.mix.pick(u), eid, j, at)
+		read.EventID, read.Index = eventID, j
+		reads = append(reads, read)
 	}
 	return reads
 }

@@ -116,8 +116,8 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 }
 
 // writeIssues writes every issue, parents before children, so issues_parent_key_fkey holds on
-// each row as it lands. The search vector, the title lexemes and the embedding queue row are the
-// triggers' work, as they are on every other write. Each batch writes its issues' nodes first, in
+// each row as it lands. The triggers write the search vector and title lexemes. writeEmbeddings
+// reads the final issue text after the document writes. Each batch writes its issues' nodes first, in
 // the transaction that copies their rows and in each issue's project, as the server's issue create
 // does (api's createIssue); the seed records no event of an issue, so what the node write states
 // carries the sentinel.

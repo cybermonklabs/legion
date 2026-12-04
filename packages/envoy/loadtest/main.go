@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -47,8 +48,23 @@ commands:
   cloudsql-cpu     a Cloud SQL instance's CPU over a step's window, from Cloud Monitoring; writes
                    the step's cloudsql-cpu.json
   pg-statements    reset pg_stat_statements at a step's start, sample the lock waits of pg_locks
-                   over it, and write the step's pg-statements.json when the step ends (SIGTERM)
+                   over it, and write the step's pg-statements.json when the step ends (SIGTERM or
+                   -stop-file), with the statements each -keep names; exit 3 when the database
+                   has no pg_stat_statements to read
+  window-statement the window statement's calls, total and mean time over a comparison step, from
+                   its pg-statements.json (kept.window); writes window-statement.json
+  upkeep-applied   sum a step's "dispatch upkeep: applied" lines of dispatch.log (batches, issue
+                   text marks, superseded marks and their markdown bytes); writes upkeep-applied.json
   pg-size          the database's size into the step's pg-size.json: -phase start, then -phase end
+  pg-counters      replay table counters, relation sizes and vectors stored: -phase start|end
+  enqueue-lag      owed replay writes, missed receipts and enqueue commit lag after the drain
+  replay-drain     wait for the local replay stack's embedding work and exact coverage
+  replay-check-backlog
+                   read the measured replay backlog and say whether it meets the comparison's minimum
+  embed-pending    sample pending embedding rows once a second; writes embed-pending.json
+  load-signal      sample database transactions once a second; writes load-signal.json
+  load-signal-bound
+                   print the keyword fill's pause bound from the given load-signal.json paths
   curves           CURVES.md, curves.csv, KNEES.md, refine.txt and TREND.md from cluster step directories
   step-check       one step directory judged against acceptance A3 of dispatch://INFRA-988: every
                    offered rate of R5 and the unit sessions within 5% of the step's own targets,
@@ -124,8 +140,24 @@ func main() {
 		err = runCloudSQLCPU(os.Args[2:])
 	case "pg-statements":
 		err = runPGStatements(os.Args[2:])
+	case "window-statement":
+		err = runWindowStatement(os.Args[2:])
+	case "upkeep-applied":
+		err = runUpkeepApplied(os.Args[2:])
 	case "pg-size":
 		err = runPGSize(os.Args[2:])
+	case "pg-counters":
+		err = runReplayPGCounters(os.Args[2:])
+	case "enqueue-lag":
+		err = runReplayEnqueueLag(os.Args[2:])
+	case "replay-drain":
+		err = runReplayDrain(os.Args[2:])
+	case "replay-check-backlog":
+		err = runReplayCheckBacklog(os.Args[2:])
+	case "embed-pending", "load-signal":
+		err = runReplaySampler(os.Args[1], os.Args[2:])
+	case "load-signal-bound":
+		err = runLoadSignalBound(os.Args[2:])
 	case "curves":
 		err = runCurves(os.Args[2:])
 	case "step-check":
@@ -171,8 +203,24 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "loadgen %s: %v\n", os.Args[1], err)
-		os.Exit(1)
+		os.Exit(exitStatus(err))
 	}
+}
+
+// usageError is a command's refusal of its own command line.
+type usageError struct{ error }
+
+// exitStatus is loadgen's exit status for a command's error: 3 for pg-statements' refusal at its
+// start (pgStatementsRefusal), which run-step.sh records as a stack with no statement statistics
+// and goes on from; 2 for a usage error, as for a flag the flag package refuses; 1 for any other.
+func exitStatus(err error) int {
+	switch {
+	case errors.As(err, new(pgStatementsRefusal)):
+		return 3
+	case errors.As(err, new(usageError)):
+		return 2
+	}
+	return 1
 }
 
 // loadtestRoot is where the stack keeps all its state: $LOADTEST_ROOT, or

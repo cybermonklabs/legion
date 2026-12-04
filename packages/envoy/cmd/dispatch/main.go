@@ -69,12 +69,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -423,6 +423,13 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
+	// TextFillPauseBackends is DISPATCH_TEXT_FILL_PAUSE_BACKENDS: the count of other client
+	// backends of the database in a transaction at which the keyword fill pauses between batches.
+	// Unset, it is textversions.DefaultPauseBackends, 2: the smallest count that at most 1 % of the
+	// one-second readings of the load-test calibration reached (7,020 readings of `main` at
+	// 9b729523 replaying production's writes: 1 or more in 5.84 %, 2 or more in 0.56 %; the build
+	// bucket's out/INFRA-7301/infra7301-cal-260de79b/3b1b88fb-b540-426b-8c84-47b67af30219/).
+	TextFillPauseBackends int
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
@@ -823,10 +830,6 @@ func main() {
 	// installation, so it counts on nothing.
 	gitHubCalls := githubrate.NewCounter()
 
-	// The answers reads this process serves, each timed from the moment it enters the route's
-	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, below) pauses on them, so the two share this one Latency.
-	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
 		WebDistDir:     webDistDir,
@@ -850,7 +853,6 @@ func main() {
 		AgentPublisher: agentPublisher,
 		Files:          fileStore,
 		Lifetime:       ctx,
-		AnswersLatency: answersLatency,
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow).
 	built.MergeWindowRepos = mergeWindow
@@ -968,13 +970,12 @@ func main() {
 	// each fold and each recount take one transaction-scoped advisory lock, so two processes'
 	// loops, as during a roll, run one of them at a time, and each is exact beside the other's.
 	//
-	// Deliberately NOT leased, in three classes:
-	//   - already claims its own work, so two processes never do one unit of it twice: the
-	//     embedding queue (embedqueue, `for update skip locked`), the task progress
-	//     reconciliation (`for no key update ... skip locked`), the delivery intakes (each
-	//     delivers from its durable only while it holds that durable's duty.Hold, which
-	//     delivery.StartIntakes takes) and the Legion state intake (likewise under its own
-	//     durable's hold, legion.StartIntake).
+	// The embedding queue and its coverage pass share a hold. The holder reads the fleet
+	// gate and renews on the lease pool, and only takes due batches while the gate is on.
+	//
+	// Other loops without a session-level lease:
+	//   - task progress reconciliation takes its rows `for no key update ... skip locked`.
+	//     The delivery and Legion state intakes deliver only under their durable's hold.
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
@@ -1089,6 +1090,16 @@ func main() {
 	textVersionsLeases, err := textversions.ReserveLeases(leaseCallers)
 	if err != nil {
 		slog.Error("dispatch: reserve the lease pool for the keyword fill", "error", err)
+		os.Exit(1)
+	}
+	upkeepLeases, err := upkeep.ReserveLeases(leaseCallers)
+	if err != nil {
+		slog.Error("dispatch: reserve the lease pool for search upkeep", "error", err)
+		os.Exit(1)
+	}
+	embeddingLeases, err := embedqueue.ReserveLeases(leaseCallers)
+	if err != nil {
+		slog.Error("dispatch: reserve the lease pool for the embedding queue", "error", err)
 		os.Exit(1)
 	}
 	// Every caller of the lease pool has reserved its connection now, so the count is this
@@ -1266,24 +1277,8 @@ func main() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	upkeepWake := listenerHub.Wake(upkeep.Channel)
 
-	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
-	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
-	// to embed needs no other wiring change and no person-run step to cover existing content.
-	// It gets a rate-limited wrapper around the same client api.Deps holds unwrapped above
-	// (embedder, BuildAppContext's Embedder option): the queue is the only embedqueue caller, and
-	// pacing only its calls - never a live search request's own query embedding, which always
-	// goes straight through the unwrapped client - is what keeps saturating background work from
-	// taking live search down with it (LEGION-549 round 5; embed.RateLimitedEmbedder's own doc
-	// comment has the AIMD mechanism and the headroom this leaves). Deps.Paced makes the wrapper
-	// and keeps it as the queue's pace, so the pace's wait renews the queue's claim on the rows it
-	// waits to embed, and a canary that meets an outage backs the pace off. A nil embedder (meaning
-	// search off) stays nil rather than becoming a non-nil wrapper around nothing, which
-	// embedqueue.Run's own nil check depends on. The queue starts before this process registers
-	// below; it embeds and drops only while its embedder's identity is the active one, which every
-	// process decides from the live registry rows (embedqueue, active.go), so a process configured
-	// with another embedder than the fleet's leaves the vectors as they are.
-	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: embeddingsWake}.Paced())
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own
@@ -1657,15 +1652,13 @@ func main() {
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it
 	// serves and fills, its passes woken by every commit that wrote an event (its own wake on
 	// api.EventsChannel, above), and every other process stands by for the hold, woken by a
-	// hold's release and a 10 s retry. A lease taken per pass (duty.RunWoken) would move the fill
-	// between processes from pass to pass, and the pause each batch asks first reads the answers
-	// reads of the process that writes (answersLatency). Its goroutine starts here, once all it
-	// runs with exists, but the fill takes nothing and writes nothing until serving closes, after
-	// the server listens and the registry of live server processes admits this process
+	// hold's release and a 10 s retry. The holder reads the database's load on the lease pool
+	// before it starts each batch, reusing any reading from the last second.
+	// Its goroutine starts here, but the fill takes nothing and writes nothing until serving
+	// closes, after the server listens and the registry of live server processes admits this process
 	// (joinRegistry, below). So it never runs inside a migration, and never in a process that the
-	// registry refuses or is still waiting to admit: its pause reads the answers reads this process
-	// serves, and a process the registry has not admitted serves none. Every way out from here
-	// waits for the fill (waitFill) only once ctx is cancelled, or exits without waiting for it:
+	// registry refuses or is still waiting to admit. Every way out from here waits for the fill
+	// (waitFill) only once ctx is cancelled, or exits without waiting for it:
 	// once ctx is cancelled, a fill still waiting for serving returns at once, having taken
 	// nothing, and a serving fill commits or rolls back its batch in flight and releases its hold
 	// through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts no fill at all:
@@ -1685,13 +1678,14 @@ func main() {
 		go func() {
 			defer close(fillStopped)
 			if err := textversions.Run(ctx, textversions.Config{
-				Leases:       textVersionsLeases,
-				Horizon:      background.EventHorizon(),
-				Latency:      answersLatency,
-				Serving:      serving,
-				Events:       textVersionsEventsWake,
-				Released:     textVersionsReleasedWake,
-				StandbyRetry: boot.SearchFillStandbyRetry,
+				Leases:        textVersionsLeases,
+				Horizon:       background.EventHorizon(),
+				LoadSignal:    textversions.NewLoadSignal(textVersionsLeases),
+				PauseBackends: boot.TextFillPauseBackends,
+				Serving:       serving,
+				Events:        textVersionsEventsWake,
+				Released:      textVersionsReleasedWake,
+				StandbyRetry:  boot.SearchFillStandbyRetry,
 			}); err != nil {
 				slog.Error("dispatch: start the keyword fill", "error", err)
 			}
@@ -1699,19 +1693,11 @@ func main() {
 	}
 	// waitFill waits for the keyword fill to stop; only a cancelled ctx stops it.
 	waitFill := func() { <-fillStopped }
-	// The search coverage counts loop (embedqueue.RunCounts) keeps the counts GET
-	// /api/v1/search/coverage reads: it fills them where no fill has ended, folds the delta rows the
-	// counting triggers write every 10 s, and recounts every kind, each recount starting 11 minutes
-	// less the recount's bound (coverageRecountTimeout) after the one before started, or at a random
-	// time from 10 minutes up to that while the bound is under a minute, so a write the triggers
-	// missed is counted within 11 minutes. It starts at every start, with an embedder or with none,
-	// since the counts follow every write whatever embeds; its goroutine starts here, but like the
-	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
-	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
-	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
-	// returns at once, rolling back the fill, fold or recount in flight. The four
-	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the fill's
-	// timeout, its first retry bound and the route's bound, and make fills fail, for a test of each.
+	// Keep folding and recounting the release before's counts while its triggers stand.
+	// Separately repair upkeep counts after the upkeep worker activates them. Both
+	// loops start after serving, with or without an embedder, and stop before the pool closes.
+	// The four DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten
+	// the kept fill's timeout, its first retry bound and the route's bound, and make fills fail.
 	if boot.CoverageFillTimeout > 0 {
 		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
 	}
@@ -1729,7 +1715,15 @@ func main() {
 		defer close(countsStopped)
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
-	waitCounts := func() { <-countsStopped }
+	upkeepRecountStopped := make(chan struct{})
+	go func() {
+		defer close(upkeepRecountStopped)
+		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+	}()
+	waitCounts := func() {
+		<-countsStopped
+		<-upkeepRecountStopped
+	}
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
 	// loop and will not serve: it cancels ctx, waits for all three to stop, which releases the
 	// intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an
@@ -1848,6 +1842,21 @@ func main() {
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop start (above).
 	close(serving)
+	upkeepStopped := make(chan struct{})
+	go func() {
+		defer close(upkeepStopped)
+		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Wake: upkeepWake})
+	}()
+	embeddingStopped := make(chan struct{})
+	go func() {
+		defer close(embeddingStopped)
+		// Only background calls share the queue's pace; API query embeddings use the
+		// same client unwrapped so a background throttle does not delay searches.
+		embedqueue.Run(ctx, embedqueue.Deps{
+			Store: database, Embedder: embedder, Leases: embeddingLeases,
+			Wake: embeddingsWake,
+		}.Paced())
+	}()
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
@@ -1858,6 +1867,8 @@ func main() {
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		<-upkeepStopped
+		<-embeddingStopped
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
@@ -2150,6 +2161,12 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	}
 	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
 		return bootConfig{}, err
+	}
+	if boot.TextFillPauseBackends, err = positiveSetting(env, "DISPATCH_TEXT_FILL_PAUSE_BACKENDS"); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.TextFillPauseBackends == 0 {
+		boot.TextFillPauseBackends = textversions.DefaultPauseBackends
 	}
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err

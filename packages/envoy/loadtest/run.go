@@ -140,7 +140,8 @@ type runConfig struct {
 	// without the flag.
 	copyMeta json.RawMessage
 	// replay is the replay's plan and roster under -source replay; nil under -source requests.
-	replay *replaySetup
+	replay      *replaySetup
+	stubLatency string
 }
 
 // sourceName is the request source: the replay when the run has one, else the route mix.
@@ -209,6 +210,7 @@ func runLoad(args []string) error {
 	copyMetaPath := fs.String("copy-meta", "", "JSON object file that describes the copy a foreign run measures, recorded verbatim in meta.json under copy")
 	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix) or "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go)")
 	rf := registerReplayFlags(fs)
+	stubLatency := fs.Duration("stub-latency", 0, "record the latency of the stub embedder running beside a replay")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -226,6 +228,16 @@ func runLoad(args []string) error {
 		}
 	})
 	replay := *source == sourceReplay
+	if !replay && given["stub-latency"] {
+		return fmt.Errorf("-stub-latency applies only to -source replay")
+	}
+	if *stubLatency < 0 {
+		return fmt.Errorf("-stub-latency must be 0 or more")
+	}
+	var stubLatencyRecord string
+	if given["stub-latency"] {
+		stubLatencyRecord = stubLatency.String()
+	}
 	if replay && given["schedule"] {
 		return fmt.Errorf("-schedule cannot be used with -source replay: a replay does not follow schedule factors")
 	}
@@ -463,10 +475,11 @@ func runLoad(args []string) error {
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
 		cgroupRoot: cgroupCPURoot, xactInterval: *xactInterval,
 		// Fewer editors than documents edit only as many documents as there are editors.
-		editors:  editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
-		args:     recordedArgs(fs),
-		copyMeta: copyMeta,
-		replay:   rs,
+		editors:     editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
+		args:        recordedArgs(fs),
+		copyMeta:    copyMeta,
+		replay:      rs,
+		stubLatency: stubLatencyRecord,
 	}, sf)
 }
 
@@ -747,15 +760,17 @@ type populationSummary struct {
 }
 
 type metaFile struct {
-	Step        string    `json:"step"`
-	Args        []string  `json:"args"`
-	Start       time.Time `json:"start"`
-	WindowStart time.Time `json:"window_start"`
-	WindowEnd   time.Time `json:"window_end"`
-	End         time.Time `json:"end,omitzero"`
-	Nproc       int       `json:"nproc"`
-	CPUModel    string    `json:"cpu_model"`
-	Kernel      string    `json:"kernel"`
+	Step               string    `json:"step"`
+	Args               []string  `json:"args"`
+	Start              time.Time `json:"start"`
+	WindowStart        time.Time `json:"window_start"`
+	WindowEnd          time.Time `json:"window_end"`
+	PendingAtWindowEnd *int      `json:"pending_at_window_end,omitempty"`
+	PendingReadAt      time.Time `json:"pending_read_at,omitzero"`
+	End                time.Time `json:"end,omitzero"`
+	Nproc              int       `json:"nproc"`
+	CPUModel           string    `json:"cpu_model"`
+	Kernel             string    `json:"kernel"`
 	// BoxBusyBefore is the box's busy fraction over the BoxBusyBeforeWindowS seconds before the
 	// step, from /proc/stat; null when /proc/stat gave no ticks.
 	BoxBusyBefore        *float64 `json:"box_busy_before"`
@@ -820,6 +835,9 @@ type metaFile struct {
 	Copy json.RawMessage `json:"copy,omitempty"`
 	// Replay is the replay's inputs, build and heap-profile times under -source replay.
 	Replay *replayMetaRecord `json:"replay,omitempty"`
+
+	WindowEndBurst *windowEndBurstRecord `json:"window_end_burst,omitempty"`
+	StubLatency    string                `json:"stub_latency,omitempty"`
 }
 
 func execute(cfg runConfig, sf seedFile) error {
@@ -882,6 +900,24 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 		meta.Replay = &st.replay.meta
+		meta.StubLatency = cfg.stubLatency
+	}
+
+	var pendingConn *pgx.Conn
+	var pendingQuery replayPendingReader
+	if st.replay != nil && st.replay.comparison {
+		setup, stopSetup := context.WithTimeout(ctx, pgReadTimeout)
+		pendingConn, _, err = localReplayDB(setup, "dispatch")
+		if err != nil {
+			stopSetup()
+			return fmt.Errorf("replay: connect for embedding backlog read: %w", err)
+		}
+		defer pendingConn.Close(context.Background())
+		pendingQuery, err = replayPendingQuery(setup, pendingConn)
+		stopSetup()
+		if err != nil {
+			return fmt.Errorf("replay: prepare embedding backlog read: %w", err)
+		}
 	}
 
 	st.consumers.Start, st.consumers.StartError = st.readStreamConsumers("start")
@@ -897,6 +933,24 @@ func execute(cfg runConfig, sf seedFile) error {
 
 	st.openWindow(time.Now())
 	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
+	var pendingAtEnd chan replayCountSample
+	if pendingConn != nil {
+		pendingAtEnd = make(chan replayCountSample, 1)
+		go func() {
+			backlog, err := readReplayPendingAt(ctx, pendingConn, pendingQuery, st.winEnd)
+			if err != nil {
+				lg.Printf("replay: read embedding backlog at window end: %v", err)
+			}
+			pendingAtEnd <- backlog
+		}()
+	}
+	var burstDone chan windowEndBurstRecord
+	if st.replay != nil && len(st.replay.burstIssues) > 0 {
+		burstDone = make(chan windowEndBurstRecord, 1)
+		go func() {
+			burstDone <- runWindowEndBurst(ctx, a, st.replay.burstIssues, st.winStart, st.winEnd)
+		}()
+	}
 	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
 	lg.Printf("window %s to %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339))
 
@@ -941,6 +995,16 @@ func execute(cfg runConfig, sf seedFile) error {
 	lg.Printf("generators done at %s; grace %s", time.Since(st.start).Round(time.Second), cfg.grace)
 	time.Sleep(cfg.grace)
 	pr.wait()
+	if pendingAtEnd != nil {
+		if backlog := <-pendingAtEnd; !backlog.At.IsZero() {
+			meta.PendingAtWindowEnd = &backlog.Count
+			meta.PendingReadAt = backlog.At
+		}
+	}
+	if burstDone != nil {
+		burst := <-burstDone
+		meta.WindowEndBurst = &burst
+	}
 	cancel()
 	if ed != nil {
 		ed.wait()
@@ -985,6 +1049,10 @@ func execute(cfg runConfig, sf seedFile) error {
 	lg.Printf("accept: %s", sum.Accept.text())
 	if sum.SetAside != nil {
 		lg.Printf("step %s SET ASIDE, neither a pass nor a failure: %s (summary.json set_aside, arrivals.json)", cfg.name, sum.SetAside.Why)
+	}
+	if err := meta.WindowEndBurst.failure(); err != nil {
+		lg.Print(err)
+		return err
 	}
 	if err := stepFailure(sum); err != nil {
 		lg.Print(err)

@@ -1,0 +1,637 @@
+package upkeep_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+)
+
+// WriteRouteIndex walks the same declaration table the production mux uses.
+// Keep both versions in the inventory: new aliases must be classified too.
+func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
+	for _, v := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d routes", v), func(t *testing.T) {
+			var buf bytes.Buffer
+			must(t, api.WriteRouteIndex(&buf, v))
+			type route struct{ Method, Path string }
+			var index struct{ Routes, Items []route }
+			must(t, json.Unmarshal(buf.Bytes(), &index))
+			known := make(map[string]bool)
+			for _, list := range []string{noUpkeepInputWrites[v], upkeepInputWrites[v]} {
+				for _, row := range strings.Split(strings.TrimSpace(list), "\n") {
+					row, _, _ = strings.Cut(row, " #")
+					if known[row] {
+						t.Errorf("duplicate route inventory entry: %s", row)
+					}
+					known[row] = true
+				}
+			}
+			for _, r := range append(index.Routes, index.Items...) {
+				if r.Method == http.MethodGet || r.Method == http.MethodHead {
+					continue
+				}
+				path := strings.TrimPrefix(r.Path, fmt.Sprintf("/api/v%d", v))
+				key := r.Method + " " + path
+				if !known[key] {
+					t.Errorf("unclassified write route: %s", key)
+				}
+				delete(known, key)
+			}
+			for key := range known {
+				t.Errorf("the inventory names a route no longer served: %s", key)
+			}
+		})
+	}
+
+	f := openFixture(t, true)
+	reimport := serveArchitecture(t, f)
+	installWriteWitness(t, f)
+	sources := make(map[string][]string)
+	for version, list := range upkeepInputWrites {
+		for _, row := range strings.Split(strings.TrimSpace(list), "\n") {
+			route, marks, _ := strings.Cut(row, " # ")
+			method, path, _ := strings.Cut(route, " ")
+			pattern := fmt.Sprintf("%s /api/v%d%s", method, version, path)
+			for _, mark := range strings.Split(marks, ", ") {
+				name, _, _ := strings.Cut(mark, " ")
+				sources[pattern] = append(sources[pattern], name)
+			}
+		}
+	}
+	checked := map[string]bool{}
+	var witnessed string
+	router, recording := f.handler, false
+	f.handler = http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		router.ServeHTTP(response, request)
+		if recording {
+			checked[request.Pattern] = true
+			witnessed = request.Pattern
+		}
+	})
+	var issue model.Issue
+	check := func(label string, required []string, call func()) {
+		t.Helper()
+		t.Run(label, func(t *testing.T) {
+			exec(t, f.Pool, `truncate test_upkeep_writes`)
+			last := number(t, f, `select coalesce(max(id),0) from search_upkeep_marks where source=any($1)`, upkeep.OwnSources)
+			witnessed = ""
+			recording = true
+			defer func() { recording = false }()
+			call()
+			assertWriteMarks(t, f, last, required, sources[witnessed])
+		})
+	}
+	check("create issue and primary artifact", []string{"issue_text", "document_version"}, func() {
+		issue = f.create(t, "Inventory issue", "The initial paragraph.")
+	})
+	check("title update", []string{"issue_text"}, func() {
+		f.title(t, issue.Key, "Inventory issue with a new title")
+	})
+	check("same title update", nil, func() {
+		f.title(t, issue.Key, "Inventory issue with a new title")
+	})
+	check("primary upload", []string{"issue_text", "document_version"}, func() {
+		f.upload(t, issue.Key, "spec.md", "A replacement paragraph.")
+	})
+	base := "/api/v1/artifacts/" + issue.PrimaryArtifactID
+	check("primary edit", []string{"issue_text", "document_version"}, func() {
+		f.request(t, http.MethodPost, base+"/edits", map[string]any{"ops": []map[string]string{
+			{"op": "replace", "find": "A replacement paragraph.", "with": "A published edit."},
+		}}, http.StatusOK)
+	})
+	check("named version", []string{"issue_text", "document_version"}, func() {
+		f.named(t, issue)
+	})
+	f.makeDocumentUnloadable(t, issue.PrimaryArtifactID)
+	check("primary rebuild", []string{"issue_text", "document_version"}, func() {
+		f.request(t, http.MethodPost, base+"/rebuild", map[string]string{"markdown": "Rebuilt primary text."}, http.StatusOK)
+	})
+	check("agent file upload", []string{"document_version"}, func() {
+		f.agentUpload(t, "/api/v1/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts")
+	})
+	var untouched struct{ Artifact model.Artifact }
+	must(t, json.Unmarshal(f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		map[string]string{"name": "untouched.md", "content": ""}, http.StatusCreated), &untouched))
+	check("remove untouched document", []string{"document_version"}, func() {
+		f.request(t, http.MethodDelete, "/api/v1/artifacts/"+untouched.Artifact.ID, nil, http.StatusNoContent)
+	})
+	f.upload(t, issue.Key, "verification.md", ":::check{#audit surface=\"cli\" run=\"go test\"}\nCheck the inventory.\n:::\n")
+	check("check result", []string{"result"}, func() {
+		f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", map[string]string{
+			"check": "audit", "verdict": "pass", "commit": strings.Repeat("a", 40), "surface": "cli",
+		}, http.StatusCreated)
+	})
+	check("handoff", []string{"handoff"}, func() {
+		f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/implement", map[string]any{
+			"actor": map[string]string{"kind": "session", "id": "inventory-worker"}, "body": `{"what":"Finished"}`,
+		}, http.StatusCreated)
+	})
+	const arch = "/api/v1/projects/UP/architecture-sources/example/repo"
+	f.request(t, http.MethodPut, arch, map[string]string{"branch": "main"}, http.StatusOK)
+	check("component import", []string{"component"}, func() {
+		f.request(t, http.MethodPost, arch+"/sync", nil, http.StatusOK)
+	})
+	reimport()
+	check("component replacement", []string{"component"}, func() {
+		f.request(t, http.MethodPost, arch+"/sync", nil, http.StatusOK)
+	})
+	check("component removal", []string{"component"}, func() {
+		f.request(t, http.MethodDelete, arch, nil, http.StatusNoContent)
+	})
+	for _, path := range []string{"/api/v1/projects/UP/architecture-sources/sync", "/api/v1/projects/UP/architecture-source/sync"} {
+		f.request(t, http.MethodPut, arch, map[string]string{"branch": "main"}, http.StatusOK)
+		check(path, []string{"component"}, func() { f.request(t, http.MethodPost, path, nil, http.StatusOK) })
+		f.request(t, http.MethodDelete, arch, nil, http.StatusNoContent)
+	}
+	for _, version := range []int{1, 2} {
+		prefix := fmt.Sprintf("/api/v%d", version)
+		project := prefix + "/projects/UP"
+		issuePath := prefix + "/issues/" + issue.Key
+		check("project document upload "+prefix, []string{"document_version"}, func() {
+			f.request(t, http.MethodPost, project+"/artifacts", map[string]string{
+				"name": fmt.Sprintf("inventory-v%d.md", version), "content": "Project document.",
+			}, http.StatusCreated)
+		})
+		for _, post := range []struct {
+			kind refs.ItemKind
+			path string
+		}{{refs.ItemComment, issuePath + "/comments"}, {refs.ItemMessage, issuePath + "/messages"}} {
+			var created struct{ ID string }
+			must(t, json.Unmarshal(f.request(t, http.MethodPost, post.path, map[string]string{"body": "Its window must go."}, http.StatusCreated), &created))
+			tx := begin(t, f, pgx.ReadCommitted)
+			written, err := refs.WriteItemWindows(t.Context(), tx, post.kind, created.ID)
+			must(t, err)
+			if !written {
+				t.Fatalf("%s %s did not produce a window", post.kind, created.ID)
+			}
+			must(t, tx.Commit(t.Context()))
+			check(fmt.Sprintf("remove %s window %s", post.kind, prefix), []string{post.kind.WindowKind()}, func() {
+				f.request(t, http.MethodDelete, prefix+"/"+string(post.kind)+"s/"+created.ID, nil, http.StatusOK)
+			})
+		}
+	}
+	specSlug := textAt(t, f, `select slug from artifacts where id=$1`, issue.PrimaryArtifactID)
+	projectSlug := textAt(t, f, `select slug from artifacts where project_key='UP' and name='inventory-v1.md'`)
+	for _, target := range []struct {
+		path, body string
+		marks      []string
+	}{
+		{"/api/v1/issues/" + issue.Key + "/artifacts/" + specSlug, "Rebuilt primary text.", []string{"document_version", "issue_text"}},
+		{"/api/v1/projects/UP/artifacts/" + projectSlug, "Project document.", []string{"document_version"}},
+	} {
+		check(target.path+"/edits", target.marks, func() {
+			f.request(t, http.MethodPost, target.path+"/edits", map[string]any{"ops": []map[string]string{
+				{"op": "replace", "find": target.body, "with": "Document body edited through its slug."},
+			}}, http.StatusOK)
+		})
+		check(target.path+"/versions", target.marks, func() {
+			f.request(t, http.MethodPost, target.path+"/versions", map[string]string{"summary": "Named through its slug"}, http.StatusCreated)
+		})
+	}
+	var issueV2 model.Issue
+	check("v2 issue creation", []string{"issue_text", "document_version"}, func() {
+		data := f.request(t, http.MethodPost, "/api/v2/issues", map[string]any{"project": "UP", "title": "Version two", "spec": "Its v2 specification.", "force": true}, http.StatusCreated)
+		must(t, json.Unmarshal(data, &issueV2))
+		if issueV2.Key == "" {
+			t.Fatalf("v2 response has no issue key: %s", data)
+		}
+	})
+	v2Issue := "/api/v2/issues/" + issueV2.Key
+	v2Doc := "/api/v2/artifacts/" + issueV2.PrimaryArtifactID
+	check("v2 issue title", []string{"issue_text"}, func() {
+		f.request(t, http.MethodPatch, v2Issue, map[string]string{"title": "Version two renamed"}, http.StatusOK)
+	})
+	check("v2 primary upload", []string{"issue_text", "document_version"}, func() {
+		f.request(t, http.MethodPost, v2Issue+"/artifacts", map[string]string{"name": "spec.md", "content": "Version two replacement."}, http.StatusCreated)
+	})
+	check("v2 primary edit", []string{"issue_text", "document_version"}, func() {
+		f.request(t, http.MethodPost, v2Doc+"/edits", map[string]any{"ops": []map[string]string{
+			{"op": "replace", "find": "Version two replacement.", "with": "Version two edited."},
+		}}, http.StatusOK)
+	})
+	check("v2 named version", []string{"issue_text", "document_version"}, func() {
+		f.request(t, http.MethodPost, v2Doc+"/versions", map[string]string{"summary": "Version two checkpoint"}, http.StatusCreated)
+	})
+	f.makeDocumentUnloadable(t, issueV2.PrimaryArtifactID)
+	check("v2 primary rebuild", []string{"issue_text", "document_version"}, func() {
+		f.request(t, http.MethodPost, v2Doc+"/rebuilds", map[string]string{"markdown": "Version two repaired."}, http.StatusOK)
+	})
+	must(t, json.Unmarshal(f.request(t, http.MethodPost, "/api/v1/issues/"+issueV2.Key+"/artifacts",
+		map[string]string{"name": "untouched-v2.md", "content": ""}, http.StatusCreated), &untouched))
+	check("v2 remove untouched document", []string{"document_version"}, func() {
+		f.request(t, http.MethodDelete, "/api/v2/artifacts/"+untouched.Artifact.ID, nil, http.StatusNoContent)
+	})
+	for _, row := range []struct {
+		api, original string
+		issue         model.Issue
+	}{
+		{"/api/v1", "Document body edited through its slug.", issue},
+		{"/api/v2", "Version two repaired.", issueV2},
+	} {
+		var comment model.Comment
+		check(row.api+" make a suggestion", nil, func() {
+			body := f.request(t, http.MethodPost, row.api+"/issues/"+row.issue.Key+"/comments", map[string]any{
+				"body":       "Replace these words.",
+				"anchor":     map[string]string{"artifact": "spec", "quote": row.original},
+				"suggestion": map[string]string{"replace_with": "The accepted suggestion."},
+			}, http.StatusCreated)
+			must(t, json.Unmarshal(body, &comment))
+		})
+		check(row.api+" accept a suggestion", []string{"document_version", "issue_text"}, func() {
+			if row.api == "/api/v1" {
+				f.request(t, http.MethodPost, row.api+"/comments/"+comment.ID+"/accept", nil, http.StatusOK)
+			} else {
+				f.request(t, http.MethodPut, row.api+"/comments/"+comment.ID+"/state", map[string]string{"state": "accepted"}, http.StatusOK)
+			}
+		})
+		pending := f.insertedComment(t, row.api, row.issue, "accepted ")
+		check(row.api+" delete the pending insert and settle its removal", []string{"document_version", "issue_text"}, func() {
+			f.request(t, http.MethodDelete, row.api+"/comments/"+pending, nil, http.StatusOK)
+		})
+	}
+	check("v2 agent upload", []string{"document_version"}, func() {
+		f.agentUpload(t, "/api/v2/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts")
+	})
+	check("v2 check result", []string{"result"}, func() {
+		f.request(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", map[string]string{
+			"check": "audit", "verdict": "pass", "commit": strings.Repeat("b", 40), "surface": "cli",
+		}, http.StatusCreated)
+	})
+	check("v2 handoff", []string{"handoff"}, func() {
+		f.request(t, http.MethodPost, v2Issue+"/handoffs", map[string]any{
+			"phase": "implement", "actor": map[string]string{"kind": "session", "id": "inventory-worker"}, "body": `{"what":"Finished v2"}`,
+		}, http.StatusCreated)
+	})
+	f.request(t, http.MethodPut, arch, map[string]string{"branch": "main"}, http.StatusOK)
+	check("v2 architecture sync", []string{"component"}, func() {
+		f.request(t, http.MethodPost, "/api/v2/projects/UP/architecture-syncs", map[string]any{"repos": []string{"example/repo"}}, http.StatusOK)
+	})
+	check("v2 architecture source removal", []string{"component"}, func() {
+		f.request(t, http.MethodDelete, "/api/v2/projects/UP/architecture-sources/example/repo", nil, http.StatusNoContent)
+	})
+	for _, version := range []int{1, 2} {
+		prefix := fmt.Sprintf("/api/v%d", version)
+		projectDocumentID := textAt(t, f, `select id::text from artifacts where project_key='UP' and name=$1`,
+			fmt.Sprintf("inventory-v%d.md", version))
+		projectDocument := prefix + "/artifacts/" + projectDocumentID
+		check(prefix+" standalone document comment", nil, func() {
+			f.request(t, http.MethodPost, projectDocument+"/comments", map[string]string{"body": "A comment on a standalone document."}, http.StatusCreated)
+		})
+		var documentAsk model.Ask
+		check(prefix+" standalone document ask", nil, func() {
+			data := f.request(t, http.MethodPost, projectDocument+"/asks", map[string]string{"question": "How should this document change?"}, http.StatusCreated)
+			must(t, json.Unmarshal(data, &documentAsk))
+		})
+		for _, row := range []struct {
+			suffix, state string
+			input         map[string]any
+		}{
+			{"answer", "answered", map[string]any{"text": "Keep it.", "expected_edited_at": nil}},
+			{"decline", "declined", map[string]any{"reason": "Not mine to decide."}},
+			{"resolve", "resolved", map[string]any{"reason": "No change needed."}},
+		} {
+			ask := documentAsk
+			if row.suffix != "answer" {
+				check(prefix+" open issue ask to "+row.suffix, nil, func() {
+					data := f.request(t, http.MethodPost, prefix+"/issues/"+issue.Key+"/asks",
+						map[string]string{"question": "A new question to " + row.suffix + "?"}, http.StatusCreated)
+					must(t, json.Unmarshal(data, &ask))
+				})
+			}
+			check(prefix+" "+row.suffix+" an ask", nil, func() {
+				method := http.MethodPost
+				path := prefix + "/asks/" + ask.ID + "/" + row.suffix
+				if version == 2 {
+					method = http.MethodPut
+					path = prefix + "/asks/" + ask.ID + "/state"
+					row.input["state"] = row.state
+				} else if row.suffix == "resolve" {
+					row.input["kind"] = row.state
+				}
+				f.request(t, method, path, row.input, http.StatusOK)
+			})
+		}
+	}
+	for pattern := range sources {
+		if !checked[pattern] {
+			t.Errorf("no transaction witness for %s", pattern)
+		}
+	}
+	w, _ := f.worker(t)
+	must(t, w.Activate(t.Context()))
+	drain(t, w, f)
+	requireNoMarkLeft(t, f)
+}
+
+func installWriteWitness(t *testing.T, f *fixture) {
+	t.Helper()
+	exec(t, f.Pool, `create table test_upkeep_writes (xid xid8, rel text, op text, before_row jsonb, after_row jsonb);
+		create function test_upkeep_record_write() returns trigger language plpgsql as $$ begin
+			insert into test_upkeep_writes values (pg_current_xact_id(), tg_table_name, tg_op, to_jsonb(old), to_jsonb(new));
+			return null;
+		end $$`)
+	for _, table := range []string{"issues", "artifacts", "artifact_versions", "components", "check_results", "handoffs", "embeddings", "embedding_queue"} {
+		exec(t, f.Pool, `create trigger zz_test_upkeep_writes after insert or update or delete on `+table+`
+			for each row execute function test_upkeep_record_write()`)
+	}
+}
+
+type inventoryMark struct{ xid, source, kind, key, version, direction string }
+
+func assertWriteMarks(t *testing.T, f *fixture, last int, required, allowed []string) {
+	t.Helper()
+	// Count positive and negative marks separately, not net; an import that
+	// removes and re-adds one component must account for both witnessed rows.
+	// Only the columns that feed upkeep are inputs: an event sequence update
+	// to an issue and a file artifact insert do not themselves owe an enqueue.
+	const expected = `with rows as (
+		select xid, rel, op, before_row, after_row, coalesce(after_row,before_row) as row
+		from test_upkeep_writes
+	), numeric as (
+		select xid, 'count' source,
+			case rel when 'artifact_versions' then 'document_version' when 'components' then 'component'
+			when 'check_results' then 'result' when 'handoffs' then 'handoff' end as kind,
+			op as direction, count(*) as n
+		from rows where rel in ('artifact_versions','components','check_results','handoffs') and op in ('INSERT','DELETE')
+		group by 1,2,3,4
+	), texts as (
+		select xid, row->>'key' as key, case when op='UPDATE' then coalesce((
+			select v.id::text from artifacts a join artifact_versions v on v.artifact_id=a.id
+			where a.is_primary and a.issue_key=rows.row->>'key' order by v.number desc limit 1
+		), '') else '' end as version from rows where rel='issues' and
+			(op in ('INSERT','DELETE') or before_row->>'title' is distinct from after_row->>'title')
+		union all select xid, row->>'issue_key', '' from rows where rel='artifacts' and op='INSERT' and row->>'is_primary'='true'
+		union all select w.xid, a.issue_key, w.row->>'id' from rows w
+		join artifacts a on a.id=(w.row->>'artifact_id')::uuid and a.is_primary
+		where w.rel='artifact_versions' and w.op='INSERT'
+	), windows as (
+		select xid, row->>'kind' as kind, jsonb_build_array('',false,(row->>'dead')::boolean)::text as key, op, count(*) as n
+		from rows where rel='embedding_queue' and op='DELETE' and row->>'text_snapshot' ~ '[^[:space:]]'
+		group by 1,2,3,4
+	)
+	select xid::text,source,kind,'' as key,'' as version,direction,n from numeric
+	union all select xid::text,'issue_text','',key,version,'',count(*) from texts group by xid,key,version
+	union all select xid::text,'window',kind,key,'',op,n from windows`
+	const actual = `select xid::text,source,
+		case when source in ('count','window') then coalesce(kind,'') else '' end as kind,
+		case when source='count' then '' else coalesce(key,'') end as key,coalesce(version_id::text,'') as version,
+		case when items>0 then 'INSERT' when items<0 then 'DELETE' else '' end as direction,
+		coalesce(sum(abs(items)),count(*)) as n
+		from search_upkeep_marks where source=any($1) and id>$2 group by 1,2,3,4,5,6`
+	read := func(sql string, args ...any) map[inventoryMark]int {
+		t.Helper()
+		rows, err := f.Pool.Query(t.Context(), sql, args...)
+		must(t, err)
+		defer rows.Close()
+		out := map[inventoryMark]int{}
+		for rows.Next() {
+			var m inventoryMark
+			var n int
+			must(t, rows.Scan(&m.xid, &m.source, &m.kind, &m.key, &m.version, &m.direction, &n))
+			out[m] += n
+		}
+		must(t, rows.Err())
+		return out
+	}
+	got := read(actual, upkeep.OwnSources, last)
+	want := read(expected)
+	for mark, n := range want {
+		if count := got[mark]; count != n {
+			t.Errorf("%+v: %d marks for %d source rows", mark, count, n)
+		}
+	}
+	seen := []string{}
+	for mark, n := range got {
+		if _, expected := want[mark]; !expected {
+			t.Errorf("%+v: %d marks with no source write", mark, n)
+		}
+		source := mark.source
+		if source == "count" {
+			source = mark.kind
+		}
+		if !slices.Contains(allowed, source) {
+			t.Errorf("the route does not declare source %q: %+v", source, mark)
+		}
+		if mark.kind != "" {
+			seen = append(seen, mark.kind)
+		} else {
+			seen = append(seen, mark.source)
+		}
+	}
+	for _, source := range required {
+		if !slices.Contains(seen, source) {
+			t.Errorf("the request did not exercise source %q", source)
+		}
+	}
+}
+
+var upkeepInputWrites = map[int]string{
+	1: `POST /issues # issue_text, document_version
+PATCH /issues/{key} # issue_text
+POST /issues/{key}/artifacts # document_version, issue_text for the primary document
+POST /projects/{key}/artifacts # document_version
+POST /agents/{session_id}/artifacts # document_version
+POST /artifacts/{id}/edits # document_version, issue_text for the primary document
+POST /issues/{key}/artifacts/{slug}/edits # document_version, issue_text for the primary document
+POST /projects/{key}/artifacts/{slug}/edits # document_version
+POST /artifacts/{id}/versions # document_version, issue_text for the primary document
+POST /issues/{key}/artifacts/{slug}/versions # document_version, issue_text for the primary document
+POST /projects/{key}/artifacts/{slug}/versions # document_version
+POST /artifacts/{id}/rebuild # document_version, issue_text for the primary document
+DELETE /artifacts/{id} # document_version
+POST /issues/{key}/results # result
+POST /issues/{key}/handoffs/{phase} # handoff
+POST /projects/{key}/architecture-sources/{owner}/{repo}/sync # component
+POST /projects/{key}/architecture-sources/sync # component
+POST /projects/{key}/architecture-source/sync # component
+DELETE /projects/{key}/architecture-sources/{owner}/{repo} # component
+DELETE /comments/{id} # window, document_version, issue_text if a pending insert is removed
+DELETE /messages/{id} # window
+POST /issues/{key}/comments # document_version, issue_text if it settles a primary document
+POST /artifacts/{id}/comments # document_version if it settles a suggestion
+POST /comments/{id}/accept # document_version, issue_text for the primary document
+POST /issues/{key}/asks # document_version, issue_text if it settles a primary document
+POST /artifacts/{id}/asks # document_version if it settles a document
+POST /asks/{id}/answer # document_version, issue_text if it settles a primary document
+POST /asks/{id}/decline # document_version, issue_text if it settles a primary document
+POST /asks/{id}/resolve # document_version, issue_text if it settles a primary document`,
+	2: `POST /issues # issue_text, document_version
+PATCH /issues/{key} # issue_text
+POST /issues/{key}/artifacts # document_version, issue_text for the primary document
+POST /projects/{key}/artifacts # document_version
+POST /agents/{session_id}/artifacts # document_version
+POST /artifacts/{id}/edits # document_version, issue_text for the primary document
+POST /artifacts/{id}/versions # document_version, issue_text for the primary document
+POST /artifacts/{id}/rebuilds # document_version, issue_text for the primary document
+DELETE /artifacts/{id} # document_version
+POST /issues/{key}/results # result
+POST /issues/{key}/handoffs # handoff
+POST /projects/{key}/architecture-syncs # component
+DELETE /projects/{key}/architecture-sources/{owner}/{repo} # component
+DELETE /comments/{id} # window, document_version, issue_text if a pending insert is removed
+DELETE /messages/{id} # window
+POST /issues/{key}/comments # document_version, issue_text if it settles a primary document
+POST /artifacts/{id}/comments # document_version if it settles a suggestion
+PUT /comments/{id}/state # document_version, issue_text for accepting a suggestion
+POST /issues/{key}/asks # document_version, issue_text if it settles a primary document
+POST /artifacts/{id}/asks # document_version if it settles a document
+PUT /asks/{id}/state # document_version, issue_text if it settles a primary document`,
+}
+
+// These routes leave no change to the columns and row counts that search upkeep
+// reads. Some still update unrelated columns (for example, the event sequence).
+var noUpkeepInputWrites = map[int]string{
+	1: `POST /agents/{session_id}/messages
+PATCH /artifacts/{id}
+POST /artifacts/{id}/approval-requests
+POST /artifacts/{id}/blocks/{block_id}/keep
+POST /artifacts/{id}/plan-reviews
+POST /artifacts/{id}/reviews
+POST /artifacts/{id}/versions/{number}/reviews
+DELETE /artifacts/{id}/subscribers/{session_id}
+PUT /asks/{id}/asked-of
+PUT /asks/{id}/followers/{session_id}
+DELETE /asks/{id}/followers/{session_id}
+PATCH /asks/{id}
+POST /broadcasts
+POST /comments/{id}/deliveries
+PUT /comments/{id}/followers/{session_id}
+DELETE /comments/{id}/followers/{session_id}
+PATCH /comments/{id}
+POST /comments/{id}/reject
+POST /comments/{id}/reopen
+POST /comments/{id}/reply
+POST /comments/{id}/resolve
+POST /credential-grants/{id}/revoke
+POST /credential-requests/machine-lookup
+POST /credential-requests/{id}/approve
+POST /credential-requests/{id}/deny
+POST /credential-requests/{id}/dismiss
+POST /delivery/session-groups
+DELETE /delivery/session-groups/{id}
+PATCH /delivery/session-groups/{id}
+POST /deploys
+POST /going/requests
+POST /issues/{key}/claim
+DELETE /issues/{key}/claim
+PUT /issues/{key}/design-gates
+POST /issues/{key}/messages
+PUT /issues/{key}/plans/{id}
+POST /issues/{key}/results/dry-run
+PUT /issues/{key}/role-holders
+POST /issues/{key}/status-change
+PUT /issues/{key}/steps/{id}
+PUT /issues/{key}/steps/{id}/commit-set
+PUT /issues/{key}/steps/{id}/experiment
+PUT /issues/{key}/steps/{id}/rating
+DELETE /issues/{key}/subscribers/{session_id}
+POST /machine-logins/{id}/revoke
+POST /markdown/file-round-trip
+POST /markdown/round-trip
+POST /me/agent-tokens
+DELETE /me/agent-tokens/{id}
+PATCH /me/agent-tokens/{id}
+PUT /me/agents/{session_id}/state
+PUT /me/asks/{id}/snooze
+DELETE /me/asks/{id}/snooze
+PUT /me/documents/{id}/read
+POST /me/inbox/dismiss
+POST /me/inbox/read
+PUT /me/issues/{key}/state
+PUT /me/threads/{id}/read
+PATCH /messages/{id}
+POST /messages/{id}/deliveries
+POST /messages/{id}/deliveries/{attempt}/accept
+POST /messages/{id}/reply
+POST /priorities
+DELETE /priorities/{id}
+PATCH /priorities/{id}
+POST /projects
+PUT /projects/{key}/architecture-sources/{owner}/{repo}
+PUT /projects/{key}/default-assignee
+PUT /projects/{key}/default-repository
+PUT /projects/{key}/gated-steps
+PUT /projects/{key}/proven-sessions
+DELETE /projects/{key}/proven-sessions
+POST /projects/{key}/related
+PUT /projects/{key}/controller
+DELETE /projects/{key}/legion/daemon
+PUT /projects/{key}/legion/daemon
+POST /projects/{key}/results
+PUT /projects/{key}/spec-sources/{owner}/{repo}
+DELETE /projects/{key}/spec-sources/{owner}/{repo}
+POST /results/{id}/retract
+POST /search-records/{id}/opened-hits
+PUT /settings/delivery
+POST /signins/{id}/revoke`,
+	2: `POST /agents/{session_id}/messages
+PATCH /artifacts/{id}
+POST /artifacts/{id}/approval-requests
+POST /artifacts/{id}/plan-reviews
+POST /artifacts/{id}/reviews
+DELETE /artifacts/{id}/subscribers/{session_id}
+PUT /asks/{id}/followers/{session_id}
+DELETE /asks/{id}/followers/{session_id}
+PATCH /asks/{id}
+POST /broadcasts
+POST /comments/{id}/deliveries
+PATCH /comments/{id}
+POST /comments/{id}/replies
+DELETE /credential-grants/{id}
+PUT /credential-requests/{id}/state
+POST /deploys
+POST /going-requests
+PUT /issues/{key}/claim
+DELETE /issues/{key}/claim
+PUT /issues/{key}/decisions/{block_id}/state
+POST /issues/{key}/messages
+PUT /issues/{key}/plans/{id}
+POST /issues/{key}/results/dry-run
+PUT /issues/{key}/role-holder-set
+PUT /issues/{key}/steps/{id}
+PUT /issues/{key}/steps/{id}/commit-set
+PUT /issues/{key}/steps/{id}/experiment
+PUT /issues/{key}/steps/{id}/rating
+DELETE /issues/{key}/subscribers/{session_id}
+POST /machine-login-lookups
+DELETE /machine-logins/{id}
+POST /markdown-file-round-trips
+POST /markdown-round-trips
+POST /me/agent-tokens
+DELETE /me/agent-tokens/{id}
+PATCH /me/agent-tokens/{id}
+PATCH /me/marks
+PATCH /me/marks/{kind}/{id}
+DELETE /me/signins/{id}
+PATCH /messages/{id}
+POST /messages/{id}/deliveries
+PUT /messages/{id}/deliveries/{attempt}/state
+POST /messages/{id}/replies
+POST /priorities
+DELETE /priorities/{id}
+PATCH /priorities/{id}
+POST /projects
+PATCH /projects/{key}
+PUT /projects/{key}/architecture-sources/{owner}/{repo}
+PUT /projects/{key}/controller
+PUT /projects/{key}/legion/daemon
+DELETE /projects/{key}/legion/daemon
+POST /projects/{key}/related-searches
+PUT /results/{id}/state
+POST /search-records/{id}/opened-hits
+POST /session-groups
+DELETE /session-groups/{id}
+PATCH /session-groups/{id}
+PUT /settings/delivery`,
+}

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -66,9 +65,10 @@ type Config struct {
 	Leases *pgxpool.Pool
 	// Horizon is the process's one event horizon, which every pass reads the log up to.
 	Horizon *events.Horizon
-	// Latency is the statistic of the answers reads this process serves, which the server
-	// records and the fill pauses on before each batch (pauser).
-	Latency *sessionanswers.Latency
+	// LoadSignal reads the database's load on the lease pool, outside a batch's transaction.
+	LoadSignal LoadSignal
+	// PauseBackends is the positive transaction count at or above which the fill pauses.
+	PauseBackends int
 	// Serving is closed once this process serves: it listens and the registry of live server
 	// processes admitted it (cmd/dispatch). Run takes nothing and writes nothing before, and
 	// nothing at all in a process the registry refuses.
@@ -91,11 +91,10 @@ type Config struct {
 	// StandbyRetry or standbyRetry, the bounds of its take and release of the hold, the hold's
 	// renewals and its loss deadline (duty.HoldOptions.Clock), the passes' waits (await), the check
 	// of the hold's loss deadline (lost), the caught-up line's pace, the filler's re-reads of the
-	// horizon and its rest after a batch, and the pause before each batch: the times it asks whether
-	// the answers reads are slow at and its waits between asks (newPauser), so any read Latency
-	// records must be timed on this clock too. Nil is the wall clock (clock.Real), and no deployment
-	// sets it: cmd/dispatch passes none, as it passes no Logger. A test sets a clocktest.Fake, so the
-	// waits it asserts come at the moments it moves the fake to.
+	// horizon and its rest after a batch, and the pause's sample times and sleeps. Nil is the wall
+	// clock (clock.Real), and no deployment sets it: cmd/dispatch passes none, as it passes no
+	// Logger. A test sets a clocktest.Fake, so the waits it asserts come at the moments it moves the
+	// fake to.
 	Clock clock.Clock
 	// waiting, when set, is called in await before it waits for the next pass, with the wait due
 	// then, zero for none, on the fill's own goroutine. awaitingServing, when set, is called in run
@@ -115,10 +114,10 @@ type Config struct {
 // signalled, each up to one read of the horizon (filler.pass); while the horizon stands below an
 // id a read of it saw, it reads it again 1 s and then up to 8 s later, and otherwise it holds no
 // timer, so a fill caught up with nothing written sends no statement but its hold's renewal.
-// Before each batch it asks the answers reads' pause (pauser), and each batch checks in its own
-// transaction that the hold is still this holder's (filler.batch). Once the hold is lost it
-// writes nothing more and stands by again. A pass that fails is tried again 1 s later, doubling
-// to a minute, with its error logged each time.
+// Before each batch it checks the database's load (pauser), and each batch checks in its own
+// transaction that the hold is still this holder's (filler.batch). Once the hold is
+// lost the fill writes nothing more and stands by again. A pass that fails is tried again 1 s
+// later, doubling to a minute, with its error logged each time.
 //
 // When ctx ends the batch in flight commits or rolls back, and the holder releases its hold, so
 // a standby takes it at once, before Run returns. Run answers an error only for a Config it cannot
@@ -147,8 +146,10 @@ func newRunner(cfg Config) (*runner, error) {
 		return nil, errors.New("keyword fill: no lease pool to take the hold on")
 	case cfg.Horizon == nil:
 		return nil, errors.New("keyword fill: no event horizon to read the log up to")
-	case cfg.Latency == nil:
-		return nil, errors.New("keyword fill: no answers read latency to pause on")
+	case cfg.LoadSignal == nil:
+		return nil, errors.New("keyword fill: no database load signal to pause on")
+	case cfg.PauseBackends < 1:
+		return nil, errors.New("keyword fill: pause bound must be a positive backend count")
 	case cfg.Serving == nil:
 		return nil, errors.New("keyword fill: no channel that says the process serves")
 	}
@@ -166,7 +167,8 @@ func newRunner(cfg Config) (*runner, error) {
 	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0)
 	fill.logger = logger
 	fill.holder = uuid.New()
-	fill.pause = newPauser(cfg.Latency, logger, c).waitUntilFast
+	pause := &pauser{signal: cfg.LoadSignal, bound: cfg.PauseBackends, clock: c, logger: logger}
+	fill.pause = pause.waitUntilBelowBound
 	return &runner{cfg: cfg, fill: fill}, nil
 }
 

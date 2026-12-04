@@ -42,6 +42,15 @@
 # it itself, before it starts its step; on the faked stack, (q) a step beside
 # LOADTEST_SERVER_CPUS under a CPU quota whose generator list is unset, and one whose list is auto,
 # run loadgen run on the list auto gives, while with no quota an unset list stays unset.
+# (r) a replay drains after the load and before stopping Dispatch, skips a failed load,
+# and keeps its counters and drain record when the drain reached its bound; (s) under
+# LOADTEST_COMPARISON_REPORTS=1 a comparison step creates pg_stat_statements after its reset and
+# before its statement collector, starts that collector through start_sampler with the stack's
+# direct Postgres port, its -keep and its ready and stop files, stops it after the drain and waits
+# for its file before Dispatch stops, and then writes the two reports; a collector that exits 3
+# before its first reading leaves pg-statements-refused.json and the step goes on, one that exits
+# 2 or 1 fails the step and leaves none; a step that is not a comparison, and a calibration step
+# (the variable unset), start no collector and write neither report.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -100,6 +109,8 @@ printf '200000 100000\n' >"${quota2}/cpu.max"
 printf '0-1\n' >"${quota2}/cpuset.cpus.effective"
 export LOADTEST_CGROUP_ROOT="$no_cgroup"
 
+# The comparison's reports are each row's own choice, whatever the shell running this test holds.
+unset LOADTEST_COMPARISON_REPORTS LOADTEST_TEST_PG_STATEMENTS
 step_args=(--events 0 --sessions 1 --requests 0)
 
 # start_first ROOT CMD...: start CMD as the first run on ROOT and wait until it is inside the fake
@@ -222,6 +233,12 @@ expect_refused_before_build() {
 }
 expect_refused_before_build "a --replay step with --events" "--events is not a replay flag" \
   bash "$run_step" replay-step --replay --events 1
+expect_refused_before_build "a non-replay step with --window-end-burst" "--window-end-burst requires --replay" \
+  bash "$run_step" burst-step "${step_args[@]}" --window-end-burst 480
+for value in -1 3.5; do
+  expect_refused_before_build "a replay step with --window-end-burst $value" "--window-end-burst '$value' is not a non-negative whole number" \
+    bash "$run_step" burst-step --replay --window-end-burst "$value"
+done
 expect_refused_before_build "a --replay step with --dispatch-commit deadbeef" "--dispatch-commit 'deadbeef' names no commit" \
   bash "$run_step" replay-step --replay --dispatch-commit deadbeef
 expect_refused_before_build "a --replay step without LOADTEST_REPLAY_ISSUE" "LOADTEST_REPLAY_ISSUE is required" \
@@ -300,6 +317,23 @@ case "$1" in
     fi
     ;;
   build-info) echo "abc123 false" ;;
+  reset)
+    printf '%s\n' reset >>"$LOADTEST_ROOT/comparison-calls"
+    ;;
+  pg-statements-extension)
+    printf '%s\n' pg-statements-extension >>"$LOADTEST_ROOT/comparison-calls"
+    ;;
+  drain)
+    printf '%s\n' "drain $3" >>"$LOADTEST_ROOT/comparison-calls"
+    if [ "${LOADTEST_TEST_DRAIN:-}" = bound ]; then
+      printf '{"reason":"bound","seconds":%s}\n' "$3" >"$2/drain.json"
+      exit 1
+    fi
+    printf '{"reason":"drained"}\n' >"$2/drain.json"
+    ;;
+  stop)
+    printf '%s\n' stop >>"$LOADTEST_ROOT/comparison-calls"
+    ;;
   loadgen)
     case "$2" in
       box-busy)
@@ -307,7 +341,61 @@ case "$1" in
         reading=$(sed -n "$(wc -l <"${LOADTEST_ROOT}/box-busy-calls")p" "${LOADTEST_TEST_BUSY:-/dev/null}")
         echo "${reading:-0}"
         ;;
+      pg-counters)
+        printf '%s\n' "pg-counters $4" >>"$LOADTEST_ROOT/comparison-calls"
+        printf '{}\n' >"$6/pg-counters-$4.json"
+        ;;
+      embed-pending | load-signal)
+        printf '%s start\n' "$2" >>"$LOADTEST_ROOT/comparison-calls"
+        : >"$6"
+        until [ -f "$8" ]; do sleep 0.05; done
+        printf '%s stop\n' "$2" >>"$LOADTEST_ROOT/comparison-calls"
+        printf '[{"at":"2026-12-03T00:00:01.100Z","count":0}]\n' >"$4/$2.json"
+        if [ "$2" = embed-pending ] && [ -f "$4/drain.json" ]; then
+          jq --slurpfile meta "$4/meta.json" '. + ($meta[0] | {window_end_burst, stub_latency, pending_at_window_end, pending_read_at})
+            | .embedding_drain_seconds_from_window_end = 1.1' "$4/drain.json" >"$4/drain.tmp"
+          mv -- "$4/drain.tmp" "$4/drain.json"
+        fi
+        ;;
+      pg-statements)
+        # The collector: its arguments one a line in pg-statements-args, then, under
+        # LOADTEST_TEST_PG_STATEMENTS=refuse, usage or fail, the exit at its start of a database
+        # with no pg_stat_statements (3), a usage error (2) or a failed connection (1). Else it
+        # takes its first reading, and once the stop file appears it writes its file a moment
+        # later, so a step that did not wait for it stops Dispatch first.
+        shift 2
+        printf '%s\n' "$@" >"$LOADTEST_ROOT/pg-statements-args"
+        printf '%s\n' "pg-statements start" >>"$LOADTEST_ROOT/comparison-calls"
+        case ${LOADTEST_TEST_PG_STATEMENTS:-} in
+          refuse)
+            printf '%s\n' "loadgen pg-statements: the database dispatch has no pg_stat_statements extension" "a later line" >&2
+            exit 3
+            ;;
+          usage)
+            echo "loadgen pg-statements: -pg or -pg-file is required: the step's database" >&2
+            exit 2
+            ;;
+          fail)
+            echo "loadgen pg-statements: failed to connect to the step's database" >&2
+            exit 1
+            ;;
+        esac
+        : >"$4"
+        until [ -f "$6" ]; do sleep 0.05; done
+        sleep 0.3
+        printf '{"reset":{"ok":true},"kept":{"window":[]}}\n' >"$2/pg-statements.json"
+        printf '%s\n' "pg-statements stop" >>"$LOADTEST_ROOT/comparison-calls"
+        ;;
+      window-statement | upkeep-applied)
+        printf '%s\n' "$2" >>"$LOADTEST_ROOT/comparison-calls"
+        printf '{}\n' >"$4/$2.json"
+        ;;
+      enqueue-lag)
+        printf '%s\n' enqueue-lag >>"$LOADTEST_ROOT/comparison-calls"
+        printf '{}\n' >"$4/enqueue-lag.json"
+        ;;
       run)
+        printf '%s\n' run >>"$LOADTEST_ROOT/comparison-calls"
         shift 2
         printf '%s\n' "$@" >"${LOADTEST_ROOT}/loadgen-run-args"
         printf '%s\n' "${LOADTEST_GENERATOR_CPUS-unset}" >"${LOADTEST_ROOT}/loadgen-run-generator-cpus"
@@ -321,6 +409,22 @@ case "$1" in
           early)
             echo "loadgen run: the dashboard probe failed: no stream answered" >&2
             exit 1
+            ;;
+          comparison)
+            out=$2 end_burst=0 stub_latency=
+            while (($# >= 2)); do
+              case $1 in
+                -replay-window-end-burst) end_burst=$2; shift ;;
+                -stub-latency) stub_latency=$2; shift ;;
+              esac
+              shift
+            done
+            jq -n --argjson burst "$end_burst" --arg latency "$stub_latency" '{
+              window_start: "2026-12-02T23:59:59Z", window_end: "2026-12-03T00:00:00Z",
+              stub_latency: $latency, pending_at_window_end: 2,
+              pending_read_at: "2026-12-03T00:00:00.100Z"
+            } | if $burst > 0 then .window_end_burst = {issues: $burst, ok: $burst, failed: 0, late: 0} else . end' >"$out/meta.json"
+            printf '{}\n' >"$out/summary.json"
             ;;
           window)
             printf '%s\n' '{"window_start":"0001-01-01T00:00:00Z"}' >"$2/meta.json"
@@ -339,7 +443,9 @@ case "$1" in
 esac
 EOF
 chmod +x "${relay_dir}/stack.sh"
-: >"${relay_root}/replay/last-reset.json"
+printf '{"prepared":{"comparison":true}}\n' >"${relay_root}/replay/last-reset.json"
+# The stack's ports, of which a comparison step's statement collector reads Postgres's.
+printf '{"ports":{"postgres":15432}}\n' >"${relay_root}/stack.json"
 : >"${relay_root}/logs/listener.out"
 : >"${relay_root}/logs/nats.out"
 rc=0
@@ -568,3 +674,200 @@ generator_step gen-no-quota "$no_cgroup"
 ((rc == 0)) && [[ $gen == unset ]] ||
   generator_fail "a step beside LOADTEST_SERVER_CPUS=0 with no CPU quota pinned its generator"
 printf 'PASS: beside the server list under a CPU quota, an unset or auto generator list is the list auto gives, and loadgen run gets it; with no quota an unset list stays unset\n'
+
+comparison_step() {
+  local step=$1 load=$2 drain=$3
+  shift 3
+  : >"$relay_root/comparison-calls"
+  rc=0
+  "${relay_env[@]}" LOADTEST_TEST_LOADGEN="$load" LOADTEST_TEST_DRAIN="$drain" \
+    bash "$relay_dir/run-step.sh" "$step" --replay "$@" >"$temporary_dir/comparison-output" 2>&1 || rc=$?
+}
+comparison_step comparison-ok comparison drained --window-end-burst 480 --stub-latency 2s
+if ((rc != 0)) || [[ $(<"$relay_root/comparison-calls") != $'reset\npg-counters start\nembed-pending start\nrun\ndrain 1800\nembed-pending stop\nstop\npg-counters end\nenqueue-lag' ]] ||
+  ! jq -e '.reason == "drained" and .pending_at_window_end == 2 and .pending_read_at == "2026-12-03T00:00:00.100Z"
+    and .window_end_burst.issues == 480 and .window_end_burst.ok == 480 and .stub_latency == "2s"
+    and .embedding_drain_seconds_from_window_end == 1.1' "$relay_root/runs/comparison-ok/drain.json" >/dev/null ||
+  ! jq -e 'length == 1' "$relay_root/runs/comparison-ok/embed-pending.json" >/dev/null; then
+  cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
+  exit 1
+fi
+printf 'PASS: a replay samples embeddings through the drain, records the backlog, and reads counters on either side\n'
+assert_replay_args() {
+  local recorded
+  recorded=$'\n'$(<"$relay_root/loadgen-run-args")$'\n'
+  if [[ $recorded != *$'\n-stub-latency\n'"$1"$'\n'* ||
+        ( -n $2 && $recorded != *$'\n-replay-window-end-burst\n'"$2"$'\n'* ) ||
+        ( -z $2 && $recorded == *$'\n-replay-window-end-burst\n'* ) ]]; then
+    cat "$relay_root/loadgen-run-args" >&2
+    printf 'FAIL: wanted stub latency %s and end burst %s in loadgen run\n' "$1" "${2:-absent}" >&2
+    exit 1
+  fi
+}
+assert_replay_args 2s 480
+printf 'PASS: a comparison replay passes --window-end-burst and --stub-latency to loadgen run\n'
+
+comparison_step comparison-failed early drained
+if ((rc != 1)) || [[ $(<"$relay_root/comparison-calls") != $'reset\npg-counters start\nembed-pending start\nrun\nembed-pending stop\nstop' ]] ||
+  [[ -e "$relay_root/runs/comparison-failed/drain.json" ]]; then
+  cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
+  exit 1
+fi
+printf 'PASS: a failed replay skips the drain and still stops the sampler\n'
+
+comparison_step comparison-bound comparison bound --drain-bound 3 --window-end-burst 480 --stub-latency 2s
+if ((rc != 1)) || [[ $(<"$relay_root/comparison-calls") != $'reset\npg-counters start\nembed-pending start\nrun\ndrain 3\nembed-pending stop\nstop\npg-counters end\nenqueue-lag' ]] ||
+  ! jq -e '.reason == "bound" and .seconds == 3' "$relay_root/runs/comparison-bound/drain.json" >/dev/null; then
+  cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
+  exit 1
+fi
+printf 'PASS: a replay that reaches its drain bound fails and keeps its measurements\n'
+assert_replay_args 2s 480
+
+LOADTEST_SAMPLE_LOAD_SIGNAL=1 comparison_step calibration-ok comparison drained --stub-latency 40s
+if ((rc != 0)) ||
+  ! jq -e 'length == 1' "$relay_root/runs/calibration-ok/load-signal.json" >/dev/null ||
+  [[ $(<"$relay_root/comparison-calls") != *$'embed-pending start\nload-signal start\nrun\ndrain 1800\n'* ]] ||
+  grep -qxE 'pg-statements-extension|pg-statements start|window-statement|upkeep-applied' "$relay_root/comparison-calls" ||
+  [[ -e "$relay_root/runs/calibration-ok/window-statement.json" || -e "$relay_root/runs/calibration-ok/upkeep-applied.json" ]]; then
+  cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
+  exit 1
+fi
+printf 'PASS: a calibration replay also samples the database load signal, and starts no statement collector and writes neither report\n'
+assert_replay_args 40s ''
+
+# calls_in_order LINE...: the step's comparison calls hold each LINE, in this order, among others.
+calls_in_order() {
+  local line i=0
+  local -a calls
+  mapfile -t calls <"$relay_root/comparison-calls"
+  for line in "$@"; do
+    while ((i < ${#calls[@]})) && [[ ${calls[i]} != "$line" ]]; do i=$((i + 1)); done
+    ((i < ${#calls[@]})) || return 1
+    i=$((i + 1))
+  done
+}
+
+# collector_args_are STEP: STEP's statement collector got the step's directory, its ready and stop
+# files, the stack's direct Postgres port and database dispatch, and the window statement's -keep.
+collector_args_are() {
+  local -a got
+  [[ -f "$relay_root/pg-statements-args" ]] || return 1
+  mapfile -t got <"$relay_root/pg-statements-args"
+  ((${#got[@]} == 10)) && [[ ${got[0]} == -step && ${got[1]} == "$(realpath "$relay_root")/runs/$1" &&
+    ${got[2]} == -ready-file && -n ${got[3]} && ${got[4]} == -stop-file && -n ${got[5]} &&
+    ${got[6]} == -pg && ${got[7]} == "postgres://postgres@127.0.0.1:15432/dispatch?sslmode=disable" &&
+    ${got[8]} == -keep && ${got[9]} == "window=insert into embedding_window_states" ]]
+}
+
+# report_fail WHAT: the report row WHAT failed: print what the step wrote and did, and stop.
+report_fail() {
+  cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
+  [[ ! -f "$relay_root/pg-statements-args" ]] || cat "$relay_root/pg-statements-args" >&2
+  printf 'FAIL: %s (exit %d)\n' "$1" "$rc" >&2
+  exit 1
+}
+
+# (s) A comparison step: pg_stat_statements is created after the reset and before the collector
+# starts; the collector's stop file comes after the drain, and its file is there before Dispatch
+# stops (the fake writes it a moment after the stop file, then says it stopped); the two reports
+# come once Dispatch has stopped.
+rm -f "$relay_root/pg-statements-args"
+LOADTEST_COMPARISON_REPORTS=1 comparison_step reports-ok comparison drained --window-end-burst 480 --stub-latency 2s
+((rc == 0)) &&
+  calls_in_order reset 'pg-counters start' pg-statements-extension 'pg-statements start' 'embed-pending start' run \
+    'drain 1800' 'pg-statements stop' stop 'pg-counters end' enqueue-lag window-statement upkeep-applied &&
+  collector_args_are reports-ok &&
+  [[ -f "$relay_root/runs/reports-ok/pg-statements.json" && -f "$relay_root/runs/reports-ok/window-statement.json" &&
+    -f "$relay_root/runs/reports-ok/upkeep-applied.json" && ! -e "$relay_root/runs/reports-ok/pg-statements-refused.json" ]] ||
+  report_fail "a comparison step did not run its statement collector from after its reset to after its drain, before Dispatch stopped, and then both reports"
+printf 'PASS: a comparison step creates pg_stat_statements, runs its statement collector through the drain and writes both reports after Dispatch stops\n'
+
+# A collector that exits 3 at its start, a database with no pg_stat_statements: the step records the
+# refusal, its status and the collector's first line, and goes on to its window and both reports.
+rm -f "$relay_root/pg-statements-args"
+LOADTEST_COMPARISON_REPORTS=1 LOADTEST_TEST_PG_STATEMENTS=refuse comparison_step reports-refused comparison drained \
+  --window-end-burst 480 --stub-latency 2s
+((rc == 0)) &&
+  calls_in_order pg-statements-extension 'pg-statements start' 'embed-pending start' run 'drain 1800' stop window-statement upkeep-applied &&
+  ! grep -qx 'pg-statements stop' "$relay_root/comparison-calls" &&
+  jq -e '.exit_status == 3 and .first_line == "loadgen pg-statements: the database dispatch has no pg_stat_statements extension"' \
+    "$relay_root/runs/reports-refused/pg-statements-refused.json" >/dev/null &&
+  [[ ! -e "$relay_root/runs/reports-refused/pg-statements.json" ]] ||
+  report_fail "a comparison step whose collector exited 3 at its start did not record pg-statements-refused.json and go on"
+printf 'PASS: a comparison step whose statement collector refuses at its start records the refusal and goes on\n'
+
+# A collector that exits 2 (a usage error) or 1 (no connection) at its start fails the step before
+# its window, with no refusal recorded.
+for failure in usage:2 fail:1; do
+  step=reports-${failure%:*} status=${failure#*:}
+  LOADTEST_COMPARISON_REPORTS=1 LOADTEST_TEST_PG_STATEMENTS=${failure%:*} comparison_step "$step" comparison drained
+  ((rc == 1)) && ! grep -qx run "$relay_root/comparison-calls" && [[ ! -e "$relay_root/runs/$step/pg-statements-refused.json" ]] ||
+    report_fail "a comparison step whose collector exited $status at its start did not fail before its window with no refusal recorded"
+  expect_record "a comparison step whose collector exited $status at its start" "$relay_root/runs/$step.not-run.json" 1 \
+    "run-step.sh: step $step: pg-statements exited $status before its first reading"
+done
+
+# A replay step on a build that serves no comparison starts no collector, the variable set or not.
+printf '{"prepared":{"comparison":false}}\n' >"${relay_root}/replay/last-reset.json"
+LOADTEST_COMPARISON_REPORTS=1 comparison_step reports-not-comparison comparison drained
+printf '{"prepared":{"comparison":true}}\n' >"${relay_root}/replay/last-reset.json"
+((rc == 0)) && [[ $(<"$relay_root/comparison-calls") == $'reset\nrun\nstop' ]] ||
+  report_fail "a replay step that is not a comparison started a statement collector or a report"
+printf 'PASS: a replay step that is not a comparison starts no statement collector\n'
+
+# Exercise the Job's actual slot runner without the stack, stub or archive upload.
+(
+  # shellcheck source=jobs/compare-replay.sh
+  source "$here/jobs/compare-replay.sh"
+  export LOADTEST_ROOT="$temporary_dir/compare-job"
+  mkdir -p "$LOADTEST_ROOT/bin"
+  loadtest=$LOADTEST_ROOT parts=$LOADTEST_ROOT
+  cat >"$loadtest/run-step.sh" <<'EOF'
+set -euo pipefail
+name=$1 commit= latency= burst=none
+shift
+while (($#)); do
+  case $1 in
+    --dispatch-commit) commit=$2; shift ;;
+    --stub-latency) latency=$2; shift ;;
+    --window-end-burst) burst=$2; shift ;;
+  esac
+  shift
+done
+printf '%s %s %s %s reports=%s\n' "$name" "$commit" "$latency" "$burst" "${LOADTEST_COMPARISON_REPORTS:-none}" >>"$LOADTEST_ROOT/slots"
+out=$LOADTEST_ROOT/runs/$name
+mkdir -p "$out"
+if [[ $name == base-1 ]]; then
+  printf '{"window_end_burst":{"issues":480,"ok":480,"failed":0,"late":1}}\n' >"$out/meta.json"
+  exit 1
+fi
+printf '{"replay":{"saturated":false,"succeeded":{"ids":[1]}}}\n' >"$out/summary.json"
+pending=288
+if [[ $name == base-2 ]]; then pending=287; fi
+printf '{"reason":"drained","pending_at_window_end":%d}\n' "$pending" >"$out/drain.json"
+EOF
+  cat >"$LOADTEST_ROOT/bin/loadgen" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = replay-check-backlog ] && [ "$2" = -step ]
+pending=$(jq -er .pending_at_window_end "$3/drain.json")
+enough=true
+if [[ ${4:-} == -base && $pending -lt 288 ]]; then enough=false; fi
+printf '%s %s\n' "$pending" "$enough"
+EOF
+  chmod +x "$LOADTEST_ROOT/bin/loadgen"
+  archive_step() { :; }
+  BASE_COMMIT=base HEAD_COMMIT=head REPLAY_RATE=0.05 REPLAY_RNG_SEED=1 REPLAY_GOMAXPROCS=2
+  calibrate=false REPLAY_WINDOW_END_BURST=480 stub_latency=2s saturations=0
+  run_comparison >"$temporary_dir/job-output"
+  calibrate=true stub_latency=40s
+  run_slot cal-1 "$BASE_COMMIT" 1 >>"$temporary_dir/job-output"
+  expected=$'base-1 base 2s 480 reports=1\nbase-1-burst-retry base 2s 480 reports=1\nhead-1 head 2s 480 reports=1\nbase-2 base 2s 480 reports=1\nhead-2 head 2s 480 reports=1\nbase-3 base 2s 480 reports=1\nhead-3 head 2s 480 reports=1\nbase-1-burst-960 base 2s 960 reports=1\nhead-1-burst-960 head 2s 960 reports=1\nbase-2-burst-960 base 2s 960 reports=1\nhead-2-burst-960 head 2s 960 reports=1\nbase-3-burst-960 base 2s 960 reports=1\nhead-3-burst-960 head 2s 960 reports=1\ncal-1 base 40s none reports=none'
+  if [[ $(<"$LOADTEST_ROOT/slots") != "$expected" ]]; then
+    cat "$LOADTEST_ROOT/slots" "$temporary_dir/job-output" >&2
+    printf 'FAIL: the comparison did not forward the same settings, retry a late burst, double the burst for all six slots, or ask its steps alone for the two reports\n' >&2
+    exit 1
+  fi
+)
+printf 'PASS: the Job retries a late burst in place, doubles the burst for all six slots, asks its comparison steps alone for the two reports, and sends no burst in calibration\n'
