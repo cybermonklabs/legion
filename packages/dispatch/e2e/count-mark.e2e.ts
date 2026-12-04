@@ -5,10 +5,11 @@
 
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { createAsk, createComment, createIssue, createProject } from "./api";
-import { nextFrames } from "./frames";
 import { gotoIssue, viewportAt } from "./issue-page";
 import { expectOpeningLanded, focusRow } from "./issue-page-g";
-import { expect, type Locator, test } from "./test";
+import type { Box } from "./layout";
+import { settledValue } from "./settled";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const WIDTHS = [1920, 1440, 1280, 1024, 390] as const;
@@ -21,6 +22,29 @@ const BLOCKS = [
 ];
 const TOUCH_TARGET = 44;
 const CENTER_TOLERANCE = 1;
+
+/** The two pages that draw a document's count marks, each opened on the seeded issue, and the
+ *  box each draws them in: today's Spec tab draws the spec's article, and the new page draws them
+ *  in the editor of the first statement's row, which Enter on the focused row opens. */
+const SURFACES: readonly { name: string; open: (page: Page, key: string) => Promise<Locator> }[] = [
+  {
+    name: "today's page",
+    open: async (page, key) => {
+      await page.goto(`/issues/${key}/spec`);
+      return page.getByRole("article", { exact: true, name: "Document" });
+    },
+  },
+  {
+    name: "new page",
+    open: async (page, key) => {
+      await gotoIssue(page, `/issues/${key}/conversation?issue_page=new`);
+      await expectOpeningLanded(page);
+      const row = await focusRow(page, blockNodeId(SPEC_SLUG, BLOCKS[0].id));
+      await page.keyboard.press("Enter");
+      return row.locator("[data-editor-box]");
+    },
+  },
+];
 
 async function seedCountMarks() {
   const project = await createProject({ key: "LAMP", name: "Lantern game" });
@@ -61,11 +85,9 @@ async function seedCountMarks() {
 }
 
 async function readMarks(marks: Locator) {
-  const page = marks.page();
-  await page.evaluate(async () => {
+  await marks.page().evaluate(async () => {
     await document.fonts.ready;
   });
-  await nextFrames(page);
   return marks.evaluateAll((buttons) => {
     // Canvas gives both computed rgb() and oklch() colors the same sRGB representation.
     const canvas = document.createElement("canvas");
@@ -141,16 +163,16 @@ async function readMarks(marks: Locator) {
   });
 }
 
-function describeBox(box: { x: number; y: number; width: number; height: number }): string {
+function describeBox(box: Box): string {
   return `(${box.x.toFixed(2)},${box.y.toFixed(2)} ${box.width.toFixed(2)}×${box.height.toFixed(2)})`;
 }
 
 // INFRA-7761 R1, check c-mark: each count mark draws its number whole inside its circle, the two
 // centres at most 1 px apart, on both issue pages, at every width the page is drawn at, with a
 // mouse and by touch, and keeps its 44 px target by touch. The circle must show against what is
-// behind it, by its fill or its ring: the new page once filled it in the colour of the row card
-// behind it, so its number stood with no circle at all. Every failure is collected and named by
-// its page, pointer, width and count, since one load reads all eighty marks.
+// behind it, by its fill or its ring: on the new page the mark's pane fill is the fill of the row
+// card behind it, so only its ring draws the circle. Every failure is collected and named by its
+// page, pointer, width and count, since one row reads eighty marks over four page loads.
 // SLOW(>=2s): Stores the anchored comments and ask, then opens both pages with a mouse and by touch.
 test("c-mark: block reference counts draw whole and centred inside their circles", async ({
   browser,
@@ -158,32 +180,22 @@ test("c-mark: block reference counts draw whole and centred inside their circles
   const seeded = await seedCountMarks();
   const failures: string[] = [];
   for (const hasTouch of [false, true]) {
-    const context = await asUser(browser, "alice", { hasTouch, viewport: viewportAt(WIDTHS[0]) });
+    const context = await asUser(browser, "alice", { hasTouch });
     try {
       const page = await context.newPage();
-      for (const surface of ["today's page", "new page"]) {
+      for (const surface of SURFACES) {
         await page.setViewportSize(viewportAt(WIDTHS[0]));
-        let scope: Locator;
-        if (surface === "today's page") {
-          await page.goto(`/issues/${seeded.key}/spec`);
-          scope = page.getByRole("article", { exact: true, name: "Document" });
-        } else {
-          await gotoIssue(page, `/issues/${seeded.key}/conversation?issue_page=new`);
-          await expectOpeningLanded(page);
-          const row = await focusRow(page, blockNodeId(SPEC_SLUG, BLOCKS[0].id));
-          await page.keyboard.press("Enter");
-          scope = row.locator("[data-editor-box]");
-        }
+        const scope = await surface.open(page, seeded.key);
         const marks = scope
           .getByRole("complementary", { exact: true, name: "Block references" })
           .locator("button[data-block-references]");
         for (const [index, width] of WIDTHS.entries()) {
-          const at = `${surface}, ${hasTouch ? "touch" : "mouse"}, ${width} px`;
+          const at = `${surface.name}, ${hasTouch ? "touch" : "mouse"}, ${width} px`;
           if (index > 0) await page.setViewportSize(viewportAt(width));
           await expect
             .soft(marks.and(page.locator(":visible")), `${at}: visible count marks`)
             .toHaveCount(BLOCKS.length);
-          const read = await readMarks(marks);
+          const read = await settledValue(`${at}: count marks`, () => readMarks(marks));
           if (read.coarse !== hasTouch || read.width !== width) {
             failures.push(`${at}: read viewport ${read.width} px, coarse pointer ${read.coarse}.`);
           }
