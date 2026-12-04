@@ -8,8 +8,9 @@ GitHub stamps each line of a job's log with the time the line reached it, so eve
 harness wrote carries the time the wait printed it, and the time each of its cases started and
 ended was lost: in the job's log a case of two minutes looks like a case of two milliseconds. So
 the pool now stamps each line of a harness's log with the time the line was written, and each job
-that waits for the pool uploads the pool's records as the artifact `harness-times-<job id>`,
-where the job id is the number in the job's URL (`.../job/<id>`). This script reads them back.
+whose shell harnesses the pool runs uploads the pool's records as the artifact
+`harness-times-<job id>`, where the job id is the number in the job's URL (`.../job/<id>`).
+This script reads them back.
 
 It reads, for each job of the run, the job's steps from the run's jobs payload, and, from the
 job's artifact, the pool's numbered entries (`NNN` = 000, 001, ...), one per harness:

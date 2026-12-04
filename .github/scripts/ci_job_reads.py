@@ -2551,8 +2551,10 @@ def race_impossible_script(packages, preloaded=None, pool=None) -> str:
 # storms, upload past the decode cap and settlement past ygo's default queue. The priorities
 # tests use the Postgres that the job's preceding step starts (PG_STAT_STATEMENTS_STEP).
 # The 1 MB bound compares two judgments by the ratios of its own thread's CPU time and its own
-# process's heap allocation. Another process adds to neither, so the test needs no runner of its
-# own.
+# process's heap allocation. The heap ratio reads only this process's allocations. The CPU ratio,
+# which load on the cores can move, read 1.1 times the work against the bound of 3 while the step's
+# four go tests ran at once (envoy-go-race-impossible job 145210735110), so the test needs no runner
+# of its own.
 RACE_IMPOSSIBLE_STEP = "Test what the race build cannot run at all or at full size"
 RACE_IMPOSSIBLE_ALONE_STEP = "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone"
 RACE_IMPOSSIBLE_ALONE_PREFIX = "TestXidWindow"

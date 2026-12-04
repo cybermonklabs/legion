@@ -3155,11 +3155,14 @@ fourteen stack suites the same way, after the contracts build they all import an
 Go commands they build that the go-envoy entry does not hold
 (#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
 
-The envoy-go-race-impossible test step starts its four Go test commands through the pool and ends
-with the pool's wait in the same step. Every step those tests need comes before it.
+The envoy-go-race-impossible test step starts its four Go test commands, not shell harnesses,
+through the pool and ends with the pool's wait in the same step, since every step those tests need
+comes before it. That job uploads no harness-times record: each command's go test events file
+already holds the start and the end of each test it ran (docs/testing.md#which-tests-a-ci-job-ran).
 
-Each job that queues harnesses also keeps a record of when each line of each harness's log was
-written. GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only
+Each job that queues shell harnesses (envoy-go-checks, envoy-session-stall and test)
+also keeps a record of when each line of each harness's log was written.
+GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only
 when the wait prints it at the end, so the job's log says when the wait printed each line and
 nothing about when the harness wrote it: every shell row of the weekly test inventory had no
 seconds for that reason. The pool starts .github/scripts/harness_line_times.py beside each
@@ -3184,8 +3187,8 @@ failure to write it cannot end the recorder, the harness runs in a subshell of i
 `times` is the harness's CPU alone (`?` where that cannot be read, never 0), and a stamper that
 fails leaves an incomplete record, which the reader reports as UNKNOWN, and its error output in
 the entry's recorder log, which the wait prints in the harness's group. The upload step has
-`continue-on-error: true` in each job that queues harnesses: an upload that fails is a red mark
-on that step, the job and its ci-ok report keep the harnesses' verdict, and the reader's UNKNOWN
+`continue-on-error: true` in each of those jobs: an upload that fails is a red mark on that step,
+the job and its ci-ok report keep the harnesses' verdict, and the reader's UNKNOWN
 for a job with no artifact covers the lost record. The one thing the
 pool changes for a harness is PYTHONUNBUFFERED=1, so that a Python program's lines reach the log
 when it prints them rather than when it ends and carry their own times.
@@ -3703,12 +3706,12 @@ package's line runs under Go's cleanup detector (GODEBUG=checkfinalizers=1), as 
 run of the rest of it does, since it is the one package that registers a cleanup (ci_job_reads.py's
 CLEANUP_DETECTOR), and with -v, so its TestMain's count of services left alive prints. The rows of
 that run that a load on the runner can fail (the xid window tests, the xid rig, the API's
-issue-list bound and the auth service's restart storm) run alone in envoy-go-alone. The 1 MB bound
-is not one of them: it is a ratio of its own thread's CPU time and its own process's heap
-allocation between two judgments, the load of another process adds to neither, and go test runs
-it, a serial test, before any parallel test of its package starts. The API's mention sender
-claim model is
-out of the race build too, and runs in a job of its own, envoy-go-claim-model; the API's source
+issue-list bound and the auth service's restart storm) run alone in envoy-go-alone.
+The 1 MB bound stays here: its heap ratio reads only its own process's allocations, its CPU ratio,
+which load on the cores can move, read 1.1 times the work against its bound of 3 while the step's
+four commands ran at once (job 145210735110), and go test runs it, a serial test, before any
+parallel test of its package starts. The API's mention sender claim model is out of the race build
+too, and runs in a job of its own, envoy-go-claim-model; the API's source
 guards, and one_expression_guard_test.go beside them, carry that tag as well and are deliberately
 not here: they read the module's source, the text-check job runs their tests by name,
 and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave exactly those tests out of the
@@ -3721,10 +3724,9 @@ The step starts its four Go test commands at the same time through .github/scrip
 That is safe because none of their tests holds a bound on the wall clock, and the rows that a load
 on the runner can fail stay in envoy-go-alone, as above. Each moved row is still a serial test in
 its own test process, so no other test runs in that process while the row reads its heap or its
-thread's CPU time. At head 7d92c428 the four ran one after another and took 531 s of the job's
-610 s. Each command keeps its own events file, `-run`, 10-minute `-timeout`, GODEBUG and database
-URL. The pool's wait prints each command's log in its own group, names each command that failed
-and fails the step if any did.
+thread's CPU time. Each command keeps its own events file, `-run`, 10-minute `-timeout`, GODEBUG
+and database URL. The pool's wait prints each command's log in its own group, names each command
+that failed and fails the step if any did.
 
 ## Why envoy-go-race-impossible starts a second Postgres
 
@@ -3801,8 +3803,8 @@ too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok r
 and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
 from failing the job or its tests, since no test result may depend on the record. Each job's
 `timeout-minutes` and `JOB_TIMEOUT_MINUTES` grew by those 3: the
-legs and envoy-go-skips from 35 to 38, envoy-go-race-impossible from 45 to 48, envoy-go-natslive from 50 to 53 and
-envoy-go-alone from 175 to 178. envoy-go-checks, which runs no go test, runs the same two steps, its
+legs and envoy-go-skips from 35 to 38, envoy-go-natslive from 50 to 53 and envoy-go-alone
+from 175 to 178. envoy-go-checks, which runs no go test, runs the same two steps, its
 report printing the usage line alone (`rows: "false"`, with no Postgres and no upload), and its
 limit went from 30 to 33.
 

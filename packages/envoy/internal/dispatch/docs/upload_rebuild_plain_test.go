@@ -39,7 +39,7 @@ import (
 func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	// Not parallel: it holds a history of a million items, and run with the other tests of
 	// upload_rebuild_test.go, no race detector, it peaked at 535 MiB resident, and at 1.6 GiB under
-	// the race detector (a build Job, 2026-11-28).
+	// the race detector (a build Job).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()
