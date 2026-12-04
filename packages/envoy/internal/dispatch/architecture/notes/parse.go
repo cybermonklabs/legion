@@ -67,10 +67,11 @@ type frontMatter struct {
 	External  bool      `yaml:"external"`
 }
 
-// dependsOn is a note's depends_on, one mapping of each target's id to the kind of the edge, which
-// a note writes on one line: `depends_on: {contracts: build, envoy-listener: runtime}`. An absent
-// depends_on, a null one and `{}` are no edge. edges is every good edge, sorted by id, and
-// problems names each bad one without the note's name, which Parse writes before it.
+// dependsOn is a note's depends_on, one flow mapping of each target's id to the kind of the edge,
+// written on one line: `depends_on: {contracts: build, envoy-listener: runtime}`. A block mapping
+// is refused. An absent depends_on, a null one and `{}` are no edge. edges is every good edge,
+// sorted by id, and problems names each bad one without the note's name, which Parse writes before
+// it.
 type dependsOn struct {
 	edges    []Dependency
 	problems []string
@@ -91,7 +92,7 @@ func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has no kind (write build or runtime)", entry.Value))
 		}
 		return nil
-	case node.Kind != yaml.MappingNode:
+	case node.Kind != yaml.MappingNode || node.Style&yaml.FlowStyle == 0:
 		d.problems = append(d.problems, dependsOnForm)
 		return nil
 	}
@@ -125,8 +126,8 @@ func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// dependsOnForm is the problem of a depends_on that is no mapping of ids to kinds.
-const dependsOnForm = "depends_on must map each target's id to the kind of the edge, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
+// dependsOnForm is the problem of a depends_on that is not a flow mapping of ids to kinds on one line.
+const dependsOnForm = "depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
 
 // nodeKindName names, with its article, a YAML node that is not a scalar and stands for a value.
 func nodeKindName(kind yaml.Kind) string {

@@ -27,12 +27,13 @@ So a note set that the action accepts is a note set that the server accepts, exc
   These rules include the file name, the front matter and its keys, UTF-8 text, duplicate component ids, repository-relative `paths`, `parent` and `depends_on` edges that name no note, and containment cycles.
 
 - **The kind of each `depends_on` edge.**
-  `depends_on` maps the component id of each target to the kind of the edge, in one line: `depends_on: {contracts: build, envoy-listener: runtime}`.
+  `depends_on` maps the component id of each target to the kind of the edge as a flow mapping on one line: `depends_on: {contracts: build, envoy-listener: runtime}`.
   The kind is `build` or `runtime`, in lower case.
   An edge whose source imports the target is `build`, also where a runtime relation joins the two components.
-  `depends_on: {}` and a note without `depends_on` have no edge.
+  `depends_on: {}`, a null `depends_on` (`depends_on:` or `~`), and a note without `depends_on` have no edge.
   The command refuses the set when an edge has no kind or another kind, and when `depends_on` is a list, the form without kinds.
   Each of these problems names the note and the edge.
+  It also refuses a block mapping, naming the note.
 
 ## What it does not check
 

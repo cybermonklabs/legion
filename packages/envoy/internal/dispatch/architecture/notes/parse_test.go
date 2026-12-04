@@ -179,9 +179,9 @@ func TestParseRejectsTheSetWholeNamingEveryProblem(t *testing.T) {
 	}
 }
 
-// depends_on maps each target's id to the kind of the edge, build or runtime. Parse answers the
-// edges in id order with their kinds, and refuses every other form and kind with one problem for
-// each bad edge, all of them, each naming the note and the edge.
+// depends_on maps each target's id to the kind of the edge, build or runtime, in a flow mapping on
+// one line. Parse answers the edges in id order with their kinds, and refuses every other form and
+// kind, each problem naming the note and, for a bad edge, the edge.
 func TestParseDependsOnKinds(t *testing.T) {
 	t.Parallel()
 	note := func(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
@@ -199,9 +199,9 @@ func TestParseDependsOnKinds(t *testing.T) {
 			edges: map[string][]Dependency{"x": {{ID: "a", Kind: Build}, {ID: "b", Kind: Runtime}}, "a": nil, "b": nil},
 		},
 		{
-			name:  "(b) an absent depends_on and an empty mapping are no edge",
-			files: map[string][]byte{"absent.md": note("title: Absent"), "empty.md": note("depends_on: {}")},
-			edges: map[string][]Dependency{"absent": nil, "empty": nil},
+			name:  "(b) an absent depends_on, a null one and an empty mapping are no edge",
+			files: map[string][]byte{"absent.md": note("title: Absent"), "empty.md": note("depends_on: {}"), "null.md": note("depends_on:"), "tilde.md": note("depends_on: ~")},
+			edges: map[string][]Dependency{"absent": nil, "empty": nil, "null": nil, "tilde": nil},
 		},
 		{
 			name:  "(c) the list form names each edge as one with no kind",
@@ -261,8 +261,29 @@ func TestParseDependsOnKinds(t *testing.T) {
 			name:  "an empty list and one id are no mapping, and name the form",
 			files: map[string][]byte{"x.md": note("depends_on: []"), "y.md": note("depends_on: a"), "a.md": note("title: A")},
 			problems: []string{
-				"x.md: depends_on must map each target's id to the kind of the edge, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
-				"y.md: depends_on must map each target's id to the kind of the edge, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+				"x.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+				"y.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+			},
+		},
+		{
+			name: "the block form is refused, naming the note",
+			files: map[string][]byte{
+				"x.md": note("depends_on:\n  a: build\n  g: runtime"),
+				"a.md": note("title: A"),
+				"g.md": note("title: G"),
+			},
+			problems: []string{
+				"x.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+			},
+		},
+		{
+			name: "a block form holding one edge is refused, naming the note",
+			files: map[string][]byte{
+				"x.md": note("depends_on:\n  a: build"),
+				"a.md": note("title: A"),
+			},
+			problems: []string{
+				"x.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
 			},
 		},
 	} {

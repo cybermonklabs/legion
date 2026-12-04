@@ -5,12 +5,13 @@
 // (notes.CheckSize), and notes.Parse decides whether the set is valid. The command states none of
 // its own.
 //
-// Among notes.Parse's rules is the one form of depends_on: a mapping of each target's id to the
-// kind of the edge, on one line, as "depends_on: {contracts: build, envoy-listener: runtime}". The
-// kind is build or runtime, and an edge whose source imports the target is build, also where a
-// runtime relation joins the two. "depends_on: {}" and a note without depends_on have no edge.
-// An edge with no kind or another kind, and the list form, which has no kind, are each a problem
-// that names the note and the edge.
+// Among notes.Parse's rules is the one form of depends_on: a flow mapping of each target's id to
+// the kind of the edge, on one line, as "depends_on: {contracts: build, envoy-listener: runtime}".
+// The kind is build or runtime, and an edge whose source imports the target is build, also where a
+// runtime relation joins the two. "depends_on: {}", a null depends_on ("depends_on:" or "~") and a
+// note without depends_on have no edge. An edge with no kind or another kind, and the list form,
+// which has no kind, are each a problem that names the note and the edge; a block mapping is
+// refused too, naming the note.
 //
 // Usage:
 //
