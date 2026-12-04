@@ -160,8 +160,8 @@ jobs:
       # harness that needs an earlier step is queued after it: release-push.test.sh after
       # install-changie, disk_watch.test.sh after the user-namespace sysctl, check-ci-filters.test.sh,
       # ci-router-carry.test.sh, go-cache-working-set.test.sh, testcontainers_links.test.sh,
-      # go-legs.test.sh, check-go-work-sum.test.sh, go-cpu.test.sh and red-at-base.test.sh after
-      # setup-go.
+      # go-legs.test.sh, database-users.test.sh, check-go-work-sum.test.sh, go-cpu.test.sh and
+      # red-at-base.test.sh after setup-go.
       - name: Test release scripts
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_push_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
@@ -497,7 +497,8 @@ jobs:
       # testcontainers link check's go list over fixture modules, the Go legs harness's go list over
       # a scratch module, the go.work.sum check's downloads of the root workspace and of
       # packages/envoy's, its harness's downloads over fixture workspaces from a file proxy, the
-      # build-tag lister and the go test runs of the red-at-base harness's scratch repository,
+      # build-tag lister, the go test runs of the red-at-base harness's scratch repository, and the
+      # database user list's go list over fixture modules and over this repository's four modules,
       # none of which
       # that entry is filled for. The daemon's go.mod is still the one Go pin of this repository's
       # three modules that a job without one of its own reads.
@@ -561,6 +562,13 @@ jobs:
       - name: Test the Go legs' package lists
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_legs_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/go-legs.test.sh .github/scripts/go-legs.test.sh
+
+      # After setup-go: its fixtures run the real go list over scratch modules that require nothing
+      # outside their tree, under GOPROXY=off, and its U7 runs the script over this repository's four
+      # modules, whose go list downloads their requirements into the module cache.
+      - name: Test the database user list
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"database_users_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/database-users.test.sh .github/scripts/database-users.test.sh
 
       # After setup-go: the harness runs the real Go over scratch workspaces, each with its own
       # module cache and requirements served by a file proxy, so nothing comes from the network.
