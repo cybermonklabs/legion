@@ -62,9 +62,7 @@ const LINE_SEPARATOR = /\r\n|[\r\n\u0085\u2028\u2029]/;
  * where the last unit it would keep is a high surrogate (an emoji standing across the cut), it
  * keeps one unit less. A lone surrogate makes the text ill formed, which the Anthropic API refuses
  * (`no low surrogate in string`), and once the prompt that holds it is in a session's context,
- * every later request of that session fails the same way. This one function cuts every head the
- * two prompts print, a question's (120), an owner's title (80, `askLine`) and each question of the
- * run-end self-check, so this one rule keeps all three well formed.
+ * every later request of that session fails the same way.
  */
 export function sanitizeAskQuestionHead(question: string, maxChars = QUESTION_CHARS): string {
   const firstLineEnd = question.search(LINE_SEPARATOR);

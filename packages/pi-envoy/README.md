@@ -441,15 +441,17 @@ or approval is waiting). `ENVOY_STALE_ASK_HOURS` sets the threshold and cooldown
 
 The cooldown is written to the session transcript (`envoy-stale-asks-prompted`, keyed by session
 id) only when the continuation's run starts (`agent_start`), after an `agent_end` said the host
-goes on with it (`willContinue`). An `agent_end` without `willContinue` drops it, so neither a
-mandatory stop that discards continuations nor a continuation the host drops after announcing it
-(it then publishes the same `agent_end` again without `willContinue`) silences asks the agent did
-not see. Reading across every branch of the session file preserves the cooldown across resume and
-branch navigation, while a `/fork` mints a new session id and inherits no cooldown. Multiple
-loaded copies of the plugin coordinate in-process so one stop makes at most one read and one
-continuation. The check runs in Legion sessions as well, stays quiet after a session answers
-`ready_for_update` until its next run starts, and skips `task` subagents, headless runs
-(`!hasUI`) and continuation stops (`stop_hook_active`).
+goes on with it (`willContinue`). An `agent_end` without `willContinue` drops it, and so does an
+abort of the signal the host handed the `session_stop` pass, which every cancellation of the
+continuation before its run starts aborts (Esc, `/new`, a session reset, `/btw`). So neither a
+mandatory stop that discards continuations, nor a continuation the host drops after announcing it
+(it then publishes the same `agent_end` again without `willContinue`), nor one cancelled before it
+runs silences asks the agent did not see. Reading across every branch of the session file
+preserves the cooldown across resume and branch navigation, while a `/fork` mints a new session
+id and inherits no cooldown. Multiple loaded copies of the plugin coordinate in-process so one
+stop makes at most one read and one continuation. The check runs in Legion sessions as well, stays
+quiet after a session answers `ready_for_update` until its next run starts, and skips `task`
+subagents, headless runs (`!hasUI`) and continuation stops (`stop_hook_active`).
 
 ## Development install
 

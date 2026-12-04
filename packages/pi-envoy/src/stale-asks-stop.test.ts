@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { getEventListeners } from "node:events";
 import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
@@ -305,6 +306,53 @@ test("a run that starts before any end settled the reminder drops it unstamped",
   await session.end({ willContinue: true });
   await session.start();
   expect(session.appended).toEqual([]);
+});
+
+test("a continuation the host cancels before its run starts aborts the pass's signal, which drops the commit unstamped, and the next stop prompts again", async () => {
+  const session = host("ses-cancelled", { respond: () => snapshot(T, 25 * HOUR_SECONDS) });
+  const pass = new AbortController();
+
+  reminder(await session.stop({ signal: pass.signal }));
+  await session.end({ willContinue: true });
+  // Esc, `/new`, a session reset or `/btw` in the hidden turn's setup: the host aborts the signal
+  // it handed the pass, drops the continuation and publishes no further end.
+  pass.abort(new Error("the user pressed Esc"));
+  // The user's next run.
+  await session.start();
+  expect(session.appended).toEqual([]);
+
+  reminder(await session.stop());
+});
+
+test("an end that does not go on and the continuation's start leave no listener on the pass's signal, and an abort after the start changes nothing", async () => {
+  let asOf = T;
+  const session = host("ses-uncancelled", { respond: () => snapshot(asOf, 25 * HOUR_SECONDS) });
+  // The host hands every pass the same signal until it cancels one.
+  const pass = new AbortController();
+
+  // A mandatory stop: its end does not go on and drops the commit.
+  reminder(await session.stop({ signal: pass.signal }));
+  await session.end({});
+  expect(getEventListeners(pass.signal, "abort")).toEqual([]);
+
+  reminder(await session.stop({ signal: pass.signal }));
+  await session.end({ willContinue: true });
+  await session.start();
+  expect(session.appended).toEqual([
+    {
+      customType: STALE_ASKS_PROMPTED_ENTRY,
+      data: { session_id: "ses-uncancelled", prompted: { [ASK_ID]: T } },
+    },
+  ]);
+  expect(getEventListeners(pass.signal, "abort")).toEqual([]);
+
+  // Esc during the continuation's run, after its start wrote the stamp.
+  pass.abort(new Error("the user pressed Esc"));
+  await session.end({});
+  asOf = at(HOUR_SECONDS);
+  await session.start();
+  expect(await session.stop()).toEqual([]);
+  expect(session.appended).toHaveLength(1);
 });
 
 test("a session switch while the read is held reaches neither session", async () => {

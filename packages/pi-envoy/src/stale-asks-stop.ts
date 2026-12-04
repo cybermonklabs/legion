@@ -27,10 +27,13 @@ import { customEntries } from "./custom-entries";
  * end that goes on is no proof: where the hidden turn's prompt starts no run, the host drops the
  * continuation and publishes the same end again without `willContinue`, so a stamp made at the
  * first end would silence them too. An end that does not go on therefore drops the commit, taken
- * or not, and a run's start drops one no end took. The stamp is a transcript entry
- * (`STALE_ASKS_PROMPTED_ENTRY`) naming the session it was made for, read from every branch of the
- * session file, so a resume and a move along the session tree keep it, while a `/fork`, which
- * mints a new session id, inherits none of it.
+ * or not, and a run's start drops one no end took. Nor is a taken commit proof: the host can still
+ * cancel the continuation before its run starts (Esc, `/new`, a session reset, `/btw`), and then
+ * publishes no further end. Every such cancellation aborts the signal the host handed the pass, so
+ * that abort drops the commit too, while the commit is still that pass's. The stamp is a
+ * transcript entry (`STALE_ASKS_PROMPTED_ENTRY`) naming the session it was made for, read from
+ * every branch of the session file, so a resume and a move along the session tree keep it, while a
+ * `/fork`, which mints a new session id, inherits none of it.
  *
  * A pane can load two copies of this plugin (a checkout's and an installed one), and the host
  * hands each copy's handler the same event object in turn. The copies agree through one record
@@ -79,6 +82,10 @@ type Prompted = Readonly<Record<string, string>>;
 interface PendingCommit {
   readonly prompted: Prompted;
   readonly taken: boolean;
+  /** Takes off the listener that drops this commit when its pass's signal aborts. The host hands
+   *  every pass the same signal until it cancels one, so a commit written or dropped some other
+   *  way must not leave its listener there. */
+  readonly release: () => void;
 }
 
 /** What every loaded copy of this plugin shares in this process. A change to its shape changes
@@ -87,7 +94,7 @@ interface SharedState {
   /** The `session_stop` events a copy has claimed. */
   readonly claimed: WeakSet<object>;
   /** The commit each session's last reminder waits on, by session id, until a run's start writes
-   *  or drops it or an end that does not go on drops it. */
+   *  or drops it, an end that does not go on drops it, or its pass's signal aborts. */
   readonly pending: Map<string, PendingCommit>;
   /** The ledger of each session's last reminder the host took, by session id: what a session
    *  keeps in this process where its transcript entry could not be written. */
@@ -109,6 +116,15 @@ function sharedState(): SharedState {
     store[STATE_KEY] = state;
   }
   return state;
+}
+
+/** Removes the commit `sessionID` waits on, and its pass's listener with it. */
+function settlePending(state: SharedState, sessionID: string): PendingCommit | undefined {
+  const pending = state.pending.get(sessionID);
+  if (pending === undefined) return undefined;
+  state.pending.delete(sessionID);
+  pending.release();
+  return pending;
 }
 
 /** Registers the check's three handlers on `pi`: `session_stop`, `agent_end` and `agent_start`. */
@@ -173,7 +189,24 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
       { thresholdSeconds, linkBase: read.linkBase, nowMs: deps.now(), host: "omp" }
     );
     if (evaluation.prompt === null) return undefined;
-    state.pending.set(sessionID, { prompted: evaluation.nextLedger.prompted, taken: false });
+    // A commit an earlier pass left that nothing settled is replaced, so its listener goes too.
+    settlePending(state, sessionID);
+    const prompted = evaluation.nextLedger.prompted;
+    const { signal } = event;
+    // Every way the host cancels the continuation before its run starts (Esc, `/new`, a session
+    // reset, `/btw`) aborts this pass's signal and publishes no further end, so that abort drops
+    // the commit; the continuation's run starting and a new prompt abort nothing. It drops only
+    // this pass's commit, known by its `prompted`, since an end that goes on replaces the entry
+    // object but keeps its `prompted`, and a later pass's commit is not this abort's to drop.
+    const drop = (): void => {
+      if (state.pending.get(sessionID)?.prompted === prompted) state.pending.delete(sessionID);
+    };
+    state.pending.set(sessionID, {
+      prompted,
+      taken: false,
+      release: () => signal.removeEventListener("abort", drop),
+    });
+    signal.addEventListener("abort", drop, { once: true });
     return { continue: true, additionalContext: evaluation.prompt };
   });
 
@@ -189,24 +222,24 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
     // after it, and then publishes the same end again without `willContinue`. An end that does not
     // go on, that republished one included, drops the commit, taken or not, so its asks stay due.
     if (event.willContinue === true) {
-      state.pending.set(sessionID, { prompted: pending.prompted, taken: true });
+      state.pending.set(sessionID, { ...pending, taken: true });
     } else {
-      state.pending.delete(sessionID);
+      settlePending(state, sessionID);
     }
   });
 
   // A run's start is where a commit an end took is written, since this run carries the
-  // continuation; where one no end took, handed to the host and never settled, is dropped
-  // unstamped; and where a session that answered `ready_for_update` is free to be continued again.
+  // continuation: every way the host cancels a continuation before its run starts aborts the
+  // pass's signal, which has dropped the commit first. A run's start is also where a commit no end
+  // took, handed to the host and never settled, is dropped unstamped, and where a session that
+  // answered `ready_for_update` is free to be continued again.
   pi.on("agent_start", async (_event, context) => {
     if (context.agent?.kind === "sub") return;
     const sessionID = context.sessionManager.getSessionId();
     clearUpdateAnswered(sessionID);
     const state = sharedState();
-    const pending = state.pending.get(sessionID);
-    if (pending === undefined) return;
-    state.pending.delete(sessionID);
-    if (!pending.taken) return;
+    const pending = settlePending(state, sessionID);
+    if (pending === undefined || !pending.taken) return;
     state.fallback.set(sessionID, pending.prompted);
     // A stopping session writes no entry (the write gate of `./stop-gates`).
     if (deps.shuttingDown()) return;
