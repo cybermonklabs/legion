@@ -2,15 +2,17 @@
 # (.github/ci-notes/ci.md#the-dashboards-and-the-proof-editors-lint-typecheck-unit-tests-build-and
 # says what they are). No go command runs here.
 # ci.yaml's dispatch-ui calls a file of two jobs, which run at once: dispatch-ui, whose id is the
-# caller's, and dispatch-ui-harness, which holds the dashboard's typecheck and its e2e/__tests__
-# lane; a citation of a step of the second names it and the file (DISPATCH_UI_FILE).
+# caller's, and dispatch-ui-harness, which holds the dashboard's typecheck, the lint of the
+# dashboard and the proof editor, and its e2e/__tests__ lane; a citation of a step of the second
+# names it and the file (DISPATCH_UI_FILE).
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 DISPATCH_UI_FILE = job_file("dispatch-ui")
 DISPATCH_UI_HARNESS = at("dispatch-ui-harness", "Test dispatch harness", DISPATCH_UI_FILE)
 DISPATCH_UI_TYPECHECK = at("dispatch-ui-harness", "Typecheck dispatch dashboard", DISPATCH_UI_FILE)
+DISPATCH_UI_LINT = at("dispatch-ui-harness", "Lint dispatch dashboard and proof editor", DISPATCH_UI_FILE)
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
-    ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
-    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it"),
+    ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_LINT}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
+    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; {DISPATCH_UI_LINT} runs Biome and ESLint over it; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
     # what its two tsc programs list, so the changes job lists them into the filter's listed block
     # and check-ts-filters.sh holds the block to them (ci_ts_programs.py, LISTED).
@@ -67,7 +69,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                      "above import, and `packages/dispatch/e2e/read-token-live.ts#brokerCredential` imports "
                      "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
                      "(check-ts-filters.sh measures it)")
-  + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui")
+  + dispatch_api_types(DISPATCH_UI_TYPECHECK) + biome(DISPATCH_UI_LINT) + bun_job("dispatch-ui")
   + bun_test_run("dispatch-ui", "Test dispatch dashboard"))
 GATE = with_reads(GATE, [
     Read('packages/envoy-client/test/**', "filter dispatch_ui held packages/envoy-client/test/** by hand before the filters were computed: it selected 10 file(s) no other read of this gate declares"),

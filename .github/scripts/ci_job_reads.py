@@ -386,6 +386,7 @@ def bun_test_run(job, step, workflow=""):
 def biome(where):
     return reads(
         ("biome.json", f"{where}: Biome reads the root config"),
+        ("packages/dispatch/biome-lengths.json", f"{where}: the root `biome.json#extends` reads it"),
         (".gitignore", f"{where}: `biome.json#useIgnoreFile`, in its vcs block, reads the root .gitignore"),
     )
 

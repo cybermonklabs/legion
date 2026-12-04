@@ -9,8 +9,9 @@ name: CI job dispatch-ui
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
 # its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build and its
-# asset checks; dispatch-ui-harness runs the contracts build, the dashboard's typecheck and its
-# e2e/__tests__ lane. The caller's result is the result of both.
+# asset checks; dispatch-ui-harness runs the contracts build, the dashboard's typecheck, the lint
+# of the dashboard and the proof editor, and its e2e/__tests__ lane. The caller's result is the
+# result of both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -174,6 +175,15 @@ jobs:
         working-directory: packages/dispatch
       - name: Typecheck dispatch dashboard
         run: bun run typecheck
+        working-directory: packages/dispatch
+      # This step runs packages/dispatch's `lint` script: Biome with `--error-on-warnings` over
+      # web/src, e2e and ../proof-editor, then ESLint through web/scripts/lint-eslint.ts, with the
+      # suppressions file packages/dispatch/eslint-suppressions.json as its baseline. It runs in
+      # this job and not in dispatch-ui: ESLint with type information took 297.8 s over 2,200
+      # files in a build Job, which in dispatch-ui would bring that job's worst case near its
+      # 17-minute timeout, where this job's worst case was 275 s of its 15 minutes.
+      - name: Lint dispatch dashboard and proof editor
+        run: bun run lint
         working-directory: packages/dispatch
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
