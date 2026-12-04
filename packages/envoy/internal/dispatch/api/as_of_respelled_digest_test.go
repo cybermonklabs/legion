@@ -19,6 +19,7 @@ import (
 // Dispatch-As-Of-Absent: at a cut before the respelling, and at a cut after it, before a later
 // version rewords the check.
 func TestARespelledChecksDigestAtACutReadsAsItReadThen(t *testing.T) {
+	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
 	issue := issueInRepository(t, handler, "RSPD", "acme/widgets", "Respelled digest at a cut")
@@ -81,6 +82,7 @@ func TestARespelledChecksDigestAtACutReadsAsItReadThen(t *testing.T) {
 // version under that digest. A read of the results at the cut, after that later version, gives the
 // check's sha256 as the read taken then gave it, or names it in Dispatch-As-Of-Absent.
 func TestADigestAReindexChangedBeforeACutReadsAsItReadThenAfterALaterVersion(t *testing.T) {
+	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
 	issue := issueInRepository(t, handler, "RIDB", "acme/widgets", "Re-indexed before the cut")
@@ -94,9 +96,9 @@ func TestADigestAReindexChangedBeforeACutReadsAsItReadThenAfterALaterVersion(t *
 	// A tick re-indexes a stored version in place only where its document owes no settlement:
 	// while one is owed, a stored text other than the live one reads as live ahead, and the tick
 	// leaves the document owed (indexOwedDocument's liveAhead). The upload owes one until the
-	// server's settle timer runs it, so the test waits for that before it owes the index, then
-	// runs one tick and requires that it indexed the document.
-	awaitDocumentSettled(t, database, document)
+	// document settles, so the test triggers and waits for that settlement before it owes the
+	// index, then runs one tick and requires that it indexed the document.
+	settlePendingDocuments(t, database, served)
 	if _, err := database.Pool.Exec(t.Context(), `update document_block_versions set version = null where artifact_id = $1`, document); err != nil {
 		t.Fatalf("owe the document its block index: %v", err)
 	}

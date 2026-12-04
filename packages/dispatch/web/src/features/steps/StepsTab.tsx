@@ -5,23 +5,31 @@ import { issueStepsQuery } from "../../api/queries";
 import { ownQuery } from "../../api/query-refresh";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
-import { useScrollFadeTrailing } from "../../hooks/useScrollFadeTrailing";
+import {
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "../../components/TableShell";
+import { shortCommit } from "../../lib/commits";
 import {
   badgeMed,
-  borderDefault,
+  successText,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   card,
   dangerText,
-  successText,
-  surfaceMutedBg,
-  textMutedOnCanvas,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   type PlannedStep,
   type ShownState,
+  type StepCommits,
   type StepRow,
   type StepTaskRows,
   stepTasks,
@@ -40,16 +48,13 @@ const COLUMNS = [
   "Result",
   "Set model",
   "Answered by",
+  "Commits",
 ] as const;
 
 /** A field the record does not hold: a merge GitHub made has no agent, a run that has not
  *  answered yet has no model, a run that started before the release that records steps has no
  *  start, and a record that names no set model has none. */
 const NONE = "—";
-
-function Cell({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <td className={`px-1.5 py-1.5 align-top ${className}`}>{children}</td>;
-}
 
 /** A run's start and end are read against each other, down the table, so each is the instant
  *  itself (`Nov 16 8:00 AM`) rather than a distance from now, which would make a forty-minute run
@@ -202,11 +207,10 @@ function PlannedState({ step }: { step: PlannedStep }): ReactNode {
   return <StateLabel shown={step} />;
 }
 
-/** What a task's line of needs says, above its planned steps here and in Details' steps
- *  (`DetailsSteps.tsx`): `Needs <task>, <task>` for the tasks of the plan it needs, `Needs not
- *  recorded` where its plan node recorded none (`needs` null while the plan gives it steps), and
- *  null - no line - for a task that needs none (`needs` []) or that the plan does not hold
- *  (`needs` null and no planned step). */
+/** What a task's line of needs says, above its planned steps here and in Details: `Needs <task>,
+ *  <task>` for the tasks of the plan it needs, `Needs not recorded` where its plan node recorded
+ *  none (`needs` null while the plan gives it steps), and null - no line - for a task that needs
+ *  none (`needs` []) or that the plan does not hold (`needs` null and no planned step). */
 export function taskNeedsLine({
   needs,
   planned,
@@ -221,13 +225,12 @@ export function taskNeedsLine({
 }
 
 /** The name of the list of the steps the plan gives `task`, as a reader hears it, here and in
- *  Details' steps. */
+ *  Details. */
 export function plannedStepsName(task: string): string {
   return `Planned steps of task ${task}`;
 }
 
-/** What a task none of whose steps has run says in place of its runs, here and in Details'
- *  steps. */
+/** What a task none of whose steps has run says in place of its runs, here and in Details. */
 export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
@@ -264,9 +267,27 @@ function TaskSection({ task: { needs, planned, rows, task } }: { task: StepTaskR
   );
 }
 
+/** The commits the run's task's head was at when the run started and when it ended, each cut to
+ *  ten characters and both whole in the title, or the dash for a record that holds none. A line
+ *  may break after the `..`, as an agent's id breaks at its hyphens, so the column is no wider
+ *  than one commit; each commit stays whole. */
+function Commits({ commits }: { commits: StepCommits | null }): ReactNode {
+  if (commits === null) return NONE;
+  return (
+    <span title={`${commits.start ?? NONE}..${commits.end ?? NONE}`}>
+      <span className="whitespace-nowrap">
+        {commits.start === null ? NONE : shortCommit(commits.start)}..
+      </span>
+      <wbr />
+      <span className="whitespace-nowrap">
+        {commits.end === null ? NONE : shortCommit(commits.end)}
+      </span>
+    </span>
+  );
+}
+
 /** One task's runs, one row each, in the order the server read them. */
 function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): ReactNode {
-  const tableFade = useScrollFadeTrailing();
   return (
     // The table scrolls sideways inside the card where the page is narrower than its columns (a
     // phone): a data table is the layout rule's exception. While columns lie past the card's edge
@@ -274,60 +295,62 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
     // text. The scroll box sits inside the card so the fade masks the table and not the card's
     // border; `overflow-hidden` keeps the scrolled rows inside the card's rounded corners.
     <div className={`overflow-hidden rounded-xl border ${card}`}>
-      <div className={`overflow-x-auto ${tableFade.fade}`} ref={tableFade.ref}>
-        <table aria-label={`Steps of task ${task}`} className="w-full text-left text-xs">
-          <thead
-            className={`border-b ${surfaceMutedBg} ${borderDefault} ${textSecondaryOnSurface}`}
-          >
-            <tr>
-              {COLUMNS.map((column) => (
-                <th
-                  className="px-1.5 py-1.5 font-semibold whitespace-nowrap"
-                  key={column}
-                  scope="col"
-                >
-                  {column}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr className={`border-b last:border-0 ${borderDefault}`} key={row.id}>
-                <Cell className={`font-medium whitespace-nowrap ${textPrimaryOnSurface}`}>
-                  {row.label}
-                </Cell>
-                <Cell className={`whitespace-nowrap ${textPrimaryOnSurface}`}>{row.role}</Cell>
-                <Cell className={`whitespace-nowrap ${textSecondaryOnSurface}`}>
-                  {row.type === "" ? NONE : row.type}
-                </Cell>
-                <Cell className={`font-mono break-words ${textSecondaryOnSurface}`}>
-                  <Identifier value={row.agent} />
-                </Cell>
-                <Cell className={`font-mono break-words ${textSecondaryOnSurface}`}>
-                  <Identifier value={row.model} />
-                </Cell>
-                <Cell className={`tabular-nums ${textSecondaryOnSurface}`}>{row.attempt}</Cell>
-                <Cell className={textMutedOnSurface}>
-                  <Time at={row.started} />
-                </Cell>
-                <Cell className={textMutedOnSurface}>
-                  <Time at={row.ended} />
-                </Cell>
-                <Cell className={textPrimaryOnSurface}>
-                  <Result row={row} />
-                </Cell>
-                <Cell className={`font-mono break-words ${textSecondaryOnSurface}`}>
-                  <Identifier value={row.setModel} />
-                </Cell>
-                <Cell className={`font-mono ${textSecondaryOnSurface}`}>
-                  <Answered text={row.answered} />
-                </Cell>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <TableShell fadeTrailing label={`Steps of task ${task}`} size="dense">
+        <TableHead>
+          {COLUMNS.map((column) => (
+            <TableHeadCell key={column}>{column}</TableHeadCell>
+          ))}
+        </TableHead>
+        <TableBody>
+          {rows.map((row) => (
+            <TableRow key={row.id}>
+              <TableCell tone="primary" top weight="medium" wrap="nowrap">
+                {row.label}
+                {row.fixOf === null ? null : (
+                  <span
+                    className={`mt-0.5 block w-fit rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
+                  >
+                    Fix of {row.fixOf}
+                  </span>
+                )}
+              </TableCell>
+              <TableCell tone="primary" top wrap="nowrap">
+                {row.role}
+              </TableCell>
+              <TableCell tone="secondary" top wrap="nowrap">
+                {row.type === "" ? NONE : row.type}
+              </TableCell>
+              <TableCell mono tone="secondary" top wrap="words">
+                <Identifier value={row.agent} />
+              </TableCell>
+              <TableCell mono tone="secondary" top wrap="words">
+                <Identifier value={row.model} />
+              </TableCell>
+              <TableCell tabular tone="secondary" top>
+                {row.attempt}
+              </TableCell>
+              <TableCell tone="muted" top>
+                <Time at={row.started} />
+              </TableCell>
+              <TableCell tone="muted" top>
+                <Time at={row.ended} />
+              </TableCell>
+              <TableCell tone="primary" top>
+                <Result row={row} />
+              </TableCell>
+              <TableCell mono tone="secondary" top wrap="words">
+                <Identifier value={row.setModel} />
+              </TableCell>
+              <TableCell mono tone="secondary" top>
+                <Answered text={row.answered} />
+              </TableCell>
+              <TableCell mono tone="secondary" top>
+                <Commits commits={row.commits} />
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </TableShell>
     </div>
   );
 }

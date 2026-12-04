@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
-import { checkFacts, resultFacts } from "./check-facts";
+import { checkFacts, resultFacts } from "./check-node-facts";
 import { nodeFactLabel, RESULT_STANDS_WORDS } from "./page-words";
 
 /** The commit the result ran at, which is also the one its check compares results with. */
@@ -70,6 +70,18 @@ test("a result under a check whose words moved since does not read as up to date
 test("a result whose commit Dispatch could not place draws no word for where it stands", () => {
   expect(standsWord(recorded({ commit_stands: { answer: "unknown" } }))).toBeUndefined();
   expect(standsWord(recorded({ commit_stands: undefined }))).toBeUndefined();
+});
+
+// A result's role is the one its recording session holds on the issue it was recorded on, and
+// empty where it holds none there. Its body draws that in words, never as a missing fact, and
+// names the recording issue where it is not the check's. Control: the body before this rule
+// left the role out for an empty role.
+test("a result whose session held no role draws that in words", () => {
+  const role = (result: CheckResult) =>
+    resultFacts(result).find((fact) => fact.name === "role")?.value;
+  expect(role(recorded())).toBe("tester");
+  expect(role(recorded({ role: "" }))).toBe("no role of this issue");
+  expect(role(recorded({ role: "", issue_key: "CORE-2" }))).toBe("no role of CORE-2");
 });
 
 /** A check of the Verification document as the results read answers one, with whatever the case

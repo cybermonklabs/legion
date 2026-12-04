@@ -42,8 +42,9 @@ type scheme struct {
 // openScheme is production's scheme, the one Open's template takes (openSet). v1 is the form of the
 // names, the build lock and the hold together: a change to any of them is v2, whose sweeps then
 // never match a template a binary of v1 holds. The build lock and the hold take the two-key form,
-// which never meets a one-key lock: Dispatch's own migration lock (8150001), or the one-key lock
-// #5938 (INFRA-6295) gives the broker's storetest, hashtext('envoy broker storetest template').
+// which never meets a one-key lock: Dispatch's own migration lock (8150001), or the broker's
+// storetest's (internal/cipher/store/storetest, templateLockKey), hashtext('envoy broker storetest
+// template').
 var openScheme = scheme{
 	prefix:     "dispatch_shared_v1_",
 	buildClass: "envoy dispatch storetest template build",
@@ -86,10 +87,11 @@ func templateDigest() (string, error) {
 // loginKey is the first 12 hex of the SHA-256 of login: the part of a template's name, and of its
 // builds' names, that is the login's own. Postgres copies a database that is not marked a template
 // only for its owner or a superuser, and a copy keeps the tables of its template's owner, so each
-// login makes and copies a template of its own, as #5938 (INFRA-6295) makes the broker's storetest
-// do. A login's name may hold any character and run to 63 bytes, the most an identifier holds; its
-// hash keeps every name identifier-safe and short: dispatch_shared_v1_<16 hex>_<12 hex> is 48
-// bytes, and a build's dispatch_shared_v1_build_<12 hex>_<16 hex> is 54.
+// login makes and copies a template of its own, as the broker's storetest does
+// (internal/cipher/store/storetest, loginKey). A login's name may hold any character and run to 63
+// bytes, the most an identifier holds; its hash keeps every name identifier-safe and short:
+// dispatch_shared_v1_<16 hex>_<12 hex> is 48 bytes, and a build's
+// dispatch_shared_v1_build_<12 hex>_<16 hex> is 54.
 func loginKey(login string) string {
 	sum := sha256.Sum256([]byte(login))
 	return hex.EncodeToString(sum[:6])

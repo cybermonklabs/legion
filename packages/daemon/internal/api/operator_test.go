@@ -180,7 +180,8 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 		{"no tree", "tree is required", func(r *SpawnRequest) { r.Tree = "" }},
 		{"an issue that is not a key", `issue "legion-208" is not an issue key`, func(r *SpawnRequest) { r.Issue = "legion-208" }},
 		{"a tree that is not a key", `tree "208" is not an issue key`, func(r *SpawnRequest) { r.Tree = "208" }},
-		{"a role no agent holds", `role "controller" is not a role`, func(r *SpawnRequest) { r.Role = "controller" }},
+		{"a role no agent holds", `role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`, func(r *SpawnRequest) { r.Role = "controller" }},
+		{"a role no setting defines", `role "checker" is not one of architect, planner, implementer, tester, reviewer, merger`, func(r *SpawnRequest) { r.Role = "checker" }},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			body := spawnBody()
@@ -611,7 +612,7 @@ func failedPhaseWorker(t *testing.T, handler intake.Handler, role claim.Role) (*
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
-		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{handler}, RoleFor: phase.RoleFor,
+		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{handler},
 	}).Handler
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
@@ -788,7 +789,7 @@ func stoppedImplementer(t *testing.T, handler intake.Handler) (*harness, claim.T
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
-		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{handler}, RoleFor: phase.RoleFor,
+		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{handler},
 	}).Handler
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	h.ready(token, "ses_implementer", 1)
@@ -901,15 +902,15 @@ func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied
 
 // R2: an operator's retry of an architect builds no phase restart and relaunches the claim
 // through its machine, on the session it recorded. restartWorkedPhase answers a role that is no
-// phase worker before it reads the issue (isPhaseWorker), so the architect never reaches
-// Options.RoleFor, whatever phase its issue stands in — admitted here, which phase.RoleFor
-// answers the architect for.
+// phase worker before it reads the issue (isPhaseWorker), so the architect never reaches the read
+// of the steps its role works (worksPhase), whatever phase its issue stands in — admitted here,
+// which phase.RoleFor answers the architect for.
 func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *testing.T) {
 	facts := &phaseRestarter{}
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
-		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{facts}, RoleFor: phase.RoleFor,
+		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{facts},
 	}).Handler
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	// The operator holds this tree, so its sub-architect is spawned through the same route: the

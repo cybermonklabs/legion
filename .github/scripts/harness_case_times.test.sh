@@ -553,7 +553,7 @@ cat > "$g/bin/gh" << 'EOF'
 set -euo pipefail
 printf '%s\n' "$*" >> "$GH_FIXTURE/calls"
 case "$1 ${2:-}" in
-  "api repos/o/r/actions/runs/7/jobs?filter=all&per_page=100&page="*) cat "$GH_FIXTURE/jobs-${2##*page=}.json" ;;
+  "api repos/o/r/actions/runs/7/jobs?filter=all&per_page=30&page="*) cat "$GH_FIXTURE/jobs-${2##*page=}.json" ;;
   "api repos/o/r/actions/runs/7/artifacts?per_page=100&page="*) cat "$GH_FIXTURE/artifacts-${2##*page=}.json" ;;
   "run download")
     if [[ $3 != 7 || $4 != -R || $5 != o/r || $6 != -n || $8 != -D || ! -d $GH_FIXTURE/$7 ]]; then
@@ -571,13 +571,13 @@ case "$1 ${2:-}" in
 esac
 EOF
 chmod +x "$g/bin/gh"
-# A full first page of jobs that ran no pool, so the pool jobs are on the second.
+# A full first page of jobs, 30, that ran no pool, so the pool jobs are on the second.
 jobs=""
-for i in $(seq 1 100); do
+for i in $(seq 1 30); do
   jobs+="${jobs:+,}$(job "$i" "job $i" 'Set up job' success)"
 done
-printf '{"total_count":103,"jobs":[%s]}\n' "$jobs" > "$g/fixture/jobs-1.json"
-printf '{"total_count":103,"jobs":[%s,%s,%s]}\n' \
+printf '{"total_count":33,"jobs":[%s]}\n' "$jobs" > "$g/fixture/jobs-1.json"
+printf '{"total_count":33,"jobs":[%s,%s,%s]}\n' \
   "$(job 301 'test (read)' "$wait_step" success)" \
   "$(job 302 'test (expired)' "$wait_step" success)" \
   "$(job 303 'test (download fails)' "$wait_step" success)" > "$g/fixture/jobs-2.json"
@@ -603,7 +603,7 @@ check "it exits 1" "$(is "$status" 1)"
 # A reader that never called gh left no log of calls; that fails the checks below rather than
 # ending this script before its tally.
 calls=$(cat "$g/fixture/calls" 2> /dev/null || true)
-check "it asked for two pages of jobs, two of artifacts, then downloaded 301 and 303 and not the expired 302" "$(is "$(sed 's/ -D .*//' <<< "$calls")" $'api repos/o/r/actions/runs/7/jobs?filter=all&per_page=100&page=1\napi repos/o/r/actions/runs/7/jobs?filter=all&per_page=100&page=2\napi repos/o/r/actions/runs/7/artifacts?per_page=100&page=1\napi repos/o/r/actions/runs/7/artifacts?per_page=100&page=2\nrun download 7 -R o/r -n harness-times-301\nrun download 7 -R o/r -n harness-times-303')"
+check "it asked for two pages of jobs, 30 to a page, two of artifacts, then downloaded 301 and 303 and not the expired 302" "$(is "$(sed 's/ -D .*//' <<< "$calls")" $'api repos/o/r/actions/runs/7/jobs?filter=all&per_page=30&page=1\napi repos/o/r/actions/runs/7/jobs?filter=all&per_page=30&page=2\napi repos/o/r/actions/runs/7/artifacts?per_page=100&page=1\napi repos/o/r/actions/runs/7/artifacts?per_page=100&page=2\nrun download 7 -R o/r -n harness-times-301\nrun download 7 -R o/r -n harness-times-303')"
 check "each download went to a directory of its own under the reader's temporary directory" "$(contains "$calls" "^run download 7 -R o/r -n harness-times-301 -D $g/tmp/harness-case-times\.[^/]*/harness-times-301\$")"
 check "which it removed at its end" "$(is "$(ls -A "$g/tmp")" "")"
 TMPDIR="$g/tmp" GH_FIXTURE="$g/fixture" PATH="$g/bin:$PATH" read_run --run 8 --repo o/r

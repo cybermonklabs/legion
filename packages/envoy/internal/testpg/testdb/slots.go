@@ -218,7 +218,7 @@ func slotsOverride() (int, error) {
 // same end.
 func serverSlots(server url.URL) (int, string, error) {
 	end, bounded := testwait.MainGiveUpAt()
-	admin, err := WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
+	admin, err := WithConnectEnd(DatabaseURL(server, "postgres"), end, bounded)
 	if err != nil {
 		return 0, "", err
 	}

@@ -22,6 +22,7 @@ import {
 } from "./api";
 import { inboxPane } from "./inbox-pane";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
+import { chooseView } from "./inbox-view";
 import { settledState } from "./settled";
 export const ROOT = "How far back does a replay go?";
 /** The six replies, oldest first; the newest two are the ones a collapsing surface keeps. */
@@ -209,18 +210,13 @@ export async function expand(card: Locator): Promise<void> {
   await expect(replies).toHaveCount(1);
 }
 
-/** Picks one of the two thread orders in the Inbox's **View** menu, which keeps it for this
- *  browser; every other surface reads the same choice. */
+/** Picks one of the two thread orders in the Inbox's **View** menu (`chooseView`), which keeps it
+ *  for this browser; every other surface reads the same choice. */
 export async function setThreadOrder(page: Page, value: "newest" | "oldest"): Promise<void> {
   if (!page.url().endsWith("/")) await page.goto("/");
+  await chooseView(page, "Thread order", value);
   await page.locator("[data-inbox-view]").click();
-  const menu = page.getByRole("menu", { name: "View" });
-  await menu
-    .getByRole("group", { name: "Thread order" })
-    .locator(`[data-inbox-view-choice="${value}"]`)
-    .click();
-  await page.locator("[data-inbox-view]").click();
-  await expect(menu).toHaveCount(0);
+  await expect(page.getByRole("menu", { name: "View" })).toHaveCount(0);
 }
 
 /** Selects a thread row and hands back the pane's thread body. */

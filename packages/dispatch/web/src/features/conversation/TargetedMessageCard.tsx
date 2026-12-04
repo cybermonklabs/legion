@@ -1,14 +1,17 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  type DeliveryAttemptState,
+} from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
-import type { Actor, Agent, DeliveryAttemptState, MessageDeliveryMode } from "../../api/types";
+import type { Actor, Agent, MessageDeliveryMode } from "../../api/types";
+import { heldPress } from "../../components/held-press";
+import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
   secondaryButtonBorder,
   secondaryButtonText,
-  surfaceMutedHoverBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
@@ -188,9 +191,12 @@ export function DeliveryStatus({
   );
 }
 
-/** The retry row an unanswered targeted message keeps while its issue is open. A disabled
- *  button's reason renders as visible text beneath it - not a `title` - so it reaches a phone,
- *  where a tooltip on a disabled control is unreachable.
+/** The retry row an unanswered targeted message keeps while its issue is open. A button is
+ *  disabled only while the session does not take its mode. That reason renders as visible text
+ *  beneath the button - not a `title` - so it reaches a phone, where a tooltip on a disabled
+ *  control is unreachable. While a retry's write is out (`retrying`), every button of the row is
+ *  held (`heldPress`), not disabled. The pressed one keeps the focus and its Tab stop, and a
+ *  press of any of them sends nothing.
  *
  *  Retry re-sends in the attempt's OWN mode, and appears only while `isSafeRetry` holds for
  *  `latest`, the attempt the failure guidance above it describes: that send carries the same
@@ -230,8 +236,8 @@ export function DeliveryRetry({
         <div>
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={retrying || !supports[mode]}
-            onClick={() => onRetry(mode)}
+            disabled={!supports[mode]}
+            {...heldPress(retrying, () => onRetry(mode))}
             type="button"
           >
             Retry
@@ -247,8 +253,8 @@ export function DeliveryRetry({
         <div>
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={retrying || !canBtw}
-            onClick={() => onRetry("btw")}
+            disabled={!canBtw}
+            {...heldPress(retrying, () => onRetry("btw"))}
             type="button"
           >
             Use {MODE_LABELS.btw} instead
@@ -264,8 +270,8 @@ export function DeliveryRetry({
         <div>
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={retrying || !canSteer}
-            onClick={() => onRetry("steer")}
+            disabled={!canSteer}
+            {...heldPress(retrying, () => onRetry("steer"))}
             type="button"
           >
             Use {MODE_LABELS.steer} instead

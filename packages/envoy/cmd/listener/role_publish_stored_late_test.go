@@ -32,22 +32,24 @@ import (
 //     withdrawal did.
 //   - "taken first": a sweep copies the forward to the kept lane and hands it to B before the
 //     withdrawal, which finds the copy there, so the send is answered 200, and B has it once.
-//   - "not withdrawable": every publish of the mark fails, so the send is answered 503
-//     maybe_stored with Retry-After, and no mark is on the lane. The sweeps' copy reaches B once.
+//   - "no answer to the mark publish" and "mark publish denied": the listener cannot withdraw
+//     the frame. It returns 503 maybe_stored with Retry-After. No withdrawal mark is stored.
 //     The sender's retry, which that answer invites, then reaches B a second time under a new
 //     event id: the duplicate this branch accepts in place of a loss nothing reports.
 func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		stall time.Duration
-		// takenFirst has a sweep run before the withdrawal; unmarkable fails every mark publish.
-		takenFirst, unmarkable bool
-		wantStatus             int
+		name       string
+		stall      time.Duration
+		takenFirst bool
+		markError  error
+		wantStatus int
 	}{
 		{name: "withdrawn at 56 minutes", stall: 56 * time.Minute, wantStatus: http.StatusGatewayTimeout},
 		{name: "withdrawn at 65 minutes", stall: 65 * time.Minute, wantStatus: http.StatusGatewayTimeout},
 		{name: "taken first", stall: 56 * time.Minute, takenFirst: true, wantStatus: http.StatusOK},
-		{name: "not withdrawable", stall: 56 * time.Minute, unmarkable: true, wantStatus: http.StatusServiceUnavailable},
+		{name: "no answer to the mark publish", stall: 56 * time.Minute, markError: errors.New("the stream did not answer the mark"), wantStatus: http.StatusServiceUnavailable},
+		{name: "mark publish denied", stall: 56 * time.Minute, markError: bus.ErrPublishDenied, wantStatus: http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newCrashRig(t)
@@ -56,13 +58,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			rig.gone(a)
 			rig.claim(rig.away, a, role)
 			next := rig.relayed(b, answerDone)
-			body, err := json.Marshal(map[string]any{
-				"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": crashSender,
-				"message": message, "idempotency_key": uuid.NewString(),
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			body := keyedRoleMessage(t, role, crashSender, message)
 			var faults takeoverFaultSet
 			withdrawals := 0
 			faults.beforeWithdraw = func(string, uint64) {
@@ -71,14 +67,14 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 					rig.sweep(rig.cfg(), role)
 				}
 			}
-			if tc.unmarkable {
-				faults.withdrawPublish = func(string) error { return errors.New("the stream did not answer the mark") }
+			if tc.markError != nil {
+				faults.withdrawPublish = func(string) error { return tc.markError }
 			}
 			setTakeoverFaults(t, rig.cfg(), faults)
 
 			held, release := rig.holdForward(message)
 			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body)) }()
+			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 			crashAwait(t, held, 10*time.Second, "the publish's forward to "+a+" passing its fence and waiting")
 			rig.claim(rig.mux, b, role)
 			rig.clock.advance(tc.stall)
@@ -125,26 +121,12 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 				eventID = delivered.EventID
 			}
 			rig.awaitStored(contracts.LegacyAgentSubject(a), eventID, "the late forward on "+a+"'s own subject")
-			marks := 0
-			for next := uint64(1); ; {
-				stored, err := rig.harness.client.NextStoredMessage(t.Context(), bus.KeptRoleSubject(role), next)
-				if err != nil {
-					break
-				}
-				next = stored.Sequence + 1
-				frame, err := readRoleFrame(stored.Data)
-				if err != nil {
-					continue
-				}
-				if item := frame.envelope(); item.EventID == eventID && isWithdrawnFrame(item, stored.MsgID, role) {
-					marks++
-				}
-			}
+			marks := withdrawalMarks(t, rig, role, eventID)
 			if wantMarks := map[bool]int{true: 1, false: 0}[tc.wantStatus == http.StatusGatewayTimeout]; marks != wantMarks {
 				t.Fatalf("the kept lane holds %d withdrawal marks of %s, want %d", marks, eventID, wantMarks)
 			}
 			if tc.wantStatus == http.StatusGatewayTimeout {
-				retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+				retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
 				var delivered listenerwire.PublishResponse
 				if err := json.Unmarshal(retry.Body.Bytes(), &delivered); err != nil || retry.Code != http.StatusOK || delivered.Holder != b {
 					t.Fatalf("the sender's retry answered %d %s, want 200 naming the new holder %s", retry.Code, retry.Body.String(), b)
@@ -153,26 +135,19 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			rig.sweep(rig.cfg(), role)
 			rig.sweep(rig.cfg(), role)
 			got := crashDrain(next, 3*time.Second)
-			received := 0
-			for _, frame := range got {
-				if frame.item.PayloadSummary == message {
-					received++
-				}
-			}
+			received := len(framesOf(got, message))
 			if received != 1 {
 				t.Fatalf("the role's holder %s received the message %d times (frames %v), want exactly once", b, received, frameEvents(got))
 			}
 			if tc.wantStatus == http.StatusServiceUnavailable {
-				retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+				retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
 				if retry.Code != http.StatusOK {
 					t.Fatalf("the sender's retry answered %d %s, want 200", retry.Code, retry.Body.String())
 				}
 				again := crashDrain(next, 3*time.Second)
 				events := map[string]bool{}
-				for _, frame := range append(got, again...) {
-					if frame.item.PayloadSummary == message {
-						events[frame.item.EventID] = true
-					}
+				for _, frame := range framesOf(append(got, again...), message) {
+					events[frame.item.EventID] = true
 				}
 				if len(events) != 2 {
 					t.Fatalf("after the retry the role's holder received the message under %d event ids, want 2: the accepted duplicate of the 503 branch", len(events))
@@ -189,22 +164,17 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 // and the mark then stopped the takeover's copy, so B never received the message and A never read
 // it.
 func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
+	t.Parallel()
 	rig := newCrashRig(t)
 	const a, b, role = "ses_publate_same_a", "ses_publate_same_b", "publate-same"
 	const message = "a late forward to a holder that keeps its role"
 	rig.gone(a)
 	rig.claim(rig.away, a, role)
 	next := rig.relayed(b, answerDone)
-	body, err := json.Marshal(map[string]any{
-		"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": crashSender,
-		"message": message, "idempotency_key": uuid.NewString(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	body := keyedRoleMessage(t, role, crashSender, message)
 	held, release := rig.holdForward(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body)) }()
+	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	crashAwait(t, held, 10*time.Second, "the publish's forward to "+a+" passing its fence and waiting")
 	rig.clock.advance(56 * time.Minute)
 	release()
@@ -217,25 +187,13 @@ func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("the held publish answered %d %s, want 200: its holder %s still holds the role", first.Code, first.Body.String(), a)
 	}
-	for next := uint64(1); ; {
-		stored, err := rig.harness.client.NextStoredMessage(t.Context(), bus.KeptRoleSubject(role), next)
-		if err != nil {
-			break
-		}
-		next = stored.Sequence + 1
-		if frame, err := readRoleFrame(stored.Data); err == nil && isWithdrawnFrame(frame.envelope(), stored.MsgID, role) {
-			t.Fatalf("the kept lane holds a withdrawal mark of a forward whose holder still holds the role")
-		}
+	if marks := withdrawalMarks(t, rig, role, ""); marks != 0 {
+		t.Fatalf("the kept lane holds %d withdrawal marks of a forward whose holder still holds the role, want none", marks)
 	}
 	rig.claim(rig.mux, b, role)
 	rig.sweep(rig.cfg(), role)
 	rig.sweep(rig.cfg(), role)
-	received := 0
-	for _, frame := range crashDrain(next, 3*time.Second) {
-		if frame.item.PayloadSummary == message {
-			received++
-		}
-	}
+	received := len(framesOf(crashDrain(next, 3*time.Second), message))
 	if received != 1 {
 		t.Fatalf("the role's new holder %s received the message %d times, want once from the takeover's copy", b, received)
 	}
@@ -247,6 +205,7 @@ func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 // session that then claims the role, once. The head that told a mark by the key's prefix alone
 // ended that copy as a mark, so the session never received it.
 func TestASenderChosenKeyCannotForgeAWithdrawalMark(t *testing.T) {
+	t.Parallel()
 	rig := newCrashRig(t)
 	const b, role = "ses_forged_mark_b", "forged-mark"
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, withdrawnFrameKeyPrefix+uuid.NewString())

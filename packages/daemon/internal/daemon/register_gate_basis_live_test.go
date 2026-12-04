@@ -169,7 +169,7 @@ func (r *registerGateBasisLive) world() {
 		"spec": requirementsMarkdown("Billing", "p1", "p2", "p3")})
 	r.setStatus(r.parent.Key, "in_progress")
 	r.approved = r.approve(r.parent.PrimaryArtifactID).Version
-	r.linkUnder(r.root, r.parent, false)
+	r.linkUnder(r.root, r.parent, false, 0)
 	r.writeDocument(r.root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(r.parent.Key, "p2")}}))
 	r.quiet(r.root.Key, r.parent.Key)
 	state, body := settled(t, r.d, "answer its state before the registration", func(api.State) bool { return true })

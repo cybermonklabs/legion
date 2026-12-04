@@ -26,7 +26,7 @@ const config = {
   error: null,
 };
 const issueSuffix =
-  "(not subscribed to DSP-42; envoy_subscribe notifications.dispatch.issue.DSP-42.> for every event on it)";
+  "(not subscribed to DSP-42; envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.> for every event on it)";
 
 function response(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -134,6 +134,7 @@ async function executeWrite(
               project: "DSP",
               name: String(body.name),
               slug: "spec",
+              kind: "doc",
               primary: body.name === "spec.md",
             },
             version: { number: 1 },
@@ -672,7 +673,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toBe(
       `Replied on ask ${ownAsk} (comment comment-1; ask now waiting on human). ` +
         "You follow this ask: its answer and replies reach you directly. " +
-        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP-42.>"
+        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>"
     );
     expect(result.details.advice).toEqual(rawAdvice);
   });
@@ -716,7 +717,7 @@ describe("Dispatch write advice", () => {
     [
       "dispatch_artifact",
       { issue: "DSP-42", name: "spec.md", content: "# Spec\n" },
-      `Uploaded spec.md as version 1 (artifact slug spec; dispatch://DSP-42/artifact/spec) ${issueSuffix}`,
+      `Uploaded spec.md as version 1, a document (kind doc; artifact slug spec; dispatch://DSP-42/artifact/spec) ${issueSuffix}`,
       { issue: "DSP-42", artifact: "artifact-42", version: 1 },
     ],
     [
@@ -738,7 +739,7 @@ describe("Dispatch write advice", () => {
       "Asked ask-new on DSP-42 (urgency med): What should we do?\n" +
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'What should'\n" +
         "You follow this ask: its answer and replies reach you directly. " +
-        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP-42.>",
+        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>",
       { issue: "DSP-42", ask: "ask-new", follows: { ask: "ask-new" } },
     ],
     [
@@ -770,7 +771,7 @@ const createdLine = `Created DSP-42: Created issue → http://dispatch.test/issu
 const askedLine = "Asked ask-new on DSP-42 (urgency med): Should the billing service retry?";
 const followsLine =
   "You follow this ask: its answer and replies reach you directly. " +
-  "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP-42.>";
+  "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>";
 
 function issueItem(key: string, title: string, status = "backlog"): WriteSuggestion {
   return {

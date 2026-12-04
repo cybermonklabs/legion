@@ -88,8 +88,13 @@ export const PHASE_WORDS = freeze({
   awaiting_children: "Waiting on children",
   /** `integrating`, which marks Merging. */
   integrating: "Integrating",
+  /** `verifying`, where a merged issue's close waits for its checks, which marks Merging. */
+  verifying: "Verifying",
   /** `held`, which marks no step. */
   held: "Held",
+  /** `step`, a step of a role the Legion deployment defines, which marks no step: such a step may
+   *  stand at any place of the issue's plan. */
+  step: "At a deployment role's step",
   /** A phase that none of the others names. */
   another: "In another phase",
 } as const);
@@ -108,15 +113,17 @@ export const ROLE_STATE_WORDS = freeze({
 
 // The words of the two lists that answer the reader's own act, as `ANSWER_LINES` of
 // `page-words.ts` holds the page's own: a write of theirs still out, versions they asked to compare
-// still being read, a write or a read that failed, a write that stopped on its way, and a question
-// that changed or closed under their answer. The rest of each table is what its part draws
-// wherever it is drawn.
+// still being read, a write or a read that failed, a write that stopped on its way, a question
+// that changed or closed under their answer, and why a send refused their press (the line under
+// the box shows it only after the press, `inbox/AskAnswerArea.tsx`). The rest of each table is
+// what its part draws wherever it is drawn.
 const { unsent_answer, ...cardWords } = ASK_CARD_WORDS;
 const { diff_failed, diff_loading, ...approvalWords } = ASK_APPROVAL_WORDS;
 const {
   answering,
   changed,
   clarification_failed,
+  refused,
   saving,
   sending,
   stopped: answerStopped,
@@ -157,7 +164,15 @@ export const ASK_BODY_ANSWERS = freeze({
   approval: { diff_failed, diff_loading },
   card: { unsent_answer },
   decline: { again: declineAgain, declining, failed: declineFailed, stopped: declineStopped },
-  form: { answering, changed, clarification_failed, saving, sending, stopped: answerStopped },
+  form: {
+    answering,
+    changed,
+    clarification_failed,
+    refused,
+    saving,
+    sending,
+    stopped: answerStopped,
+  },
   hand_on: { failed: handOnFailed, handing_on },
 } as const);
 

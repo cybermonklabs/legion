@@ -428,15 +428,16 @@ func TestGitHistoryIsTheSameUnderEachSetting(t *testing.T) {
 // it has not read two equal trees: Changed gives an error that names Dir and git's own reason, and
 // the derivation gives no state, where the same input with a history that holds the two trees
 // reads its state: deriveChecks gives no check state, and Derive, which the command calls, gives
-// the zero State, no check and no statement. The case: TestCheckState's base, a pass at c2 too, and
-// the subject c2, whose tree differs from c1's in docs/x.md alone, so c1's caught failing example
-// counts at c2 by the FixtureHistory (the control).
+// the zero State, no check and no statement. The case: TestCheckState's base, a pass and a caught
+// failing example at c2 too, and the subject c2, so the check reads true there with the
+// FixtureHistory (the control).
 func TestAGitHistoryThatCannotReadItsCloneGivesNoState(t *testing.T) {
 	t.Parallel()
 	s := newCheckCase(t)
 	s.commit("c2", "c1", "docs/x.md")
 	s.Subject.Commit = "c2"
 	s.Results = append(s.Results, checkRun("c2", OutcomePass, checkStateRun.Add(time.Hour)))
+	s.faultAgainAt("c2")
 	if got := checkStates(t, s.input()); len(got) != 1 || got[0].State != "true" || got[0].From != "c2" {
 		t.Fatalf("control: with the FixtureHistory the check reads %+v, want true from c2", got)
 	}

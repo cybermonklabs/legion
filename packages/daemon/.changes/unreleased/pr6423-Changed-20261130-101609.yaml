@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    `legion claims spawn` and the operator's spawn route refuse a role outside Legion's six by
+    naming the six they take: `role "checker" is not one of architect, planner, implementer,
+    tester, reviewer, merger`, where the refusal said `role "checker" is not a role`. The route
+    takes the same six roles as before.
+time: 2026-11-30T10:16:09Z
+custom:
+    Issue: pr6423
