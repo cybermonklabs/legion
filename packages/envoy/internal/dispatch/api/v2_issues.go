@@ -80,14 +80,25 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-// issueListRefusals are the refusals of the lists of issues (answerIssueListV2), with more, the
-// route's own, after them.
+// issueListRefusals are the refusals of the lists of issues (answerIssueListV2), those of their
+// continuations among them (continuationRefusals), with more, the route's own, after them.
 func issueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return listRefusals(append(envoyListenerRefusals(
+	return listRefusals(slices.Concat(envoyListenerRefusals(
 		priorityInvalidRefusal, labelsInvalidRefusal, actingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
-	), more...)...)
+	), continuationRefusals, more)...)
+}
+
+// continuationRefusals are the refusals of the lists of issues' continuations
+// (dispatch://INFRA-7641/spec R1), in the order a request is checked for them: an offset beside
+// page_token or beside continuation=true, then a later page's token and the continuation it names.
+var continuationRefusals = []apicode.Refusal{
+	{Condition: apicode.OffsetBesideContinuation, Code: apicode.PageTokenOffset},
+	{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
+	{Condition: apicode.ContinuationExpired, Code: apicode.PageTokenExpired},
+	{Condition: apicode.ContinuationOfAnotherCaller, Code: apicode.PageTokenCaller},
+	{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 }
 
 // The refusals of an issue's claim (claimCycle).
@@ -209,11 +220,27 @@ var (
 	v2ClaimRefusals = []routeAnswer{{Status: http.StatusConflict, Body: issueClaimedError{}}}
 )
 
-// issueFiltersV2 are the filters the lists of issues take:
-// GET /api/v1/issues's, with each time window `<field>_from` and
-// `<field>_to` (R1.5; the route map's D6).
+// issueContinuationV2 is the keys by which the lists of issues read one list across pages as its
+// first page read it (dispatch://INFRA-7641/spec R1): continuation asks a first page to keep its
+// whole filtered list, and page_token reads a later page of a kept list. They page the list rather
+// than filter it, so the list's filter digest leaves both out (continuation.FilterDigest).
+type issueContinuationV2 struct {
+	// Continuation asks the first page to keep the keys of its whole filtered list for
+	// continuation.Life and to link its next page (Link rel="next") where rows stay after it;
+	// false reads as a request without it.
+	Continuation bool `query:"continuation"`
+	// PageToken reads a later page of a kept list: the opaque token of the rel="next" link the page
+	// before it answered, which names the list and the place of the page's first row
+	// (continuation.Token). Nil where the query names none.
+	PageToken *string `query:"page_token"`
+}
+
+// issueFiltersV2 are the filters the lists of issues take, beside their page (pageQuery) and their
+// continuation (issueContinuationV2): GET /api/v1/issues's, with each time window `<field>_from`
+// and `<field>_to` (R1.5; the route map's D6).
 type issueFiltersV2 struct {
 	pageQuery
+	issueContinuationV2
 	Status []string `query:"status"`
 	Parent string   `query:"parent"`
 	Label  []string `query:"label"`

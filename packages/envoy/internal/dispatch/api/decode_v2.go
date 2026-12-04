@@ -163,14 +163,15 @@ type uploadFile struct {
 // v2Request is what the decoder read of one request to a route it reads (apiRoute.decoded).
 // register's decoding layers put it on the request's context, the query layer first and each
 // later layer a copy with its own part added, and the handler and the layers behind them read it
-// through v2Query, v2Body, v2BodyArm, v2BodyBytes, v2Upload and requestSession, and the authority
-// gate, the approve-only state gate and logOrder through decodedV2.
+// through v2Query, v2QueryValues, v2Body, v2BodyArm, v2BodyBytes, v2Upload and requestSession, and
+// the authority gate, the approve-only state gate and logOrder through decodedV2.
 type v2Request struct {
 	// query is the row's Query type decoded, a value of that type; nil for a row that declares
 	// none.
 	query any
 	// values are the query's values by key, as the decoder accepted them, a comma list split into
-	// its members: what an authority rule on a query value reads (gateV2Authorities).
+	// its members: what an authority rule on a query value reads (gateV2Authorities), and what a
+	// handler reads of the query as it was sent (v2QueryValues).
 	values map[string][]string
 	// session is the query's `session`, trimmed, and "" where it names none.
 	session string
@@ -218,6 +219,22 @@ func v2Query[T any](r *http.Request) T {
 		panic(fmt.Sprintf("v2Query[%T]: the row of %s %s declares its query as %T", *new(T), r.Method, r.Pattern, decoded.query))
 	}
 	return query
+}
+
+// v2QueryValues is the query of a request to a route the decoder reads, as the decoder accepted
+// it: the values of each key the request sent, in the order sent, session among them, a comma
+// list split into its members, and no key the request left out. It says what the decoded query
+// type cannot, whether a key was sent at all - a request with no offset and one with offset=0
+// both decode to pageQuery's Offset 0 - and it is the query that a page's rel="next" link and a
+// list's filter digest encode (continuation.NextTarget, continuation.FilterDigest). It is the
+// decoder's own record, which the authority gate read too, so a handler reads it and changes none
+// of it. It panics, as v2Query does, on a route the decoder does not read.
+func v2QueryValues(r *http.Request) url.Values {
+	decoded, ok := decodedV2(r)
+	if !ok {
+		panic(fmt.Sprintf("v2QueryValues: the decoder read no query of %s %s: only the handler of a route it reads reads one", r.Method, r.Pattern))
+	}
+	return decoded.values
 }
 
 // v2Body is the decoded body of a request to a route the decoder reads, as T: the row's
