@@ -320,10 +320,7 @@ type keptPod struct {
 	// Unit arms missing from carried; the role is still told the arm's files that the pod holds.
 	notCarried     []string
 	overlaysRecord overlayRecordState
-	// StoreVolume when the pod was built without a database store, so its role is told neither
-	// session variable rather than a URL file it cannot read.
-	store   ompsessions.StoreKind
-	checker string
+	checker        string
 	// recorded is whether the pod records a checker at all; a pod that records none was built
 	// under no setting, or by a daemon before the record.
 	recorded bool
@@ -461,15 +458,6 @@ func withVariantOverlays(own, variants []string) []string {
 		return own
 	}
 	return slices.Concat(own, variants)
-}
-
-// A kept pod uses the store it was built under because Oh My Pi refuses to start on an unreadable
-// DSN file, which would stop the role from answering the update round that replaces the pod.
-func (l launch) sessionStore(r *Runtime) ompsessions.StoreKind {
-	if l.kept != nil {
-		return l.kept.store
-	}
-	return r.sessionStore.Kind
 }
 
 // claudeInputs are resolved once in prepare so the agent command and launcher files name the same
@@ -1099,7 +1087,7 @@ func (r *Runtime) sessionDSNPointer() []corev1.EnvVar {
 }
 
 func (r *Runtime) sessionDSNFile(l launch) string {
-	if l.sessionStore(r) == ompsessions.StoreCloudSQLIAM {
+	if r.sessionStore.Kind == ompsessions.StoreCloudSQLIAM {
 		return generationDir(l.spec.Generation) + "/" + ompsessions.DSNFileName
 	}
 	return providersDSNFile
@@ -1428,11 +1416,9 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	}
 	env = append(env, r.providersPointers()...)
 	// A Claude role is told Oh My Pi's two session variables too: Claude Code ignores them, and its
-	// launcher reaches the table through them to keep the Claude session's files. They are gated on
-	// the store of the pod the generation runs in: a kept pod created before any store was
-	// configured projects no URL file, and a role told one it cannot read would refuse to start,
-	// never register and never answer the round that is to replace that pod.
-	if store := l.sessionStore(r); store.InDatabase() {
+	// launcher reaches the table through them to keep the Claude session's files. A launch cannot
+	// keep a pod whose session store differs from the configuration.
+	if r.sessionStore.Kind.InDatabase() {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
 	}
