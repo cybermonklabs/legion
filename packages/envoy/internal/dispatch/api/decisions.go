@@ -919,17 +919,18 @@ func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-// writeDocumentRead records, through q, that login has read the document artifactID names through
-// version, replacing the read it held, and answers the read as stored: the work of PUT
-// /api/v1/me/documents/{id}/read, through the pool, and of a document mark's write under /api/v2,
-// in the transaction of the request's every mark.
+// writeDocumentRead advances login's read mark for artifactID through version if it is higher
+// than the stored version, and returns the stored version and time. It writes through the pool
+// for PUT /api/v1/me/documents/{id}/read and in the marks transaction under /api/v2.
 func writeDocumentRead(ctx context.Context, q queryer, login, artifactID string, version int) (model.DocumentRead, error) {
 	read := model.DocumentRead{ArtifactID: artifactID}
 	var stored int
 	var at time.Time
 	if err := q.QueryRow(ctx, `
 		insert into user_document_reads (login, artifact_id, version) values ($1, $2::uuid, $3)
-		on conflict (login, artifact_id) do update set version = excluded.version, read_at = now()
+		on conflict (login, artifact_id) do update set
+			version = greatest(user_document_reads.version, excluded.version),
+			read_at = case when excluded.version > user_document_reads.version then now() else user_document_reads.read_at end
 		returning version, read_at
 	`, login, artifactID, version).Scan(&stored, &at); err != nil {
 		return model.DocumentRead{}, err

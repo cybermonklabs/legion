@@ -170,6 +170,7 @@ func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 // user_state.updated the write announces, for its caller to append: the work of PUT
 // /api/v1/me/issues/{key}/state and of an issue mark's write under /api/v2 once each has read its
 // body and its caller. A seq that is not above the stored one is a *userStateStale.
+// The read position moves only forward.
 func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (userIssueState, model.Event, error) {
 	// The read phase holds no transaction id (INFRA-636). The issue's project is read first and
 	// plainly: it names the owner whose lock the event's append would otherwise be the first to
@@ -216,7 +217,7 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if input.Pinned != nil {
 		value.Pinned = *input.Pinned
 	}
-	if input.LastReadSeq != nil {
+	if input.LastReadSeq != nil && *input.LastReadSeq > value.LastReadSeq {
 		value.LastReadSeq = *input.LastReadSeq
 	}
 	if input.Dismissed != nil {
@@ -249,7 +250,8 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq)
 		values ($1, $2, $3, $4, $5, $6)
 		on conflict (login, issue_key) do update set
-			pinned = excluded.pinned, last_read_seq = excluded.last_read_seq,
+			pinned = excluded.pinned,
+			last_read_seq = greatest(user_issue_state.last_read_seq, excluded.last_read_seq),
 			dismissed = excluded.dismissed, seq = excluded.seq
 	`, actor.ID, key, value.Pinned, value.LastReadSeq, encodedDismissed, value.Seq); err != nil {
 		return userIssueState{}, model.Event{}, err

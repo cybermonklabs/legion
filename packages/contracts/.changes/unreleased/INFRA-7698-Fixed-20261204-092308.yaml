@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The Dispatch v1 and v2 OpenAPI descriptions explain that issue and document read marks only move forward.
+  They also describe what each route returns for a lower mark and when the issue event omits `last_read_seq` from `changed`.
+time: 2026-12-04T09:23:08Z
+custom:
+    Issue: INFRA-7698
