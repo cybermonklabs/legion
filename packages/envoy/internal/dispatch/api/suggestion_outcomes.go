@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testgate"
 )
 
 // suggestionOutcomePage is the most events, and separately the most newly recorded suggestions,
@@ -416,7 +417,13 @@ func runSuggestionRules(ctx context.Context, tx pgx.Tx, rules [3]string, args ..
 // thing it held back. The wait loses nothing: each pass works out afresh what it held back for
 // being younger than settle, and the late commit's own notification on dispatch_events wakes the
 // loop as any other commit does.
+//
+// In the testhooks build a pass enters the test gate first (testgate.Enter), before it reads the
+// horizon or takes a connection, so a pass due while the test reset hook holds the gate closed
+// waits there and reads no cursor the reset is putting back; the production build has no gate.
 func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *events.Horizon, schedule suggestionSchedule) (time.Time, error) {
+	ctx, leave := testgate.Enter(ctx, "suggestion outcome sweep")
+	defer leave()
 	safe, err := horizon.SafeOrAwait(ctx)
 	if err != nil {
 		return time.Time{}, err

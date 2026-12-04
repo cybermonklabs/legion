@@ -209,9 +209,9 @@ type eventStreamRelay struct {
 	// false, so no Add can follow the Wait in wait.
 	running sync.WaitGroup
 
-	// mu guards closed, starting, startsRead, generation, and the running generation's cursor and
-	// subscriber count. It is held across publishing a page and moving the cursor over it, and
-	// across a new subscription and its read of that cursor (subscribe), so the cursor a
+	// mu guards closed, starting, startsRead, resetEpoch, generation, and the running generation's
+	// cursor and subscriber count. It is held across publishing a page and moving the cursor over
+	// it, and across a new subscription and its read of that cursor (subscribe), so the cursor a
 	// subscriber reads covers exactly the events published before its subscription existed.
 	mu sync.Mutex
 	// closed is set by wait: the lifetime has ended and no generation starts again.
@@ -224,6 +224,14 @@ type eventStreamRelay struct {
 	// and gaps) and so await the horizon or are past it: an event that commits after a start's read
 	// stands above the cursor that start answers. A test orders its writes after that read by it.
 	startsRead int
+	// resetEpoch counts the test reset hook's resets of the event log (ResetForTest, which only the
+	// testhooks build has, moves it in the same hold of mu as it ends the running generation), so
+	// it stays 0 in the production build. A generation's start records it as it marks starting and
+	// installs no generation where it moved meanwhile (subscribe); each relay subscription carries
+	// it as it stood when the subscription joined its generation (relaySubscription.epoch); and an
+	// events subscription compares that with the one it read as its subscribe frame was accepted
+	// (feedEvents). No position in the log carries an epoch.
+	resetEpoch int64
 	// generation is the running generation, nil while nobody subscribes.
 	generation *relayGeneration
 }
@@ -281,12 +289,22 @@ type relaySubscription struct {
 	// the consumer reads those from the log itself; every event above it arrives here.
 	head   int64
 	headAt time.Time
+	// epoch is the relay's reset epoch (eventStreamRelay.resetEpoch) when the subscription joined
+	// its generation, which is the epoch that generation started in: a reset moves the epoch only
+	// as it ends the running generation.
+	epoch int64
 	// wake asks the generation to read now, which is also how a consumer that finds the relay
 	// standing on a replaced log's cursor has its reset check run (feedEvents).
 	wake func()
 	// cancel ends the subscription; it is idempotent.
 	cancel func()
 }
+
+// errRelayStartCrossedReset is what subscribe answers a caller whose generation start read its
+// first cursor while the test reset hook reset the event log (the relay's resetEpoch moved
+// meanwhile): that cursor names a position in the emptied log, so the start installed no
+// generation. The production build never answers it, since nothing there moves the epoch.
+var errRelayStartCrossedReset = errors.New("dispatch: the event log was reset while the event stream relay's start read its first cursor")
 
 // subscribe answers one consumer its live feed on a channel of buffer slots (relaySubscription).
 //
@@ -299,6 +317,12 @@ type relaySubscription struct {
 // starting, and every other caller waits on starting (or its own ctx) rather than on mu or a spin.
 // A read that fails starts nothing and is the caller's error; the next subscription tries again.
 // Once the lifetime has ended, or a read ends after it has, subscribe refuses.
+//
+// A start records the relay's reset epoch as it marks starting. When the test reset hook moved it
+// during the read (ResetForTest, which only the testhooks build has), the cursor read names a
+// position in the emptied log: the start installs no generation and answers
+// errRelayStartCrossedReset, and the callers waiting on starting start again. A testhooks seam
+// may hold the start once it has read the log, before it awaits the horizon (afterStartRead).
 //
 // Cancelling the last subscription of the running generation stops that generation: its listening
 // connection closes and it reads nothing more. An overflowed subscription still counts until it is
@@ -325,12 +349,14 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 		}
 		starting := make(chan struct{})
 		r.starting = starting
+		epoch := r.resetEpoch
 		r.mu.Unlock()
 
 		cursor, cursorAt, err := r.server.firstRelayCursor(ctx, func() {
 			r.mu.Lock()
 			r.startsRead++
 			r.mu.Unlock()
+			r.afterStartRead(ctx)
 		})
 
 		r.mu.Lock()
@@ -343,6 +369,10 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 		if r.closed || r.lifetime.Err() != nil {
 			r.mu.Unlock()
 			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
+		}
+		if r.resetEpoch != epoch {
+			r.mu.Unlock()
+			return relaySubscription{}, errRelayStartCrossedReset
 		}
 		g := r.startLocked(cursor, cursorAt)
 		subscription := r.joinLocked(g, buffer)
@@ -366,9 +396,16 @@ func (r *eventStreamRelay) joinLocked(g *relayGeneration, buffer int) relaySubsc
 		}
 	})
 	return relaySubscription{
-		events: feed, ended: g.ended, head: g.cursor, headAt: g.cursorAt,
+		events: feed, ended: g.ended, head: g.cursor, headAt: g.cursorAt, epoch: r.resetEpoch,
 		wake: func() { signal(g.wake) }, cancel: cancel,
 	}
+}
+
+// epoch is the relay's reset epoch now (resetEpoch).
+func (r *eventStreamRelay) epoch() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.resetEpoch
 }
 
 // startLocked runs a new generation's listener and read loop from the cursor its start read, with

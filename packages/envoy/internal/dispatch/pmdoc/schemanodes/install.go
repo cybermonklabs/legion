@@ -42,10 +42,11 @@ type Installer struct {
 	// (docs.Service.CloseDocumentSockets), because a socket's admission was decided against the
 	// schema the process served as it connected, and the browser connects again on that close,
 	// where admission decides against the schema installed now. It runs on this loop's
-	// goroutine, so a hook that blocks delays the next read; a reload that installed the same
-	// schema runs it not at all, which is what leaves an ordinary reinstall's editors connected,
-	// and so does a store a newer build moved on that this build installs the same as before
-	// (pmdoc.Install). A nil hook is nothing.
+	// goroutine, so a hook that blocks delays the next read; in the testhooks build the test reset
+	// hook's install runs it too, on the hook's goroutine (ResetForTest). A reload that installed
+	// the same schema runs it not at all, which is what leaves an ordinary reinstall's editors
+	// connected, and so does a store a newer build moved on that this build installs the same as
+	// before (pmdoc.Install). A nil hook is nothing.
 	OnSwitch func()
 }
 

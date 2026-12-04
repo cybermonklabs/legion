@@ -81,10 +81,54 @@ func documentTestHooks(built *docs.Deps) {
 
 // appTestHooks turns the API's test hooks on (api.Deps.TestHooks, through
 // routes.AppContextOptions): dispatchd-test serves every hook, with no setting to turn them on.
-// appContextOptions calls it. The production build's twin does nothing.
+// It keeps the registry of the components the reset hook resets, which main handed the options
+// before (appTestResetters). appContextOptions calls it. The production build's twin does nothing.
 func appTestHooks(built *routes.AppContextOptions) {
 	if testHooksOff {
 		return
 	}
-	built.TestHooks = api.TestHooks{Enabled: true}
+	built.TestHooks.Enabled = true
+}
+
+// testResetters is the registry of the components the API's test reset hook resets
+// (api.TestHooks.Resetters). The production build's is an empty type of its own, which main never
+// makes.
+type testResetters = api.TestResetters
+
+// newTestResetters makes the registry main fills with each component that holds state in memory
+// a reset of the database leaves wrong (registerTestResetter). main makes it before the first such
+// component and before the API's deps, which carry it (appTestResetters), registers each component
+// beside its construction, and registers every one before the listener serves. It is nil under
+// testHooksOff, which mounts no reset hook. The production build's twin answers nil.
+func newTestResetters() *testResetters {
+	if testHooksOff {
+		return nil
+	}
+	return &api.TestResetters{}
+}
+
+// appTestResetters hands resetters to the API's deps (api.TestHooks.Resetters, through
+// routes.AppContextOptions); main fills it afterwards. The production build's twin does nothing.
+func appTestResetters(built *routes.AppContextOptions, resetters *testResetters) {
+	built.TestHooks.Resetters = resetters
+}
+
+// registerTestResetter registers component in resetters under name, the name the test reset
+// hook reports it by; a nil registry (testHooksOff) registers nothing. The production build's
+// twin does nothing.
+func registerTestResetter(resetters *testResetters, name string, component api.TestResetter) {
+	if resetters == nil {
+		return
+	}
+	resetters.Register(name, component)
+}
+
+// registerEmbedderPace registers the pace of the embedding queue (embedqueue.Deps.Paced) under
+// embedder_rate, so a throttle one test met does not pace the next (embed.RateLimitedEmbedder's
+// ResetForTest); a queue with no embedder has no pace and registers nothing. The production
+// build's twin does nothing.
+func registerEmbedderPace(resetters *testResetters, queue embedqueue.Deps) {
+	if pace := queue.PaceForTest(); pace != nil {
+		registerTestResetter(resetters, "embedder_rate", pace)
+	}
 }

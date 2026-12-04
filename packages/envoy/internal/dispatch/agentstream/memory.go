@@ -121,3 +121,15 @@ func (m *Memory) Publish(sessionID string, frame Frame) {
 func (m *Memory) Drop(sessionID string) {
 	m.Publish(sessionID, nil)
 }
+
+// ResetForTest forgets every session's replay, responder and count of watches, under the memory's
+// lock, as a memory NewMemory has just made holds none, and keeps every viewer: the test reset
+// hook calls it (package api's resetCachesForTest), which closes no page's subscription, so a
+// session a test names again answers as one nobody is listening for until the test sets it up.
+func (m *Memory) ResetForTest() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.replay)
+	clear(m.responder)
+	clear(m.watchSeen)
+}

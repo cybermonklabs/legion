@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -79,4 +80,12 @@ func (d Deps) PaceIntervalForTest() time.Duration {
 		return 0
 	}
 	return d.pace.Interval()
+}
+
+// PaceForTest is d's pace (Deps.pace, which Paced sets), and nil for a d with no pace.
+// dispatchd-test's main registers it with the test reset hook (embed.RateLimitedEmbedder's
+// ResetForTest), so a throttle one test met does not pace the next; main cannot reach the
+// unexported field.
+func (d Deps) PaceForTest() *embed.RateLimitedEmbedder {
+	return d.pace
 }

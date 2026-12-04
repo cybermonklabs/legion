@@ -672,6 +672,13 @@ func main() {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 	}
 
+	// The components with state in memory that dispatchd-test's reset hook resets once its
+	// transaction has committed (api.TestHooks.Resetters): the registry is made here, before the
+	// first of them and before the API's deps, which carry it (appTestResetters), and each
+	// component is registered beside its construction below (registerTestResetter), every one
+	// before the listener serves. The production build makes none and registers nothing.
+	resetters := newTestResetters()
+
 	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
 	// release before wrote is stated on its ask's node and marked, in committed batches, before
 	// this process serves, as document_search is filled above. A reading's check of its ask takes
@@ -684,6 +691,8 @@ func main() {
 	// transaction, keeps no process from serving.
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
+	// kept for one release: decisions-step
+	registerTestResetter(resetters, "decision_step", decisionStep)
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
 		if err := decisionStep.Boot(ctx); err != nil {
@@ -847,6 +856,9 @@ func main() {
 		Lifetime:       ctx,
 		AnswersLatency: answersLatency,
 	}
+	// The registry of the components the test reset hook resets rides in the API's deps
+	// (api.TestHooks.Resetters), filled further down as each component is built.
+	appTestResetters(&built, resetters)
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow).
 	built.MergeWindowRepos = mergeWindow
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
@@ -1277,8 +1289,11 @@ func main() {
 	// embedqueue.Run's own nil check depends on. The queue starts before this process registers
 	// below; it embeds and drops only while its embedder's identity is the active one, which every
 	// process decides from the live registry rows (embedqueue, active.go), so a process configured
-	// with another embedder than the fleet's leaves the vectors as they are.
-	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: embeddingsWake}.Paced())
+	// with another embedder than the fleet's leaves the vectors as they are. Its pace is
+	// registered with the test reset hook (embedder_rate), where it has one.
+	embeddingQueue := embedqueue.Deps{Store: database, Embedder: embedder, Wake: embeddingsWake}.Paced()
+	registerEmbedderPace(resetters, embeddingQueue)
+	go embedqueue.Run(ctx, embeddingQueue)
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own
@@ -1287,9 +1302,11 @@ func main() {
 	// and then closes its document sockets, so each editor connects again and its admission
 	// decides against the schema installed now, rather than writing against types this process
 	// no longer holds. The registration is made further down, once this process holds its
-	// listener, so the installer reaches it through registered.
+	// listener, so the installer reaches it through registered. The test reset hook installs
+	// through it too (schema_installer), so it answers only once this process serves the schema
+	// the reset restored.
 	var registered atomic.Pointer[processes.Registration]
-	go (&schemanodes.Installer{
+	schemaInstaller := &schemanodes.Installer{
 		Store: database.Pool,
 		Wake:  schemaWake,
 		OnSwitch: func() {
@@ -1298,7 +1315,9 @@ func main() {
 			}
 			documentService.CloseDocumentSockets()
 		},
-	}).Run(store.WithTransactionTracking(ctx))
+	}
+	registerTestResetter(resetters, "schema_installer", schemaInstaller)
+	go schemaInstaller.Run(store.WithTransactionTracking(ctx))
 	// project_key (migration 20261109120000) is the project each embeddings row belongs to, the
 	// predicate every arm of a project-scoped meaning search reads (api/search.go). Both write
 	// functions set it from the deploy on, and this labels the rows stored before it, in
@@ -1487,6 +1506,9 @@ func main() {
 			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and leaves out no verdict App's check suites: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID. It still records only the suites of GitHub Actions or of no App")
 		}
 		reconciler.GitHubReads = recordGitHubRead
+		// One reconciler runs both the reconcile pass and the verify loop below, and its one
+		// ResetForTest forgets what each of the two learned, so it is registered once.
+		registerTestResetter(resetters, "ci_reconcile", reconciler)
 		// ciReconcileFirstTick selects when the loop first tries to run a leased pass.
 		ciReconcileFirstTick := duty.TickAfterInterval
 		if boot.CIReconcileAtStart {
@@ -1514,6 +1536,7 @@ func main() {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker)
+		registerTestResetter(resetters, "window_reconcile", window)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
@@ -1530,6 +1553,7 @@ func main() {
 				return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 			},
 		}
+		registerTestResetter(resetters, "merge_window_evaluator", evaluator)
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	case len(boot.MergeWindowRepos) > 0:

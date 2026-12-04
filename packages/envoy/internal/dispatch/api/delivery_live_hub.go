@@ -86,6 +86,14 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	now := h.clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.subscribeLocked(conn, frame.Sub, spec, held, now)
+}
+
+// subscribeLocked is Subscribe's half under mu: conn's sub id follows spec from now on, holding
+// held, the revisions a resume carried, or waiting for a snapshot where held is nil, and it
+// reports whether it does. It starts a generation where none runs, unless the lifetime has ended,
+// and then answers false. now is the hub's clock as read before mu was taken.
+func (h *deliveryHub) subscribeLocked(conn deliveryLiveConn, id string, spec deliveryLiveSpec, held *DeliveryLiveRevs, now time.Time) bool {
 	g := h.generation
 	if g == nil {
 		if h.closed || h.lifetime.Err() != nil {
@@ -98,7 +106,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		subs = map[string]*deliverySub{}
 		g.conns[conn] = subs
 	}
-	if replaced := subs[frame.Sub]; replaced != nil {
+	if replaced := subs[id]; replaced != nil {
 		// conn keeps a sub, so the generation runs on.
 		g.leaveLocked(replaced)
 	}
@@ -107,12 +115,12 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
 		g.views[spec.key] = view
 	}
-	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, needsSnapshot: held == nil, needsVerdict: true}
+	sub := &deliverySub{id: id, conn: conn, view: view, needsSnapshot: held == nil, needsVerdict: true}
 	if held != nil {
 		sub.revs = *held
 	}
 	view.subs[sub] = struct{}{}
-	subs[frame.Sub] = sub
+	subs[id] = sub
 	switch {
 	case view.body != nil && !view.dirty && !view.computing:
 		h.answerLocked(g, sub)

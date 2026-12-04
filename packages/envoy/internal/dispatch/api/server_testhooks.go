@@ -3,6 +3,8 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -17,6 +19,62 @@ import (
 // dispatchd-test's main turns it on. The production build's TestHooks is empty.
 type TestHooks struct {
 	Enabled bool
+	// Resetters is the registry of the components with state in memory that the test reset hook
+	// resets once its transaction has committed (TestResetters.ResetEach); nil holds none.
+	// dispatchd-test's main makes it before the API's deps and registers each component in it as
+	// it builds that component, every one before the listener serves, so the deps carry the
+	// registry whole by the first request although some components are built after the API.
+	Resetters *TestResetters
+}
+
+// TestResetter is a component with state in memory that a reset of the database leaves wrong:
+// ResetForTest puts that state back as a process that has just started holds it. The test reset
+// hook calls it while the test gate is closed (testgate), so it never waits for a goroutine the
+// gate may hold: it writes under the component's own lock, or leaves a signal that the
+// component's goroutine reads once the gate opens.
+type TestResetter interface {
+	ResetForTest(ctx context.Context) error
+}
+
+// TestResetters is the registry of a process's TestResetter components (TestHooks.Resetters),
+// each under the name the test reset hook reports it by, in the order they were registered. mu
+// guards entries, so a registration and a reset never race, though main registers every
+// component before the listener serves.
+type TestResetters struct {
+	mu      sync.Mutex
+	entries []namedTestResetter
+}
+
+// namedTestResetter is one component of TestResetters, with its name.
+type namedTestResetter struct {
+	name      string
+	component TestResetter
+}
+
+// Register adds component under name, after every component registered before it.
+func (r *TestResetters) Register(name string, component TestResetter) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = append(r.entries, namedTestResetter{name: name, component: component})
+}
+
+// ResetEach calls every registered component's ResetForTest once, in the order they were
+// registered, and answers the first error, naming its component. A component that fails keeps
+// none after it from being reset. A nil registry resets nothing.
+func (r *TestResetters) ResetEach(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	entries := r.entries
+	r.mu.Unlock()
+	var first error
+	for _, entry := range entries {
+		if err := entry.component.ResetForTest(ctx); err != nil && first == nil {
+			first = fmt.Errorf("reset %s: %w", entry.name, err)
+		}
+	}
+	return first
 }
 
 // serverHooks is the test hooks' state on one server (server.hooks). The production build's is
@@ -41,6 +99,13 @@ type serverHooks struct {
 	// settings Deps carries; nil until a hook call sets one, which is every server without
 	// Deps.TestHooks.Enabled, since that mounts no hook.
 	newIssueOverride atomic.Pointer[newIssueSettings]
+	// afterRelayStartRead, when a test sets it, holds each start of an event stream relay
+	// generation once the start has read the log, before it awaits the horizon
+	// (eventStreamRelay.afterStartRead): it is called on the goroutine of the subscription running
+	// the start, with that subscription's context, and the start goes on once it returns. A test
+	// resets the event log across a start held there. A test sets it before the server's first
+	// subscription; nil, which every server dispatchd-test's main builds leaves it, holds nothing.
+	afterRelayStartRead func(ctx context.Context)
 }
 
 // decodeJSONTestHook is decodeJSON for a route this tree alone calls: the test hooks, mounted only

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strconv"
 	"time"
@@ -83,8 +84,14 @@ func (s *server) startEventsView(ctx context.Context, stream liveStreamer, sub s
 // until ctx ends or the subscription is stopped: events_start first, then the replay after the
 // id it names, then the events the relay publishes, and an ended frame (behind) should the relay
 // end its generation, a catch-up pass the replay's bounds, or a read fail.
+//
+// It reads the relay's reset epoch first, on its caller's goroutine (the socket's, which
+// startEventsView runs on as it accepts the subscribe frame), before the subscription's goroutine
+// starts: feedEvents ends a subscription the test reset hook's reset of the event log crossed
+// after that, as it ends one whose generation ended.
 func (s *server) startEventsSubscription(ctx context.Context, stream liveStreamer, sub string, since *int64) liveSubscription {
-	return runSubscription(ctx, func(ctx context.Context) { s.feedEvents(ctx, stream, sub, since) })
+	epoch := s.eventRelay.epoch()
+	return runSubscription(ctx, func(ctx context.Context) { s.feedEvents(ctx, stream, sub, since, epoch) })
 }
 
 // feedEvents is one events subscription's whole life: it returns once the subscription has ended,
@@ -112,7 +119,16 @@ func (s *server) startEventsSubscription(ctx context.Context, stream liveStreame
 // the new log that commits while that proof is awaited can stand at or below it. replacedFrom is
 // the id before the first one missing from the new log, whose ids restart at 1, which is every
 // event committed then and none still open.
-func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string, since *int64) {
+//
+// epoch is the relay's reset epoch as the subscribe frame was accepted (startEventsSubscription).
+// The test reset hook moves it as it ends the running generation (eventStreamRelay.ResetForTest),
+// which ends every subscription open at the reset; one opening across it finds the epoch moved
+// instead. So where the relay subscription it joins, first or after an overflow
+// (resumeAfterOverflow), carries another epoch, or the relay's start answers that the reset
+// crossed it (errRelayStartCrossedReset), the subscription is ended (behind), as for an ended
+// generation, and its page subscribes again on the emptied log. In the production build the epoch
+// stays 0.
+func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string, since *int64, epoch int64) {
 	replacedFrom := int64(-1)
 	var subscription relaySubscription
 	var subscribed bool
@@ -125,6 +141,10 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	behind := -1
 	for {
 		next, err := s.eventRelay.subscribe(ctx, liveEventsBuffer)
+		if errors.Is(err, errRelayStartCrossedReset) {
+			_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+			return
+		}
 		if err != nil {
 			s.endEventsAfterFailure(ctx, stream, sub, "subscribe to the event stream relay", err)
 			return
@@ -133,6 +153,10 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			subscription.cancel()
 		}
 		subscription, subscribed = next, true
+		if subscription.epoch != epoch {
+			_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+			return
+		}
 		// The log's newest id, and the row at the relay's cursor, as they stand now, after the
 		// relay subscription began. A cursor above the newest id, or one whose row is gone or
 		// carries another created_at, is a relay whose reset check has not yet run. The same
@@ -223,7 +247,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				return
 			default:
 			}
-			next, caughtUp, ok := s.resumeAfterOverflow(ctx, after)
+			next, caughtUp, ok := s.resumeAfterOverflow(ctx, after, epoch)
 			if !ok {
 				_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
 				return
@@ -345,11 +369,17 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 // a new relay subscription and what it missed, (after, published] of that new subscription,
 // resolved as a resume from after (resolveEventReplay). The new subscription is made before the
 // caller cancels the dropped one, so the generation runs on between them. false is a catch-up that
-// is not complete (past the replay's bounds, or from a log replaced meanwhile) or that failed; the
-// subscription then ends, and its page subscribes again from the last id it applied.
-func (s *server) resumeAfterOverflow(ctx context.Context, after int64) (relaySubscription, eventReplay, bool) {
+// is not complete (past the replay's bounds, or from a log replaced meanwhile), that failed, or
+// whose new subscription joined a generation of another reset epoch than epoch, the one the
+// subscription was accepted in (feedEvents); the subscription then ends, and its page subscribes
+// again from the last id it applied.
+func (s *server) resumeAfterOverflow(ctx context.Context, after, epoch int64) (relaySubscription, eventReplay, bool) {
 	next, err := s.eventRelay.subscribe(ctx, liveEventsBuffer)
 	if err != nil {
+		return relaySubscription{}, eventReplay{}, false
+	}
+	if next.epoch != epoch {
+		next.cancel()
 		return relaySubscription{}, eventReplay{}, false
 	}
 	head, cursorAt, behind, err := eventSubscriptionCheck(ctx, s.deps.Store.Pool, next.head, &after)
