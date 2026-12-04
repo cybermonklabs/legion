@@ -367,6 +367,7 @@ events="$work/events.jsonl"
 declare -A pid=()        # service or session label -> pid
 declare -A fd=()         # session label -> the write end of its stdin fifo
 cc_runtime_dir=""
+keeper_socket_dir=""
 # The run has its database's name from the setup step, before it creates it, so the drop in
 # cleanup reads this, which the `create database` sets, and never names a database that is not
 # there.
@@ -417,6 +418,7 @@ cleanup() {
     stop_label "$label"
   done
   [[ -z "$cc_runtime_dir" ]] || rm -rf -- "$cc_runtime_dir"
+  [[ -z "$keeper_socket_dir" ]] || rm -rf -- "$keeper_socket_dir"
   if [[ -n "$database_created" ]]; then
     psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 ||
       printf '%s: could not drop database %s\n' "$me" "$database" >&2
@@ -433,6 +435,11 @@ trap 'exit 143' TERM
 cc_runtime_dir=$(umask 077 && mktemp -d /tmp/envoy-cc.XXXXXXXX) ||
   fail "could not create a private Claude Code runtime directory in /tmp"
 readonly cc_runtime_dir
+
+# Keep the keepers' Unix socket paths short even when the evidence path is long.
+keeper_socket_dir=$(umask 077 && mktemp -d /tmp/envoy-keep.XXXXXXXX) ||
+  fail "could not create a private keeper socket directory in /tmp"
+readonly keeper_socket_dir
 
 # isolated_exec KEEP NAME=VALUE... -- COMMAND...: replaces this subshell with COMMAND, run with no
 # variable of this shell but PATH, the names KEEP lists and the assignments, which are exported
@@ -492,10 +499,10 @@ await_port_file() {
 }
 # keep_port LABEL VAR: the keeper LABEL (held-port.py keep), which holds one socket listening on
 # 127.0.0.1 for the whole run and hands a copy to each server started with
-# `held-port.py exec --from $work/ports/LABEL.sock`; assigns VAR its port.
+# `held-port.py exec --from $keeper_socket_dir/LABEL.sock`; assigns VAR its port.
 keep_port() {
-  rm -f "$work/ports/$1.port" "$work/ports/$1.sock"
-  (isolated_exec "" -- python3 "$held_port" keep --port-file "$work/ports/$1.port" --socket "$work/ports/$1.sock") \
+  rm -f "$work/ports/$1.port"
+  (isolated_exec "" -- python3 "$held_port" keep --port-file "$work/ports/$1.port" --socket "$keeper_socket_dir/$1.sock") \
     >>"$work/logs/$1.log" 2>&1 &
   pid[$1]=$!
   await_port_file "$1" "$work/ports/$1.port" "$2"
@@ -696,7 +703,7 @@ start_listener() {
   local name=$1
   local -a listener_cmd=("$work/bin/envoy-listener")
   if ((listener_held == 1)); then
-    listener_cmd=(python3 "$held_port" exec --from "$work/ports/keep-listener-$name.sock" --fd-env ENVOY_LISTEN_FD -- "${listener_cmd[@]}")
+    listener_cmd=(python3 "$held_port" exec --from "$keeper_socket_dir/keep-listener-$name.sock" --fd-env ENVOY_LISTEN_FD -- "${listener_cmd[@]}")
   fi
   (isolated_exec "" HOME="$work/listener-$name-home" PORT="${listener_port[$name]}" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" -- "${listener_cmd[@]}") \
@@ -720,7 +727,7 @@ proxy_ready() {
 # one SIGKILL to the group cuts every connection through it and the keeper keeps the port.
 start_proxy() {
   local label=$1 group
-  (isolated_exec "" -- setsid python3 "$held_port" exec --from "$work/ports/keep-$label.sock" --fd-env PROXY_LISTEN_FD -- \
+  (isolated_exec "" -- setsid python3 "$held_port" exec --from "$keeper_socket_dir/keep-$label.sock" --fd-env PROXY_LISTEN_FD -- \
     socat "ACCEPT-FD:3,fork" "TCP:127.0.0.1:${nats_port}") >>"$work/logs/$label.log" 2>&1 &
   pid[$label]=$!
   await "$label" "$work/logs/$label.log" 10 proxy_ready "${proxy_port[$label]}"
@@ -745,7 +752,7 @@ start_dispatch() {
     DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" \
     DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web_dist" \
     ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" -- \
-    python3 "$held_port" exec --from "$work/ports/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$work/bin/envoy-dispatch") \
+    python3 "$held_port" exec --from "$keeper_socket_dir/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$work/bin/envoy-dispatch") \
     >>"$work/logs/dispatch.log" 2>&1 &
   pid[dispatch]=$!
   await dispatch "$work/logs/dispatch.log" 120 dispatch_ready
