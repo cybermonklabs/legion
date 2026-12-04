@@ -235,4 +235,5 @@ The comparison prints `files (a): <n>`, `files (b): <n>` and `specifiers: <n>`, 
 A comparison that counts no file or no specifier prints an `UNKNOWN:` line, since it proves nothing.
 It exits 0 only when it counts both and no file differs.
 `specifier-corpus compare <scanner.jsonl> <typescript.jsonl>` compares the two lists a run wrote again; it counts only the files that have a line in either list, so its file counts can be lower than the run's.
-A file that differs is a scanner defect: fix the scanner before the map merges, since a specifier the scanner misses keeps its old path.
+For a file that TypeScript parses with no diagnostic, a difference between the two lists, or a refusal by the scanner, is a scanner defect: fix the scanner before the map merges, since a specifier the scanner misses keeps its old path.
+A file whose `differs:` line names a TypeScript parse diagnostic holds invalid source, which no scanner change fixes: its author fixes it.
