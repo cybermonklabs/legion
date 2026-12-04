@@ -206,7 +206,6 @@ export function useRowFit(
   row: RefObject<HTMLElement | null>,
   pinned: readonly string[]
 ): { readonly covered: number; readonly moved: readonly string[]; readonly one: boolean } {
-  // Whether Details' drawer is open: the row draws again, and reads its box, as it opens or shuts.
   const drawerOpen = useMarginDrawer()?.open;
   // The drawer's state the row's last draw read its box at.
   const readOpen = useRef<boolean | undefined>(undefined);

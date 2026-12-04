@@ -2,7 +2,7 @@ import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { pageQuietText } from "../../theme/shell-classes";
+import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { useLoadedEngine } from "../refs/parsed-references";
@@ -183,7 +183,7 @@ function ParentLink({ line, tabStops }: { line: ParentLine; tabStops: boolean })
  * knows it and the time as stored, so the row draws the line from the delete and never from that
  * text. The line's words are the page's own, marked as its chrome and declared in
  * `page-words.ts` (`CONTROL_LABELS.post_deleted_by`), and the actor's name and the time are not
- * (deleted-post R3). It draws in the page's quiet grey (part N's R13).
+ * (deleted-post R3).
  */
 export function DeletedLine({ deleted }: { deleted: PostDeletion }): ReactNode {
   const agentText = useAgentText();
@@ -192,7 +192,7 @@ export function DeletedLine({ deleted }: { deleted: PostDeletion }): ReactNode {
       {...(deleted.by === null ? {} : { actorName: agentText.author(deleted.by) })}
       deleted={deleted}
       marks={{ own: pageChrome, theirs: authorText }}
-      textColorClassName={pageQuietText}
+      textClassName={pageMutedText}
     />
   );
 }

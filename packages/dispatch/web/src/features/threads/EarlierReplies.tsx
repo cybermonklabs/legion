@@ -18,7 +18,7 @@ export function EarlierReplies({
   onToggle,
   open,
   replies,
-  tone = `${linkText} ${linkHoverText}`,
+  textClassName = `${linkText} ${linkHoverText}`,
 }: {
   /** How many replies the fold holds. */
   count: number;
@@ -29,7 +29,7 @@ export function EarlierReplies({
   replies: (id: string) => ReactNode;
   /** The control's colours: today's link blue by default, or a host's own in its place (the new
    *  issue page's ink, which `inbox/AskThread.tsx` hands inside its page palette). */
-  tone?: string;
+  textClassName?: string;
 }): ReactNode {
   const foldId = useId();
   if (count === 0) {
@@ -40,7 +40,7 @@ export function EarlierReplies({
       <button
         aria-controls={foldId}
         aria-expanded={open}
-        className={`min-h-11 text-sm font-medium ${tone}`}
+        className={`min-h-11 text-sm font-medium ${textClassName}`}
         onClick={onToggle}
         type="button"
       >

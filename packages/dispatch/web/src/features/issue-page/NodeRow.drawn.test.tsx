@@ -19,6 +19,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import type { Actor, Agent, DisplayTree, IssueChild, ReferenceTarget } from "../../api/types";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
@@ -376,6 +377,7 @@ test("a deleted comment's row draws the deleted line, its actor named as the pag
         expect(line?.textContent?.slice(0, opening.length), where).toBe(opening);
         expect(line?.textContent?.length ?? 0, where).toBeGreaterThan(opening.length);
         expect(line?.className, where).toContain("italic");
+        expect(line?.className, where).toContain(pageMutedText);
         expect(words?.textContent, where).not.toContain("session:");
         expect(words?.textContent, where).not.toContain(DELETED_AT);
       } finally {

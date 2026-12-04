@@ -25,7 +25,6 @@ import {
   pageLineBorder,
   pageQuietText,
   surfaceMutedBg,
-  textMutedOnSurface,
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -63,43 +62,19 @@ export type CreateReply = (
 const createReply: CreateReply = (issueKey, input, bounds) =>
   api.createComment(issueKey, input, bounds);
 
-/** The thread's colours by the palette its card hands (`AskPalette`), as
- *  `ask-body/AskCompletionCard.tsx` keeps its own: `main`'s are the classes every surface of
- *  today's pages draws, and the new issue page's (part N's R13) are its pane grey under a reply,
- *  its ink for a reply's words and for the fold's control, its quiet grey for the byline and for a
- *  deleted reply's line, and its line colour for the rule over the thread. */
-const THREAD_TONES = {
-  main: {
-    box: surfaceMutedBg,
-    byline: textMutedOnSurfaceMuted,
-    deleted: textMutedOnSurface,
-    fold: `${linkText} ${linkHoverText}`,
-    rule: borderDefault,
-    words: textPrimaryOnSurfaceMuted,
-  },
-  page: {
-    box: pagePaneBg,
-    byline: pageQuietText,
-    deleted: pageQuietText,
-    fold: pageInkText,
-    rule: pageLineBorder,
-    words: pageInkText,
-  },
-} as const;
-
 function AskReply({
   comment,
   current = false,
   markRef,
   owner,
-  palette = "main",
+  palette,
   threadOn,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
   markRef?: DwellRef;
   /** Whose colours the reply draws in (`THREAD_TONES`). */
-  palette?: AskPalette;
+  palette: AskPalette;
   /** The project document that owns a reply with no issue, so the reply can name its own
    *  `dispatch://` reference (`itemRoute`). */
   owner?: DocumentOwner;
@@ -116,7 +91,7 @@ function AskReply({
       <div className={THREAD_TONES[palette].words}>
         <PostBody
           deleted={postDeletion(comment)}
-          deletedTextColorClassName={THREAD_TONES[palette].deleted}
+          textClassName={THREAD_TONES[palette].deleted}
           markdown={comment.body}
           source={textSourceOf("comment", comment.id, comment.issue_key)}
           surface="ask-thread-reply"
@@ -228,6 +203,31 @@ const ON_PAGE = {
   ink: pageInkText,
   quiet: pageQuietText,
   rule: pageLineBorder,
+} as const;
+
+/** The thread's colours by the palette its card hands (`AskPalette`), as
+ *  `ask-body/AskCompletionCard.tsx` keeps its own: `main`'s are the classes every surface of
+ *  today's pages draws, a deleted reply's line keeping `DeletedBody`'s own; the new issue page's
+ *  (part N's R13) are its pane grey under a reply and, from the unsent box's colours, the ink for
+ *  a reply's words and for a link (the fold's control, and `AskThreadDisclosure`'s two), the quiet
+ *  grey for the byline and a deleted reply's line, and the rule over the thread. */
+export const THREAD_TONES = {
+  main: {
+    box: surfaceMutedBg,
+    byline: textMutedOnSurfaceMuted,
+    deleted: undefined,
+    link: `${linkText} ${linkHoverText}`,
+    rule: borderDefault,
+    words: textPrimaryOnSurfaceMuted,
+  },
+  page: {
+    box: pagePaneBg,
+    byline: ON_PAGE.quiet,
+    deleted: ON_PAGE.quiet,
+    link: ON_PAGE.ink,
+    rule: ON_PAGE.rule,
+    words: ON_PAGE.ink,
+  },
 } as const;
 
 /** Text the reader wrote that no form will send any more, read-only and copyable where its box
@@ -474,7 +474,7 @@ export function AskThread({
   unread,
   repliesWhileOpen = false,
   threadOn,
-  palette,
+  palette = "main",
 }: AskThreadProps): ReactNode {
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
@@ -513,7 +513,7 @@ export function AskThread({
       count={folded.length}
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
-      tone={THREAD_TONES[palette ?? "main"].fold}
+      textClassName={THREAD_TONES[palette].link}
       replies={(id) => (
         <ul className="space-y-2" id={id}>
           {folded.map((comment) => (
@@ -541,9 +541,7 @@ export function AskThread({
     <section
       aria-label="Replies"
       className={
-        embedded
-          ? "space-y-3"
-          : `mt-4 space-y-3 border-t pt-4 ${THREAD_TONES[palette ?? "main"].rule}`
+        embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${THREAD_TONES[palette].rule}`
       }
       data-testid={`thread-${ask.id}`}
     >

@@ -28,17 +28,26 @@ const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds
 
 const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
 
-/** The opened list's colours by the palette the card hands (`AskPalette`), as
- *  `ask-body/AskCompletionCard.tsx` keeps its own: `main`'s session chip, remove control and muted
- *  line, or the new issue page's (part N's R13), whose chip and remove control are the ones
- *  `issue/SubscribedAgents.tsx` draws there and whose line takes the Reaches control's words. */
+/** The Reaches control's and the opened list's colours by the palette the card hands
+ *  (`AskPalette`), as `ask-body/AskCompletionCard.tsx` keeps its own: `main`'s muted control with
+ *  `DisclosureToggle`'s own chevron, session chip, remove control and muted line, or the new issue
+ *  page's (part N's R13), whose control and line take the Reaches control's colours in Details'
+ *  facts and whose chip and remove control are the ones `issue/SubscribedAgents.tsx` draws there. */
 const LIST_TONES = {
   main: {
+    chevron: undefined,
     chip: sessionChipClassName,
     line: textMutedOnSurface,
     remove: sessionRemoveButtonClassName,
+    toggle: textMutedOnSurface,
   },
-  page: { chip: PAGE_SESSION_CHIP, line: PAGE_REACHES.text, remove: PAGE_SESSION_REMOVE },
+  page: {
+    chevron: PAGE_REACHES.chevron,
+    chip: PAGE_SESSION_CHIP,
+    line: PAGE_REACHES.text,
+    remove: PAGE_SESSION_REMOVE,
+    toggle: PAGE_REACHES.text,
+  },
 } as const;
 
 /** The ask's owner, whose topic subscribers also hear every event on the ask. An ask on an
@@ -376,8 +385,8 @@ export function AskRecipients({
         expanded={open}
         label={counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
         onToggle={() => setOpen((shown) => !shown)}
-        textClassName={palette === "page" ? PAGE_REACHES.text : textMutedOnSurface}
-        {...(palette === "page" ? { chevronClassName: PAGE_REACHES.chevron } : {})}
+        textClassName={LIST_TONES[palette].toggle}
+        chevronClassName={LIST_TONES[palette].chevron}
       />
       {!open ? null : (
         <>

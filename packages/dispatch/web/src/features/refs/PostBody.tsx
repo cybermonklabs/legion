@@ -15,22 +15,18 @@ import type { PostDeletion } from "./post-marks";
  */
 export function PostBody({
   deleted,
-  deletedTextColorClassName,
+  textClassName,
   surface,
   ...body
 }: ComponentProps<typeof MarkdownBody> & {
   deleted: PostDeletion | null;
   /** The deleted line's text colour (`DeletedBody`'s), where the host draws its own. */
-  deletedTextColorClassName?: string;
+  textClassName?: string;
 }): ReactNode {
   return deleted === null ? (
     <MarkdownBody {...body} surface={surface} />
   ) : (
-    <DeletedBody
-      deleted={deleted}
-      onRendered={body.onRendered}
-      textColorClassName={deletedTextColorClassName}
-    />
+    <DeletedBody deleted={deleted} onRendered={body.onRendered} textClassName={textClassName} />
   );
 }
 

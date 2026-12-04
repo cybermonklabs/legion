@@ -186,8 +186,6 @@ test("a deleted reply in an ask thread reads as deleted and gives no part of its
   }
 });
 
-// A reply its author edited carries ` · edited` after its byline's time, as the post's own
-// card writes it (`EditedMark`), and a reply nobody edited carries nothing there.
 // The thread's colours (`THREAD_TONES`): with no palette, the rule over the thread, a reply, a
 // deleted reply's line and the fold's control each draw exactly the classes `main`'s lines set.
 // Three replies, so the oldest folds behind the control, the newest two shown and one deleted.
@@ -230,6 +228,8 @@ test("a reply drawn with no palette holds the classes main's reply holds", async
   }
 });
 
+// A reply its author edited carries ` · edited` after its byline's time, as the post's own
+// card writes it (`EditedMark`), and a reply nobody edited carries nothing there.
 test("an edited reply in an ask thread marks its byline edited, and one nobody edited does not", async () => {
   const edited: Comment = {
     ...reply,
