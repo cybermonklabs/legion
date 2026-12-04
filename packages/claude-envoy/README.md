@@ -601,6 +601,9 @@ name; a BTW is answered off to the side and adds nothing to the conversation. Ev
 arrives as the rendered card that names its sender.
 
 The Agents page reads Claude Code history from the native transcript on the session's host.
+If the transcript read fails when the view opens, the view still shows recent live turns.
+**Load earlier turns** retries the read without reopening the view.
+
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
 timestamps, stream step IDs and visibility flags so a resumed session can match rows it showed

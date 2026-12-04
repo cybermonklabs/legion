@@ -151,7 +151,7 @@ interface AttachedHistory {
   readonly framesSubject: string;
   readonly sessionID: string;
   readonly readPage: (boundary: HistoryBoundary) => Promise<AgentStreamHistoryPage | undefined>;
-  readonly hasEarlier: boolean;
+  readonly hasEarlier: boolean | (() => boolean);
   readonly secret: Uint8Array;
 }
 
@@ -603,12 +603,13 @@ export class AgentStreamPublisher {
     return this.#deps.now() < this.#watchedUntil;
   }
 
-  /** Attach a reader for one session. `hasEarlier` records a cut before the restored tail,
-   *  such as a compaction; replay never calls `read` to check. */
+  /** Attach a session's reader. `hasEarlier` says whether the source may hold turns outside
+   *  the ring, such as before a compaction or while the native tail has not been restored.
+   *  A predicate is checked on each replay and page without replacing the cursor's signer. */
   attachHistory<M, Body>(
     sessionID: string,
     source: AgentStreamHistorySource<M, Body>,
-    hasEarlier = false
+    hasEarlier: boolean | (() => boolean) = false
   ): void {
     // This closure keeps the host's metadata and body types paired without making the ring generic.
     const history: AttachedHistory = {
@@ -632,6 +633,11 @@ export class AgentStreamPublisher {
     return framesSubject === undefined || history?.framesSubject === framesSubject
       ? history
       : undefined;
+  }
+
+  #needsTranscript(history: AttachedHistory): boolean {
+    const { hasEarlier } = history;
+    return this.#historyEvicted || (typeof hasEarlier === "function" ? hasEarlier() : hasEarlier);
   }
 
   /** Set the replay's stable identity before restoring turns. A replacement also tells mounted
@@ -1040,7 +1046,7 @@ export class AgentStreamPublisher {
     const earlier =
       history === undefined
         ? undefined
-        : this.#historyEvicted || history.hasEarlier || kept.cut
+        : kept.cut || this.#needsTranscript(history)
           ? historyCursor(history.secret, kept.first)
           : null;
     return {
@@ -1062,10 +1068,9 @@ export class AgentStreamPublisher {
     const boundary = readHistoryCursor(history.secret, before);
     if (boundary === undefined) return undefined;
 
-    const page =
-      this.#historyEvicted || history.hasEarlier
-        ? await history.readPage(boundary)
-        : await this.#ringPage(history, boundary);
+    const page = this.#needsTranscript(history)
+      ? await history.readPage(boundary)
+      : await this.#ringPage(history, boundary);
     return this.#attachedHistory() === history && this.watched ? page : undefined;
   }
 

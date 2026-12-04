@@ -158,7 +158,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let transcript: ClaudeTranscript | undefined
   let restored = false
   let transcriptPriorTo = 0
-  let restoring: Promise<boolean> | undefined
+  let restoring: Promise<void> | undefined
   /** The viewer's control subject, on the session's connection now (`./control-subscription`). */
   const control = controlSubscription({
     connection,
@@ -212,30 +212,27 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
       warn,
     })
-    publisher.attachHistory(session, transcript)
+    publisher.attachHistory(session, transcript, () => !restored)
   }
   attachTranscript()
 
-  function restoreTranscript(): Promise<boolean> | undefined {
+  function restoreTranscript(): Promise<void> | undefined {
     const reader = transcript
     if (reader === undefined || restored) return undefined
     if (restoring !== undefined) return restoring
     const priorTo = transcriptPriorTo
     const current = (): boolean => !control.stopped && restoring === attempt
-    const attempt: Promise<boolean> = reader
+    const attempt: Promise<void> = reader
       .read()
       .then(async (read) => {
-        if (read === undefined || !current()) return false
+        if (read === undefined || !current()) return
         // The mod reports current-process rows itself. A read racing its event queue must not
         // restore a just-written response before the mod establishes its live identity.
         const applied = await publisher.restoreHistory(read, priorTo, current)
-        if (!applied || !current()) return false
-        restored = true
-        return true
+        if (applied && current()) restored = true
       })
       .catch((error: unknown) => {
         if (current()) warn(`${LIVE_VIEW_READ_FAILED}transcript — ${messageFor(error)}`)
-        return false
       })
       .finally(() => {
         if (restoring === attempt) restoring = undefined
@@ -348,16 +345,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     if (arming) publisher.publishState(agentStreamFramesSubject(forSession))
     if (!wantsReplay || arming) return bare
     if (attempt === undefined) return JSON.stringify(publisher.replay(forSession))
-    return attempt.then((ok) => {
+    return attempt.then(() => {
       // A /clear can change the native session without changing the control subject.
       if (transcript !== reader) return undefined
-      const replay = publisher.replay(forSession)
-      if (!ok && replay.earlier === null) {
-        // The ring has no cursor, but a failed restore cannot say there are no earlier turns.
-        const { earlier: _, ...ring } = replay
-        return JSON.stringify(ring)
-      }
-      return JSON.stringify(replay)
+      return JSON.stringify(publisher.replay(forSession))
     })
   }
 

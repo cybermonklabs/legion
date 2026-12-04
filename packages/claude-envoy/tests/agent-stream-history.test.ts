@@ -272,7 +272,7 @@ test("a failed native restore replays the live ring and a later watch retries it
     )
     expect(live.warnings.some((warning) => warning.includes("session's transcript"))).toBe(true)
     const fallback = live.answered("_INBOX.failed-restore")
-    expect(fallback?.earlier).toBeUndefined()
+    expect(typeof fallback?.earlier).toBe("string")
     expect(conversationFrames(fallback?.frames ?? []).map(({ message }) => message.id)).toEqual([
       "u:current",
     ])
@@ -306,6 +306,80 @@ test("a failed native restore replays the live ring and a later watch retries it
       ),
     ).toEqual(["u:prior", "u:current"])
     expect(live.answered("_INBOX.failed-restore")).toEqual(fallback)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a failed native restore cursor pages earlier turns without another replay or watch", async () => {
+  const configDir = temp()
+  const projects = join(configDir, "projects")
+  const staged = join(configDir, "staged-projects")
+  const project = join(staged, "-workspace")
+  const at = Date.parse("2026-01-01T00:00:00.000Z")
+  const priorText = "a prompt before this process"
+  const liveText = "a prompt during the outage"
+  const rows = [
+    { parentUuid: null, text: priorText, timestamp: at, uuid: "prior" },
+    { parentUuid: "prior", text: liveText, timestamp: at + 1_001, uuid: "current" },
+  ].map(({ parentUuid, text, timestamp, uuid }) =>
+    JSON.stringify({
+      message: { content: [{ text, type: "text" }], role: "user" },
+      parentUuid,
+      sessionId: SESSION,
+      timestamp: new Date(timestamp).toISOString(),
+      type: "user",
+      uuid,
+    }),
+  )
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, `${SESSION}.jsonl`), `${rows.join("\n")}\n`)
+  await writeFile(projects, "")
+  const live = running(undefined, SESSION, {
+    now: () => at + 1_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const readFailures = () =>
+    live.warnings.filter((warning) =>
+      warning.includes("could not read this Claude session's transcript"),
+    ).length
+  try {
+    live.mod.push(prompt("current", liveText))
+    await settle()
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.fallback")
+    await waitFor(async () => live.answered("_INBOX.fallback") !== undefined, "the fallback replay")
+    const fallback = live.answered("_INBOX.fallback")
+    if (typeof fallback?.earlier !== "string") throw new Error("Expected a fallback cursor")
+    expect(conversationFrames(fallback.frames).map(({ message }) => message.id)).toEqual([
+      "u:current",
+    ])
+    const failuresBeforePage = readFailures()
+    expect(failuresBeforePage).toBeGreaterThan(0)
+
+    const request = historyRequest(fallback.earlier)
+    const blockedReply = "_INBOX.blocked-page"
+    await live.control(SESSION, request, blockedReply)
+    await waitFor(
+      async () => readFailures() > failuresBeforePage || live.answered(blockedReply) !== undefined,
+      "the first page attempt while the transcript is unreadable",
+    )
+    await settle()
+    expect(readFailures()).toBeGreaterThan(failuresBeforePage)
+    expect(live.answered(blockedReply)).toBeUndefined()
+
+    await rename(projects, join(configDir, "blocked-projects"))
+    await rename(staged, projects)
+    const pageReply = "_INBOX.recovered-page"
+    await live.control(SESSION, request, pageReply)
+    await waitFor(async () => live.answered(pageReply) !== undefined, "the recovered earlier page")
+    const page = live.answered(pageReply)
+    expect(page).toMatchObject({ kind: "history" })
+    expect(page?.earlier).toBeUndefined()
+    expect(conversationFrames(page?.frames ?? []).map(({ message }) => message.id)).toEqual([
+      "u:prior",
+    ])
   } finally {
     live.runner.stop()
     live.mod.close()
