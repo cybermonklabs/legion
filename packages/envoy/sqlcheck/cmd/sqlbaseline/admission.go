@@ -1,13 +1,11 @@
 package main
 
 import (
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io"
 	"io/fs"
-	"os"
 	"path"
 	"strings"
 
@@ -23,24 +21,7 @@ type fileAdmission struct {
 }
 
 func readPaths(file string) (map[string]bool, error) {
-	if file == "" {
-		return nil, nil
-	}
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil, err
-	}
-	paths := make(map[string]bool)
-	for name := range strings.SplitSeq(string(data), "\n") {
-		if name == "" {
-			continue
-		}
-		if !fs.ValidPath(name) || name == "." {
-			return nil, fmt.Errorf("%s: not a repository-relative file: %q", file, name)
-		}
-		paths[name] = true
-	}
-	return paths, nil
+	return tables.ReadRepositoryPaths(file)
 }
 
 func admitsRule(rule string) bool {

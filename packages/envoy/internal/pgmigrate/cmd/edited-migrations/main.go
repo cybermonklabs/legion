@@ -9,7 +9,8 @@
 // For added Dispatch migrations it also checks the owner, SQL write targets and Squawk contract
 // comments. Put the contract line immediately before the comment that ignores its rule.
 // --added writes repository-relative paths for Squawk, excluding any migration admitted by
-// --admit-pr and --admit-files. --contract-tags writes only distinct release tags to stdout, one
+// --admit-pr and --admit-files. The list accepts one repository-relative path per
+// nonempty line. --contract-tags writes only distinct release tags to stdout, one
 // per line, and moves the check report to stderr.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
@@ -69,17 +70,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "edited-migrations: --admit-pr and --admit-files must be used together")
 		return 2
 	}
-	var admitted map[string]bool
-	if *admitFiles != "" {
-		data, err := os.ReadFile(*admitFiles)
-		if err != nil {
-			fmt.Fprintf(stderr, "edited-migrations: read PR #%d files: %v\n", *admitPR, err)
-			return 2
-		}
-		admitted = make(map[string]bool)
-		for file := range strings.SplitSeq(string(data), "\n") {
-			admitted[file] = true
-		}
+	admitted, err := tables.ReadRepositoryPaths(*admitFiles)
+	if err != nil {
+		fmt.Fprintf(stderr, "edited-migrations: read PR #%d files: %v\n", *admitPR, err)
+		return 2
 	}
 	root, err := git("rev-parse", "--show-toplevel")
 	if err != nil {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
@@ -197,7 +196,7 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult) error {
 			if stmt.StmtLen > 0 {
 				end = int(stmt.StmtLocation + stmt.StmtLen)
 			}
-			if err := w.readBody(stmt.Stmt, sql[stmt.StmtLocation:end]); err != nil {
+			if err := sqltree.WalkBody(stmt.Stmt, sql[stmt.StmtLocation:end], w.readSQL, w.walk); err != nil {
 				return fmt.Errorf("cannot read SQL body: %w", err)
 			}
 			continue
@@ -464,25 +463,22 @@ func (w *writeReader) grant(n *pg.GrantStmt) error {
 }
 
 func (w *writeReader) call(fn *pg.FuncCall) error {
-	name, ok := sqltree.CallName(fn)
-	if !ok {
+	name, writes, kind := sqltree.ResolveCall(fn, w.functions)
+	switch kind {
+	case sqltree.CallUnreadable:
 		return fmt.Errorf("unreadable SQL function name")
-	}
-	if name.MayBePublic() {
-		if writes, known := w.functions[name.Name]; known {
-			for _, table := range writes {
-				if err := w.check(relation{schema: "public", name: table}, w.head, false); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-	}
-	if name.Name == "setval" && (name.Schema == "" || name.Schema == "pg_catalog") {
-		return w.setSequence(fn)
-	}
-	if !name.IsBuiltin() {
+	case sqltree.CallUnresolved:
 		return fmt.Errorf("unresolved SQL function %s", name)
+	case sqltree.CallRecorded:
+		for _, table := range writes {
+			if err := w.check(relation{schema: "public", name: table}, w.head, false); err != nil {
+				return err
+			}
+		}
+	case sqltree.CallBuiltin:
+		if name.Name == "setval" && (name.Schema == "" || name.Schema == "pg_catalog") {
+			return w.setSequence(fn)
+		}
 	}
 	return nil
 }
@@ -564,87 +560,4 @@ func qualifiedName(parts []*pg.Node) relation {
 		rel.name = parts[0].GetString_().GetSval()
 	}
 	return rel
-}
-
-func (w *writeReader) readBody(stmt *pg.Node, source string) error {
-	var language, body string
-	var hasBody bool
-	if fn := stmt.GetCreateFunctionStmt(); fn != nil {
-		if fn.SqlBody != nil { // SQL-standard BEGIN ATOMIC or RETURN.
-			return w.walk(fn.SqlBody.ProtoReflect())
-		}
-		language, body, hasBody = sqltree.FunctionBody(fn)
-	} else {
-		language = "plpgsql" // DO without a language uses PL/pgSQL.
-		for _, option := range stmt.GetDoStmt().Args {
-			if opt := option.GetDefElem(); opt.GetDefname() == "language" {
-				language = opt.Arg.GetString_().GetSval()
-			}
-		}
-	}
-	switch language {
-	case "sql":
-		if !hasBody {
-			return fmt.Errorf("expected a quoted SQL function body")
-		}
-		return w.readSQL(body)
-	case "plpgsql":
-		function, err := sqltree.ParsePLpgSQLFunction(source)
-		if errors.Is(err, sqltree.ErrPLpgSQLFunction) {
-			return fmt.Errorf("expected one PL/pgSQL body")
-		}
-		if err != nil {
-			return err
-		}
-		return w.walkPLpgSQL(function)
-	default:
-		return fmt.Errorf("cannot read language %q", language)
-	}
-}
-
-func (w *writeReader) walkPLpgSQL(node any) error {
-	switch n := node.(type) {
-	case []any:
-		for _, value := range n {
-			if err := w.walkPLpgSQL(value); err != nil {
-				return err
-			}
-		}
-	case map[string]any:
-		for key, value := range n {
-			switch key {
-			case "PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_dynfors":
-				return fmt.Errorf("dynamic EXECUTE has no statically readable SQL body")
-			case "dynquery": // OPEN or RETURN QUERY EXECUTE.
-				return fmt.Errorf("dynamic query has no statically readable SQL body")
-			case "PLpgSQL_expr":
-				expr, _ := value.(map[string]any)
-				sql, ok := expr["query"].(string)
-				if !ok {
-					return fmt.Errorf("PL/pgSQL expression has no SQL text")
-				}
-				switch expr["parseMode"] {
-				case sqltree.ParseStatement:
-				case sqltree.ParseExpression:
-					sql = "SELECT " + sql
-				case sqltree.ParseAssignment1, sqltree.ParseAssignment2, sqltree.ParseAssignment3:
-					left, right, err := sqltree.AssignmentParts(sql)
-					if err != nil {
-						return err
-					}
-					sql = "SELECT " + left + ", " + right
-				default:
-					return fmt.Errorf("unknown PL/pgSQL parse mode %v", expr["parseMode"])
-				}
-				if err := w.readSQL(sql); err != nil {
-					return err
-				}
-			default:
-				if err := w.walkPLpgSQL(value); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
 }

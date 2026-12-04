@@ -110,15 +110,40 @@ func (n FunctionName) String() string {
 // MayBePublic reports whether Dispatch's public functions can resolve this name.
 func (n FunctionName) MayBePublic() bool { return n.Schema == "" || n.Schema == "public" }
 
+// CallKind distinguishes recorded functions, builtins and the two unreadable cases.
+type CallKind uint8
+
+const (
+	CallUnreadable CallKind = iota
+	CallUnresolved
+	CallRecorded
+	CallBuiltin
+)
+
+// ResolveCall looks up a public or unqualified name in the owner functions' write
+// map before consulting the builtin inventory. A recorded function may write no tables.
+func ResolveCall(fn *pg.FuncCall, functions map[string][]string) (FunctionName, []string, CallKind) {
+	name, ok := CallName(fn)
+	if !ok {
+		return name, nil, CallUnreadable
+	}
+	if name.MayBePublic() {
+		if writes, known := functions[name.Name]; known {
+			return name, writes, CallRecorded
+		}
+	}
+	if builtins()[name] {
+		return name, nil, CallBuiltin
+	}
+	return name, nil, CallUnresolved
+}
+
 // The generated inventory holds schema/name pairs for PostgreSQL and extension functions.
 //
 //go:embed builtins.txt
 var builtinNames string
 
 var builtins = sync.OnceValue(func() map[FunctionName]bool { return readBuiltinNames(builtinNames) })
-
-// IsBuiltin also accepts an unqualified built-in through the connection's search path.
-func (n FunctionName) IsBuiltin() bool { return builtins()[n] }
 
 func readBuiltinNames(text string) map[FunctionName]bool {
 	m := make(map[FunctionName]bool)

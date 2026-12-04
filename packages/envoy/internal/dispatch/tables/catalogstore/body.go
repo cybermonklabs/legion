@@ -17,33 +17,17 @@ type body struct {
 
 func readBody(language, definition string) (body, error) {
 	b := body{map[string]struct{}{}, map[sqltree.FunctionName]struct{}{}, map[string]struct{}{}}
-	switch language {
-	case "sql":
-		return b, b.readSQLFunction(definition)
-	case "plpgsql":
-		return b, b.readPLpgSQL(definition)
-	default:
-		return b, fmt.Errorf("cannot read functions in language %s", language)
+	if language == "plpgsql" {
+		return b, sqltree.WalkPLpgSQL(definition, b.readSQL)
 	}
-}
-
-func (b body) readSQLFunction(definition string) error {
 	tree, err := pgquery.Parse(definition)
 	if err != nil {
-		return err
+		return b, err
 	}
-	if len(tree.Stmts) == 1 {
-		if fn := tree.Stmts[0].Stmt.GetCreateFunctionStmt(); fn != nil {
-			// SQL-standard BEGIN ATOMIC and RETURN bodies are already parsed in the definition.
-			if fn.SqlBody != nil {
-				return b.walkSQL(fn.SqlBody.ProtoReflect())
-			}
-			if _, sql, ok := sqltree.FunctionBody(fn); ok {
-				return b.readSQL(sql)
-			}
-		}
+	if len(tree.Stmts) != 1 || tree.Stmts[0].Stmt.GetCreateFunctionStmt() == nil {
+		return b, fmt.Errorf("expected one CREATE FUNCTION with a SQL body")
 	}
-	return fmt.Errorf("expected one CREATE FUNCTION with a SQL body")
+	return b, sqltree.WalkBody(tree.Stmts[0].Stmt, definition, b.readSQL, b.walkSQL)
 }
 
 func (b body) readSQL(sql string) error {
@@ -99,7 +83,7 @@ func (b body) call(fn *pg.FuncCall) error {
 			} else if i != 0 {
 				continue
 			}
-			if value, ok := constantString(arg); ok {
+			if value, ok := sqltree.ConstantString(arg); ok {
 				b.notifies[value] = struct{}{}
 				return nil
 			}
@@ -108,25 +92,4 @@ func (b body) call(fn *pg.FuncCall) error {
 		return fmt.Errorf("pg_notify channel is not a constant string")
 	}
 	return nil
-}
-
-func constantString(n *pg.Node) (string, bool) {
-	if s := n.GetAConst().GetSval(); s != nil {
-		return s.Sval, true
-	}
-	if op := n.GetAExpr(); op != nil && op.Kind == pg.A_Expr_Kind_AEXPR_OP && len(op.Name) == 1 && op.Name[0].GetString_().GetSval() == "||" {
-		left, leftOK := constantString(op.Lexpr)
-		right, rightOK := constantString(op.Rexpr)
-		if leftOK && rightOK {
-			return left + right, true
-		}
-	}
-	if cast := n.GetTypeCast(); cast != nil && len(cast.TypeName.Typmods) == 0 && len(cast.TypeName.ArrayBounds) == 0 {
-		names := cast.TypeName.Names
-		if len(names) == 1 && names[0].GetString_().GetSval() == "text" ||
-			len(names) == 2 && names[0].GetString_().GetSval() == "pg_catalog" && names[1].GetString_().GetSval() == "text" {
-			return constantString(cast.Arg)
-		}
-	}
-	return "", false
 }

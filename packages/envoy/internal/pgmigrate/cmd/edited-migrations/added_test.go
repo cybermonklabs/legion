@@ -101,6 +101,29 @@ func TestAnOlderPullRequestOwnMigrationNeedsNoOwnerOrSquawk(t *testing.T) {
 	}
 }
 
+func TestAdmissionRefusesInvalidAndUnreadablePathLists(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	invalid := filepath.Join(dir, "invalid.txt")
+	if err := os.WriteFile(invalid, []byte(testDir+"/"+testFile+"\n\n../outside.sql\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.txt")
+	for _, row := range []struct{ file, diagnostic string }{
+		{invalid, invalid + `: not a repository-relative file: "../outside.sql"`},
+		{missing, "open " + missing + ": "},
+	} {
+		t.Run(filepath.Base(row.file), func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			args := []string{"--base", "base", "--admit-pr", "42", "--admit-files", row.file}
+			if status := run(args, &stdout, &stderr); status != 2 ||
+				!strings.HasPrefix(stderr.String(), "edited-migrations: read PR #42 files: "+row.diagnostic) {
+				t.Fatalf("status = %d, stderr = %q", status, stderr.String())
+			}
+		})
+	}
+}
+
 func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 	t.Parallel()
 	records := loadTestRecords(t)
@@ -129,10 +152,17 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"function in another schema", `select other.delivery_changes_drain(1);`, "unresolved SQL function other.delivery_changes_drain"},
 		{"catalog function", `select pg_catalog.now();`, ""},
 		{"owned function without writes", `select ask_search_suffix('x');`, ""},
-		{"DO with dynamic EXECUTE", `do $$ declare q text := current_setting('app.sql'); begin execute q; end $$;`, "dynamic EXECUTE"},
+		{"DO with dynamic EXECUTE", `do $$ declare q text := current_setting('app.sql'); begin execute q; end $$;`, "EXECUTE uses a non-constant string"},
 		{"DO with static foreign write", `do $$ begin delete from events; end $$;`, `table "events", owned by "platform"`},
 		{"DO with static own write", `do $$ begin update issues set title = 'x'; end $$;`, ""},
 		{"function with static foreign write", `create function scratch() returns void language sql as $$ delete from events; $$;`, `table "events", owned by "platform"`},
+		{"function with constant own EXECUTE", `create function scratch() returns void language plpgsql as $$ begin execute 'insert into issues (key) values ($1)' using 'X-1'; end $$;`, ""},
+		{"function with constant foreign EXECUTE", `create function scratch() returns void language plpgsql as $$ begin execute 'insert into events (type) values (''created'')'; end $$;`, `table "events", owned by "platform"`},
+		{"function with non-constant EXECUTE", `create function scratch(q text) returns void language plpgsql as $$ begin execute q; end $$;`, "EXECUTE uses a non-constant string"},
+		{"foreign write in USING", `do $$ begin execute 'select $1' using delivery_changes_drain(1); end $$;`, `table "delivery_changes", owned by "deploys"`},
+		{"FOR EXECUTE with a constant query", `do $$ declare r record; begin for r in execute 'select 1' loop update issues set title = 'x'; end loop; end $$;`, ""},
+		{"RETURN QUERY EXECUTE with a foreign write", `create function scratch() returns setof text language plpgsql as $$ begin return query execute 'delete from events returning type'; end $$;`, `table "events", owned by "platform"`},
+		{"OPEN FOR EXECUTE with a non-constant query", `do $$ declare c refcursor; q text := current_setting('app.sql'); begin open c for execute q; end $$;`, "EXECUTE uses a non-constant string"},
 		{"replacement trigger function", `create or replace function issues_search() returns trigger language plpgsql as $$ begin new.search := to_tsvector(new.title); return new; end $$;`, ""},
 		{"drop foreign index", `drop index events_unpublished_ready;`, ownedBy(`drop index "events_unpublished_ready"`, "platform")},
 		{"rename foreign index", `alter index events_unpublished_ready rename to events_unpublished_other;`, ownedBy(`rename index "events_unpublished_ready"`, "platform")},

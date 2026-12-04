@@ -173,21 +173,16 @@ func (d *sqlDetails) walk(tree protoreflect.Message, ctes []string, functions ma
 }
 
 func (d *sqlDetails) call(fn *pg.FuncCall, functions map[string][]string) {
-	name, ok := sqltree.CallName(fn)
-	if !ok {
+	name, writes, kind := sqltree.ResolveCall(fn, functions)
+	switch kind {
+	case sqltree.CallUnreadable:
 		d.opaque("unreadable SQL function name")
-		return
-	}
-	if name.MayBePublic() {
-		if writes, exists := functions[name.Name]; exists {
-			for _, table := range writes {
-				d.recordWrite(table, fn.Location)
-			}
-			return
-		}
-	}
-	if !name.IsBuiltin() {
+	case sqltree.CallUnresolved:
 		d.opaque(fmt.Sprintf("unresolved SQL function %s", name))
+	case sqltree.CallRecorded:
+		for _, table := range writes {
+			d.recordWrite(table, fn.Location)
+		}
 	}
 }
 
