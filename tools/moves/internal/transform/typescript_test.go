@@ -881,6 +881,15 @@ func tsHazards() []tsRow {
 			`export * from "../shell/roving"`, regexLine,
 			`import r2 = require("../shell/roving")`, regexLine,
 			`import r3 = ns.roving`, regexLine)),
+		// Import attributes (with { ... } / assert { ... }) end the import or export statement
+		// after their closing "}", so a regular expression or JSX element can start the next line.
+		moved("regex_after_import_attributes", ".ts", tsLines(
+			`import data from "../shell/roving" with { type: "json" }`, regexLine,
+			`export { roving as r } from "../shell/roving" with { type: "json" }`, regexLine,
+			`import "../shell/roving" assert { type: "json" }`, regexLine)),
+		moved("jsx_after_import_attributes", ".tsx", tsLines(
+			`import data from "../shell/roving" with { type: "json" }`,
+			`<p>it's {import("../shell/roving")} don't</p>;`)),
 		moved("regex_after_declarations", ".ts", tsLines(
 			`let v!: string`, regexLine,
 			`let a: string, b: number`, regexLine)),
