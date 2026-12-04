@@ -968,11 +968,9 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # the two libraries the binary links statically, each named with the version apk prints, for the
 # notices stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own
 # release of that version, since Alpine's musl ships none.
-# Each of the stage's three downloads tries its addresses in turn, as the notes above the ARGs say.
 # Every curl call gives up after 15 seconds on a host that accepts no connection or finishes no TLS
 # handshake, and after 60 on one that stalls, so the three tries of each file stay well inside the
-# 30 minutes of worker-image.yaml's build job. The log names the address that served each file,
-# and each address that failed, with curl's exit status.
+# 30 minutes of worker-image.yaml's build job.
 # The build RUN binds only apply-patches.sh and the patches, so the tar checks stay out of its
 # cache key. The suite writes about 10 GiB (sparse05 alone more than 8 GiB), so /tmp/tar-build
 # must not stay in a layer.
@@ -992,13 +990,11 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # The stage runs tar-stress.sh on the binary it built: extrac31's two-archive case 2000 times while
 # 2 processes rename files, on the builder's kernel, which must answer openat2 (as for
 # tar-check.sh's kernel run). It fails the build on any "Resource temporarily unavailable", any
-# member not refused, or a change to the victim folder, and exits 3 if openat2 does not answer or
-# no rename ran. The number of runs is the one at which the worker image's tar before patch
-# 0004-openat2-eagain-retry.patch showed the race: in the stage's Alpine image on a GitHub-hosted
-# runner, the tar of
-# ghcr.io/cybermonklabs/legion-worker@sha256:c5691ac2f0e3b54df1deecc2c182a82b6b490b5a65b12504f36101ab6d2157aa
-# printed "Resource temporarily unavailable" 55 times in 2000 runs with 2 renamers (e2e.yaml run
-# 47200091044), in about 9 seconds.
+# member not refused, or a change to the victim folder, and exits 3 if openat2 does not answer, no
+# rename ran, or a renamer stopped before the runs ended. The number of runs is the one at which the
+# worker image's tar before patch 0004-openat2-eagain-retry.patch showed the race: in the stage's
+# Alpine image on a GitHub-hosted runner, it printed "Resource temporarily unavailable" 55 times in
+# 2000 runs with 2 renamers, in about 9 seconds.
 # A file a RUN binds is in the cache key of that RUN and the layers after it in its stage, not
 # of any layer before it. A change to openat2-enosys.c, tar-check.sh or tar-stress.sh leaves the
 # build's key unchanged. Because this stage never binds tar-options.sh, a change to that script

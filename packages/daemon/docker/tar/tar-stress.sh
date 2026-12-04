@@ -58,7 +58,8 @@
 # victimdir from victimexp, so that each run's verdict is its own.
 #
 # After the runs it stops the renamers: it creates `stop`, waits for them and sums their counts.
-# When they made no rename, nothing raced the lookups: it says so and exits 3.
+# When they made no rename, nothing raced the lookups: it says so and exits 3. When a renamer
+# stopped early or wrote no count, renames did not race every run: it says so and exits 3.
 #
 # Each line it prints, but for the result lines below, is a note that starts with
 # `tar-stress (LABEL):`. The notes are TAR's first --version line; the probe's answer; why a run
@@ -89,8 +90,9 @@
 #
 # Exit status: 0 on PASS; 1 on FAIL, or when a setup step fails; 2 for a wrong argument, with the
 # usage on stderr; 3 when the run proves nothing (OPENAT2_ENOSYS names no program, the probe's
-# answer is not a file descriptor, or the renamers made no rename); 130 after SIGINT and 143 after
-# SIGTERM. It is POSIX sh, for Alpine's busybox ash and for Debian's and Ubuntu's dash.
+# answer is not a file descriptor, the renamers made no rename, or a renamer stopped early or wrote
+# no count); 130 after SIGINT and 143 after SIGTERM. It is POSIX sh, for Alpine's busybox ash and
+# for Debian's and Ubuntu's dash.
 set -u
 LC_ALL=C
 export LC_ALL
@@ -322,6 +324,7 @@ fi
 
 stop_renamers
 renames=0
+stopped=0
 i=1
 while [ "$i" -le "$renamers" ]; do
   count=
@@ -330,17 +333,23 @@ while [ "$i" -le "$renamers" ]; do
     '' | *[!0-9]*)
       note "renamer $i wrote no count"
       count=0
+      stopped=1
       ;;
   esac
   if [ -s "renamers/$i/mv.err" ]; then
     note "renamer $i stopped early, when mv failed:"
     show "renamers/$i/mv.err"
+    stopped=1
   fi
   renames=$((renames + count))
   i=$((i + 1))
 done
 if [ "$renames" -eq 0 ]; then
   note "the renamers made no rename, so nothing raced the lookups: this run proves nothing"
+  exit 3
+fi
+if [ "$stopped" -eq 1 ]; then
+  note "a renamer stopped before the runs ended, so renames did not race every run: this run proves nothing"
   exit 3
 fi
 
