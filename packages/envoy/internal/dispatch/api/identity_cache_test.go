@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // cacheSigningKey is the one-key set this file's processes sign their cookies with.
@@ -371,6 +373,31 @@ func cacheRows() []cacheRow {
 	}
 }
 
+// oneRead is what one read of the row's credential runs: each of its identity statements once,
+// and the token's use written once where it writes one.
+func (row cacheRow) oneRead() counted {
+	once := counted{statements: map[string]int{}}
+	for _, name := range row.reads {
+		once.statements[name] = 1
+	}
+	if row.use {
+		once.use = 1
+	}
+	return once
+}
+
+// identityCacheOff reports whether the test's environment sets DISPATCH_IDENTITY_CACHE_TEST=off,
+// the cache tests' negative control: every process is then built with
+// api.DepsInput.IdentityCacheOff and identities with no cache.
+func identityCacheOff(t *testing.T) bool {
+	t.Helper()
+	off := os.Getenv("DISPATCH_IDENTITY_CACHE_TEST") == "off"
+	if off {
+		t.Log("DISPATCH_IDENTITY_CACHE_TEST=off: every process runs with no identity cache, so every row fails")
+	}
+	return off
+}
+
 // Within an entry's 5 seconds, repeated requests and socket checks on one credential run no
 // identity statement: for each credential the cache keeps (cacheRows), 100 requests inside 5
 // seconds on the cache's clock, which moves just short of 5 seconds across them, run its
@@ -380,29 +407,20 @@ func cacheRows() []cacheRow {
 // the next request reads once again, and writes no use, which was written under a minute ago. The
 // statements are read off the process's connections (storetest.SentStore), by their text.
 //
-// Its negative control is DISPATCH_IDENTITY_CACHE_TEST=off in the test's environment, read once
-// here: every process is then built with api.DepsInput.IdentityCacheOff and identities with no
-// cache, each request reads its credential again, and each row fails naming the statements its
-// later requests ran.
+// Its negative control is DISPATCH_IDENTITY_CACHE_TEST=off in the test's environment
+// (identityCacheOff): every process is then built with api.DepsInput.IdentityCacheOff and
+// identities with no cache, each request reads its credential again, and each row fails naming
+// the statements its later requests ran.
 func TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement(t *testing.T) {
 	t.Parallel()
-	off := os.Getenv("DISPATCH_IDENTITY_CACHE_TEST") == "off"
-	if off {
-		t.Log("DISPATCH_IDENTITY_CACHE_TEST=off: every process runs with no identity cache, so every row fails")
-	}
+	off := identityCacheOff(t)
 	const requests = 100
 	for _, row := range cacheRows() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			process, present := row.build(t, off)
 			process.counter.take(t)
-			want := counted{statements: map[string]int{}}
-			for _, name := range row.reads {
-				want.statements[name] = 1
-			}
-			if row.use {
-				want.use = 1
-			}
+			want := row.oneRead()
 			start := process.clock.Now()
 			step := (identity.IdentityCacheTTL - time.Millisecond) / requests
 			var expiry string
@@ -445,6 +463,58 @@ func TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement(t *testing.T) {
 			again := counted{statements: want.statements}
 			if got := process.counter.take(t); got.String() != again.String() {
 				t.Errorf("the request %s after the first ran %s, want one read again, %s, and no use written within the minute", identity.IdentityCacheTTL, got, again)
+			}
+		})
+	}
+}
+
+// Concurrent misses on one credential share one read: for each credential the cache keeps
+// (cacheRows), twenty first requests on a fresh process, released together once each stands at a
+// barrier, run its identity statements once between them and write a token's use once. Each is
+// answered 200, and for a token each names the one expiry (Dispatch-Token-Expires).
+//
+// Its negative control is TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement's
+// (identityCacheOff): each request then reads its credential on its own, as it does on a cache
+// whose concurrent misses are not joined, and each row fails naming the reads the twenty ran.
+func TestConcurrentFirstRequestsOnOneCredentialShareOneRead(t *testing.T) {
+	t.Parallel()
+	off := identityCacheOff(t)
+	const requests = 20
+	for _, row := range cacheRows() {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			process, present := row.build(t, off)
+			process.counter.take(t)
+			presented := make([]*http.Request, requests)
+			for n := range presented {
+				presented[n] = present()
+			}
+			var standing sync.WaitGroup
+			standing.Add(requests)
+			barrier := make(chan struct{})
+			answers := make(chan *httptest.ResponseRecorder, requests)
+			for _, request := range presented {
+				go func() {
+					standing.Done()
+					<-barrier
+					answers <- process.serve(request)
+				}()
+			}
+			testwait.Returns(t, "the twenty requests to stand at the barrier", standing.Wait)
+			close(barrier)
+			expiries := make([]string, 0, requests)
+			for n := range requests {
+				response := testwait.Receive(t, fmt.Sprintf("answer %d of the twenty", n+1), answers)
+				if response.Code != http.StatusOK {
+					t.Errorf("a concurrent first request: status=%d body=%s, want 200", response.Code, response.Body.String())
+				}
+				expiries = append(expiries, response.Header().Get("Dispatch-Token-Expires"))
+			}
+			if named := slices.Compact(slices.Sorted(slices.Values(expiries))); len(named) != 1 || (named[0] != "") != row.expires {
+				t.Errorf("the twenty answers named the token's expiry as %q, want each to name the same one for a token and none otherwise", named)
+			}
+			if got, want := process.counter.take(t), row.oneRead(); got.String() != want.String() {
+				t.Errorf("twenty concurrent first requests ran %s, want %s: one read between them", got, want)
 			}
 		})
 	}

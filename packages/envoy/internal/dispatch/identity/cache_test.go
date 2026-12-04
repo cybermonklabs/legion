@@ -1,13 +1,18 @@
 package identity
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // cacheStart is the moment each cache test's fake clock starts at.
@@ -27,7 +32,7 @@ func TestAnEntryLivesFiveSecondsFromItsRead(t *testing.T) {
 	cache := NewCache(fake)
 	hash, token := keptToken("dsp_lives")
 
-	read := cache.Read()
+	read := cache.startRead()
 	fake.Advance(2 * time.Second)
 	cache.KeepSession("alice@d.example", 3, read, MembershipMaxAge)
 	cache.KeepRecorded("bob@d.example", read)
@@ -67,7 +72,7 @@ func TestAnEntryNeverOutlivesTheConfirmationOrTheTokensExpiry(t *testing.T) {
 	cache := NewCache(fake)
 	hash, token := keptToken("dsp_expires")
 
-	read := cache.Read()
+	read := cache.startRead()
 	cache.KeepSession("alice@d.example", 0, read, 2*time.Second)
 	cache.KeepToken(hash, token, read, 3*time.Second)
 	fake.Set(cacheStart.Add(2*time.Second - time.Nanosecond))
@@ -87,7 +92,7 @@ func TestAnEntryNeverOutlivesTheConfirmationOrTheTokensExpiry(t *testing.T) {
 		t.Fatal("the token's entry outlived its expires_at, 3 seconds after the read")
 	}
 
-	read = cache.Read()
+	read = cache.startRead()
 	cache.KeepToken(hash, token, read, 0)
 	if held := cache.order.Len(); held != 0 {
 		t.Errorf("a token the read found at its expires_at left %d entries in the cache, want none", held)
@@ -96,7 +101,7 @@ func TestAnEntryNeverOutlivesTheConfirmationOrTheTokensExpiry(t *testing.T) {
 	if held := cache.order.Len(); held != 0 {
 		t.Errorf("a cookie whose confirmation the read found lapsed left %d entries in the cache, want none", held)
 	}
-	read = cache.Read()
+	read = cache.startRead()
 	fake.Advance(time.Second)
 	cache.KeepToken(hash, token, read, time.Second)
 	if held := cache.order.Len(); held != 0 {
@@ -111,7 +116,7 @@ func TestAnEntryNeverOutlivesTheConfirmationOrTheTokensExpiry(t *testing.T) {
 func TestTheCacheDropsTheLeastRecentlyUsedEntryPastItsBound(t *testing.T) {
 	fake := clocktest.New(cacheStart)
 	cache := NewCache(fake)
-	read := cache.Read()
+	read := cache.startRead()
 	login := func(n int) string { return fmt.Sprintf("person-%d@d.example", n) }
 	for n := range identityCacheEntries {
 		cache.KeepSession(login(n), 0, read, IdentityCacheTTL)
@@ -148,7 +153,7 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	cache := NewCache(fake)
 	revoked, revokedToken := keptToken("dsp_revoked")
 	kept, keptAnswer := keptToken("dsp_kept")
-	read := cache.Read()
+	read := cache.startRead()
 	cache.KeepSession("alice@d.example", 0, read, IdentityCacheTTL)
 	cache.KeepRecorded("alice@d.example", read)
 	cache.KeepSession("bob@d.example", 0, read, IdentityCacheTTL)
@@ -173,7 +178,7 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 		t.Error("ForgetToken dropped another token's entry")
 	}
 
-	before := cache.Read()
+	before := cache.startRead()
 	cache.ForgetToken(revokedToken.ID)
 	cache.KeepToken(revoked, revokedToken, before, IdentityCacheTTL)
 	cache.KeepSession("alice@d.example", 0, before, IdentityCacheTTL)
@@ -183,7 +188,7 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	if _, held := cache.Session("alice@d.example"); held {
 		t.Error("a read that began before a drop was kept")
 	}
-	after := cache.Read()
+	after := cache.startRead()
 	cache.KeepToken(revoked, revokedToken, after, IdentityCacheTTL)
 	if _, held := cache.Token(revoked); !held {
 		t.Error("a read that began after the drop was not kept")
@@ -247,4 +252,196 @@ func TestANewerCookieGenerationReadsThroughAndAnOlderOneIsRefused(t *testing.T) 
 	if reads, err := login(2); err != nil || reads != 1 {
 		t.Fatalf("the entry's cookie once its entry ended: %d reads, %v, want one read and the person", reads, err)
 	}
+}
+
+// heldSessionStore is testSessionStore with each read of a generation held in the store until the
+// test lets it go: a read signals entered as it comes, and answers once release is closed, or with
+// its context's error once that context ends first. ended is the error each read's context held as
+// the read returned.
+type heldSessionStore struct {
+	*testSessionStore
+	entered chan struct{}
+	release chan struct{}
+	ended   []error
+}
+
+func newHeldSessionStore(generations map[string]int64) *heldSessionStore {
+	return &heldSessionStore{
+		testSessionStore: &testSessionStore{generations: generations},
+		entered:          make(chan struct{}, 4),
+		release:          make(chan struct{}),
+	}
+}
+
+func (s *heldSessionStore) CurrentSessionGeneration(ctx context.Context, login string) (int64, bool, error) {
+	s.entered <- struct{}{}
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+	}
+	s.mu.Lock()
+	s.ended = append(s.ended, ctx.Err())
+	s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
+	return s.testSessionStore.CurrentSessionGeneration(ctx, login)
+}
+
+// readsEnded is the error each read's context held as the read returned, in the order they
+// returned.
+func (s *heldSessionStore) readsEnded() []error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.ended)
+}
+
+// loginAnswer is what one Login answered.
+type loginAnswer struct {
+	login string
+	err   error
+}
+
+// loginOn starts person's Login of request on a goroutine of its own, and answers the channel its
+// answer comes on.
+func loginOn(person Identity, request *http.Request) <-chan loginAnswer {
+	answer := make(chan loginAnswer, 1)
+	go func() {
+		login, err := person.Login(request)
+		answer <- loginAnswer{login, err}
+	}()
+	return answer
+}
+
+// heldCookies is a cookie identity over sessions, with a cache of its own on a clock that stands.
+func heldCookies(sessions *heldSessionStore) CookieIdentity {
+	return CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: NewCache(clocktest.New(cacheStart))}
+}
+
+// A joined read belongs to the credential, not to the request that started it: the first request
+// on a cookie reads its generation, which the store holds, and then ends. It is answered its
+// context's error at once, and the read runs on, on a context that end did not reach. A second
+// request on the cookie, which comes while the read is held (synctest.Wait), takes that read's
+// answer once the store lets it go, and the generation is read once for the two.
+func TestAJoinedReadOutlivesTheRequestThatStartedIt(t *testing.T) {
+	const email = "a.b+c@d.example"
+	first, second := cookieRequest(t, email, 1), cookieRequest(t, email, 1)
+	testwait.Bubble(t, func(t testing.TB) {
+		sessions := newHeldSessionStore(map[string]int64{email: 1})
+		cookies := heldCookies(sessions)
+		ctx, end := context.WithCancel(context.Background())
+		firstAnswer := loginOn(cookies, first.WithContext(ctx))
+		testwait.Receive(t, "the first request's read of the generation", sessions.entered)
+		end()
+		if got := testwait.Receive(t, "the first request's answer once it ended", firstAnswer); !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("the first request, ended while its read was held, answered %q, %v, want its context's error", got.login, got.err)
+		}
+		secondAnswer := loginOn(cookies, second)
+		synctest.Wait()
+		close(sessions.release)
+		if got := testwait.Receive(t, "the second request's answer", secondAnswer); got.err != nil || got.login != email {
+			t.Fatalf("the second request, which came while the first one's read was held, answered %q, %v, want %s", got.login, got.err, email)
+		}
+		if ended := sessions.readsEnded(); len(ended) != 1 || ended[0] != nil {
+			t.Fatalf("the generation's reads returned with their contexts ended at %v, want one read, its context live", ended)
+		}
+	})
+}
+
+// A refusal is kept for no request after the read that answered it: two requests on a cookie whose
+// session the database does not hold, the second coming while the first one's read is held, share
+// that read and its ErrNoIdentity. Once the database holds the session, the next request on the
+// cookie reads it again and resolves.
+func TestAJoinedRefusalIsNotKeptForALaterRequest(t *testing.T) {
+	const email = "a.b+c@d.example"
+	requests := []*http.Request{cookieRequest(t, email, 0), cookieRequest(t, email, 0), cookieRequest(t, email, 0)}
+	testwait.Bubble(t, func(t testing.TB) {
+		sessions := newHeldSessionStore(map[string]int64{})
+		cookies := heldCookies(sessions)
+		answers := []<-chan loginAnswer{loginOn(cookies, requests[0])}
+		testwait.Receive(t, "the first request's read of the generation", sessions.entered)
+		answers = append(answers, loginOn(cookies, requests[1]))
+		synctest.Wait()
+		close(sessions.release)
+		for n, answer := range answers {
+			if got := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer); !errors.Is(got.err, ErrNoIdentity) {
+				t.Fatalf("request %d on a cookie of no session answered %q, %v, want ErrNoIdentity", n+1, got.login, got.err)
+			}
+		}
+		if reads := len(sessions.readsEnded()); reads != 1 {
+			t.Fatalf("the two requests read the generation %d times, want once between them", reads)
+		}
+		if _, err := sessions.EnsureSession(context.Background(), email); err != nil {
+			t.Fatalf("establish the session: %v", err)
+		}
+		if login, err := cookies.Login(requests[2]); err != nil || login != email {
+			t.Fatalf("the request once the database holds the session answered %q, %v, want %s", login, err, email)
+		}
+		if reads := len(sessions.readsEnded()); reads != 2 {
+			t.Fatalf("the generation was read %d times across the three requests, want twice: the refusal kept for none", reads)
+		}
+	})
+}
+
+// A drop during a joined read keeps nothing of it: a cookie's read is held with a second request
+// joined to it, and the login's entries are dropped (ForgetLogin). Once the store lets the read
+// go, both requests resolve from it, and the next request reads the generation again.
+func TestADropDuringAJoinedReadKeepsNothingOfIt(t *testing.T) {
+	const email = "a.b+c@d.example"
+	requests := []*http.Request{cookieRequest(t, email, 1), cookieRequest(t, email, 1), cookieRequest(t, email, 1)}
+	testwait.Bubble(t, func(t testing.TB) {
+		sessions := newHeldSessionStore(map[string]int64{email: 1})
+		cookies := heldCookies(sessions)
+		answers := []<-chan loginAnswer{loginOn(cookies, requests[0])}
+		testwait.Receive(t, "the first request's read of the generation", sessions.entered)
+		answers = append(answers, loginOn(cookies, requests[1]))
+		synctest.Wait()
+		cookies.Cache.ForgetLogin(email)
+		close(sessions.release)
+		for n, answer := range answers {
+			if got := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer); got.err != nil || got.login != email {
+				t.Fatalf("request %d answered %q, %v, want %s", n+1, got.login, got.err, email)
+			}
+		}
+		if reads := len(sessions.readsEnded()); reads != 1 {
+			t.Fatalf("the two requests read the generation %d times, want once between them", reads)
+		}
+		if login, err := cookies.Login(requests[2]); err != nil || login != email {
+			t.Fatalf("the request after the joined read answered %q, %v, want %s", login, err, email)
+		}
+		if reads := len(sessions.readsEnded()); reads != 2 {
+			t.Fatalf("the generation was read %d times across the three requests, want twice: the read the drop came during kept nothing", reads)
+		}
+	})
+}
+
+// A request that comes after a drop joins no read that began before it: a cookie's read is held,
+// and the login's entries are dropped (ForgetLogin). The next request on the cookie reads the
+// generation itself rather than take the held read's answer, from before a revocation the drop
+// may follow. Once the store lets both reads go, both requests resolve, and the read begun after
+// the drop is kept: the request after them reads nothing.
+func TestARequestAfterADropJoinsNoReadThatBeganBeforeIt(t *testing.T) {
+	const email = "a.b+c@d.example"
+	requests := []*http.Request{cookieRequest(t, email, 1), cookieRequest(t, email, 1), cookieRequest(t, email, 1)}
+	testwait.Bubble(t, func(t testing.TB) {
+		sessions := newHeldSessionStore(map[string]int64{email: 1})
+		cookies := heldCookies(sessions)
+		answers := []<-chan loginAnswer{loginOn(cookies, requests[0])}
+		testwait.Receive(t, "the first request's read of the generation", sessions.entered)
+		cookies.Cache.ForgetLogin(email)
+		answers = append(answers, loginOn(cookies, requests[1]))
+		testwait.Receive(t, "the second request's own read of the generation, after the drop", sessions.entered)
+		close(sessions.release)
+		for n, answer := range answers {
+			if got := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer); got.err != nil || got.login != email {
+				t.Fatalf("request %d answered %q, %v, want %s", n+1, got.login, got.err, email)
+			}
+		}
+		if login, err := cookies.Login(requests[2]); err != nil || login != email {
+			t.Fatalf("the request after the two reads answered %q, %v, want %s", login, err, email)
+		}
+		if reads := len(sessions.readsEnded()); reads != 2 {
+			t.Fatalf("the generation was read %d times across the three requests, want twice: the second read kept", reads)
+		}
+	})
 }

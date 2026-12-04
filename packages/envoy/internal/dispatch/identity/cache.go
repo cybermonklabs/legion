@@ -2,9 +2,16 @@ package identity
 
 import (
 	"container/list"
+	"context"
 	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"runtime/debug"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -20,6 +27,12 @@ const (
 	// entry with its list element, map slots and strings is about half a kilobyte, so a full cache
 	// holds a few tens of MB.
 	identityCacheEntries = 65536
+	// identityReadTimeout bounds the statements of a joined read (Cache.join), which no request's
+	// end cancels: each reads or writes one row by its key, so the bound is reached only where the
+	// pool or a row lock holds a statement back. It runs on the real clock, not the cache's, which
+	// a test moves to end entries. A lapsed confirmation's refresh runs on under a bound of its own
+	// (refreshTimeout).
+	identityReadTimeout = 10 * time.Second
 )
 
 // KeptToken is what a personal token's lookup answered (api's personalTokenActor), as a Cache
@@ -56,10 +69,17 @@ type KeptToken struct {
 // ForgetToken); another process finds the end when its entry runs out. A read that began before
 // a drop is not kept, since the writer may have committed while it ran (Read).
 //
+// Concurrent misses on one credential share one read (join, JoinToken): the first runs it, and
+// every caller that misses on the same credential while it runs takes its answer, so a burst of
+// first requests runs each identity statement once and writes a token's use once. Only the callers
+// that joined a read share its answer: a refusal, which no entry keeps, reaches no request that
+// comes after the read, and a caller that comes after a drop joins no read that began before it.
+//
 // At most identityCacheEntries entries are held, the least recently used dropped first. Every
 // method takes the cache's lock, so one cache serves every goroutine of a process. A nil *Cache
-// keeps nothing: every lookup misses and every keep and drop does nothing, which is a server built
-// with api.DepsInput.IdentityCacheOff, and an identity built with no Cache.
+// keeps nothing: every lookup misses, every keep and drop does nothing and every read runs on its
+// own, which is a server built with api.DepsInput.IdentityCacheOff, and an identity built with no
+// Cache.
 type Cache struct {
 	clock clock.Clock
 
@@ -72,6 +92,8 @@ type Cache struct {
 	// drops counts every drop the cache has made (ForgetLogin, ForgetToken), so a keep knows
 	// whether one came after the read it keeps (Read).
 	drops uint64
+	// flights joins the concurrent misses on one credential into one read (join).
+	flights singleflight.Group
 }
 
 // cacheKind is which kind of credential a cacheEntry answers for.
@@ -121,9 +143,9 @@ func NewCache(c clock.Clock) *Cache {
 	}
 }
 
-// Read is the start of a read whose answer the caller may keep: take it before the read's first
-// statement, and pass it to the keep.
-func (c *Cache) Read() Read {
+// startRead is the start of a read whose answer the caller may keep: join takes it before the
+// read's first statement and hands it to the read, which passes it to the keep.
+func (c *Cache) startRead() Read {
 	if c == nil {
 		return Read{}
 	}
@@ -192,6 +214,29 @@ func (c *Cache) KeepToken(hash [sha256.Size]byte, token KeptToken, read Read, st
 	c.keep(cacheEntry{key: cacheKey{kind: tokenEntry, hash: hash}, token: token}, read, stands)
 }
 
+// JoinToken answers a miss on the personal token whose SHA-256 is hash: what lookUp answers, run
+// once for every caller that misses on the token while it runs (join), or the entry a read that
+// ended just before it kept. lookUp keeps its own answer from the Read it is handed (KeepToken);
+// its found is false for a token no table holds, of which it keeps nothing. The answer is every
+// joined caller's, and its Scopes are the entry's: a caller must not write to them.
+func (c *Cache) JoinToken(ctx context.Context, hash [sha256.Size]byte,
+	lookUp func(context.Context, [sha256.Size]byte, Read) (KeptToken, bool, error),
+) (KeptToken, bool, error) {
+	key := cacheKey{kind: tokenEntry, hash: hash}
+	answer, err := c.join(ctx, key, 0, func(ctx context.Context, read Read) (any, error) {
+		if kept, held := c.Token(hash); held {
+			return kept, nil
+		}
+		token, found, err := lookUp(ctx, hash, read)
+		if err != nil || !found {
+			return nil, err
+		}
+		return token, nil
+	})
+	token, found := answer.(KeptToken)
+	return token, found, err
+}
+
 // ForgetLogin drops login's entries, its cookie's and its record's, once a write that ends its
 // sign-in has committed: a sign-out, a sign-in Membership ends, a sign-in under another account.
 func (c *Cache) ForgetLogin(login string) {
@@ -221,6 +266,60 @@ func (c *Cache) ForgetToken(id string) {
 	if hash, held := c.tokenHashes[id]; held {
 		c.remove(c.entries[cacheKey{kind: tokenEntry, hash: hash}])
 	}
+}
+
+// join answers a miss on the credential key and generation name (generation is the cookie's for
+// a sessionEntry, and 0 for the other kinds) with what read answers, run once for every caller
+// that misses on them while it runs; nothing is kept of the answer but what read keeps itself.
+//
+// read runs on a context of its own: the first caller's values, without its cancellation, bounded
+// by identityReadTimeout. A caller whose request ends leaves at once with its context's error,
+// and the read runs on for the callers still waiting, so none is refused for another request's
+// end; pgx would also close the connection of a statement whose context ended. read is handed the
+// Read the first caller took, to keep its answer from, and looks at the cache before its first
+// statement: a caller that missed just as the read before it kept its answer starts a read of its
+// own once that one has ended. The key holds the drops the cache had made when the caller came,
+// so a caller that comes after a drop joins no read that began before it.
+//
+// A panic in read is its error: singleflight panics again a panic of a call that has waiters on a
+// goroutine of its own, which no request's recovery reaches. On a nil cache read runs on the
+// caller's context, joined with nothing.
+func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error)) (any, error) {
+	if c == nil {
+		return read(ctx, Read{})
+	}
+	start := c.startRead()
+	answers := c.flights.DoChan(flightKey(key, generation, start.drops), func() (answer any, err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				err = fmt.Errorf("identity read panicked: %v\n%s", recovered, debug.Stack())
+			}
+		}()
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), identityReadTimeout)
+		defer cancel()
+		answer, err = read(readCtx, start)
+		if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
+			err = fmt.Errorf("identity read past its %s bound: %w", identityReadTimeout, err)
+		}
+		return answer, err
+	})
+	select {
+	case joined := <-answers:
+		return joined.Val, joined.Err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// flightKey is the key of a read in Cache.flights: key's kind, generation, drops and key's hash at
+// fixed widths, then key's login, so no two of them share one.
+func flightKey(key cacheKey, generation int64, drops uint64) string {
+	var fixed [1 + 8 + 8 + sha256.Size]byte
+	fixed[0] = byte(key.kind)
+	binary.BigEndian.PutUint64(fixed[1:], uint64(generation))
+	binary.BigEndian.PutUint64(fixed[9:], drops)
+	copy(fixed[17:], key.hash[:])
+	return string(fixed[:]) + key.login
 }
 
 // standing is the entry at element, marked the most recently used, or nil when there is none or it

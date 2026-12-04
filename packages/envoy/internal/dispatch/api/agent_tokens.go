@@ -464,7 +464,8 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 // answer once it has expired too.
 //
 // The answer comes from the process's identity cache (Deps.IdentityCache) while it holds one for
-// the token, with no statement, and otherwise from one lookup (lookUpPersonalToken). Either way
+// the token, with no statement, and otherwise from one lookup (lookUpPersonalToken), which every
+// request that misses on the token while it runs shares (identity.Cache.JoinToken). Either way
 // the credential names the same token, scopes and expiry.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
 	hash := sha256.Sum256([]byte(plaintext))
@@ -472,7 +473,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	if !held {
 		var found bool
 		var err error
-		if token, found, err = s.lookUpPersonalToken(ctx, hash); err != nil || !found {
+		if token, found, err = s.deps.IdentityCache.JoinToken(ctx, hash, s.lookUpPersonalToken); err != nil || !found {
 			return model.Actor{}, err
 		}
 	}
@@ -498,19 +499,20 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 }
 
 // lookUpPersonalToken reads the token whose SHA-256 is hash from agent_tokens and
-// agent_read_tokens in one statement, and keeps the answer in the process's identity cache; found
-// is false for a token neither table holds, which is not kept, so random bearers cannot fill the
-// cache. The database judges the expiry and answers the time left to it, so two processes on hosts
-// whose clocks differ refuse a token from the same moment, and a kept answer never outlives it:
-// a live token's entry stands for that time, cut to identity.IdentityCacheTTL. A revoked or expired
-// token's stands IdentityCacheTTL, since neither changes back.
+// agent_read_tokens in one statement, and keeps the answer in the process's identity cache from
+// read, the moment its join began (identity.Cache.JoinToken); found is false for a token neither
+// table holds, which is not kept, so random bearers cannot fill the cache. The database judges the
+// expiry and answers the time left to it, so two processes on hosts whose clocks differ refuse a
+// token from the same moment, and a kept answer never outlives it: a live token's entry stands for
+// that time, cut to identity.IdentityCacheTTL. A revoked or expired token's stands
+// IdentityCacheTTL, since neither changes back.
 //
 // The statement also says whether the token's use is due: none written yet, or the last more than a
 // minute ago. Only then does the process write it (agentTokenUse), before it keeps the answer, so a
 // busy agent costs its row one write a minute rather than one a request, and each refill of the
-// entry reads last_used_at again, which keeps that bound across refills.
-func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte) (identity.KeptToken, bool, error) {
-	read := s.deps.IdentityCache.Read()
+// entry reads last_used_at again, which keeps that bound across refills; a burst of first requests,
+// which share one lookup, writes it once.
+func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
 	var token identity.KeptToken
 	var left time.Duration
 	var useDue bool
