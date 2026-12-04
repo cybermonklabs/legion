@@ -4917,7 +4917,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
 		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
-			owed.Generation == issue.Generation && owed.Phase == issue.Phase {
+			owed.Generation == issue.Generation && record.TaskPhaseHolds(&issue, owed.Phase, 0, owed.PlanTask) {
 			// The fences keep this row, so it stands for the stop rule below.
 			kept = append(kept, owedRow{owed: owed})
 			continue

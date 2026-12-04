@@ -85,7 +85,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/record/record.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
 		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/record/record.go", fn: "TaskPhaseHolds"}: {calls: 1, tests: []string{
-		"TestTheOutboxFencesEachTaskAgainstItsOwnPhase"}},
+		"TestTheOutboxFencesEachTaskAgainstItsOwnPhase", "TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase"}},
 	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}:    {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
