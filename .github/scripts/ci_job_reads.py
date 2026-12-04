@@ -2500,7 +2500,7 @@ def race_impossible_tests(root, packages=None) -> dict:
     return found
 
 
-def race_impossible_script(packages, preloaded=None) -> str:
+def race_impossible_script(packages, preloaded=None, pool=None) -> str:
     """A plain run of the tests the detector makes impossible: one `go test` per package
     of `packages` (race_impossible_tests), each naming that package's own tests, anchored and
     sorted, in its -run, under a 10-minute timeout. A package of CLEANUP_DETECTOR_PACKAGES runs
@@ -2508,10 +2508,14 @@ def race_impossible_script(packages, preloaded=None) -> str:
     the document service's TestMain count of services left alive and the xid window rig's logs
     of which branch a load test reached (xid_window_load_linux_test.go,
     xid_window_ownps_linux_test.go), as the job previously did for the package's plain run
-    under the detector. `preloaded` maps a
-    package to those of its tests that run on PG_STAT_STATEMENTS_URL (pg_stat_statements_packages):
-    they are a `go test` of their own, after the package's other tests, with
-    DISPATCH_TEST_DATABASE_URL naming that Postgres."""
+    under the detector. `preloaded` maps a package to its tests that run on PG_STAT_STATEMENTS_URL
+    (pg_stat_statements_packages): they have their own `go test` with DISPATCH_TEST_DATABASE_URL
+    naming that Postgres.
+
+    `pool` is the path to the harness pool from the step's working directory. Pass it when none
+    of the tests holds a bound on the wall clock, so the commands can run beside each other.
+    The pool's wait is the step's verdict and names each command that failed.
+    """
     preloaded = preloaded or {}
     lines = []
     for under, names in packages.items():
@@ -2522,9 +2526,12 @@ def race_impossible_script(packages, preloaded=None) -> str:
                 name = "race-impossible-" + under.replace("/", "-")
                 if database:
                     name += "-pg-stat"
-                lines.append(f"{database}{CLEANUP_DETECTOR + ' ' if detector else ''}"
+                start = f"{pool} start {name} " if pool else ""
+                lines.append(f"{database}{CLEANUP_DETECTOR + ' ' if detector else ''}{start}"
                              f"{gotestsum_prefix(name, verbose=detector)}{' -v' if detector else ''} -count=1 -timeout 10m "
                              f"-run '^({'|'.join(sorted(selected))})$' ./{under}")
+    if pool:
+        lines.append(f"exec {pool} wait")
     return "\n".join(lines)
 
 
@@ -2536,9 +2543,10 @@ def race_impossible_script(packages, preloaded=None) -> str:
 # the thread clocks those gaps come from; the API's 200 ms bound on the issue list
 # (TestAPriorityListAnswersWithinItsBoundOnEveryPlan); and the auth service's restart storm, whose
 # five hundred connections must all be admitted within the callout's deadline. The rest hold no
-# bound on the wall clock and run in envoy-go-race-impossible: the bus's allocation count, the
-# priorities read's tests (PG_STAT_STATEMENTS_TESTS), the API's two counts of the work of the
-# walks of the list of terms (spec_form_terms_work_test.go) and its 1 MB bound on the read route's
+# bound on the wall clock, so envoy-go-race-impossible starts their go tests at once through the
+# harness pool. They include the bus's allocation count, the priorities read's tests
+# (PG_STAT_STATEMENTS_TESTS), the API's two counts of the work of the walks of the list of terms
+# (spec_form_terms_work_test.go) and its 1 MB bound on the read route's
 # judgment (spec_form_bound_plain_test.go), and the documents package's memory bounds, render
 # storms, upload past the decode cap and settlement past ygo's default queue. The priorities
 # tests use the Postgres that the job's preceding step starts (PG_STAT_STATEMENTS_STEP).
@@ -2575,7 +2583,10 @@ RACE_IMPOSSIBLE_ALONE_RUN = {under: {n for n in names if race_impossible_alone(u
 RACE_IMPOSSIBLE_PACKAGES = {under: {n for n in names if not race_impossible_alone(under, n)}
                             for under, names in RACE_IMPOSSIBLE_ALL.items()
                             if any(not race_impossible_alone(under, n) for n in names)}
-RACE_IMPOSSIBLE_SCRIPT = race_impossible_script(RACE_IMPOSSIBLE_PACKAGES, pg_stat_statements_packages())
+RACE_IMPOSSIBLE_SCRIPT = race_impossible_script(
+    RACE_IMPOSSIBLE_PACKAGES, pg_stat_statements_packages(),
+    pool=f"{'/'.join(['..'] * len(Path(ENVOY).parts))}/.github/scripts/harness-pool.sh",
+)
 RACE_IMPOSSIBLE_ALONE_SCRIPT = race_impossible_script(RACE_IMPOSSIBLE_ALONE_RUN)
 
 

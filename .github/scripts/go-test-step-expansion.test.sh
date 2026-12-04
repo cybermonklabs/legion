@@ -93,6 +93,28 @@ line="$gotestsum_jsonfile --format standard-verbose --raw-command -- go test -js
 check "the verbose format keeps -v and the quoting of -run" \
   "$(is "$(text_of "$line")" "go test -v -run '^(TestOne|TestTwo)\$' ./pkg")"
 
+echo "case: a harness pool start reads as the command it queues"
+pool=../../.github/scripts/harness-pool.sh
+line="GODEBUG=checkfinalizers=1 $pool start docs $gotestsum_quiet go test -json -count=1 ./pkg"
+check "a variable and the pool prefix are dropped before gotestsum is read" \
+  "$(is "$(command_of "$line")" "go test -count=1 ./pkg")"
+check "the optional minutes and the quoted name are dropped" \
+  "$(is "$(command_of "$pool start --minutes 15 'plain tests' go test ./pkg")" "go test ./pkg")"
+check "a queued non-go command is left for the caller to refuse" \
+  "$(is "$(command_of "$pool start check printf ok")" "printf ok")"
+
+echo "case: a pooled step yields its go tests and passes over the wait"
+found=$(py 'pool, gotestsum = sys.argv[1:]
+script = (f"{pool} start plain go test ./pkg\n"
+          f"GODEBUG=checkfinalizers=1 {pool} start docs {gotestsum} go test -json -count=1 ./docs\n"
+          f"exec {pool} wait")
+step = ex.Step(workflow="fixture.yaml", job="pooled", name="Pooled tests",
+               workdir="packages/envoy", script=script)
+for test in ex.commands_of(step):
+    print(test.text)' "$pool" "$gotestsum_quiet")
+check "only the two queued go tests are read" \
+  "$(is "$found" $'go test ./pkg\ngo test -count=1 ./docs')"
+
 echo "case: legs pipe packages into gotestsum behind xargs -r"
 legs=$(py 'ex.shell = lambda script, cwd, what: "./pkg ./other"
 for env in ("", "env GODEBUG=checkfinalizers=1 "):

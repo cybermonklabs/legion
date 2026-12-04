@@ -3155,6 +3155,9 @@ fourteen stack suites the same way, after the contracts build they all import an
 Go commands they build that the go-envoy entry does not hold
 (#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
 
+The envoy-go-race-impossible test step starts its four Go test commands through the pool and ends
+with the pool's wait in the same step. Every step those tests need comes before it.
+
 Each job that queues harnesses also keeps a record of when each line of each harness's log was
 written. GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only
 when the wait prints it at the end, so the job's log says when the wait printed each line and
@@ -3712,7 +3715,13 @@ and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave exactly those
 step rather than have each of them run twice. The -run lists are derived in
 .github/scripts/ci_job_reads.py from the race lane's own packages and those files' //go:build !race
 and raceEnabled, so a test added to either and missing from the step fails the ci-filters job naming
-it. 10 minutes each is ample.
+it.
+
+The step starts its four Go test commands at the same time through .github/scripts/harness-pool.sh,
+since none of their tests holds a bound on the wall clock. At head 7d92c428 they ran one after
+another and took 531 s of the job's 610 s. Each command keeps its own events file, `-run`, 10-minute
+`-timeout`, GODEBUG and database URL. The pool's wait prints each command's log in its own group,
+names each command that failed and fails the step if any did.
 
 ## Why envoy-go-race-impossible starts a second Postgres
 

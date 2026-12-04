@@ -32,6 +32,7 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     # tests that run on the Postgres the step before this one starts (PG_STAT_STATEMENTS_TESTS) are a
     # go test of their own, as race_impossible_script writes them, so a package all of whose rows run
     # there has only that one.
+    # The race-impossible step starts its go tests through the harness pool and ends with its wait.
     pinned_step(ENVOY_RACE_IMPOSSIBLE_JOB, RACE_IMPOSSIBLE_STEP, ENVOY, RACE_IMPOSSIBLE_SCRIPT, [
         (ENVOY, [f"./{under}"], f"go test -run of what the race build cannot run in ./{under}", {})
         for under, names in RACE_IMPOSSIBLE_PACKAGES.items() if names - pg_stat_statements_packages().get(under, set())
@@ -117,6 +118,11 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     (DATABASE_SKIPS_TEST, f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it"),
     (GO_LEGS_SCRIPT, at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)),
     (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
+    (".github/scripts/harness-pool.sh",
+     f"{at(ENVOY_RACE_IMPOSSIBLE_JOB, RACE_IMPOSSIBLE_STEP, ENVOY_GO_FILE)} starts its go tests through it and waits for them"),
+    (".github/scripts/harness_line_times.py",
+     f"{at(ENVOY_RACE_IMPOSSIBLE_JOB, RACE_IMPOSSIBLE_STEP, ENVOY_GO_FILE)}: "
+     ".github/scripts/harness-pool.sh starts it beside each go test command, on that command's log"),
     (".github/scripts/go-cpu-exec.py",
      f"{ENVOY_GO_FILE}'s env hands it to every go test of the file's jobs as GOFLAGS' -exec, so each test "
      f"binary of {at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} and of every other go test there runs through it"),
