@@ -230,10 +230,9 @@ export function addressWithParam(location: PageAddress, name: string, value: str
 
 /**
  * The address's cut: at most `SEARCH_QUERY_MAX` UTF-16 units, ending on a whole character
- * (`cutText`), so no half of a surrogate pair, and no lone surrogate, is written last; a query
- * that fits is written as it was typed. The Inbox's own search box makes the same cut in its
- * change handler before it navigates (`lib/query-param.ts`), and two cuts worded apart would
- * drift into two rules for how long an address may be.
+ * (`cutText`), so no half of a surrogate pair is written last, whatever the query's length: the
+ * box's `maxlength` can already have cut inside a pair. The Inbox's own search box makes the same
+ * cut in its change handler before it navigates (`lib/query-param.ts`).
  */
 export function capSearchQuery(next: string): string {
   return cutText(next, SEARCH_QUERY_MAX);
