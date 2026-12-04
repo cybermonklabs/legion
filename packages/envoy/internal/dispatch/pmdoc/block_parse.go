@@ -104,12 +104,20 @@ func blockStandIns(markdown string, labels FootnoteLabelKeys) string {
 // begin at. A node the parse converted from no block of the source - the empty paragraph of a
 // document with no blocks - starts nowhere and is the block's own.
 func blockNodes(doc *Node, starts []int, boundary int) []*Node {
+	return nodesBefore(doc.Children, starts, boundary)
+}
+
+// nodesBefore is the nodes of one parse that start before boundary, starts being where each of
+// them starts in the bytes parsed: the nodes one block's bytes made, where boundary is the byte
+// the next block's bytes or the stand-in definitions begin at. A node that starts nowhere, which
+// the parse converted from no block of the source, stands before every boundary.
+func nodesBefore(nodes []*Node, starts []int, boundary int) []*Node {
 	for index, start := range starts {
 		if start >= boundary {
-			return doc.Children[:index]
+			return nodes[:index]
 		}
 	}
-	return doc.Children
+	return nodes
 }
 
 // ParseRenderingFragment is the document markdown reads as, the bytes a render wrote for one

@@ -14,9 +14,17 @@ import (
 // text, an inline HTML node's value, an attribute the renderer writes as it stands or a code
 // span across lines. The narrowing asks one thing more of such a block before it declines an
 // edit's splice: whether its own rendering, read at its place in the document with the footnote
-// labels the blocks' own parses define, is refused or does not read back as the block as
-// written. A block whose text written as it stands reads back so changes how no other block
-// reads, and takes the splice.
+// labels the blocks' own parses define and together with the block that follows it, is refused,
+// does not read back as the block as written, or changes how the following block reads. A block
+// whose text written as it stands reads back so changes how no other block reads, and takes the
+// splice.
+//
+// The block that follows is read with it because a start of a block of HTML of kinds 1, 2, 3, 4
+// and 5 outlives a blank line (HTMLBlockStartOutlivingABlankLine): an open `<pre>`, `<script>`,
+// `<style>` or `<textarea>` tag, an unclosed `<!--`, `<?`, `<!` and a letter, or `<![CDATA[`
+// takes every line up to its own end marker, so a block holding one can read back by itself and
+// still swallow the block after it. The document's last block has no follower and is read by
+// itself.
 //
 // Nothing here decides a splice yet. The narrowing is wired into the layout once R1's narrowed
 // words are approved; until then these two functions serve the measurement alone, which posts
@@ -44,9 +52,12 @@ import (
 // in the rendering, on the read-back budget: the document's first block as the document's start,
 // every other with front-matter recognition off, with a stand-in definition of each label the
 // blocks' own parses define, written from the label's own source bytes, which the renderer wrote
-// and no reader re-escapes. A block the writer rule marks is marked where that parse is refused
-// or where its nodes do not read back as the block as written (readDifference, nothing skipped
-// but what the renderer never writes).
+// and no reader re-escapes. Each marked block is read together with the block that follows it,
+// from the marked block's start through the follower's end, and is marked where that parse is
+// refused, where the marked block's own nodes do not read back as the block as written
+// (readDifference, nothing skipped but what the renderer never writes), or where the follower's
+// nodes differ from the nodes it makes read by itself at its place. The document's last block,
+// and one the render wrote nothing for a follower of, is read by itself.
 //
 // A front-matter node keeps the rule P7 gives it, since the parse of a block alone cannot see
 // what the document's own parse makes of it: a first one is marked unless closed front matter
@@ -136,20 +147,10 @@ func NarrowedMarkdownBlocks(markdown string) (blocks []int, folded bool, err err
 // narrowedByTheBlocks is NarrowedVerbatimBlocks for a document whose blocks each read as their
 // own bytes at their own place: every block's parse reports the labels its footnote definitions
 // define, which fixes the document's label set, and then each block the writer rule marks is
-// read with the stand-ins of that set and compared with the block as written. A block whose
-// bytes hold no `[^` is compared from its first parse, since stand-ins change only calls, and a
-// first block that is closed front matter is read with no stand-ins at all, since the writer
-// rule marks no such block and the label pass writes none.
+// read with the stand-ins of that set, together with the block that follows it, and compared
+// with the block as written (narrowedReading.declines).
 func narrowedByTheBlocks(markdown string, written *Node, layout *Layout) ([]int, bool, error) {
-	parsed := make([][]*Node, len(written.Children))
-	refused := make([]bool, len(written.Children))
-	var labels []string
-	for index := range written.Children {
-		nodes, defined, err := readBlockAtItsPlace(blockBytes(markdown, layout, index), index == 0, "")
-		parsed[index], refused[index] = nodes, err != nil
-		labels = appendUnheldLabels(labels, defined)
-	}
-	standIns := standInDefinitions(labels)
+	reading, labels := readNarrowed(markdown, layout, len(written.Children))
 	var blocks []int
 	for index, block := range written.Children {
 		if VerbatimTextCause(block, index == 0) == "" {
@@ -161,18 +162,94 @@ func narrowedByTheBlocks(markdown string, written *Node, layout *Layout) ([]int,
 			blocks = append(blocks, index)
 			continue
 		}
-		nodes, declined := parsed[index], refused[index]
-		own := blockBytes(markdown, layout, index)
-		if standIns != "" && strings.Contains(own, "[^") {
-			var err error
-			nodes, _, err = readBlockAtItsPlace(own, index == 0, standIns)
-			declined = err != nil
-		}
-		if declined || readDifference(blockAlone(block), &Node{Type: "doc", Children: nodes}, skip{}) != "" {
+		if reading.declines(block, index) {
 			blocks = append(blocks, index)
 		}
 	}
 	return blocks, foldedLabels(labels), nil
+}
+
+// narrowedReading is one document's rendering read for the narrowed flag: the bytes the render
+// wrote, the layout that recorded them, and each top-level block read by itself at its place,
+// which the compare of a marked block holds the block after it to.
+type narrowedReading struct {
+	markdown string
+	layout   *Layout
+	// blocks is how many top-level blocks the document holds, which is how many the layout
+	// recorded.
+	blocks int
+	// alone holds each block's nodes read by itself at its place with no stand-in definition, and
+	// refused whether that parse was refused.
+	alone   [][]*Node
+	refused []bool
+	// standIns is a definition of each label the blocks' own parses define, written after a
+	// block's bytes so that a call in them reads as the document reads it.
+	standIns string
+}
+
+// readNarrowed reads each of the count top-level blocks of markdown, the rendering layout was
+// recorded with, by itself at its place, and answers that reading and the labels the blocks' own
+// footnote definitions define, as their source bytes spell them.
+func readNarrowed(markdown string, layout *Layout, count int) (*narrowedReading, []string) {
+	reading := &narrowedReading{
+		markdown: markdown, layout: layout, blocks: count,
+		alone: make([][]*Node, count), refused: make([]bool, count),
+	}
+	var labels []string
+	for index := range count {
+		nodes, _, defined, err := readBlockAtItsPlace(blockBytes(markdown, layout, index), index == 0, "")
+		reading.alone[index], reading.refused[index] = nodes, err != nil
+		labels = appendUnheldLabels(labels, defined)
+	}
+	reading.standIns = standInDefinitions(labels)
+	return reading, labels
+}
+
+// aloneAt is the nodes block index makes read by itself at its place, and whether that parse was
+// refused. A block whose bytes hold no `[^` is answered from the first pass, since a stand-in
+// definition changes only a call; a first block that is closed front matter is read with no
+// stand-in at all, since the writer rule marks no such block and the label pass writes none.
+func (r *narrowedReading) aloneAt(index int) ([]*Node, bool) {
+	own := blockBytes(r.markdown, r.layout, index)
+	if r.standIns == "" || !strings.Contains(own, "[^") {
+		return r.alone[index], r.refused[index]
+	}
+	nodes, _, _, err := readBlockAtItsPlace(own, index == 0, r.standIns)
+	return nodes, err != nil
+}
+
+// declines reports whether block, the top-level block index of the document as it was written and
+// one the writer rule marks, declines an edit's splice under the narrowed rule: its rendering,
+// read at its place from its own start through the end of the block that follows it, is refused,
+// the marked block's own nodes do not read back as the block as written, or the following block's
+// nodes differ from the ones it makes read by itself at its place. The document's last block, and
+// one whose follower the render wrote nothing for, has no follower to read and is read by itself.
+func (r *narrowedReading) declines(block *Node, index int) bool {
+	own := blockBytes(r.markdown, r.layout, index)
+	bytes, next := own, index+1
+	follows := next < r.blocks && blockBytes(r.markdown, r.layout, next) != ""
+	if follows {
+		bytes = r.markdown[r.layout.start(index):r.layout.ends[next]]
+	}
+	standIns := ""
+	if r.standIns != "" && strings.Contains(bytes, "[^") {
+		standIns = r.standIns
+	}
+	nodes, starts, _, err := readBlockAtItsPlace(bytes, index == 0, standIns)
+	if err != nil {
+		return true
+	}
+	if follows {
+		// The follower's bytes begin after the marked block's and the blank line between them,
+		// counted in the source the parse read, which writes U+0000 as U+FFFD.
+		mine := nodesBefore(nodes, starts, len(nulAsReplacement(own))+len("\n\n"))
+		alone, refused := r.aloneAt(next)
+		if refused || readDifference(blocksAlone(alone), blocksAlone(nodes[len(mine):]), skip{}) != "" {
+			return true
+		}
+		nodes = mine
+	}
+	return readDifference(blockAlone(block), blocksAlone(nodes), skip{}) != ""
 }
 
 // narrowedByTheWholeParse is NarrowedVerbatimBlocks for a document whose first block opens front
@@ -192,7 +269,7 @@ func narrowedByTheWholeParse(markdown string, written *Node, layout *Layout) ([]
 			blocks = append(blocks, index)
 			continue
 		}
-		if err != nil || readDifference(blockAlone(block), &Node{Type: "doc", Children: groups[index]}, skip{}) != "" {
+		if err != nil || readDifference(blockAlone(block), blocksAlone(groups[index]), skip{}) != "" {
 			blocks = append(blocks, index)
 		}
 	}
@@ -222,24 +299,30 @@ func blockBytes(markdown string, layout *Layout, index int) string {
 // blockAlone is the document one top-level block as written makes, which the block's own parse
 // is compared with (readDifference).
 func blockAlone(block *Node) *Node {
-	return &Node{Type: "doc", Children: []*Node{block}}
+	return blocksAlone([]*Node{block})
 }
 
-// readBlockAtItsPlace reads markdown, the bytes one whole render wrote for a top-level block, as
-// the whole document's parse reads them there, on a read-back's budget (readBackBudget), which
-// holds no element limit, so the node guard stops no parse of it: the block's own top-level
-// nodes, as readRenderingBlock answers them, and the labels its own footnote definitions define,
-// as their source bytes spell them.
+// blocksAlone is the document a run of top-level nodes makes, the other side of that compare.
+func blocksAlone(blocks []*Node) *Node {
+	return &Node{Type: "doc", Children: blocks}
+}
+
+// readBlockAtItsPlace reads markdown, the bytes one whole render wrote for a top-level block or
+// for that block and the block after it, as the whole document's parse reads them there, on a
+// read-back's budget (readBackBudget), which holds no element limit, so the node guard stops no
+// parse of it: the top-level nodes those bytes make, as readRenderingBlock answers them, where
+// each of those nodes starts in the bytes read, and the labels their own footnote definitions
+// define, as their source bytes spell them.
 //
-// first says the block opens the document, where front matter is recognised. standIns is written
-// after the block's bytes and the nodes it makes are left out of the answer, as the layout's own
-// reading leaves them out (blockNodes); the labels answered are the block's own, and are none
-// where standIns writes definitions of its own.
-func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node, []string, error) {
+// first says the bytes open the document, where front matter is recognised. standIns is written
+// after them and the nodes it makes are left out of the answer, as the layout's own reading
+// leaves them out (blockNodes); the labels answered are the bytes' own, and are none where
+// standIns writes definitions of its own.
+func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node, []int, []string, error) {
 	if markdown == "" {
 		// A block the render wrote nothing for - an empty paragraph, which it writes as
 		// nothing - reads as no node, as it reads in the whole document's parse.
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	source := nulAsReplacement(markdown)
 	var starts []int
@@ -251,9 +334,10 @@ func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node,
 		}
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return blockNodes(doc, starts, len(source)), labels, nil
+	nodes := blockNodes(doc, starts, len(source))
+	return nodes, starts[:len(nodes)], labels, nil
 }
 
 // wholeRenderingBlocks is the whole parse of markdown, the rendering layout was recorded with, as

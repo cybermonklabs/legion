@@ -4,8 +4,9 @@ package pmdoc
 // plan's section 19). The writer rule of P7 flags every block holding text the renderer writes
 // as it stands; the narrowing asks one thing more of such a block, and the measurement's
 // narrowed share is of the blocks it still marks: whether the block's own rendering, read at its
-// place in the document with the labels the blocks' parses define, is refused or does not read
-// back as the block as written.
+// place in the document with the labels the blocks' parses define and together with the block
+// that follows it, is refused, does not read back as the block as written, or changes how the
+// following block reads. The document's last block has no follower and is read by itself.
 //
 // This is a head-only test: the narrowed rule is a function only the head has, so the file
 // compiles at the base and the test fails there naming the probe method it cannot find (section
@@ -20,9 +21,11 @@ package pmdoc
 //     refusal of the render that reads them, which leaves a state of the measurement uncertain.
 //
 // Every probe value of the plan's section 19 has a row: each that reads back at its place is
-// marked by the writer rule and by no narrowed flag, and each that does not is marked. The rows
-// of two labels that fold to one key answer folded, in both orders of the fixture, and the
-// corpus answers no marked block wherever no block of it holds a writer at all.
+// marked by the writer rule and by no narrowed flag, and each that does not is marked. Each
+// start of a block of HTML that outlives a blank line has a row of its own
+// (narrowedHTMLBlockStartRows), the rows of two labels that fold to one key answer folded, in
+// both orders of the fixture, and the corpus answers no marked block wherever no block of it
+// holds a writer at all.
 
 import (
 	"fmt"
@@ -149,7 +152,72 @@ func narrowedRows() []narrowedRow {
 	} {
 		rows = append(rows, narrowedRow{what: probe.what, tree: narrowedMiddle(probe.block), marked: []int{1}, writers: []int{1}})
 	}
+	rows = append(rows, narrowedHTMLBlockStartRows()...)
 	return append(rows, narrowedFrontMatterRows()...)
+}
+
+// narrowedHTMLBlockStartRows are the rows of a start of a block of HTML that outlives a blank
+// line - kinds 1, 2, 3, 4 and 5, which HTMLBlockStartOutlivingABlankLine names - each start a row
+// of its own. Such a block runs to an end marker of its own and takes every line up to it, blank
+// lines among them, so a block holding one at the start of a line swallows the block after it,
+// which is why a marked block is read together with its follower.
+//
+// Each start is read three ways: at the start of a paragraph before another block, at the start
+// of a paragraph inside a list item before another block, where the pair declines, and closed in
+// its own block in the middle of a line of text, where no line of the block opens a block of HTML
+// at all and the block splices. The reader refuses every block of HTML goldmark opens
+// (ErrBlockHTML, refusals.go), so a start at the start of a line declines for the refusal of its
+// own bytes, whether or not the block's own end marker closes it.
+func narrowedHTMLBlockStartRows() []narrowedRow {
+	var rows []narrowedRow
+	for _, start := range []struct {
+		what string
+		open string
+		// closed is the inlines that write the start with its own end marker: a raw text tag and
+		// the tag that closes it, and one value for the starts a single value closes.
+		closed []*Node
+	}{
+		{"an open pre tag", "<pre>", []*Node{narrowedHTML("<pre>"), textOf("x"), narrowedHTML("</pre>")}},
+		{"an open script tag", "<script>", []*Node{narrowedHTML("<script>"), textOf("x"), narrowedHTML("</script>")}},
+		{"an open style tag", "<style>", []*Node{narrowedHTML("<style>"), textOf("x"), narrowedHTML("</style>")}},
+		{"an open textarea tag", "<textarea>", []*Node{narrowedHTML("<textarea>"), textOf("x"), narrowedHTML("</textarea>")}},
+		{"an unclosed comment opener", "<!--", []*Node{narrowedHTML("<!-- c -->")}},
+		{"an unclosed processing-instruction opener", "<?php", []*Node{narrowedHTML("<?php ?>")}},
+		{"an unclosed declaration opener", "<!DOCTYPE html", []*Node{narrowedHTML("<!DOCTYPE html>")}},
+		{"an unclosed CDATA opener", "<![CDATA[x", []*Node{narrowedHTML("<![CDATA[x]]>")}},
+	} {
+		opener := func() *Node { return paragraphOf(narrowedHTML(start.open), textOf(" after.")) }
+		closed := append(append([]*Node{textOf("Before ")}, start.closed...), textOf(" after."))
+		rows = append(rows, narrowedRow{
+			what:   start.what + " at the start of a paragraph before another block",
+			tree:   narrowedMiddle(opener()),
+			marked: []int{1}, writers: []int{1},
+		}, narrowedRow{
+			what: start.what + " at the start of a paragraph inside a list item before another block",
+			tree: narrowedMiddle(&Node{Type: "bullet_list", Children: []*Node{
+				{Type: "list_item", Children: []*Node{opener()}},
+			}}),
+			marked: []int{1}, writers: []int{1},
+		}, narrowedRow{
+			what:    start.what + " closed in its own block in the middle of a line of text",
+			tree:    narrowedMiddle(paragraphOf(closed...)),
+			writers: []int{1},
+		})
+	}
+	return append(rows, narrowedRow{
+		what:   "an open pre tag at the start of the document's last block, which is read by itself",
+		tree:   document(paragraphOf(textOf("An intro paragraph.")), paragraphOf(narrowedHTML("<pre>"), textOf(" after."))),
+		marked: []int{1}, writers: []int{1},
+	}, narrowedRow{
+		// The pair is what marks the caller: its own bytes by themselves leave `[x]` the text it
+		// is, and the block after it writes the definition the whole document's parse resolves
+		// the call by, so the caller does not read back as the text it was written as.
+		what: "a marked paragraph whose call the block after it defines",
+		tree: document(paragraphOf(textOf("An intro paragraph.")),
+			paragraphOf(textOf("A call of [x] here beside "), narrowedHTML("<span>"), textOf(" after.")),
+			frontmatterOf("---\n[x]: https://example.com\n---")),
+		marked: []int{1, 2}, writers: []int{1, 2},
+	})
 }
 
 // narrowedFrontMatterRows are the rows a middle block cannot hold: the first front-matter node,

@@ -43,6 +43,7 @@ import (
 //	agent-edit-share: cause "<cause>" flagged=<n>
 //	agent-edit-share: documents edited low=<n> high=<n>
 //	agent-edit-share: flagged documents low=<n> high=<n>
+//	agent-edit-share: current trees documents=<n> flagged=<n> not_flagged=<n> no_state=<n> refused=<n> flagged_edits=<n> share=<n>
 //	agent-edit-share: longest edit line elapsed_ms=<n>
 //	agent-edit-share: verdict <pass|fail|inconclusive>
 //	agent-edit-share: residue <each of the four cases the measurement cannot see, one line each>
@@ -53,12 +54,15 @@ import (
 //	agent-edit-share: narrowed flagged documents low=<n> high=<n>
 //	agent-edit-share: narrowed states exact=<n> exact_flagged=<n> markdown=<n> markdown_flagged=<n> unread=<n>
 //	agent-edit-share: narrowed states other_renderer flagged=<n>
+//	agent-edit-share: narrowed states markdown unmarked_change=<n>
+//	agent-edit-share: narrowed states flagged inline_html block_start kind_1=<n> kind_2=<n> kind_3=<n> kind_5=<n> sum=<n> kind_4=<n>
 //	agent-edit-share: narrowed exact_class flagged_markdown_flagged=<n> flagged_markdown_not_flagged=<n> not_flagged_markdown_flagged=<n> not_flagged_markdown_not_flagged=<n>
 //	agent-edit-share: narrowed exact_class no_markdown=<n> refused=<n> dangerous=<n>
-//	agent-edit-share: narrowed current trees documents=<n> flagged=<n> not_flagged=<n> no_state=<n> refused=<n> share=<n>
+//	agent-edit-share: narrowed current trees documents=<n> flagged=<n> not_flagged=<n> no_state=<n> refused=<n> flagged_edits=<n> share=<n>
 //	agent-edit-share: folded labels requests low=<n> high=<n> share low=<n> high=<n>
 //	agent-edit-share: folded labels documents low=<n> high=<n>
-//	agent-edit-share: folded labels undecided markdown_only=<n> no_state=<n> compacted=<n>
+//	agent-edit-share: folded labels undecided markdown_changed=<n> no_state=<n> refused=<n>
+//	agent-edit-share: folded labels current trees documents=<n> folded=<n> unfolded=<n> no_state=<n> refused=<n> folded_edits=<n> share=<n>
 //	agent-edit-share: folded labels above the bound high=<n>: … (only where that share passes 1%)
 //
 // The `narrowed` lines are the same agent edits read at the narrowed flag of R1's seventh case,
@@ -67,14 +71,32 @@ import (
 // renderer writes as it stands is marked there only where the block's own rendering, read at
 // its place, is refused or does not read back as the block as written. Each class, reason and
 // share is the one the lines above write, read at that flag; `narrowed states` counts the
-// stored states behind them, each document's cursor once, by how each was read; `narrowed
-// exact_class` is the two-by-two of the stored version markdown's class against the exact
-// narrowed class over every state of each request the fold classes exactly, with the dangerous
-// cell - an exactly classed state flagged whose markdown is not - posted apart; and `narrowed
-// current trees` is the class of every edited document's state today. The `folded labels` lines
-// are the bracket of R1's first case, two labels the parser reads as one, which marks no block
-// of the seventh case: its low share is the requests proven folded and its high share adds
-// every request no reading can decide, counted by its reason.
+// stored states behind them, each document's cursor once, by how each was read, with the
+// markdown states whose re-rendered parse changes only a block the writer rule does not mark
+// counted apart (`unmarked_change`), since such a state is not flagged for the low share and
+// flagged for the high one (Verification document v37's `c-edit-cost`: a block that did not
+// read back can lose its writer's mark in the parse), and with the flagged states whose inline
+// html holds the start of a block of HTML that no blank line ends counted by the kind
+// CommonMark gives that start, the sum of kinds 1, 2, 3 and 5 beside them and kind 4, a
+// declaration, beside the sum (the gap in the narrowed seventh case,
+// dispatch://INFRA-7453/comment/3c870971-f4b0-4d4f-8cba-87ddd1dc6c9b: such a block reads back
+// by itself and still takes the block after it, and the count is of the starts held, whether
+// or not the value closes the block it opens); `narrowed exact_class` is the two-by-two of the
+// stored version markdown's class against the exact narrowed class over every state of each
+// request the fold classes exactly, with the dangerous cell - an exactly classed state flagged
+// whose markdown is not - posted apart; and `narrowed current trees` is the class of every
+// edited document's state today, with the agent edits of a flagged document and their share of
+// the window's own.
+//
+// The `folded labels` lines are the bracket of R1's first case, two labels the parser reads as
+// one, which marks no block of the seventh case: its low share is the requests a reading
+// proved folded and its high share adds every request no reading can decide, counted by its
+// reason (the architect's decision
+// dispatch://INFRA-7453/comment/e850bf81-3860-41de-9bcd-ba734bffb207). A state the fold read
+// as a tree, and one read only as markdown the render of its own parse gives back, are
+// decided by the labels the blocks of that render define; a markdown state that render
+// changes, a state a reading refused and a request with no state at all are not. Its own
+// `current trees` line is the same reading of each edited document's state today.
 //
 // One `route` line per agent edit route with a line in the window and one `status` line per
 // status those lines hold, both over the window's edit lines alone, each in the order the route
@@ -88,10 +110,13 @@ import (
 // `unknown_state` is a state the command cannot flag: one read back from a version's markdown
 // and one no fold reaches. `longest edit line` is the longest `elapsed_ms` of the window's edit
 // lines. Each share is written to two decimals, F over A for the low one and F plus U over A for
-// the high. The verdict is `pass` where the high share is at most 10%, `fail` where the low
-// share is above 10%, and `inconclusive` otherwise and wherever a write line read ran longer
-// than 10 minutes; the exit status is 0 for `pass`, 1 for `fail`, 3 for `inconclusive` and 2
-// where the command could not run.
+// the high. The verdict is `pass` where the high share is at most 10% and so is the share by
+// the documents' current stored trees, `fail` where the low share or that current-trees share
+// is above 10%, and `inconclusive` otherwise and wherever a write line read ran longer than 10
+// minutes; the exit status is 0 for `pass`, 1 for `fail`, 3 for `inconclusive` and 2 where the
+// command could not run. The `current trees` line counts each edited document's state today by
+// the writer rule, one count per document, and its share is per agent edit: each request under
+// the class of its own document's tree (Verification document v37's `c-edit-cost`).
 //
 // The `--print-filter` mode prints the `gcloud logging read` filter of the same window and
 // nothing else, and reads no line at all. The `--tally` mode reads the `dispatch: agent edit`
@@ -367,6 +392,11 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 		// are uncertain.
 		"agent-edit-share: documents edited low=17 high=21",
 		"agent-edit-share: flagged documents low=6 high=21",
+		// The share by the documents' current stored trees, per agent edit: twelve of the
+		// seventeen documents hold a writer today, and thirteen of the 28 agent edits are of
+		// one of them, since the `html` document took two. The document the store holds no
+		// state of stands under no_state (Verification document v37's `c-edit-cost`).
+		"agent-edit-share: current trees documents=17 flagged=12 not_flagged=4 no_state=1 refused=0 flagged_edits=13 share=0.46",
 		fmt.Sprintf("agent-edit-share: longest edit line elapsed_ms=%d", longest.Milliseconds()),
 		"agent-edit-share: verdict fail",
 		"agent-edit-share: residue a write transaction open longer than 10 minutes 10 seconds whose request's line ran no longer than 10 minutes",
@@ -407,9 +437,18 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 	// requests the fold classes exactly at the narrowed flag stands in the table: twelve
 	// flagged states whose markdown class is not flagged, which is the dangerous cell, and
 	// nine unflagged states their markdown calls unflagged too. Ten of the seventeen
-	// documents' current stored trees are flagged. No state of the window holds two labels the
-	// parser reads as one, and the four compacted documents are the requests no reading can
-	// decide, which the bracket's high share adds and which puts it above 1%.
+	// documents' current stored trees are flagged at the narrowed flag, and eleven of the 28
+	// agent edits are of one of them. Two of the three markdown states the render of their own
+	// parse changes in a block the writer rule does not mark - `compacted-html`, whose inline
+	// html `~~~` the parse reads as a fence, and `compacted-front-matter`, whose later
+	// front-matter node never parses back - which leaves each flagged for the high share
+	// alone, where the run's own dangerous cell already left it.
+	//
+	// No state of the window holds two labels the parser reads as one. The requests the
+	// bracket cannot decide are the three compacted documents whose markdown its render
+	// changes, the compacted one whose markdown the parse refuses, the document the store
+	// holds no state of and the four slug-route lines, whose document the command cannot
+	// name: nine of the 28, which puts the high share above 1%.
 	for _, want := range []string{
 		"agent-edit-share: narrowed agent edits=28 flagged=6 not_flagged=5 uncertain=17",
 		"agent-edit-share: narrowed uncertain states_differ=5 unknown_state=3 no_state=1 caller_kind=2 non_200=2 reference=4",
@@ -417,13 +456,19 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 		"agent-edit-share: narrowed flagged documents low=5 high=19",
 		"agent-edit-share: narrowed states exact=29 exact_flagged=17 markdown=3 markdown_flagged=1 unread=1",
 		"agent-edit-share: narrowed states other_renderer flagged=1",
+		"agent-edit-share: narrowed states markdown unmarked_change=2",
+		// The `compacted-refused` document's inline html `<!--` opens a block of HTML of kind
+		// 2, which no blank line ends: its one flagged state holds that start, and no other
+		// flagged state of the window holds one, since `~~~` and `<span>` open none.
+		"agent-edit-share: narrowed states flagged inline_html block_start kind_1=0 kind_2=1 kind_3=0 kind_5=0 sum=1 kind_4=0",
 		"agent-edit-share: narrowed exact_class flagged_markdown_flagged=0 flagged_markdown_not_flagged=12 not_flagged_markdown_flagged=0 not_flagged_markdown_not_flagged=9",
 		"agent-edit-share: narrowed exact_class no_markdown=0 refused=0 dangerous=12",
-		"agent-edit-share: narrowed current trees documents=17 flagged=10 not_flagged=6 no_state=1 refused=0 share=0.59",
-		"agent-edit-share: folded labels requests low=0 high=4 share low=0.00 high=0.14",
-		"agent-edit-share: folded labels documents low=0 high=4",
-		"agent-edit-share: folded labels undecided markdown_only=4 no_state=0 compacted=0",
-		"agent-edit-share: folded labels above the bound high=0.14: the counts go to the architect before R1's narrowed words go up",
+		"agent-edit-share: narrowed current trees documents=17 flagged=10 not_flagged=6 no_state=1 refused=0 flagged_edits=11 share=0.39",
+		"agent-edit-share: folded labels requests low=0 high=9 share low=0.00 high=0.32",
+		"agent-edit-share: folded labels documents low=0 high=9",
+		"agent-edit-share: folded labels undecided markdown_changed=3 no_state=5 refused=1",
+		"agent-edit-share: folded labels current trees documents=17 folded=0 unfolded=16 no_state=1 refused=0 folded_edits=0 share=0.00",
+		"agent-edit-share: folded labels above the bound high=0.32: the counts go to the architect before R1's narrowed words go up",
 	} {
 		requireOutputLine(t, out, want)
 	}
@@ -684,6 +729,14 @@ func editCostHTML(value string) *pmdoc.Node {
 
 func editCostCodeBlock(language any, body string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "code_block", Attrs: pmdoc.Attrs{"language": language}, Children: []*pmdoc.Node{editCostText(body)}}
+}
+
+// editCostFootnoteDefinition is a footnote definition of label holding one paragraph of text,
+// which the renderer writes `[^label]: text`: two definitions whose labels differ and fold to
+// one key are R1's first case, which the folded-label bracket counts.
+func editCostFootnoteDefinition(label, text string) *pmdoc.Node {
+	return &pmdoc.Node{Type: "footnote_definition", Attrs: pmdoc.Attrs{"label": label},
+		Children: []*pmdoc.Node{editCostParagraph(editCostText(text))}}
 }
 
 // editCostEdited is the block an edit changes, which carries the document's marker.
