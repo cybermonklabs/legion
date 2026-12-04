@@ -439,7 +439,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("a production check's look after the issue's merge", func(t *testing.T) {
-		// Both rows of a stopped worker's stored confirmation (R1 and D7 of dispatch://INFRA-7658):
+		// Both rows of a stopped worker's stored confirmation:
 		//
 		//   - stored confirmation without a recorded result (Ran: false, the upgrade-restart row
 		//     every claim holds at the first restart onto this release): RequestStop takes the
@@ -480,10 +480,10 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 				stoppedPending := storedClaim(t, cfg, tester).Pending
 				if tc.ran {
 					if stoppedPending != nil {
-						t.Fatalf("after the stop %s still holds %+v, want a confirmed task backed by Ran retired at the stop (R1/D7)", tester, stoppedPending)
+						t.Fatalf("after the stop %s still holds %+v, want a confirmed task backed by Ran retired at the stop", tester, stoppedPending)
 					}
 				} else if stoppedPending == nil || !stoppedPending.ConfirmedAt.IsZero() || stoppedPending.Phase != phase.Testing {
-					t.Fatalf("after the stop %s holds %+v, want the doubtful testing task kept unconfirmed on the retired claim (D7)", tester, stoppedPending)
+					t.Fatalf("after the stop %s holds %+v, want the doubtful testing task kept unconfirmed on the retired claim", tester, stoppedPending)
 				}
 
 				// The issue reaches the one phase a merge closes it from, as the rest of its run would

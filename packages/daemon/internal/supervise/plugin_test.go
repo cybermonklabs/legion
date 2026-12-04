@@ -167,7 +167,7 @@ func (s *refusableCheckLaunchStore) CheckLaunch(ctx context.Context, c Claim) er
 // re-post (refreshStalePlugins in internal/daemon) relaunches it for real. The claim is restored
 // with its turn's result recorded (Delivery.Ran), so that end retires the task and runs the held
 // relaunch: a restored confirmation with no recorded result would hold both for that result
-// first (R1 of dispatch://INFRA-7658).
+// first.
 func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	h := newBareHarness(t)
 	c := fixture(StateWorking)

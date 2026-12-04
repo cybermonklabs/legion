@@ -839,8 +839,7 @@ func TestAstraDuplicateObservations(t *testing.T) {
 // the agent reporting a turn in flight confirms it, and nothing is sent twice. That confirmation
 // rests on the agent's word alone, and the turn may be another input's, so its end retires the
 // delivery only once the task's own result came; with none, after the bound a prompt of the task
-// goes out again (R1 of dispatch://INFRA-7658). Before R1 this test held that the turn's end
-// retired the delivery at once, which was that issue's defect.
+// goes out again.
 func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
 	crash := func(t *testing.T) (*harness, fake.Prompt) {
 		t.Helper()
@@ -868,7 +867,7 @@ func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
 		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
 		if _, ok := h.store.delivery(testToken); !ok {
-			t.Fatal("the turn's end retired the delivery the agent's word alone confirmed, want it held for its result (R1)")
+			t.Fatal("the turn's end retired the delivery the agent's word alone confirmed, want it held for its result")
 		}
 		return h, sent
 	}

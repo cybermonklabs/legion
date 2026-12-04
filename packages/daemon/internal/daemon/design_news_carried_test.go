@@ -612,16 +612,16 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 	r.wantTold("after the carried decision-only version", pathChild, record.AudienceHolder, 5, false)
 }
 
-// A restart and a close and reopening together (R1 of dispatch://INFRA-7658). The reviewer's news
-// task carries the opening, and Oh My Pi acknowledges it; before its turn starts, the gate closes
-// and opens again, and the daemon is restarted. The booted daemon's send renders the task again
-// with the new opening, and asks the agent, which is in the earlier prompt's turn: that turn's
-// confirmation raises what that prompt carried and leaves the new opening owed. Because the
-// restart's question confirmed on the agent's word with no result recorded (R1), the turn's end
-// holds the task and its standing credit through the bound rather than retiring it at once. Once
-// the bound passes with no result (restoredResultDue), the machine takes the confirmation back —
-// giving the news credit back — and resends the task itself rendered with both version 4 and the
-// reopening, with no sweep needed; its confirmation raises the version and clears the reopening.
+// A restart and a close and reopening together. The reviewer's news task carries the opening, and
+// Oh My Pi acknowledges it; before its turn starts, the gate closes and opens again, and the daemon
+// is restarted. The booted daemon's send renders the task again with the new opening, and asks the
+// agent, which is in the earlier prompt's turn: that turn's confirmation raises what that prompt
+// carried and leaves the new opening owed. Because the restart's question confirmed on the agent's
+// word with no result recorded, the turn's end holds the task and its standing credit through the
+// bound rather than retiring it at once. Once the bound passes with no result (restoredResultDue),
+// the machine takes the confirmation back — giving the news credit back — and resends the task
+// itself rendered with both version 4 and the reopening, with no sweep needed; its confirmation
+// raises the version and clears the reopening.
 func TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -651,17 +651,17 @@ func TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening(
 
 	conn.SetStreaming(false)
 	// The turn ends with no StreamPromptResult behind it (unlike endTurn, which posts the prompt's
-	// own clean result and would settle R1's doubt): R1 holds the task and its credit through the
-	// bound.
+	// own clean result and would settle the doubt): the task and its credit are held through the
+	// bound, waiting for that result.
 	if err := restored.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		t.Fatalf("end the turn of %s: %v", token, err)
 	}
 	if held := restored.Claim().Pending; held == nil || held.ConfirmedAt.IsZero() {
-		t.Fatalf("after the turn ended the reviewer holds %+v, want the restart question's confirmation held through R1's wait", held)
+		t.Fatalf("after the turn ended the reviewer holds %+v, want the restart question's confirmation held while it waits for its result", held)
 	}
-	r.wantTold("while the restart question's confirmation waits for its result (R1)", pathRoot, record.AudienceHolder, 4, true)
+	r.wantTold("while the restart question's confirmation waits for its result", pathRoot, record.AudienceHolder, 4, true)
 	if prompted := conn.Prompts(); len(prompted) != 0 {
-		t.Fatalf("the booted daemon prompted %+v before the bound passed, want nothing sent during R1's wait", prompted)
+		t.Fatalf("the booted daemon prompted %+v before the bound passed, want nothing sent while the confirmation waits for its result", prompted)
 	}
 
 	due := clock.Now().Add(wait)

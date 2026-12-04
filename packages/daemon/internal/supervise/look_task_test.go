@@ -544,7 +544,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			run: func(t *testing.T) {
 				// The restored L1 holds its turn's result (Delivery.Ran), so the turn's end
 				// retires it: a restored confirmation with no recorded result would wait for that
-				// result first (R1 of dispatch://INFRA-7658).
+				// result first.
 				working := fixture(StateWorking)
 				working.Budgets = Budgets{PromptFailures: 2, PromptRetires: 1}
 				working.Pending = &Delivery{

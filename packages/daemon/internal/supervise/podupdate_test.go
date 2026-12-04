@@ -1698,8 +1698,7 @@ func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 // holds none of its work. The older daemon's ask here was confirmed by the restart's question on a
 // turn that named no delivery, so that confirmation rests on no result and waits for one; with
 // none, the bound takes the ask back and the send drops it, as it drops every older daemon's ask,
-// so nothing is queued and nothing is sent (R1 of dispatch://INFRA-7658). Before R1 the turn's end
-// retired the ask at once.
+// so nothing is queued and nothing is sent.
 func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)

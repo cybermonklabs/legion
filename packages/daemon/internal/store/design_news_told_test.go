@@ -795,17 +795,16 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 }
 
 // A delivery's mark that its turn ran (supervise.Delivery.Ran, the carried_ran column) is written at
-// every clean result of a task, news of the approved design or none (dispatch://INFRA-7658 D1), so a
-// confirmed delivery that holds no copy (supervise.Delivery.Carried empty) holds it too: a task that
-// carried no news, and one whose news no acknowledged prompt carried. The mark round-trips through
-// the result's own write of it (MarkDeliveryRan), both writes of a delivery, alone and with its
-// claim, and both reads of a claim, the read after a refused claim write (ReadClaim) and a daemon
-// start's (Claims). It changes no design-news credit: no told row (design_news_told) and no
-// standing credit (design_news_standing), here the reviewer's confirmed news task's, differs from
-// before the delivery's confirmation, after the confirmation, each write of the mark and the
-// retirement of the delivery, since a standing credit needs a copy and a write of the mark folds
-// only a copy (settleDesignNews). The plan's trace row: D1, store side, and the column's writer
-// and readers in "Readers and writers of Delivery.Ran".
+// every clean result of a task, news of the approved design or none, so a confirmed delivery that
+// holds no copy (supervise.Delivery.Carried empty) holds it too: a task that carried no news, and
+// one whose news no acknowledged prompt carried. The mark round-trips through the result's own
+// write of it (MarkDeliveryRan), both writes of a delivery, alone and with its claim, and both
+// reads of a claim, the read after a refused claim write (ReadClaim) and a daemon start's
+// (Claims). It changes no design-news credit: no told row (design_news_told) and no standing
+// credit (design_news_standing), here the reviewer's confirmed news task's, differs from before
+// the delivery's confirmation, after the confirmation, each write of the mark and the retirement
+// of the delivery, since a standing credit needs a copy and a write of the mark folds only a copy
+// (settleDesignNews).
 func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)

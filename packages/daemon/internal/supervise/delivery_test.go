@@ -2106,10 +2106,9 @@ func TestAHelloDuringAFailingSendTriggersTheResend(t *testing.T) {
 // claim reads as working; the shim's reconnect is when the machine asks, and a turn that is over
 // is ended — the claim does not wait in working for an agent_end it already missed. The task that
 // turn confirmed is not retired at that end: its confirmation rests on no result this daemon read,
-// so it waits for its own result (R1 of dispatch://INFRA-7658). The shim's replay of that result
-// retires it, and with none the task goes out again after the bound. Before R1 this test held that
-// the end retired the task at once, which was that issue's defect: a turn of another input's
-// would retire a task the agent never ran.
+// so it waits for its own result. The shim's replay of that result retires it, and with none the
+// task goes out again after the bound. A retirement at the end would let a turn of another input's
+// retire a task the agent never ran.
 func TestAfterARestartATurnThatEndedMeanwhileIsEnded(t *testing.T) {
 	ended := func(t *testing.T) (*harness, string) {
 		t.Helper()
@@ -2123,7 +2122,7 @@ func TestAfterARestartATurnThatEndedMeanwhileIsEnded(t *testing.T) {
 
 		h.wantState(StateIdle)
 		if p := h.claim().Pending; p == nil || p.ID != task {
-			t.Fatalf("pending %+v after the hello ended the turn, want %s held for its result (R1)", p, task)
+			t.Fatalf("pending %+v after the hello ended the turn, want %s held for its result", p, task)
 		}
 		return h, task
 	}
@@ -2261,8 +2260,7 @@ func TestDroppingATaskAsksWhetherTheAgentIsStillInATurn(t *testing.T) {
 // as "not streaming", it ended a turn still running and set the claim idle, and the sweep then sent
 // the task into that busy agent every interval. Once the agent answers that the turn is over, it
 // ends, and the task it confirmed, whose stored row records no result of its prompt, waits for
-// that result rather than being retired at the end (R1 of dispatch://INFRA-7658). Before R1 this
-// test held that the end retired it.
+// that result rather than being retired at the end.
 func TestAFailedGetStateLeavesARestoredTurnRunning(t *testing.T) {
 	restored := fixture(StateWorking)
 	h := newHarnessOf(t, restored)
@@ -2300,7 +2298,7 @@ func TestAFailedGetStateLeavesARestoredTurnRunning(t *testing.T) {
 	h.observe(runtime.Alive)
 	h.wantState(StateIdle)
 	if p := h.claim().Pending; p == nil || p.ID != restored.Pending.ID || p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the answered ask pending = %+v, want the turn's task held for its own result (R1)", p)
+		t.Fatalf("after the answered ask pending = %+v, want the turn's task held for its own result", p)
 	}
 }
 
