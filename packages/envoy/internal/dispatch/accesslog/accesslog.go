@@ -12,7 +12,9 @@
 //
 // A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
-// no cut carries no cut field. The line never carries the time of the cut.
+// no cut carries no cut field. The line never carries the time of the cut. A count of the reads
+// served at a cut reads the line back (ParseCutRequestLine) and counts it per method, route, cut
+// and status (CutCount); cmd/cutcount runs that count over the lines Cloud Logging holds.
 //
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
