@@ -403,8 +403,11 @@ The rules a row follows:
 - A row binds `page`, `browser` or `context`, and a file it writes goes under
   `testInfo.outputPath()`. A claim that needs no browser goes in `e2e/__tests__/` or a Go test
   (`e2e/no-browser-rows.ts`).
-- A row takes under 2 s, or carries `// SLOW(>=2s): <why>` directly above it;
-  `bun e2e/tools/check-slow-rows.ts <report.json>` checks a run's report for both.
+- A row whose slowest passing run takes 2 s or more carries `// SLOW(>=2s): <why>` directly above its `test(` call or an enclosing `test.describe(` call, unless the slow-row allow-list names it.
+  Blank lines and comment-only lines between the marker and the call are allowed.
+  From this package, run `bun e2e/tools/report-gate.ts <report.json>` to check a merged report of this tree.
+  Use `--earlier-tree` for one report from before a row was renamed or removed; the gate lists those rows without judging them.
+  The gate reads the committed slowest-run record for a single report; for a directory of reports, it takes the slowest passing result across the reports instead.
 - A helper whose next step depends on what the page shows reads it with `settledState`
   (`e2e/settled.ts`), never with a one-instant read such as `isVisible()` or `count()`.
 - An assertion fails with the change reverted, and what decides its scope, such as the seeding

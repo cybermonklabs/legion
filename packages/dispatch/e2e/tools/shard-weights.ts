@@ -2,6 +2,8 @@
  *  newest <count> merged reports of main's full-lane runs, and that of each run `--run` names,
  *  and writes `e2e/shard-weights.json`, the row times `e2e/shard-split.ts` places a sharded run's
  *  rows by.
+ *  The merge job checks slow rows with `e2e/tools/report-gate.ts`; the shard weights place rows and
+ *  do not decide which rows need a slow marker.
  *
  * Run it from packages/dispatch, with `gh` signed in to a token that reads this repository's
  * Actions artifacts. It lists the artifacts named `dispatch-browser-report-1` - the merged report

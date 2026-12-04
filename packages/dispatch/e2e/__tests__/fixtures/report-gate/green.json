@@ -1,0 +1,150 @@
+{
+  "suites": [
+    {
+      "title": "agent-workspace-timing.e2e.ts",
+      "specs": [
+        {
+          "title": "a sleeping view at the stream's worst case comes back with its fastest wake inside 1.2 seconds",
+          "file": "agent-workspace-timing.e2e.ts",
+          "line": 399,
+          "tags": [],
+          "tests": [
+            {
+              "projectName": "chromium-alone",
+              "timeout": 240000,
+              "results": [{ "status": "passed", "duration": 4808 }]
+            }
+          ]
+        }
+      ],
+      "suites": []
+    },
+    {
+      "title": "address-links.e2e.ts",
+      "specs": [],
+      "suites": [
+        {
+          "title": "a bare web address is a link in a document written through the API, as in a comment",
+          "specs": [
+            {
+              "title": "after punctuation or an escaped scheme colon @pr",
+              "file": "address-links.e2e.ts",
+              "line": 48,
+              "tags": ["pr"],
+              "tests": [
+                {
+                  "projectName": "chromium",
+                  "timeout": 60000,
+                  "results": [{ "status": "passed", "duration": 5195 }]
+                }
+              ]
+            }
+          ],
+          "suites": []
+        }
+      ]
+    },
+    {
+      "title": "agent-live-views.e2e.ts",
+      "specs": [
+        {
+          "title": "a pinned agent comes back with its draft, its place and its Jump to latest @phone",
+          "file": "agent-live-views.e2e.ts",
+          "line": 176,
+          "tags": ["phone"],
+          "tests": [
+            {
+              "projectName": "chromium",
+              "timeout": 60000,
+              "results": [{ "status": "passed", "duration": 4586 }]
+            }
+          ]
+        },
+        {
+          "title": "a pinned agent comes back with its draft, its place and its Jump to latest @phone",
+          "file": "agent-live-views.e2e.ts",
+          "line": 176,
+          "tags": ["phone"],
+          "tests": [
+            {
+              "projectName": "iphone",
+              "timeout": 60000,
+              "results": [{ "status": "passed", "duration": 5197 }]
+            }
+          ]
+        }
+      ],
+      "suites": []
+    },
+    {
+      "title": "artifact-dry-run.e2e.ts",
+      "specs": [
+        {
+          "title": "text past the bytes one document holds: --content-file - (stdin), no --force, over a new name",
+          "file": "artifact-dry-run.e2e.ts",
+          "line": 257,
+          "tags": [],
+          "tests": [
+            {
+              "projectName": "chromium",
+              "timeout": 60000,
+              "results": [{ "status": "passed", "duration": 927 }]
+            }
+          ]
+        },
+        {
+          "title": "text past the bytes one document holds: --content-file - (stdin), no --force, over a held name",
+          "file": "artifact-dry-run.e2e.ts",
+          "line": 257,
+          "tags": [],
+          "tests": [
+            {
+              "projectName": "chromium",
+              "timeout": 60000,
+              "results": [{ "status": "passed", "duration": 1566 }]
+            }
+          ]
+        }
+      ],
+      "suites": []
+    },
+    {
+      "title": "ask-body-today.e2e.ts",
+      "specs": [
+        {
+          "title": "the inventory preserves each surface's words and controls",
+          "file": "ask-body-today.e2e.ts",
+          "line": 1745,
+          "tags": [],
+          "tests": [
+            {
+              "projectName": "chromium",
+              "timeout": 60000,
+              "results": [{ "status": "skipped", "duration": 157 }]
+            }
+          ]
+        }
+      ],
+      "suites": []
+    },
+    {
+      "title": "inbox-thread-order.e2e.ts",
+      "specs": [
+        {
+          "title": "the thread order switch reorders the open thread with no reload",
+          "file": "inbox-thread-order.e2e.ts",
+          "line": 276,
+          "tags": [],
+          "tests": [
+            {
+              "projectName": "chromium",
+              "timeout": 180000,
+              "results": [{ "status": "passed", "duration": 33769 }]
+            }
+          ]
+        }
+      ],
+      "suites": []
+    }
+  ]
+}

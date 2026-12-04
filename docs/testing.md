@@ -482,6 +482,9 @@ itself, whose tests import its sources by relative path.
   For a row or hook that drives a process and uses a separate limit, explain what it drives and why that duration is enough on the line immediately above the limit.
   The directory check allows refusals only in the explicitly listed fixtures that its tests read as negative controls.
 
+- A Playwright fixture that exercises the report gate uses rows that open no browser and a config whose `outputDir` is in the test's temporary directory.
+  For a row's identity, compare the gate's source keys with those read from the real JSON report independently, including tests whose titles Playwright builds while loading a spec.
+
 - The guard belongs on the command line, because Bun 1.4.4 gives no other way to raise it across a
   whole non-parallel run. It reads no `[test] timeout` from `bunfig.toml`, and a `setDefaultTimeout`
   from a preload holds only for the first file of a non-parallel (shared-process) `bun test`: a
