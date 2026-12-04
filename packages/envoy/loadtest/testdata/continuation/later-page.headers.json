@@ -1,0 +1,18 @@
+{
+  "Content-Type": [
+    "application/json"
+  ],
+  "Date": [
+    "Fri, 04 Dec 2026 04:34:55 GMT"
+  ],
+  "Link": [
+    "\u003c/api/v2/issues?limit=50\u0026project=WALK\u0026page_token=Ack3vUgNHOcY0IWSmY73OcgAAABkAAZhx5t-nn0\u003e; rel=\"next\""
+  ],
+  "Vary": [
+    "Accept-Encoding",
+    "Dispatch-Trees"
+  ],
+  "X-Content-Type-Options": [
+    "nosniff"
+  ]
+}
