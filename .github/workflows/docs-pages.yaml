@@ -294,6 +294,8 @@ on:
       - 'packages/envoy/internal/dispatchstack/fsyncstall/**'
       - 'packages/envoy/internal/dpopproof/*'
       - 'packages/envoy/internal/envconf/**'
+      - 'packages/envoy/internal/fakeanswers/**'
+      - 'packages/envoy/internal/fakehttp/**'
       - 'packages/envoy/internal/fileowner/**'
       - 'packages/envoy/internal/fold/**'
       - 'packages/envoy/internal/githubappjwt/**'

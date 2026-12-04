@@ -353,7 +353,10 @@ func TestTheImageProviderServesAStackDatabaseOnASocket(t *testing.T) {
 		t.Fatalf("connect to the stack's database: %v", err)
 	}
 	var database, pid string
-	if err := conn.QueryRow(ctx, "select current_database(), "+processOne).Scan(&database, &pid); err != nil {
+	if err := conn.QueryRow(ctx, "select current_database()").Scan(&database); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, processOne).Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
 	extensions := extensionsOf(t, conn)

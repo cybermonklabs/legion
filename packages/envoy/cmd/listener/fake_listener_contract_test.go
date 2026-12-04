@@ -154,7 +154,7 @@ type listenerContractRow struct {
 // exchange is one request of a row and the real listener's answer to it.
 type exchange struct {
 	call call
-	real answer
+	real contractAnswer
 }
 
 // TestTheFakeListenerAnswersAsTheListenerDoes holds each contract row of the fake's answer
@@ -464,7 +464,7 @@ func registryUnreadableRow(c call) func(*testing.T, *contractFake) []exchange {
 		observer.clock = fake
 		mux := http.NewServeMux()
 		registerV1Routes(mux, observer, "test-machine", logging.NewWithWriter("test", io.Discard))
-		answered := make(chan answer, 1)
+		answered := make(chan contractAnswer, 1)
 		go func() { answered <- serveContractQuietly(mux, c, testwait.Context(t)) }()
 		real := pastStalledRead(t, fake, began, contractSession, directGet, answered, c.method+" "+c.path)
 		f.seedSessions(t, fullSeed())
@@ -524,7 +524,7 @@ func newContractListener(t *testing.T) *contractListener {
 }
 
 // serve answers c from the listener's /v1 routes.
-func (l *contractListener) serve(t *testing.T, c call) answer {
+func (l *contractListener) serve(t *testing.T, c call) contractAnswer {
 	t.Helper()
 	return serveContract(t, l.mux, c)
 }
@@ -642,7 +642,7 @@ func newContractFake(t *testing.T, config listenerfake.Config) *contractFake {
 }
 
 // send answers c from the fake, over HTTP.
-func (f *contractFake) send(t *testing.T, c call) answer {
+func (f *contractFake) send(t *testing.T, c call) contractAnswer {
 	t.Helper()
 	var body io.Reader
 	if c.body != "" {
@@ -664,7 +664,7 @@ func (f *contractFake) send(t *testing.T, c call) answer {
 	if err != nil {
 		t.Fatalf("read the fake's answer to %s %s: %v", c.method, c.path, err)
 	}
-	return answerOf(response.StatusCode, response.Header.Get("Retry-After"), raw)
+	return contractAnswerOf(response.StatusCode, response.Header.Get("Retry-After"), raw)
 }
 
 // control sends body to one of the fake's control routes, as a harness row's helper does, and
@@ -696,13 +696,13 @@ func (f *contractFake) patch(t *testing.T, sessionID, body string) {
 }
 
 // serveContract answers c from handler, in this process.
-func serveContract(t *testing.T, handler http.Handler, c call) answer {
+func serveContract(t *testing.T, handler http.Handler, c call) contractAnswer {
 	t.Helper()
 	return serveContractQuietly(handler, c, testwait.Context(t))
 }
 
 // serveContractQuietly is serveContract for a goroutine of the test's own, which fails nothing.
-func serveContractQuietly(handler http.Handler, c call, ctx context.Context) answer {
+func serveContractQuietly(handler http.Handler, c call, ctx context.Context) contractAnswer {
 	var body io.Reader
 	if c.body != "" {
 		body = strings.NewReader(c.body)
@@ -713,7 +713,7 @@ func serveContractQuietly(handler http.Handler, c call, ctx context.Context) ans
 	}
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
-	return answerOf(recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.Bytes())
+	return contractAnswerOf(recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.Bytes())
 }
 
 // call is one request, sent the same to the real listener and to the fake.
@@ -723,9 +723,9 @@ type call struct {
 	body         string
 }
 
-// answer is one answer: its status, its Retry-After, its body as sent, and that body decoded (nil
+// contractAnswer is one answer: its status, its Retry-After, its body as sent, and that body decoded (nil
 // when it is no JSON).
-type answer struct {
+type contractAnswer struct {
 	status     int
 	retryAfter string
 	raw        []byte
@@ -733,8 +733,8 @@ type answer struct {
 	isJSON     bool
 }
 
-func answerOf(status int, retryAfter string, raw []byte) answer {
-	got := answer{status: status, retryAfter: retryAfter, raw: raw}
+func contractAnswerOf(status int, retryAfter string, raw []byte) contractAnswer {
+	got := contractAnswer{status: status, retryAfter: retryAfter, raw: raw}
 	got.isJSON = json.Unmarshal(raw, &got.body) == nil
 	return got
 }
@@ -743,7 +743,7 @@ func answerOf(status int, retryAfter string, raw []byte) answer {
 // its status, the status the fake's answer table declares for row, its Retry-After, its refusal
 // code, and each member, by path, that one has and the other has not or that the two give JSON
 // values of different types or, for listenerVocabulary, different words.
-func compareWithTheListener(t *testing.T, row string, c call, real, fake answer) {
+func compareWithTheListener(t *testing.T, row string, c call, real, fake contractAnswer) {
 	t.Helper()
 	var differences []string
 	if real.status != fake.status {
@@ -788,7 +788,7 @@ type listenerCapture struct {
 // Retry-After, refusal code and members of the same JSON types, by path. With
 // -update-fake-listener-answers it writes the capture from the answer instead, from a row's first
 // request alone (write), and holds the answers to the row's other requests to it.
-func compareWithTheCapture(t *testing.T, path string, real answer, write bool) {
+func compareWithTheCapture(t *testing.T, path string, real contractAnswer, write bool) {
 	t.Helper()
 	if !real.isJSON {
 		t.Fatalf("the listener's answer is no JSON: %d %s", real.status, real.raw)
