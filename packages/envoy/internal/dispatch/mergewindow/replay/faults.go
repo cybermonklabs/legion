@@ -14,7 +14,7 @@ type Fault struct {
 	Plant  func(mergewindow.Snapshot) mergewindow.Snapshot
 }
 
-// Faults is the five planted faults, each with the rule it breaks.
+// Faults is the six planted faults, each with the rule it breaks.
 func Faults() []Fault {
 	return []Fault{
 		{Name: "BoardRankFirst", Breaks: RuleHeld, Plant: BoardRankFirst},
@@ -22,6 +22,7 @@ func Faults() []Fault {
 		{Name: "QueuedWithdrawn", Breaks: RuleQueued, Plant: QueuedWithdrawn},
 		{Name: "UnreadLinkSucceeds", Breaks: RuleUnread, Plant: UnreadLinkSucceeds},
 		{Name: "QueueLeftOut", Breaks: RuleFree, Plant: QueueLeftOut},
+		{Name: "StackLeftOut", Breaks: RuleFree, Plant: StackLeftOut},
 	}
 }
 
@@ -72,6 +73,18 @@ func UnreadLinkSucceeds(s mergewindow.Snapshot) mergewindow.Snapshot {
 func QueueLeftOut(s mergewindow.Snapshot) mergewindow.Snapshot {
 	s.PullRequests = slices.DeleteFunc(slices.Clone(s.PullRequests), queuedAndRead)
 	return s
+}
+
+// StackLeftOut hides every pull request's GitHub stack from the evaluator, reading each pull
+// request as in no stack, so no ready upper layer lends its rank to a lower layer (R7). In the
+// fixture it leaves #14 at its own P3 rank instead of #15's P1 rank, so the evaluator frees #16
+// (P2) even though #16's head conflicts with #14's, which breaks (b).
+func StackLeftOut(s mergewindow.Snapshot) mergewindow.Snapshot {
+	return eachPull(s, func(p *mergewindow.PullRequest) {
+		p.Stack = nil
+		p.StackKnown = true
+		p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(u string) bool { return u == mergewindow.UnreadStack })
+	})
 }
 
 // QueueRanksFirst is a control, not a fault: it ranks every pull request in the merge queue

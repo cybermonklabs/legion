@@ -50,8 +50,9 @@ const gitHubFailure = "Something went wrong while executing your query."
 // not know is answered 404 and logged as unexpected. An Unread of the record makes the read it
 // names fail as GitHub's failure would, within its span alone:
 //
-//   - the reviews of #n: #n's reviews answer a further page, and the read of that page answers no
-//     pull request, so the reconcile marks #n's reviews alone unread;
+//   - the reviews of #n: the search includes an open #n whose state is read whatever its recorded
+//     reviews say, #n's reviews answer a further page, and the read of that page answers no pull
+//     request, so the reconcile marks #n's reviews alone unread;
 //   - the state of #n: the search leaves #n out, the direct read answers it null with an error at
 //     its field, and its REST read answers 502;
 //   - the stack of #n: its stack field answers null with an error at that field;
@@ -204,16 +205,20 @@ func (g *fakeGitHub) graphQL(now time.Time, body []byte, request *Request) (int,
 		nodes := []any{}
 		for i := range g.rec.Pulls {
 			p := &g.rec.Pulls[i]
-			// A pull request not opened by now, closed then, or with no review by then is none the
-			// search finds, whatever else PullAt would say of it.
-			if now.Before(p.Opened) || len(p.Reviews) == 0 || p.Reviews[0].SubmittedAt.After(now) {
+			// A pull request not opened by now, not open then, or with neither a review by then nor
+			// its reviews unread then is none the search finds, whatever else PullAt would say of it.
+			if now.Before(p.Opened) {
 				continue
 			}
 			if v, ok := last(p.States, func(v StateAt) time.Time { return v.At }, now); ok && v.State != "open" {
 				continue
 			}
+			reviewsUnread := g.unread(UnreadReviews, p.Number, now)
+			if !reviewsUnread && (len(p.Reviews) == 0 || p.Reviews[0].SubmittedAt.After(now)) {
+				continue
+			}
 			s, ok := g.rec.PullAt(p.Number, now)
-			if !ok || s.State != "open" || !approved(s) || g.unread(UnreadState, p.Number, now) {
+			if !ok || s.State != "open" || !reviewsUnread && !approved(s) || g.unread(UnreadState, p.Number, now) {
 				continue
 			}
 			node, stackRefused := g.node(p, s, now)

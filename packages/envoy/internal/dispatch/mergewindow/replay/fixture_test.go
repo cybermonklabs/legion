@@ -80,9 +80,14 @@ func fixture(t *testing.T) *Record {
 //     approval at 36m, and no pull request conflicts with it.
 //   - The reviews of #12 (RPL-10) are unread from 10m to 20m, and the checks at the head of #13
 //     (RPL-11) from 15m to 25m; no pull request conflicts with either.
+//   - #14 (RPL-12, P3, rank k) and #15 (RPL-13, P1, rank l, based on #14's head branch) are layers
+//     of GitHub stack 1 on main, and #16 (RPL-14, P2, rank m) edits the same line of j.txt as #14.
+//     #14 is approved at 11m, #15 at 11m30s, and #16 at 12m: #15 lends #14 its P1 rank (R7), so
+//     #14 holds #16 and both #14 and #15 are free.
 //
-// Every pull request's head is asked about every other pull request's head at the three bases,
-// through conflicts.NewHandler over the origin, and the forward merges of #3's two heads too.
+// Every pull request's head is asked about every other pull request's head at the three bases
+// (and each stacked upper layer on top of its lower layer's head), through conflicts.NewHandler
+// over the origin, and the forward merges of #3's two heads too.
 func buildFixture(t *testing.T) *Record {
 	t.Helper()
 	rec, _ := buildFixtureWithClone(t)
@@ -99,7 +104,7 @@ func buildFixtureWithClone(t *testing.T) (*Record, string) {
 		return origin.Commit(t, work, parent, message, files)
 	}
 	files := map[string]string{}
-	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} {
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"} {
 		files[name+".txt"] = lines(name, nil)
 	}
 	base := commit(origin.SHA("main"), "the replay's base", files)
@@ -116,8 +121,11 @@ func buildFixtureWithClone(t *testing.T) (*Record, string) {
 	seven, eight := edit(7, "e", 3), edit(8, "e", 3)
 	nine, ten := edit(9, "f", 3), edit(10, "f", 3)
 	eleven, twelve, thirteen := edit(11, "g", 3), edit(12, "h", 3), edit(13, "i", 3)
+	fourteen := edit(14, "j", 3)
+	fifteen := commit(fourteen, "#15 edits k3", map[string]string{"k.txt": lines("k", map[int]string{3: "k3 #15"})})
+	sixteen := edit(16, "j", 3)
 	sixLanded := commit(landed, "#6 lands", map[string]string{"d.txt": lines("d", map[int]string{3: "d3 #6"})})
-
+	stackOne := 1
 	p1, p2, p3 := 1, 2, 3
 	issue := func(key string, priority *int, rank string) Issue {
 		project, number, _ := strings.Cut(key, "-")
@@ -137,6 +145,7 @@ func buildFixtureWithClone(t *testing.T) (*Record, string) {
 			issue("RPL-6", &p2, "e"), issue("OTH-1", &p2, "a"),
 			issue("RPL-7", &p3, "f"), issue("RPL-8", &p1, "g"),
 			issue("RPL-9", &p2, "h"), issue("RPL-10", &p2, "i"), issue("RPL-11", &p3, "j"),
+			issue("RPL-12", &p3, "k"), issue("RPL-13", &p1, "l"), issue("RPL-14", &p2, "m"),
 		},
 		Pulls: []Pull{
 			fixturePull(1, "one", "feat: one", at(-time.Hour), one, "RPL-1", Pull{
@@ -182,6 +191,14 @@ func buildFixtureWithClone(t *testing.T) (*Record, string) {
 			fixturePull(11, "eleven", "feat: eleven", at(32*time.Minute), eleven, "RPL-9", approvedAt(11, eleven, 32*time.Minute+30*time.Second, 36*time.Minute, Pull{})),
 			fixturePull(12, "twelve", "feat: twelve", at(-30*time.Minute), twelve, "RPL-10", approvedAt(12, twelve, 50*time.Second, 2*time.Minute+30*time.Second, Pull{})),
 			fixturePull(13, "thirteen", "feat: thirteen", at(-30*time.Minute), thirteen, "RPL-11", approvedAt(13, thirteen, 55*time.Second, 3*time.Minute+30*time.Second, Pull{})),
+			fixturePull(14, "fourteen", "feat: fourteen", at(-30*time.Minute), fourteen, "RPL-12", approvedAt(14, fourteen, time.Minute+5*time.Second, 11*time.Minute, Pull{
+				Stacks: []StackAt{{At: at(-30 * time.Minute), Number: &stackOne, Trunk: "main"}},
+			})),
+			fixturePull(15, "fifteen", "feat: fifteen", at(-30*time.Minute), fifteen, "RPL-13", approvedAt(15, fifteen, time.Minute+10*time.Second, 11*time.Minute+30*time.Second, Pull{
+				Bases:  []BaseAt{{At: at(-30 * time.Minute), Ref: "fourteen"}},
+				Stacks: []StackAt{{At: at(-30 * time.Minute), Number: &stackOne, Trunk: "main"}},
+			})),
+			fixturePull(16, "sixteen", "feat: sixteen", at(-30*time.Minute), sixteen, "RPL-14", approvedAt(16, sixteen, time.Minute+15*time.Second, 12*time.Minute, Pull{})),
 		},
 		Unread: []Unread{
 			{Fact: "the reviews of #12", Pull: 12, Kind: UnreadReviews, From: at(10 * time.Minute), To: at(20 * time.Minute)},
@@ -190,7 +207,7 @@ func buildFixtureWithClone(t *testing.T) (*Record, string) {
 		},
 	}
 	heads := map[int][]string{1: {one}, 2: {two}, 3: {threeA, threeB}, 4: {four}, 5: {five}, 6: {six}, 7: {seven}, 8: {eight},
-		9: {nine}, 10: {ten}, 11: {eleven}, 12: {twelve}, 13: {thirteen}}
+		9: {nine}, 10: {ten}, 11: {eleven}, 12: {twelve}, 13: {thirteen}, 14: {fourteen}, 15: {fifteen}, 16: {sixteen}}
 	recordAnswers(t, origin, rec, []string{base, landed, sixLanded}, heads)
 	if err := rec.Validate(); err != nil {
 		t.Fatalf("the fixture's record: %v", err)
@@ -220,7 +237,9 @@ func fixturePull(n int, ref, title string, opened time.Time, head, issue string,
 	if p.Heads == nil {
 		p.Heads = []HeadAt{{At: opened, SHA: head}}
 	}
-	p.Bases = []BaseAt{{At: opened, Ref: "main"}}
+	if p.Bases == nil {
+		p.Bases = []BaseAt{{At: opened, Ref: "main"}}
+	}
 	p.Drafts = []DraftAt{{At: opened}}
 	p.Titles = []TextAt{{At: opened, Text: title}}
 	p.Bodies = []TextAt{{At: opened, Text: "The replay's fixture."}}
@@ -238,6 +257,19 @@ func recordAnswers(t *testing.T, origin *mergewindowtest.Origin, rec *Record, ba
 	t.Cleanup(server.Close)
 	client := conflicts.NewClient(server.URL, server.Client())
 	numbers := slices.Sorted(maps.Keys(heads))
+	byRef := map[string]int{}
+	for i := range rec.Pulls {
+		byRef[rec.Pulls[i].HeadRef] = rec.Pulls[i].Number
+	}
+	belowOf := map[int][]string{}
+	for i := range rec.Pulls {
+		p := &rec.Pulls[i]
+		for _, b := range p.Bases {
+			if lower, ok := byRef[b.Ref]; ok && lower != p.Number {
+				belowOf[p.Number] = append(belowOf[p.Number], heads[lower]...)
+			}
+		}
+	}
 	var questions []conflicts.Question
 	var pairs []conflicts.ForwardMergePair
 	for _, x := range numbers {
@@ -248,6 +280,11 @@ func recordAnswers(t *testing.T, origin *mergewindowtest.Origin, rec *Record, ba
 			for _, head := range heads[x] {
 				for _, protected := range heads[y] {
 					questions = append(questions, conflicts.Question{Head: head, Protected: protected})
+					for _, below := range belowOf[x] {
+						if below != protected {
+							questions = append(questions, conflicts.Question{Below: below, Head: head, Protected: protected})
+						}
+					}
 				}
 			}
 		}
@@ -279,7 +316,11 @@ func recordAnswers(t *testing.T, origin *mergewindowtest.Origin, rec *Record, ba
 				t.Fatalf("ask the conflict worker at %s: %v", base, err)
 			}
 			for _, a := range response.Answers {
-				q := [3]int{0, index(a.Question.Head), index(a.Question.Protected)}
+				belowIdx := 0
+				if a.Question.Below != "" {
+					belowIdx = index(a.Question.Below) + 1
+				}
+				q := [3]int{belowIdx, index(a.Question.Head), index(a.Question.Protected)}
 				if i == 0 {
 					entry.Added = append(entry.Added, q)
 				}

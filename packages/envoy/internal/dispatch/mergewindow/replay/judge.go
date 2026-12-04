@@ -128,13 +128,18 @@ type Unchecked struct {
 // For each pull request line of a post's structured verdict, of a pull request based on the
 // default branch judged as its own run (no open pull request based on its head branch and no stack
 // read naming another trunk, whatever its stack read), it checks a Held line by (a) and (c) and a
-// Free line by (b); for each post, (d) and (e). A shared head is judged at the ranks of its top
-// ready pull requests, as R6 judges it. A check that needs a fact or an answer the record does not
-// hold, a line of a pull request based on another branch, one with an open pull request based on
-// its head branch whose stack is read or unread, one whose stack read names another trunk, and
-// every line of a post that matched no structured verdict, are Unchecked, with the reason. Where a
-// rule's facts at a post's moment hold a fact that the record holds as unread, that rule is not
-// checked for that verdict: its Unchecked names the post, the rule and that Unread of the record,
+// Free line by (b); for each post, (d) and (e). Where a pull request's native stack is read on the
+// default branch, the judge computes its effective rank from its ready upper layers in that stack
+// (R7) for holder checks in (a) and (b), for its own Free line, and for an upper layer's Free line
+// along its intact read stack run down to the default branch; where a stack or upper layer is
+// unread, it bounds a holder candidate's effective rank by its own rank and its ready upper layers'
+// ranks, and decides a default-branch Free line that passes at its own rank. A shared head is
+// judged at the ranks of its top ready pull requests, as R6 judges it. A check that needs a fact or
+// an answer the record does not hold, any other stacked or non-default-branch line, one whose stack
+// read names another trunk, and every line of a post that matched no structured verdict, are
+// Unchecked, with the reason. Where a rule's facts at a post's moment hold a fact that the record
+// holds as unread, that rule is not checked for that verdict: its Unchecked names the post, the
+// rule and that Unread of the record,
 // and counts as unchecked, not as a break, and (e) is still checked on that verdict. An Unchecked
 // that no Unread of the record explains names none.
 func Judge(rec *Record, res *Result) Judgement { return judge(rec, res, nil) }
@@ -254,8 +259,11 @@ func (j *judging) unchecked(rule Rule, k int, post *Post, n int, why lack) {
 
 // line checks one pull request line of post k: a Held line by (a) and (c), a Free line by (b).
 // A pull request based on the default branch with no open pull request based on its head branch
-// and no stack read naming another trunk is judged as its own run; any other stack layer or
-// pull request based on another branch is left Unchecked because the judge follows no stack.
+// and no stack read naming another trunk is judged as its own run. A default-branch pull request
+// with an unread or read stack is judged on a Free line at its effective rank where B3 computes it
+// exactly, or at its own rank where B1 passes; an upper layer whose native stack is read on the
+// default branch with an intact read stack run down to it is judged on a Free line along that run
+// (B3). Any other stacked or non-default-branch line is left Unchecked.
 func (j *judging) line(k int, post *Post, m *moment, line mergewindow.PullRequestVerdict) {
 	if line.Kind != mergewindow.Held && line.Kind != mergewindow.Free {
 		return
@@ -268,6 +276,12 @@ func (j *judging) line(k int, post *Post, m *moment, line mergewindow.PullReques
 	case p.s.Head != post.Head:
 		j.unchecked("", k, post, p.n, lack{fact: fmt.Sprintf("the record holds #%d at %s then, not at the head the post is on", p.n, short(p.s.Head))})
 		return
+	}
+	if line.Kind == mergewindow.Free {
+		j.freeLine(k, post, m, p)
+		return
+	}
+	switch {
 	case p.stack.fact != "":
 		j.unchecked("", k, post, p.n, p.stack.saying(p.stack.fact+": the judge follows no stack"))
 		return
@@ -275,12 +289,50 @@ func (j *judging) line(k int, post *Post, m *moment, line mergewindow.PullReques
 		j.unchecked("", k, post, p.n, lack{fact: fmt.Sprintf("#%d is based on %s, not %s: the judge follows no stack", p.n, p.s.Base, j.rec.DefaultBranch)})
 		return
 	}
-	if line.Kind == mergewindow.Free {
+	j.held(k, post, m, p, line)
+	j.top(k, post, m, p, line)
+}
+
+// freeLine checks (b) for p's Free line, handling lone default-branch pull requests, B3 read
+// stacks (both a default-branch base layer and an upper layer with an intact read stack run down
+// to the default branch), and B1 default-branch layers with an unread stack or unread upper layer.
+func (j *judging) freeLine(k int, post *Post, m *moment, p *pullFacts) {
+	if p.stack.fact == "" && p.s.Base == j.rec.DefaultBranch {
 		j.free(k, post, m, p)
 		return
 	}
-	j.held(k, post, m, p, line)
-	j.top(k, post, m, p, line)
+	if p.stackNum != nil && p.trunk == j.rec.DefaultBranch {
+		if run, intact := m.readStackRun(p); intact {
+			ranks, exact, open := m.runEffectiveRanks(p, run)
+			if exact {
+				j.freeRun(k, post, m, p, run, ranks)
+				return
+			}
+			if p.s.Base == j.rec.DefaultBranch {
+				if j.freePassesAtOwnRank(m, p) {
+					j.out.Checked++
+					return
+				}
+				j.unchecked("", k, post, p.n, open)
+				return
+			}
+			j.unchecked("", k, post, p.n, open)
+			return
+		}
+	}
+	if p.s.Base == j.rec.DefaultBranch && p.stack.fact != "" && p.trunk == j.rec.DefaultBranch {
+		if j.freePassesAtOwnRank(m, p) {
+			j.out.Checked++
+			return
+		}
+		j.unchecked("", k, post, p.n, p.stack.saying(p.stack.fact+": the judge follows no stack"))
+		return
+	}
+	if p.stack.fact != "" {
+		j.unchecked("", k, post, p.n, p.stack.saying(p.stack.fact+": the judge follows no stack"))
+		return
+	}
+	j.unchecked("", k, post, p.n, lack{fact: fmt.Sprintf("#%d is based on %s, not %s: the judge follows no stack", p.n, p.s.Base, j.rec.DefaultBranch)})
 }
 
 // held checks (a) for each holder of p's Held line: an open pull request landing on the default
@@ -304,21 +356,35 @@ func (j *judging) held(k int, post *Post, m *moment, p *pullFacts, line mergewin
 		}
 		onMain, trunkUnread := m.landsOnMain(q)
 		c.need(onMain, trunkUnread, fmt.Sprintf("the holder #%d lands on %s, not %s", q.n, q.trunk, j.rec.DefaultBranch))
+		var holderSources []*pullFacts
+		holderExact := true
+		var stackOpen lack
 		if q.stack.fact != "" && onMain {
-			c.open = append(c.open, q.stack.saying(q.stack.fact+": the judge follows no stack's ranks"))
+			holderSources, holderExact, stackOpen = m.effectiveRanks(q)
+		} else {
+			holderSources = []*pullFacts{q}
 		}
 		c.need(q.ready, q.readyUnread, fmt.Sprintf("the holder #%d is not ready: %s", q.n, q.basis))
-		// A holder with an open layer above it (or based on another branch) in a stack may hold at
-		// the rank of a ready layer above it (R7), which the judge does not follow, so its own rank
-		// decides nothing: the check stays open, as in holderOf.
-		if unread.fact == "" && q.stack.fact == "" && !entry {
-			above, rankUnread := aboveAny(q, ranks)
-			if !above && rankUnread.fact == "" {
-				// One that ranks above none may yet be an entry in the queue, which the record
-				// cannot tell while it holds the queue unread.
-				rankUnread = queueUnread
+		if unread.fact == "" && !entry && onMain {
+			switch {
+			case holderExact:
+				above, _, rankUnread := sourcesAboveAny(holderSources, ranks)
+				if !above && rankUnread.fact == "" {
+					// One that ranks above none may yet be an entry in the queue, which the record
+					// cannot tell while it holds the queue unread.
+					rankUnread = queueUnread
+				}
+				c.need(above, rankUnread, fmt.Sprintf("the holder #%d (%s) is not in the merge queue and ranks above none of %s", q.n, effectiveRankText(q, holderSources), ranksText(ranks)))
+			case len(holderSources) > 0:
+				above, _, rankUnread := sourcesAboveAny(holderSources, ranks)
+				if !above && rankUnread.fact == "" && queueUnread.fact == "" {
+					c.need(false, lack{}, fmt.Sprintf("the holder #%d (%s) is not in the merge queue and ranks above none of %s", q.n, effectiveRankText(q, holderSources), ranksText(ranks)))
+				} else {
+					c.open = append(c.open, stackOpen)
+				}
+			default:
+				c.open = append(c.open, stackOpen)
 			}
-			c.need(above, rankUnread, fmt.Sprintf("the holder #%d (%s) is not in the merge queue and ranks above none of %s", q.n, rankText(q.rank), ranksText(ranks)))
 		}
 		conflict, answer, answerUnread := m.conflict(p.s.Head, q.s.Head)
 		c.need(conflict, answerUnread, fmt.Sprintf("the record answers that #%d's head adds no conflict to the holder #%d's head at %s: %s", p.n, q.n, short(m.base), answer))
@@ -400,10 +466,28 @@ func (j *judging) free(k int, post *Post, m *moment, p *pullFacts) {
 		j.unchecked(RuleFree, k, post, p.n, unread)
 		return
 	}
+	j.freeRun(k, post, m, p, []*pullFacts{p}, ranks)
+}
+
+// freeRun checks (b) for p's Free line along landing run (bottom first) at ranks: the head is held
+// where, for every rank in ranks, some layer of run adds a conflict (with Below set to the head of
+// the layer below, as window.go's questions asks it) to a holder outside p's stack.
+func (j *judging) freeRun(k int, post *Post, m *moment, p *pullFacts, run []*pullFacts, ranks []*pullFacts) {
 	var c cond
 	var holds []string
 	for _, r := range ranks {
-		holder, open := m.holderOf(p, r)
+		var holder string
+		var open []lack
+		below := ""
+		for _, layer := range run {
+			h, o := m.holderOfLayer(p, layer, below, r)
+			if h != "" {
+				holder = h
+				break
+			}
+			open = append(open, o...)
+			below = layer.s.Head
+		}
 		switch {
 		case holder != "":
 			holds = append(holds, holder)
@@ -421,14 +505,37 @@ func (j *judging) free(k int, post *Post, m *moment, p *pullFacts) {
 	j.decide(RuleFree, k, post, p.n, c, m.describe(p))
 }
 
+// freePassesAtOwnRank is whether (b) for default-branch pull request p passes at p's own rank
+// (B1): a lent rank is never below p's own (R7), so a pass here decides (b) at every rank p may
+// hold.
+func (j *judging) freePassesAtOwnRank(m *moment, p *pullFacts) bool {
+	ranks, unread := m.judgedAt(p)
+	if unread.fact != "" {
+		return false
+	}
+	for _, r := range ranks {
+		holder, open := m.holderOfLayer(p, p, "", r)
+		if holder == "" && len(open) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // holderOf is a pull request at another head than p's, landing on the default branch, to which
 // p's head adds a conflict, and that is either ready and ranks above r or an entry already in the
 // merge queue, of any rank (R25), in words; or, where none is and the record cannot rule one out,
 // what it lacks.
 func (m *moment) holderOf(p, r *pullFacts) (string, []lack) {
+	return m.holderOfLayer(p, p, "", r)
+}
+
+// holderOfLayer is holderOf for layer of p's landing run (with below the head of the layer below,
+// or "" for a bottom layer). Pull requests in the same stack as p do not hold p (R7).
+func (m *moment) holderOfLayer(p, layer *pullFacts, below string, r *pullFacts) (string, []lack) {
 	var open []lack
 	for _, q := range m.open() {
-		if q.s.Head == p.s.Head {
+		if q.s.Head == p.s.Head || q.s.Head == layer.s.Head || m.sameStack(p, q) {
 			continue
 		}
 		onMain, trunkUnread := m.landsOnMain(q)
@@ -436,14 +543,24 @@ func (m *moment) holderOf(p, r *pullFacts) (string, []lack) {
 			continue
 		}
 		entry, queueUnread := q.queueEntry()
-		holds, rankUnread := entry, lack{}
+		holds, lender, rankUnread := entry, q, lack{}
 		if !entry {
-			holds, rankUnread = aboveAny(q, []*pullFacts{r})
-		}
-		if q.stack.fact != "" {
-			// A stack layer with an open layer above it (or based on another branch) may count at
-			// the rank of a ready layer above it (R7).
-			holds, rankUnread = false, cmp.Or(rankUnread, q.stack.saying(q.stack.fact+": the judge follows no stack's ranks"))
+			if q.stack.fact == "" {
+				holds, rankUnread = aboveAny(q, []*pullFacts{r})
+			} else {
+				sources, exact, stackOpen := m.effectiveRanks(q)
+				switch {
+				case exact:
+					holds, lender, rankUnread = sourcesAboveAny(sources, []*pullFacts{r})
+				case len(sources) > 0:
+					boundAbove, _, boundUnread := sourcesAboveAny(sources, []*pullFacts{r})
+					if boundAbove || boundUnread.fact != "" {
+						rankUnread = cmp.Or(q.rankUnread, stackOpen)
+					}
+				default:
+					rankUnread = cmp.Or(q.rankUnread, stackOpen)
+				}
+			}
 		}
 		if !holds && rankUnread.fact == "" {
 			// One that ranks below r may yet be an entry in the queue, which the record cannot
@@ -453,7 +570,7 @@ func (m *moment) holderOf(p, r *pullFacts) (string, []lack) {
 			}
 			rankUnread = queueUnread
 		}
-		conflict, answer, answerUnread := m.conflict(p.s.Head, q.s.Head)
+		conflict, answer, answerUnread := m.conflictBelow(below, layer.s.Head, q.s.Head)
 		if !conflict && answerUnread.fact == "" {
 			continue
 		}
@@ -461,12 +578,20 @@ func (m *moment) holderOf(p, r *pullFacts) (string, []lack) {
 			open = append(open, why.saying(fmt.Sprintf("whether #%d holds #%d: %s", q.n, p.n, why.fact)))
 			continue
 		}
-		if entry {
-			return fmt.Sprintf("#%d (%s) is an entry already in the merge queue, since %s, and the record answers that #%d's head adds a conflict to it at %s: %s",
-				q.n, rankText(q.rank), stamp(q.entered), p.n, short(m.base), answer), nil
+		subject := fmt.Sprintf("#%d's head", p.n)
+		if layer.n != p.n {
+			subject = fmt.Sprintf("layer #%d of #%d's stack", layer.n, p.n)
 		}
-		return fmt.Sprintf("#%d (%s; %s) ranks above #%d (%s), and the record answers that #%d's head adds a conflict to it at %s: %s",
-			q.n, rankText(q.rank), q.basis, r.n, rankText(r.rank), p.n, short(m.base), answer), nil
+		if entry {
+			return fmt.Sprintf("#%d (%s) is an entry already in the merge queue, since %s, and the record answers that %s adds a conflict to it at %s: %s",
+				q.n, rankText(q.rank), stamp(q.entered), subject, short(m.base), answer), nil
+		}
+		rankDesc := rankText(q.rank)
+		if lender != nil && lender.n != q.n {
+			rankDesc = fmt.Sprintf("%s; lent %s from #%d", rankDesc, rankText(lender.rank), lender.n)
+		}
+		return fmt.Sprintf("#%d (%s; %s) ranks above #%d (%s), and the record answers that %s adds a conflict to it at %s: %s",
+			q.n, rankDesc, q.basis, r.n, rankText(r.rank), subject, short(m.base), answer), nil
 	}
 	return "", open
 }
@@ -527,13 +652,13 @@ func (j *judging) newSuccess(k int, post *Post, m *moment) {
 // facts, rebuilt once. needed, where set (Collect), is told each conflict question and
 // forward-merge pair a lookup at base finds the record holds no answer for.
 type moment struct {
-	rec       *Record
-	at        time.Time
-	base      string
-	pulls     map[int]*pullFacts
-	all       []*pullFacts
-	openBases map[string]bool
-	needed    *neededBuilder
+	rec        *Record
+	at         time.Time
+	base       string
+	pulls      map[int]*pullFacts
+	all        []*pullFacts
+	openByBase map[string][]int
+	needed     *neededBuilder
 }
 
 func newMoment(rec *Record, at time.Time, needed *neededBuilder) *moment {
@@ -562,14 +687,18 @@ type pullFacts struct {
 	// fact is rank.Unread), zero where it is.
 	rank       mergewindow.DeliveryRank
 	rankUnread lack
+	// headRef is its head branch name, "" where Pull holds none.
+	headRef string
 	// trunk is the branch it lands on, "" where its stack is unread and it is based on another
-	// branch; stack says why it is not judged as its own run (zero for a pull request with no
-	// stack, or one based on the default branch with no open pull request based on its head branch
-	// and no stack read naming another trunk).
-	trunk string
-	stack lack
-	// unread is the facts the record holds unread at its moment that (e) reads.
-	unread []string
+	// branch; stackNum is its read GitHub stack number, nil where none or unread; stackUnread is
+	// the raw UnreadStack lack; stack says why it is not judged as a lone run (zero for a pull
+	// request with no stack, or one based on the default branch with no open pull request based on
+	// its head branch and no stack read naming another trunk).
+	trunk       string
+	stackNum    *int
+	stackUnread lack
+	stack       lack
+	unread      []string
 }
 
 // pull is pull request n's facts at m, nil where the record holds no n opened by then.
@@ -598,15 +727,12 @@ func (m *moment) open() []*pullFacts {
 	return m.all
 }
 
-// hasLayerAbove is whether any pull request open at m is based on headRef (other than the default
-// branch). It reads each pull request's Opened, state (Pull.stateAt) and base (Pull.baseAt)
-// directly so facts can call it without recursing into open.
-func (m *moment) hasLayerAbove(headRef string) bool {
-	if headRef == "" || headRef == m.rec.DefaultBranch {
-		return false
-	}
-	if m.openBases == nil {
-		m.openBases = map[string]bool{}
+// byBase maps each non-default base branch to the numbers of pull requests open at m based on it.
+// It reads each pull request's Opened, state (Pull.stateAt) and base (Pull.baseAt) directly so
+// facts can call hasLayerAbove without recursing into open.
+func (m *moment) byBase() map[string][]int {
+	if m.openByBase == nil {
+		m.openByBase = map[string][]int{}
 		for i := range m.rec.Pulls {
 			p := &m.rec.Pulls[i]
 			if m.at.Before(p.Opened) {
@@ -615,12 +741,247 @@ func (m *moment) hasLayerAbove(headRef string) bool {
 			if state, _ := p.stateAt(m.at); state.State != "open" {
 				continue
 			}
-			if base, _ := p.baseAt(m.at); base.Ref != m.rec.DefaultBranch {
-				m.openBases[base.Ref] = true
+			if base, _ := p.baseAt(m.at); base.Ref != "" && base.Ref != m.rec.DefaultBranch {
+				m.openByBase[base.Ref] = append(m.openByBase[base.Ref], p.Number)
 			}
 		}
 	}
-	return m.openBases[headRef]
+	return m.openByBase
+}
+
+// hasLayerAbove is whether any pull request open at m is based on headRef (other than the default
+// branch).
+func (m *moment) hasLayerAbove(headRef string) bool {
+	if headRef == "" || headRef == m.rec.DefaultBranch {
+		return false
+	}
+	return len(m.byBase()[headRef]) > 0
+}
+
+// upperLayers is every open pull request above q along base branches at m: those based on q's
+// head branch, and transitively those based on an upper layer's head branch, stopping at cycles.
+func (m *moment) upperLayers(q *pullFacts) []*pullFacts {
+	var layers []*pullFacts
+	seen := map[int]bool{q.n: true}
+	queue := []*pullFacts{q}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur.headRef == "" || cur.headRef == m.rec.DefaultBranch {
+			continue
+		}
+		for _, n := range m.byBase()[cur.headRef] {
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			if u := m.pull(n); u != nil && u.open {
+				layers = append(layers, u)
+				queue = append(queue, u)
+			}
+		}
+	}
+	return layers
+}
+
+// sameStack is whether a and b are layers of one stack at m: their read native stack numbers
+// agree, or one lies above the other along open base branches.
+func (m *moment) sameStack(a, b *pullFacts) bool {
+	if a.stackNum != nil && b.stackNum != nil && *a.stackNum == *b.stackNum {
+		return true
+	}
+	return slices.Contains(m.upperLayers(a), b) || slices.Contains(m.upperLayers(b), a)
+}
+
+// readStackRun is p's landing run (bottom first) down to the default branch where p's native stack
+// is read on the default branch, the base chain down to the default branch is intact and
+// unambiguous, and every layer of the run is read in that same native stack on the default branch.
+func (m *moment) readStackRun(p *pullFacts) ([]*pullFacts, bool) {
+	if p.stackNum == nil || p.trunk != m.rec.DefaultBranch {
+		return nil, false
+	}
+	const maxChain = 30
+	run := []*pullFacts{p}
+	seen := map[int]bool{p.n: true}
+	for cur := p; cur.s.Base != m.rec.DefaultBranch; {
+		var below *pullFacts
+		matches := 0
+		for _, q := range m.open() {
+			if q.headRef == cur.s.Base {
+				below = q
+				matches++
+			}
+		}
+		if matches != 1 || len(run) == maxChain || seen[below.n] {
+			return nil, false
+		}
+		if below.stackNum == nil || *below.stackNum != *p.stackNum || below.trunk != m.rec.DefaultBranch {
+			return nil, false
+		}
+		run = append(run, below)
+		seen[below.n] = true
+		cur = below
+	}
+	slices.Reverse(run)
+	return run, true
+}
+
+// effectiveRanks computes q's effective rank sources at m under B3 (exact, where q's native stack
+// is read on the default branch and every layer along its base chain has its stack, readiness and
+// rank read) or falls back to B2 (an upper bound over q and all ready upper layers of q).
+// When exact is true, sources is q's exact effective rank set (q itself plus ready upper layers in
+// q's native stack). When exact is false, sources is non-nil where every upper layer's readiness
+// and rank are read (so sources is an upper bound), and open carries the stack lack (with the
+// record's Unread from q's stack or the unread upper layer where one explains it).
+func (m *moment) effectiveRanks(q *pullFacts) (sources []*pullFacts, exact bool, open lack) {
+	if q.stack.fact == "" {
+		return []*pullFacts{q}, true, lack{}
+	}
+	var b3Unread lack
+	if q.stackNum != nil && q.trunk == m.rec.DefaultBranch {
+		exactSources := []*pullFacts{q}
+		seen := map[int]bool{q.n: true}
+		queue := []*pullFacts{q}
+		canExact := true
+		for len(queue) > 0 && canExact {
+			cur := queue[0]
+			queue = queue[1:]
+			if cur.headRef == "" || cur.headRef == m.rec.DefaultBranch {
+				continue
+			}
+			for _, n := range m.byBase()[cur.headRef] {
+				if seen[n] {
+					continue
+				}
+				seen[n] = true
+				u := m.pull(n)
+				if u == nil || !u.open {
+					continue
+				}
+				if u.stackUnread.fact != "" {
+					b3Unread = u.stackUnread
+					canExact = false
+					break
+				}
+				if u.stackNum != nil && *u.stackNum != *q.stackNum {
+					continue
+				}
+				if u.stackNum != nil && *u.stackNum == *q.stackNum && u.trunk == m.rec.DefaultBranch {
+					if u.readyUnread.fact != "" {
+						b3Unread = u.readyUnread
+						canExact = false
+						break
+					}
+					if u.ready {
+						if !u.rank.Known {
+							b3Unread = u.rankUnread
+							canExact = false
+							break
+						}
+						exactSources = append(exactSources, u)
+					}
+				}
+				queue = append(queue, u)
+			}
+		}
+		if canExact {
+			return exactSources, true, lack{}
+		}
+	}
+	// Fall back to B2's upper bound over all upper layers of q.
+	stackOpen := func(layerUnread lack) lack {
+		if q.stack.unread != nil || layerUnread.fact == "" {
+			return q.stack.saying(q.stack.fact + ": the judge follows no stack's ranks")
+		}
+		return lack{fact: fmt.Sprintf("%s: %s", q.stack.fact, layerUnread.fact), unread: layerUnread.unread}
+	}
+	bound := []*pullFacts{q}
+	for _, u := range m.upperLayers(q) {
+		if u.readyUnread.fact != "" {
+			return nil, false, stackOpen(u.readyUnread)
+		}
+		if u.ready {
+			if !u.rank.Known {
+				return nil, false, stackOpen(u.rankUnread)
+			}
+			bound = append(bound, u)
+		}
+	}
+	return bound, false, stackOpen(b3Unread)
+}
+
+// runEffectiveRanks computes the maximal effective ranks at which p's intact read stack run is
+// judged for (b), mirroring mergewindow's runSources and shared-head tops. Where any layer in run
+// has unread readiness or non-exact effective ranks, exact is false and open explains why.
+func (m *moment) runEffectiveRanks(p *pullFacts, run []*pullFacts) (ranks []*pullFacts, exact bool, open lack) {
+	var all []*pullFacts
+	if len(run) == 1 {
+		baseRanks, unread := m.judgedAt(p)
+		if unread.fact != "" {
+			return nil, false, unread
+		}
+		for _, r := range baseRanks {
+			sources, ok, why := m.effectiveRanks(r)
+			if !ok {
+				return nil, false, why
+			}
+			for _, s := range sources {
+				if !slices.Contains(all, s) {
+					all = append(all, s)
+				}
+			}
+		}
+		return topPulls(all), true, lack{}
+	}
+	var readySources []*pullFacts
+	for _, layer := range run {
+		if layer.readyUnread.fact != "" {
+			return nil, false, layer.readyUnread
+		}
+		if !layer.ready {
+			continue
+		}
+		sources, ok, why := m.effectiveRanks(layer)
+		if !ok {
+			return nil, false, why
+		}
+		for _, s := range sources {
+			if !s.rank.Known {
+				return nil, false, s.rankUnread
+			}
+			if !slices.Contains(readySources, s) {
+				readySources = append(readySources, s)
+			}
+		}
+	}
+	if len(readySources) == 0 {
+		sources, ok, why := m.effectiveRanks(p)
+		if !ok {
+			return nil, false, why
+		}
+		readySources = sources
+	}
+	return topPulls(readySources), true, lack{}
+}
+
+// topPulls is the pull requests in pulls that no other pull request in pulls outranks.
+func topPulls(pulls []*pullFacts) []*pullFacts {
+	if len(pulls) <= 1 {
+		return pulls
+	}
+	var tops []*pullFacts
+	for _, q := range pulls {
+		if !q.rank.Known {
+			tops = append(tops, q)
+			continue
+		}
+		if !slices.ContainsFunc(pulls, func(r *pullFacts) bool {
+			return r.rank.Known && mergewindow.CompareRank(r.rank, q.rank) == mergewindow.Above
+		}) {
+			tops = append(tops, q)
+		}
+	}
+	return tops
 }
 
 // unreadOf is the first Unread of kind whose span holds m and that match accepts, as what the
@@ -638,10 +999,13 @@ func (m *moment) facts(s PullState) *pullFacts {
 	rec, n := m.rec, s.Number
 	f := &pullFacts{n: n, s: s, open: s.State == "open"}
 	p, _ := rec.Pull(n)
-	if p != nil && s.Queued {
-		for _, stay := range p.Queue {
-			if !stay.Entered.After(m.at) && (stay.Left == nil || m.at.Before(*stay.Left)) {
-				f.entered = stay.Entered
+	if p != nil {
+		f.headRef = p.HeadRef
+		if s.Queued {
+			for _, stay := range p.Queue {
+				if !stay.Entered.After(m.at) && (stay.Left == nil || m.at.Before(*stay.Left)) {
+					f.entered = stay.Entered
+				}
 			}
 		}
 	}
@@ -679,16 +1043,19 @@ func (m *moment) facts(s PullState) *pullFacts {
 	loneOnMain := func() bool {
 		return s.Base == rec.DefaultBranch && (p == nil || !m.hasLayerAbove(p.HeadRef))
 	}
-	switch stack := m.unreadOf(UnreadStack, byPull); {
-	case stack.fact != "":
+	f.stackUnread = m.unreadOf(UnreadStack, byPull)
+	switch {
+	case f.stackUnread.fact != "":
 		if s.Base == rec.DefaultBranch {
 			f.trunk = s.Base
 		}
 		if !loneOnMain() {
-			f.stack = stack.saying(stack.fact + " not read")
+			f.stack = f.stackUnread.saying(f.stackUnread.fact + " not read")
 		}
 	case s.Stack != nil && s.Stack.Number != nil:
 		f.trunk = s.Stack.Trunk
+		num := *s.Stack.Number
+		f.stackNum = &num
 		if s.Stack.Trunk != rec.DefaultBranch || !loneOnMain() {
 			f.stack = lack{fact: fmt.Sprintf("#%d is a layer of GitHub stack %d on %s", n, *s.Stack.Number, s.Stack.Trunk)}
 		}
@@ -848,11 +1215,24 @@ func (f *pullFacts) queueEntry() (bool, lack) {
 // answers it, with the answer in words; or, where the record holds no answer or an error, what
 // it lacks, which no Unread of the record explains.
 func (m *moment) conflict(head, protected string) (bool, string, lack) {
-	a, ok := m.answerAt(conflicts.Question{Head: head, Protected: protected})
+	return m.conflictBelow("", head, protected)
+}
+
+// conflictBelow is whether landing head on top of below ("" for nothing below) adds a conflict to
+// protected at m's base, as the record answers it, with the answer in words; or, where the record
+// holds no answer or an error, what it lacks, which no Unread of the record explains.
+func (m *moment) conflictBelow(below, head, protected string) (bool, string, lack) {
+	a, ok := m.answerAt(conflicts.Question{Below: below, Head: head, Protected: protected})
 	switch {
 	case !ok:
+		if below != "" {
+			return false, "", lack{fact: fmt.Sprintf("the record holds no answer at %s whether landing %s on top of %s adds a conflict to %s", short(m.base), short(head), short(below), short(protected))}
+		}
 		return false, "", lack{fact: fmt.Sprintf("the record holds no answer at %s whether landing %s adds a conflict to %s", short(m.base), short(head), short(protected))}
 	case a.Verdict == conflicts.VerdictError:
+		if below != "" {
+			return false, "", lack{fact: fmt.Sprintf("the record's answer at %s whether landing %s on top of %s adds a conflict to %s is an error: %s", short(m.base), short(head), short(below), short(protected), a.Error)}
+		}
 		return false, "", lack{fact: fmt.Sprintf("the record's answer at %s whether landing %s adds a conflict to %s is an error: %s", short(m.base), short(head), short(protected), a.Error)}
 	}
 	words := string(a.Verdict)
@@ -919,16 +1299,29 @@ func (m *moment) judgedAt(p *pullFacts) ([]*pullFacts, lack) {
 
 // aboveAny is whether q ranks above one of ranks, and what the record lacks where it cannot say.
 func aboveAny(q *pullFacts, ranks []*pullFacts) (bool, lack) {
-	unread := q.rankUnread
-	for _, r := range ranks {
-		switch {
-		case !r.rank.Known:
-			unread = cmp.Or(unread, r.rankUnread)
-		case q.rank.Known && mergewindow.CompareRank(q.rank, r.rank) == mergewindow.Above:
-			return true, lack{}
+	above, _, unread := sourcesAboveAny([]*pullFacts{q}, ranks)
+	return above, unread
+}
+
+// sourcesAboveAny is whether any pull request in sources ranks above any pull request in ranks,
+// returning the first source that does, or what the record lacks where it cannot say.
+func sourcesAboveAny(sources, ranks []*pullFacts) (bool, *pullFacts, lack) {
+	var unread lack
+	for _, s := range sources {
+		if !s.rank.Known {
+			unread = cmp.Or(unread, s.rankUnread)
+			continue
+		}
+		for _, r := range ranks {
+			switch {
+			case !r.rank.Known:
+				unread = cmp.Or(unread, r.rankUnread)
+			case mergewindow.CompareRank(s.rank, r.rank) == mergewindow.Above:
+				return true, s, lack{}
+			}
 		}
 	}
-	return false, unread
+	return false, nil, unread
 }
 
 // describe is f's facts at m in words, as a Break lists them.
@@ -959,6 +1352,17 @@ func rankText(r mergewindow.DeliveryRank) string {
 		priority = fmt.Sprintf("P%d", *r.Priority)
 	}
 	return fmt.Sprintf("%s, %s, project %s, board rank %q", priority, r.IssueKey, r.Project, r.BoardRank)
+}
+
+// effectiveRankText is q's own rank and any lent ranks in sources in words.
+func effectiveRankText(q *pullFacts, sources []*pullFacts) string {
+	text := rankText(q.rank)
+	for _, s := range sources {
+		if s.n != q.n {
+			text += fmt.Sprintf("; lent %s from #%d", rankText(s.rank), s.n)
+		}
+	}
+	return text
 }
 
 // ranksText is each of ranks' pull request and rank in words.
