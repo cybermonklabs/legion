@@ -696,8 +696,8 @@ func (i *Importer) project(
 				insert into component_depends (project_key, from_id, to_id)
 				values ($1, $2, $3)
 				on conflict do nothing
-			`, source.Project, component.ID, dependency)
-			edges = append(edges, [2]string{component.ID, dependency})
+			`, source.Project, component.ID, dependency.ID)
+			edges = append(edges, [2]string{component.ID, dependency.ID})
 		}
 	}
 	if err := execBatch(ctx, tx, dependencies, func(index int) string {
@@ -811,14 +811,17 @@ func DeleteOrphanComponentFacts(ctx context.Context, tx pgx.Tx, project string) 
 }
 
 // componentDigest is the hex SHA-256 of a canonical JSON of the component's own fields: title,
-// prose, parent, external, paths in the model's order, and depends_on sorted. An absent list and
-// an empty one digest alike.
+// prose, parent, external, paths in the model's order, and the ids of depends_on sorted. An absent
+// list and an empty one digest alike.
 func componentDigest(component notes.Component) string {
 	paths := component.Paths
 	if paths == nil {
 		paths = []string{}
 	}
-	dependsOn := append([]string{}, component.DependsOn...)
+	dependsOn := make([]string, 0, len(component.DependsOn))
+	for _, dependency := range component.DependsOn {
+		dependsOn = append(dependsOn, dependency.ID)
+	}
 	slices.Sort(dependsOn)
 	// Marshal cannot fail on strings, a bool and string slices.
 	encoded, _ := json.Marshal(struct {

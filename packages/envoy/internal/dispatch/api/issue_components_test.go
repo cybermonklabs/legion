@@ -18,7 +18,7 @@ import (
 func componentTreeFiles() map[string]string {
 	return map[string]string{
 		"legion.md":    "---\ntitle: Legion\n---\nThe swarm.\n",
-		"daemon.md":    "---\ntitle: Daemon\nparent: legion\ndepends_on: [envoy]\npaths: [packages/daemon]\n---\nThe daemon.\n",
+		"daemon.md":    "---\ntitle: Daemon\nparent: legion\ndepends_on: {envoy: build}\npaths: [packages/daemon]\n---\nThe daemon.\n",
 		"workspace.md": "---\ntitle: Workspace\nparent: daemon\n---\nIssue workspaces.\n",
 		"envoy.md":     "---\ntitle: Envoy\nparent: legion\n---\nRouting.\n",
 		"listener.md":  "---\ntitle: Listener\nparent: envoy\n---\nThe listener.\n",

@@ -44,8 +44,8 @@ func TestReadSetOverTestdata(t *testing.T) {
 		if at < 0 {
 			t.Fatalf("model %+v holds no component rules", model)
 		}
-		if rules := model.Components[at]; rules.Parent != "checker" || !slices.Equal(rules.DependsOn, []string{"text"}) {
-			t.Errorf("component rules %+v, want parent checker and depends_on [text]", rules)
+		if rules := model.Components[at]; rules.Parent != "checker" || !slices.Equal(rules.DependsOn, []Dependency{{ID: "text", Kind: Build}}) {
+			t.Errorf("component rules %+v, want parent checker and depends_on {text: build}", rules)
 		}
 	})
 	t.Run("a broken note", func(t *testing.T) {

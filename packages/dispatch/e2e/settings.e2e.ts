@@ -340,7 +340,7 @@ test("Refresh imports the architecture model and a rejected model keeps the prev
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const files = {
-    "api.md": "---\ntitle: HTTP API\ndepends_on: [store]\n---\nThe API surface.\n",
+    "api.md": "---\ntitle: HTTP API\ndepends_on: {store: build}\n---\nThe API surface.\n",
     "store.md": "---\ntitle: Store\n---\nThe durable state.\n",
   };
   await seedFakeGithub({ "legion/arch": { contents: "read", files, installation_id: 101 } });

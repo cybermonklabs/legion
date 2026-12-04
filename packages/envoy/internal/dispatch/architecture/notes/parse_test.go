@@ -2,6 +2,7 @@ package notes
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -9,7 +10,7 @@ import (
 func TestParseValidTree(t *testing.T) {
 	t.Parallel()
 	model, err := Parse(map[string][]byte{
-		"API.md":    []byte("---\ntitle: HTTP API\nparent: server\ndepends_on: [store]\npaths:\n  - internal/api\n---\nThe API surface.\n"),
+		"API.md":    []byte("---\ntitle: HTTP API\nparent: server\ndepends_on: {store: build}\npaths:\n  - internal/api\n---\nThe API surface.\n"),
 		"server.md": []byte("---\ntitle: Server\n---\nThe server.\n"),
 		"store.md":  []byte("Body without front matter.\n"),
 	})
@@ -17,7 +18,7 @@ func TestParseValidTree(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	want := []Component{
-		{ID: "api", Title: "HTTP API", Prose: "The API surface.\n", Parent: "server", DependsOn: []string{"store"}, Paths: []string{"internal/api"}},
+		{ID: "api", Title: "HTTP API", Prose: "The API surface.\n", Parent: "server", DependsOn: []Dependency{{ID: "store", Kind: Build}}, Paths: []string{"internal/api"}},
 		{ID: "server", Title: "Server", Prose: "The server.\n"},
 		{ID: "store", Title: "store", Prose: "Body without front matter.\n"},
 	}
@@ -83,13 +84,13 @@ func TestParseRejectsTheSetWholeNamingEveryProblem(t *testing.T) {
 		},
 		"unknown dependency": {
 			files: map[string][]byte{
-				"api.md": []byte("---\ndepends_on: [ghost]\n---\n"),
+				"api.md": []byte("---\ndepends_on: {ghost: build}\n---\n"),
 			},
 			wants: []string{`unknown depends_on "ghost"`},
 		},
 		"self dependency": {
 			files: map[string][]byte{
-				"api.md": []byte("---\ndepends_on: [api]\n---\n"),
+				"api.md": []byte("---\ndepends_on: {api: runtime}\n---\n"),
 			},
 			wants: []string{"depends on itself"},
 		},
@@ -173,6 +174,123 @@ func TestParseRejectsTheSetWholeNamingEveryProblem(t *testing.T) {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not name %q", err, want)
 				}
+			}
+		})
+	}
+}
+
+// depends_on maps each target's id to the kind of the edge, build or runtime. Parse answers the
+// edges in id order with their kinds, and refuses every other form and kind with one problem for
+// each bad edge, all of them, each naming the note and the edge.
+func TestParseDependsOnKinds(t *testing.T) {
+	t.Parallel()
+	note := func(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
+	for _, row := range []struct {
+		name  string
+		files map[string][]byte
+		// edges is, for a valid set, each component's edges.
+		edges map[string][]Dependency
+		// problems is, for a refused set, every problem, in any order.
+		problems []string
+	}{
+		{
+			name:  "(a) a build and a runtime edge are two dependencies in id order",
+			files: map[string][]byte{"x.md": note("depends_on: {b: runtime, a: build}"), "a.md": note("title: A"), "b.md": note("title: B")},
+			edges: map[string][]Dependency{"x": {{ID: "a", Kind: Build}, {ID: "b", Kind: Runtime}}, "a": nil, "b": nil},
+		},
+		{
+			name:  "(b) an absent depends_on and an empty mapping are no edge",
+			files: map[string][]byte{"absent.md": note("title: Absent"), "empty.md": note("depends_on: {}")},
+			edges: map[string][]Dependency{"absent": nil, "empty": nil},
+		},
+		{
+			name:  "(c) the list form names each edge as one with no kind",
+			files: map[string][]byte{"x.md": note("depends_on: [a, b]"), "a.md": note("title: A"), "b.md": note("title: B")},
+			problems: []string{
+				`x.md: depends_on edge "a" has no kind (write build or runtime)`,
+				`x.md: depends_on edge "b" has no kind (write build or runtime)`,
+			},
+		},
+		{
+			name:  "(d) a null and an empty kind are no kind",
+			files: map[string][]byte{"x.md": note("depends_on: {a: }"), "y.md": note(`depends_on: {a: ""}`), "a.md": note("title: A")},
+			problems: []string{
+				`x.md: depends_on edge "a" has no kind (write build or runtime)`,
+				`y.md: depends_on edge "a" has no kind (write build or runtime)`,
+			},
+		},
+		{
+			name:     "(e) another kind is named",
+			files:    map[string][]byte{"x.md": note("depends_on: {a: compile}"), "a.md": note("title: A")},
+			problems: []string{`x.md: depends_on edge "a" has the unknown kind "compile" (write build or runtime)`},
+		},
+		{
+			name:     "(f) a kind is case-sensitive",
+			files:    map[string][]byte{"x.md": note("depends_on: {a: Build}"), "a.md": note("title: A")},
+			problems: []string{`x.md: depends_on edge "a" has the unknown kind "Build" (write build or runtime)`},
+		},
+		{
+			name:     "(g) a kind that is a list is refused",
+			files:    map[string][]byte{"x.md": note("depends_on: {a: [build]}"), "a.md": note("title: A")},
+			problems: []string{`x.md: depends_on edge "a" has a list for its kind (write build or runtime)`},
+		},
+		{
+			name:     "(h) an edge written twice is refused",
+			files:    map[string][]byte{"x.md": note("depends_on: {a: build, a: runtime}"), "a.md": note("title: A")},
+			problems: []string{`x.md: depends_on edge "a" is written more than once`},
+		},
+		{
+			name:     "(i) an edge to no note keeps its problem",
+			files:    map[string][]byte{"x.md": note("depends_on: {nobody: build}")},
+			problems: []string{`x.md: unknown depends_on "nobody"`},
+		},
+		{
+			name:     "(j) an edge to the note itself keeps its problem",
+			files:    map[string][]byte{"self.md": note("depends_on: {self: runtime}")},
+			problems: []string{"self.md: component depends on itself"},
+		},
+		{
+			name:  "(k) two notes each with one bad edge are two problems",
+			files: map[string][]byte{"a.md": note("depends_on: {b: }"), "b.md": note("depends_on: {a: compile}")},
+			problems: []string{
+				`a.md: depends_on edge "b" has no kind (write build or runtime)`,
+				`b.md: depends_on edge "a" has the unknown kind "compile" (write build or runtime)`,
+			},
+		},
+		{
+			name:  "an empty list and one id are no mapping, and name the form",
+			files: map[string][]byte{"x.md": note("depends_on: []"), "y.md": note("depends_on: a"), "a.md": note("title: A")},
+			problems: []string{
+				"x.md: depends_on must map each target's id to the kind of the edge, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+				"y.md: depends_on must map each target's id to the kind of the edge, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			model, err := Parse(row.files)
+			if row.problems != nil {
+				if err == nil {
+					t.Fatalf("Parse accepted the set, want the problems %q", row.problems)
+				}
+				got := make([]string, 0, len(row.problems))
+				for _, problem := range parseProblems(err) {
+					got = append(got, problem.Error())
+				}
+				if !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(row.problems))) {
+					t.Errorf("problems %q, want %q", got, row.problems)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Parse: %v, want a valid set", err)
+			}
+			got := map[string][]Dependency{}
+			for _, component := range model.Components {
+				got[component.ID] = component.DependsOn
+			}
+			if !reflect.DeepEqual(got, row.edges) {
+				t.Errorf("edges %+v, want %+v", got, row.edges)
 			}
 		})
 	}

@@ -456,7 +456,7 @@ func componentRows(t *testing.T, database *store.Store) []string {
 	return got
 }
 
-const validAPI = "---\ntitle: HTTP API\nparent: server\ndepends_on: [store]\npaths: [internal/api]\n---\nThe API.\n"
+const validAPI = "---\ntitle: HTTP API\nparent: server\ndepends_on: {store: build}\npaths: [internal/api]\n---\nThe API.\n"
 
 func validFiles() map[string]string {
 	return map[string]string{
@@ -1028,7 +1028,7 @@ func TestSyncRejectsAFrontMatterNulOnTheRow(t *testing.T) {
 	}{
 		{"title", `title: "Ser\0ver"`, "server.md: front matter title must be valid UTF-8 text without NUL characters", false},
 		{"parent", `parent: "a\x00pi"`, "server.md: front matter parent must be valid UTF-8 text without NUL characters", false},
-		{"depends_on", `depends_on: ["st\u0000ore"]`, "server.md: front matter depends_on must be valid UTF-8 text without NUL characters", false},
+		{"depends_on", `depends_on: {"st\u0000ore": build}`, "server.md: front matter depends_on must be valid UTF-8 text without NUL characters", false},
 		{"paths", `paths: ["src/\0x"]`, "server.md: front matter paths must be valid UTF-8 text without NUL characters", false},
 		{"key", `"\0": value`, "server.md: front matter", true},
 	} {
@@ -1581,7 +1581,7 @@ func infraFiles() map[string]string {
 	return map[string]string{
 		"infra.md":     "---\ntitle: Infrastructure\n---\nThe cluster.\n",
 		"infra-db.md":  "---\ntitle: Database\nparent: infra\n---\nThe database.\n",
-		"infra-dns.md": "---\ntitle: DNS\ndepends_on: [infra-db]\n---\nNames.\n",
+		"infra-dns.md": "---\ntitle: DNS\ndepends_on: {infra-db: build}\n---\nNames.\n",
 	}
 }
 

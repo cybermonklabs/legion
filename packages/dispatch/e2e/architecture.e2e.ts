@@ -32,7 +32,7 @@ const model = {
   "observability.md": `---\ntitle: ${longTitle}\n---\nTraces and metrics.\n`,
   "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n",
   "web.md":
-    "---\ntitle: Web\nparent: platform\ndepends_on: [api]\npaths: [packages/web]\n---\nThe **SPA**.\n",
+    "---\ntitle: Web\nparent: platform\ndepends_on: {api: build}\npaths: [packages/web]\n---\nThe **SPA**.\n",
 };
 const modelCommit = createHash("sha1").update(JSON.stringify(model)).digest("hex");
 

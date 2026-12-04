@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -24,13 +25,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// DependencyKind is the kind of a depends_on edge: Build where the component's code imports the
+// target's, else Runtime, where the component reaches the target only as it runs (an event
+// subject, an HTTP route, a wire contract, a deploy). An edge of both is Build.
+type DependencyKind string
+
+const (
+	Build   DependencyKind = "build"
+	Runtime DependencyKind = "runtime"
+)
+
+// Dependency is one depends_on edge of a component: the target's id and the kind of the edge.
+type Dependency struct {
+	ID   string
+	Kind DependencyKind
+}
+
+// Component is one note of the set. DependsOn is sorted by ID, so projection order is
+// deterministic.
 type Component struct {
 	ID        string
 	Title     string
 	Prose     string
 	Parent    string
 	External  bool
-	DependsOn []string
+	DependsOn []Dependency
 	Paths     []string
 }
 
@@ -41,11 +60,84 @@ type Model struct {
 }
 
 type frontMatter struct {
-	Title     string   `yaml:"title"`
-	Parent    string   `yaml:"parent"`
-	DependsOn []string `yaml:"depends_on"`
-	Paths     []string `yaml:"paths"`
-	External  bool     `yaml:"external"`
+	Title     string    `yaml:"title"`
+	Parent    string    `yaml:"parent"`
+	DependsOn dependsOn `yaml:"depends_on"`
+	Paths     []string  `yaml:"paths"`
+	External  bool      `yaml:"external"`
+}
+
+// dependsOn is a note's depends_on, one mapping of each target's id to the kind of the edge, which
+// a note writes on one line: `depends_on: {contracts: build, envoy-listener: runtime}`. An absent
+// depends_on, a null one and `{}` are no edge. edges is every good edge, sorted by id, and
+// problems names each bad one without the note's name, which Parse writes before it.
+type dependsOn struct {
+	edges    []Dependency
+	problems []string
+}
+
+// UnmarshalYAML reads depends_on from its node, and answers one problem for each bad edge rather
+// than an error, so the decode goes on and Parse names every one. yaml.v3 refuses a key written
+// twice only in the mappings it decodes itself, so this refuses one here.
+func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
+	switch {
+	case node.Kind == yaml.SequenceNode && len(node.Content) > 0:
+		// The list form, which has no kind: each entry is an edge with none.
+		for _, entry := range node.Content {
+			if entry.Kind != yaml.ScalarNode {
+				d.problems = append(d.problems, dependsOnForm)
+				continue
+			}
+			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has no kind (write build or runtime)", entry.Value))
+		}
+		return nil
+	case node.Kind != yaml.MappingNode:
+		d.problems = append(d.problems, dependsOnForm)
+		return nil
+	}
+	written := map[string]int{}
+	for pair := 0; pair+1 < len(node.Content); pair += 2 {
+		key, value := node.Content[pair], node.Content[pair+1]
+		if key.Kind != yaml.ScalarNode {
+			d.problems = append(d.problems, dependsOnForm)
+			continue
+		}
+		target := key.Value
+		if written[target]++; written[target] > 1 {
+			if written[target] == 2 {
+				d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q is written more than once", target))
+			}
+			continue
+		}
+		switch kind := DependencyKind(value.Value); {
+		case value.Kind != yaml.ScalarNode:
+			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has %s for its kind (write build or runtime)", target, nodeKindName(value.Kind)))
+		case value.ShortTag() == "!!null" || kind == "":
+			// `{a: }`, `{a: ~}` and `{a: null}`, and `{a: ""}`.
+			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has no kind (write build or runtime)", target))
+		case kind != Build && kind != Runtime:
+			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has the unknown kind %q (write build or runtime)", target, value.Value))
+		default:
+			d.edges = append(d.edges, Dependency{ID: target, Kind: kind})
+		}
+	}
+	slices.SortFunc(d.edges, func(a, b Dependency) int { return strings.Compare(a.ID, b.ID) })
+	return nil
+}
+
+// dependsOnForm is the problem of a depends_on that is no mapping of ids to kinds.
+const dependsOnForm = "depends_on must map each target's id to the kind of the edge, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
+
+// nodeKindName names, with its article, a YAML node that is not a scalar and stands for a value.
+func nodeKindName(kind yaml.Kind) string {
+	switch kind {
+	case yaml.SequenceNode:
+		return "a list"
+	case yaml.MappingNode:
+		return "a mapping"
+	default:
+		return "an alias"
+	}
 }
 
 func Parse(files map[string][]byte) (Model, error) {
@@ -78,6 +170,11 @@ func Parse(files map[string][]byte) (Model, error) {
 			problems = append(problems, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
+		// A bad edge is a problem of its own: the note is still read, without that edge, so no
+		// other check names the note as missing.
+		for _, problem := range matter.DependsOn.problems {
+			problems = append(problems, fmt.Errorf("%s: %s", name, problem))
+		}
 		// YAML spells U+0000 in plain ASCII ("\0", "\x00", "\u0000"), so the
 		// decoded front matter is checked as the bytes were.
 		if field := unstorableFrontMatter(matter); field != "" {
@@ -95,7 +192,7 @@ func Parse(files map[string][]byte) (Model, error) {
 			Prose:     prose,
 			Parent:    matter.Parent,
 			External:  matter.External,
-			DependsOn: matter.DependsOn,
+			DependsOn: matter.DependsOn.edges,
 			Paths:     matter.Paths,
 		}
 		if component.Title == "" {
@@ -123,12 +220,12 @@ func Parse(files map[string][]byte) (Model, error) {
 			}
 		}
 		for _, dependency := range component.DependsOn {
-			if dependency == id {
+			if dependency.ID == id {
 				problems = append(problems, fmt.Errorf("%s: component depends on itself", name))
 				continue
 			}
-			if _, ok := components[dependency]; !ok {
-				problems = append(problems, fmt.Errorf("%s: unknown depends_on %q", name, dependency))
+			if _, ok := components[dependency.ID]; !ok {
+				problems = append(problems, fmt.Errorf("%s: unknown depends_on %q", name, dependency.ID))
 			}
 		}
 	}
@@ -147,13 +244,17 @@ func Parse(files map[string][]byte) (Model, error) {
 // unstorableFrontMatter names the first front-matter field holding a
 // string PostgreSQL cannot store (text.Storable), or returns "".
 func unstorableFrontMatter(matter frontMatter) string {
+	dependsOn := make([]string, 0, 2*len(matter.DependsOn.edges))
+	for _, edge := range matter.DependsOn.edges {
+		dependsOn = append(dependsOn, edge.ID, string(edge.Kind))
+	}
 	fields := []struct {
 		name   string
 		values []string
 	}{
 		{"title", []string{matter.Title}},
 		{"parent", []string{matter.Parent}},
-		{"depends_on", matter.DependsOn},
+		{"depends_on", dependsOn},
 		{"paths", matter.Paths},
 	}
 	for _, field := range fields {
