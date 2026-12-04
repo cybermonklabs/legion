@@ -70,7 +70,7 @@ import {
   pickFromList,
 } from "./filters";
 import { focusHolder } from "./focus";
-import { nextFrames, settledScrollTop } from "./frames";
+import { nextFrames, resizeTo, settledScrollTop } from "./frames";
 import { focusThePage } from "./issue-page-g";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -274,19 +274,44 @@ test("however many narrowings are on, their chips take at most one more line of 
   const readings: string[] = [];
   const over: string[] = [];
   const sideways: string[] = [];
-  for (const size of [
-    { height: 900, width: 1440 },
-    { height: 800, width: 1280 },
-    { height: 664, width: 390 },
-  ]) {
-    await page.setViewportSize(size);
-    // The Board is the stored view from here on, so the address below opens on it too.
-    await openSurface(page, "project Board", { issue: first, project: "CORE" });
+  // Each size, and whether it is reached by a resize of the page read at the size before it
+  // rather than by a load: 1280 px stands on the same side as 1440 px of every width the shell
+  // switches at (640 px, `SelectionBar.tsx`; 768 and 1280 px, `useDialog.ts`). Between the two
+  // the row reads, resets the scroll, shuts the Filter panel and opens and shuts the panel of
+  // `+N more`; what that leaves - the focus on `+N more`, and the Filter panel's stored choice
+  // (`project.issue-filters`), which a load at 1280 px reads as well - no reading reads. The
+  // chips line reads its room again whenever its box changes size (`ControlRow.tsx`'s
+  // `observeStrip`), so a line resized from 1440 to 1280 px is laid out for 1280 px. 390 px is
+  // across those widths and loads.
+  const sizes = [
+    { resized: false, size: { height: 900, width: 1440 } },
+    { resized: true, size: { height: 800, width: 1280 } },
+    { resized: false, size: { height: 664, width: 390 } },
+  ] as const;
+  // The first card's top on the Board with no narrowing, by width, read in a pass of its own so
+  // that each of the two pages is resized from 1440 to 1280 px rather than loaded again there.
+  const plainAt = new Map<number, number>();
+  for (const { resized, size } of sizes) {
+    if (resized) {
+      await resizeTo(page, size);
+    } else {
+      await page.setViewportSize(size);
+      // The Board is the stored view from here on, so the address below opens on it too.
+      await openSurface(page, "project Board", { issue: first, project: "CORE" });
+    }
+    await expect(firstCard).toBeVisible();
     await resetScroll(page, firstCard);
-    // `openSurface` waited for the first card, and the scroll is reset, so this is the layout.
-    const plain = await topOf(firstCard);
-
-    await page.goto(nine);
+    // The first card is drawn and the scroll is reset, so this is the layout.
+    plainAt.set(size.width, await topOf(firstCard));
+  }
+  for (const { resized, size } of sizes) {
+    const plain = plainAt.get(size.width) ?? Number.NaN;
+    if (resized) {
+      await resizeTo(page, size);
+    } else {
+      await page.setViewportSize(size);
+      await page.goto(nine);
+    }
     await expect(firstCard).toBeVisible();
     // The Board opens its Filter panel by itself while a narrowing is on, unless the reader shut
     // it before (`project.issue-filters`). That panel lies over the chips line and takes the

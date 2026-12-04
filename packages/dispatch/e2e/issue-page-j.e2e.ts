@@ -39,7 +39,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { expectTimeout } from "./expect-timeout";
-import { nextFrames } from "./frames";
+import { acrossABreakpoint, nextFrames, openAt } from "./frames";
 import {
   seedNoChildren,
   seedNoSummary,
@@ -1919,9 +1919,11 @@ test("the Spec view's column heads stay under the header's band after a scroll",
 // run in a span that neither wraps it nor gives it its own line, and the whole page scrolls
 // sideways: 884 px of page in a 390 px viewport, and 3,644 px in a 1,440 px one for a 300
 // character run. The Spec view is read at the four widths R4 names, from 320 px to 1920 px: 320,
-// 390, 1440 and 1920 px.
-// SLOW(>=2s): four loads of the Spec view, one at each width, each measured once its statement
-// is drawn.
+// 390, 1440 and 1920 px. It loads at 320 and 1440 px, and reaches 390 and 1920 px by a resize of
+// the page read at the width before (`openAt`): each stands on the same side of every breakpoint
+// of the page as the width before it (`acrossABreakpoint`), and nothing is pressed between them.
+// SLOW(>=2s): two loads of the Spec view and two resizes of it, each width measured once its
+// statement is drawn.
 test("a requirement whose words hold an unbroken run keeps the page inside its viewport @phone", async ({
   browser,
 }) => {
@@ -1930,9 +1932,15 @@ test("a requirement whose words hold an unbroken run keeps the page inside its v
     const unbroken = issuePage(page).locator(
       `[data-spec-statement][data-node-id="${blockNodeId(specSlug, seeded.requirements[0] ?? "")}"]`
     );
-    for (const width of [320, 390, 1440, 1920]) {
-      await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
-      await gotoIssue(page, presetPath(seeded.key, "spec"));
+    const widths = [320, 390, 1440, 1920];
+    for (const [index, width] of widths.entries()) {
+      const previous = widths[index - 1];
+      await openAt(
+        page,
+        { height: width < 1024 ? PHONE.height : DESKTOP.height, width },
+        presetPath(seeded.key, "spec"),
+        previous === undefined || acrossABreakpoint(previous, width)
+      );
       await expect
         .poll(() => unbroken.count(), {
           message: `the Spec view draws no statement at ${width} px`,
@@ -1958,9 +1966,11 @@ test("a requirement whose words hold an unbroken run keeps the page inside its v
 // characters with no space, and the page scrolls sideways: on a large issue's copy at 390 x 844
 // the page was 586 px wide, so the phone drew it zoomed out to 586 by 1269 px, and presses and
 // the focused row's place were read against a screen the reader does not see. At 01679f81 the
-// chip held the reference's short form, and the page fit.
-// SLOW(>=2s): a seeded issue of sixty statements and two loads of the Spec view, at 390 and 320
-// px, each measured once the statement is drawn.
+// chip held the reference's short form, and the page fit. 320 px is on the same side of every
+// breakpoint of the page as 390 px (`acrossABreakpoint`), with nothing pressed between them, so it
+// is reached by a resize of the page loaded at 390 px (`openAt`).
+// SLOW(>=2s): a seeded issue of sixty statements and the Spec view loaded at 390 px and resized to
+// 320 px, each width measured once the statement is drawn.
 test("a statement that cites a gone post keeps the page inside its viewport at 390 px", async ({
   browser,
 }) => {
@@ -1975,9 +1985,15 @@ test("a statement that cites a gone post keeps the page inside its viewport at 3
     const cited = issuePage(page).locator(
       `[data-spec-statement][data-node-id="${blockNodeId(seeded.specSlug, LONG_BLOCK_ID)}"] [data-node-words] a`
     );
-    for (const width of [390, 320]) {
-      await page.setViewportSize({ height: PHONE.height, width });
-      await gotoIssue(page, presetPath(seeded.key, "spec"));
+    const widths = [390, 320];
+    for (const [index, width] of widths.entries()) {
+      const previous = widths[index - 1];
+      await openAt(
+        page,
+        { height: PHONE.height, width },
+        presetPath(seeded.key, "spec"),
+        previous === undefined || acrossABreakpoint(previous, width)
+      );
       await expect(
         cited.first(),
         `the Spec view draws no link for the gone post the statement cites at ${width} px`

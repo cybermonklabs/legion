@@ -51,7 +51,7 @@ import {
   resolveComment,
 } from "./api";
 import { countDocumentSockets, cursorLabel } from "./editor";
-import { nextFrames, openAt } from "./frames";
+import { acrossABreakpoint, nextFrames, openAt } from "./frames";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -991,9 +991,14 @@ async function expectPhoneBulletGaps(page: Page, spec: string, where: string): P
 // depth, its words whole.
 //
 // It sets the width itself, as every row of this file does: `phase` starts every page at the
-// desktop size in every project, the `iphone` project included.
-// SLOW(>=2s): the whole issue seeded, then five cold loads at five widths, each read row by row
-// and measured for its fit, and a branch opened at two of them.
+// desktop size in every project, the `iphone` project included. It loads at 320 px and at each
+// width across a breakpoint of the page from the width before it (`acrossABreakpoint`), 761 and
+// 768 px, and reaches 390 and 760 px by a resize of the page read at the width before (`openAt`):
+// the width before each of them presses nothing, since a branch is opened only at 760 and 761 px
+// after their readings, and a folded line is cut from its node's words (`firstLineOf`), not from
+// a measure of the width.
+// SLOW(>=2s): the whole issue seeded, then five widths, three by a cold load and two by a resize,
+// each read row by row and measured for its fit, and a branch opened at two of them.
 test("a folded branch's line is its first line, cut at a word @phone @phone-only", async ({
   browser,
 }) => {
@@ -1002,15 +1007,17 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
     const nodeId = blockNodeId(specSlug, requirementBlockId(1));
     const questionId = blockNodeId(specSlug, OPEN_QUESTION_BLOCK_ID);
     const question = (await getAsk(seeded.openQuestion.askId)).ask.question;
-    for (const width of ONE_LINE_WIDTHS) {
+    for (const [index, width] of ONE_LINE_WIDTHS.entries()) {
+      const previous = ONE_LINE_WIDTHS[index - 1];
       // Every read of the load settles before the rows are measured: the comments and messages
       // come by reads of their own, and the phone's bullet reading below reads every row drawn.
+      // A resize waits the same, so a read the new width sends is answered before the reading.
       const settling = watchApiRequests(page);
       await openAt(
         page,
         { height: PHONE.height, width },
         `/issues/${seeded.key}/conversation`,
-        true
+        previous === undefined || acrossABreakpoint(previous, width)
       );
       await expectLoadSettled(settling);
       await expectIssuePageDrawn(page);
@@ -3051,19 +3058,23 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
 // Found by the tester on 2026-11-09 at 39649c0f269d, where the Spec preset's requirement list
 // drew that run in a span that neither wrapped it nor gave it its own line, and the whole page
 // scrolled sideways: 884 px of page in a 390 px viewport. Read here on the outline, with no view
-// on.
-// SLOW(>=2s): a seeded issue loaded cold at three widths, each waited on until its words draw and
-// measured for its fit.
+// on. 390 px is on the same side of every breakpoint of the page as 320 px (`acrossABreakpoint`),
+// and nothing is pressed between them, so it is reached by a resize of the page loaded at 320 px
+// (`openAt`); 1440 px loads.
+// SLOW(>=2s): a seeded issue loaded cold at 320 and 1440 px and resized to 390 px, each width
+// waited on until its words draw and measured for its fit.
 test("a statement whose words hold an unbroken run keeps the outline inside its viewport @phone", async ({
   browser,
 }) => {
   await phase(browser, seedUnbrokenWords, async (page, seeded) => {
-    for (const width of [320, 390, 1440]) {
+    const widths = [320, 390, 1440];
+    for (const [index, width] of widths.entries()) {
+      const previous = widths[index - 1];
       await openAt(
         page,
         { height: width < 1024 ? PHONE.height : DESKTOP.height, width },
         `/issues/${seeded.key}/conversation`,
-        true
+        previous === undefined || acrossABreakpoint(previous, width)
       );
       await expectIssuePageDrawn(page);
       // The words are on the page before it is measured, so a fit read before the rows draw
@@ -3080,19 +3091,21 @@ test("a statement whose words hold an unbroken run keeps the outline inside its 
 // c-reflow again, on the other surface the same run reaches: a child's own title, which is the
 // words of the child's row of the outline. Measured at 320 px with the same 108 character path
 // on 2026-11-09 at 454f2a3107a6, in the children's section the page drew then: 807 px of text in
-// a 288 px box and a page 823 px wide.
-// SLOW(>=2s): a seeded issue and its child, loaded cold at three widths, each waited on until the
-// child's row draws and measured for its fit.
+// a 288 px box and a page 823 px wide. Its widths are loaded and resized as the row above's are.
+// SLOW(>=2s): a seeded issue and its child, loaded cold at 320 and 1440 px and resized to 390 px,
+// each width waited on until the child's row draws and measured for its fit.
 test("a child whose title holds an unbroken run keeps the page inside its viewport @phone", async ({
   browser,
 }) => {
   await phase(browser, seedUnbrokenChildTitle, async (page, seeded) => {
-    for (const width of [320, 390, 1440]) {
+    const widths = [320, 390, 1440];
+    for (const [index, width] of widths.entries()) {
+      const previous = widths[index - 1];
       await openAt(
         page,
         { height: width < 1024 ? PHONE.height : DESKTOP.height, width },
         `/issues/${seeded.key}/conversation`,
-        true
+        previous === undefined || acrossABreakpoint(previous, width)
       );
       await expectIssuePageDrawn(page);
       // The title is on the page before it is measured, so a fit read before the rows draw

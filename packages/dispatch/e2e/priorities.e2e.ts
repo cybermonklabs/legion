@@ -29,6 +29,7 @@ import {
   patchPriority,
 } from "./api";
 import { actionBar, placeCaretAtEnd } from "./editor";
+import { resizeTo } from "./frames";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
@@ -1878,7 +1879,8 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
 // cannot hold the search box, New priority, the form, Columns and View; at 1280 by 800 it can.
 // At each size, with the form open, the row's scroll width is its client width, and Cancel, the
 // form's last control, stands inside the row's box.
-// SLOW(>=2s): two priorities written, and the page loaded and its form opened at three sizes.
+// SLOW(>=2s): two priorities written, and the page loaded at two sizes and resized to the third,
+// its form opened at each.
 test("with the New priority form open the priorities control row scrolls nothing sideways at 700, 720 and 1280 px, and Cancel stands inside it", async ({
   browser,
 }) => {
@@ -1904,9 +1906,25 @@ test("with the New priority form open the priorities control row scrolls nothing
           past: row.scrollWidth - row.clientWidth,
         };
       });
-    for (const size of [{ height: 900, width: 700 }, { height: 900, width: 720 }, DESKTOP]) {
-      await page.setViewportSize(size);
-      await page.goto(PRIORITIES_PATH);
+    // Each size loads the page but 720 px, which is reached by a resize of the page read at
+    // 700 px: the two stand on the same side of every width the shell switches at (640 px,
+    // `SelectionBar.tsx`; 768 and 1280 px, `useDialog.ts`), of the row's own 40rem, which it is
+    // just over at both, and of the table's phone box (`table-layout.ts`), since the row draws
+    // Columns at both. The form is shut by its Cancel before the resize and opened again after
+    // it, as a load draws it shut.
+    for (const [size, resized] of [
+      [{ height: 900, width: 700 }, false],
+      [{ height: 900, width: 720 }, true],
+      [DESKTOP, false],
+    ] as const) {
+      if (resized) {
+        await cancel.click();
+        await expect(cancel).toHaveCount(0);
+        await resizeTo(page, size);
+      } else {
+        await page.setViewportSize(size);
+        await page.goto(PRIORITIES_PATH);
+      }
       await expectRowOrder(page.getByRole("table", { exact: true, name: "Priorities table" }), [
         `#1 ${first.title}`,
         `#2 ${second.title}`,

@@ -27,7 +27,7 @@ import {
   listComments,
 } from "./api";
 import { literal } from "./dashboard-support";
-import { nextFrames } from "./frames";
+import { acrossABreakpoint, nextFrames, resizeTo } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import {
   contentsPane,
@@ -156,6 +156,23 @@ const SIDE_BY_SIDE_FROM = 1024;
 
 /** The widths R2 holds the view to one direction of scrolling at. */
 const SCROLL_WIDTHS = [320, 390, 1024, 1440, 1920] as const;
+
+/** `SCROLL_WIDTHS` cut into runs of widths that follow each other on one side of every
+ *  breakpoint of the page (`acrossABreakpoint`): 320 and 390 px, 1024 px, and 1440 and 1920 px.
+ *  Row 1 loads each page once in a run and reaches the run's other widths by a resize. */
+const SCROLL_RUNS: readonly (readonly number[])[] = SCROLL_WIDTHS.reduce<number[][]>(
+  (runs, width) => {
+    const run = runs.at(-1);
+    const last = run?.at(-1);
+    if (run === undefined || last === undefined || acrossABreakpoint(last, width)) {
+      runs.push([width]);
+    } else {
+      run.push(width);
+    }
+    return runs;
+  },
+  []
+);
 
 /** The most requests under `/api/` a cold load sends (R15, root R21). */
 const COLD_LOAD_AT_MOST = 40;
@@ -561,15 +578,34 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     await expect(outlineEnd(page), "Threads draws the read mark with a held target").toHaveCount(0);
 
     // R2: one direction of scrolling from 320 px to 1920 px, with the list and with the record
-    // whose root's first line is the longest.
-    for (const width of SCROLL_WIDTHS) {
-      await page.setViewportSize(viewportAt(width));
-      await loadThreads(page, key);
-      await expectRowsDrawn(page, `Threads at ${width} px`);
-      await expectOneDirection(page, `the list at ${width} px`);
-      await loadThreads(page, key, seed.messages.second);
-      await expect(openedRecord(page)).toBeVisible();
-      await expectOneDirection(page, `an opened record at ${width} px`);
+    // whose root's first line is the longest. In each run of `SCROLL_RUNS` the record loads at
+    // the run's first width and is resized up through the others, and the list loads at the
+    // run's last width and is resized back down: each page is loaded once a run, only readings
+    // stand between a load and a resize, and the record's longest first line is read at 1920 px
+    // on a page resized to it.
+    for (const run of SCROLL_RUNS) {
+      for (const [index, width] of run.entries()) {
+        if (index === 0) {
+          await page.setViewportSize(viewportAt(width));
+          await loadThreads(page, key, seed.messages.second);
+        } else {
+          await resizeTo(page, viewportAt(width));
+          await expectThreadsDrawn(page, `the record resized to ${width} px`);
+        }
+        await expect(openedRecord(page)).toBeVisible();
+        await expectOneDirection(page, `an opened record at ${width} px`);
+      }
+      // The page stands at the run's last width, where the list loads.
+      for (const [index, width] of [...run].reverse().entries()) {
+        if (index === 0) {
+          await loadThreads(page, key);
+        } else {
+          await resizeTo(page, viewportAt(width));
+          await expectThreadsDrawn(page, `the list resized to ${width} px`);
+        }
+        await expectRowsDrawn(page, `Threads at ${width} px`);
+        await expectOneDirection(page, `the list at ${width} px`);
+      }
     }
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
 
@@ -1723,14 +1759,20 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
       }
     }
 
-    // The same records by their rows' links.
+    // The same records by their rows' links, from the list loaded once: Back from each record a
+    // row opens returns to the list the view still holds (`ThreadsView.tsx`), with its rows and
+    // the choice left on, and the next address presses its own choice, as it does on a load.
     let opened = 0;
+    await loadThreads(page, key);
     for (const address of addresses.slice(0, 6)) {
-      await loadThreads(page, key);
       await pickChoice(page, address.under);
       if (!heldRows[address.under === "agents" ? "agents" : "all"].has(address.record)) continue;
       await openRow(page, key, address.record);
       opened += 1;
+      await page.goBack();
+      await expect(page, "Back does not return to the list").toHaveURL(endsWith(threadsPath(key)));
+      await expect(openedRecord(page)).toHaveCount(0);
+      await expectRowsDrawn(page, `Back from ${address.path}`);
     }
     expect(
       opened,
