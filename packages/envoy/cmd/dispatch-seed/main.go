@@ -60,7 +60,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
-	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 is the default corpus's CI test scale")
+	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
