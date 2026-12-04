@@ -668,9 +668,11 @@ func cannotSeeRepository(err error) bool {
 // exists for above all (UpsertPullRequestHead).
 //
 // branch_commits lowercases the repository on the way in, so repo = lower($1) is an exact
-// lookup on its primary key (repo, branch, sha). pull_request_heads instead keeps the spelling
-// of the row it finds after taking the advisory lock on the lowercased repository and pull
-// request number (lockPullRequestHeadForWrite).
+// lookup on its primary key (repo, branch, sha). pull_request_heads instead keeps each row
+// under the spelling it was first written with: UpsertPullRequestHead, under lockHeadLinkRead,
+// finds the pull request's row without regard to case and writes under that row's spelling,
+// or, where two spellings of one pull request are stored, under the writer's own
+// (headIssueBefore).
 //
 // The branch is not lowercased with it. Git's branch names are case-sensitive, so `Release`
 // and `release` are two branches and a compare read of one says nothing about the other.

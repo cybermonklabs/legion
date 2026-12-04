@@ -466,11 +466,12 @@ func writeHeadAttributionAndLinkRead(
 	return changes, nil
 }
 
-// headIssueBefore finds the pull request's stored row without regard to repository case. If
-// several rows match, it prefers the caller's exact spelling and otherwise takes the first by
-// repo. It locks only the chosen row for no key update and returns its spelling and issue, if
-// any. If no row matches, it returns the caller's spelling and reports that there is no row.
-// The caller holds lockHeadLinkRead, so this read sees every commit of the previous lock holder.
+// headIssueBefore prefers the row under the caller's own spelling where two spellings of one
+// pull request are stored, because a refresh of a row that ListStalePullRequestHeads listed
+// writes under that row's spelling (refs.Renames.Canonical keeps the case of a name with no
+// rename): the preference lands that write on the listed row and stamps its checked_at, where
+// another choice would leave the listed row unread and offered to GitHub again on every pass.
+// The caller holds lockHeadLinkRead, so this read sees every commit of the lock's previous holder.
 func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (string, *string, bool, error) {
 	var repo string
 	var issue *string
