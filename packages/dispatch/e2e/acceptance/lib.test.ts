@@ -347,4 +347,23 @@ describe.skipIf(skipWithout("bash", "curl"))("the shell Dispatch request functio
     },
     rowGuard("short")
   );
+
+  test(
+    "prints 000 and returns curl's status where curl sends nothing: a header file or a JSON body it cannot read",
+    () =>
+      withDispatch({}, async (url, seen) => {
+        const unreadable = [
+          ["--bearer-file", "absent bearer header"],
+          ["--cookie-file", "absent cookie header", "--origin", origin],
+          ["--no-credential", "--method", "POST", "--json-file", "absent body.json"],
+        ];
+        for (const options of unreadable) {
+          const run = await send(url, [...options, "--stderr", "curl error"]);
+          expect(run).toMatchObject({ code: 26, stdout: "000", stderr: "", body: "" });
+          expect(run.curlError).toContain("curl: option");
+        }
+        expect(seen).toEqual([]);
+      }),
+    rowGuard("short", "short", "short")
+  );
 });
