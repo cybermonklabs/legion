@@ -238,13 +238,14 @@ describe("passes at the turn's head", () => {
           check,
           { ...check, branches: ["cybermonklabs/legion:some-branch"] },
           { ...check, branches: ["CyBeRmOnKlAbS/LeGiOn:some-branch"] },
+          { ...check, branches: ["SJawhar/Legion:some-branch"] },
           { ...check, branches: ["cybermonklabs/legion:Some-branch"] },
           { ...check, branches: ["example/legion:some-branch"] },
           { ...check, when: "after_merge" },
         ],
         "some-branch"
       )
-    ).toHaveLength(3);
+    ).toHaveLength(4);
   });
 
   test("ignores passes after the cut, at another head, and retracted at the cut", () => {

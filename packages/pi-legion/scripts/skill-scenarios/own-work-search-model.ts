@@ -119,8 +119,15 @@ export function recorder(result: Result) {
   return !actor || (actor.kind === "session" && actor.id === session) ? session : undefined;
 }
 
-// Dispatch's rule (model.CheckBranchSet.Matches): a bare entry names the branch in every
-// repository, and `<owner>/<repo>:<branch>` names it in that repository, compared without case.
+// Dispatch's rule (model.CheckBranchSet.Matches after api.canonicalCheckBranch): a bare entry
+// names the branch in every repository, and `<owner>/<repo>:<branch>` names it in that
+// repository under its current name, compared without case. This search reads Legion alone,
+// whose one rename is its move from sjawhar/legion.
+function canonicalRepository(value: string) {
+  const name = value.toLowerCase();
+  return name === "sjawhar/legion" ? repository : name;
+}
+
 export function beforeMergeChecks(checks: readonly Check[], branch: string) {
   return checks.filter(
     ({ when, branches }) =>
@@ -130,7 +137,7 @@ export function beforeMergeChecks(checks: readonly Check[], branch: string) {
           const split = entry.indexOf(":");
           return split < 0
             ? entry === branch
-            : entry.slice(0, split).toLowerCase() === repository &&
+            : canonicalRepository(entry.slice(0, split)) === repository &&
                 entry.slice(split + 1) === branch;
         }))
   );
