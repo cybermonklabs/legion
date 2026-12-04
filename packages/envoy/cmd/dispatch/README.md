@@ -5821,7 +5821,7 @@ The line names the target session, caller kind, person, acting session, register
 `elapsed_ms` ends when the relay answers or the HTTP wait ends, before database writes or the registry lookup.
 The line includes `cause` for a failed relay answer and reports registry and database failures with `session_plugin_error` and `record_error`.
 It carries no message body.
-Dispatch writes a separate `dispatch: late agent stop answer` Info line for a valid late reply received before the cutoff.
+While serving, Dispatch writes a separate `dispatch: late agent stop answer` Info line for a valid late reply received before the cutoff.
 It has the same correlation fields and withdrawal counts.
 Its `elapsed_ms` ends when Dispatch accepts the late answer.
 

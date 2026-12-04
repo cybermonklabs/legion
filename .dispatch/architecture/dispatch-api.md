@@ -27,7 +27,8 @@ The late withdrawal write has the same write limit, but runs outside the request
 If shutdown has already begun when the initial wait ends, Dispatch skips late collection.
 Shutdown cancels any late wait, late withdrawal write and registry lookup for a late reply.
 Blocked Stop transport calls do not count toward the shutdown drain.
-Dispatch logs the HTTP outcome once as `dispatch: agent stop` and a valid late answer separately as `dispatch: late agent stop answer`.
+Dispatch logs the HTTP outcome once as `dispatch: agent stop`.
+While serving, Dispatch logs a valid late answer separately as `dispatch: late agent stop answer`.
 Both lines include the caller, session, turn and withdrawal counts.
 The bounded registry lookup does not delay the HTTP response.
 

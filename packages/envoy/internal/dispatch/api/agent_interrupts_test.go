@@ -445,30 +445,39 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 
 func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T) {
 	// Not parallel: its subtests swap the default logger (logtest.SetDefault).
-	for _, expired := range []bool{false, true} {
-		name := "before cutoff"
-		if expired {
-			name = "at cutoff"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		expired       bool
+		afterShutdown bool
+	}{
+		{name: "before cutoff"},
+		{name: "at cutoff", expired: true},
+		{name: "after shutdown", afterShutdown: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			const turn = "late-turn"
 			uri, conn, seeds := agentstreamtest.Hub(t, interruptTestSession)
 			control := stopControlSubscription(t, uri, seeds[interruptTestSession])
 			relay := agentstream.NewNATS(conn)
-			gotAnswer, finishAnswer := make(chan struct{}), make(chan struct{})
+			gotAnswer := make(chan context.Context, 1)
+			finishAnswer := make(chan struct{})
 			release := sync.OnceFunc(func() { close(finishAnswer) })
 			defer release()
 			source := interruptSource{Source: relay, answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
 				frame, err := relay.Interrupt(send, reply, session, turn)
-				if expired && err == nil {
-					// Hold a valid answer ready for the worker while the grace expires.
-					close(gotAnswer)
-					<-finishAnswer
+				if err == nil && (row.expired || row.afterShutdown) {
+					gotAnswer <- reply
+					if row.expired {
+						// Hold a valid answer ready for the worker while the grace expires.
+						<-finishAnswer
+					}
 				}
 				return frame, err
 			}}
+			lifetime, shutdown := context.WithCancel(t.Context())
+			defer shutdown()
 			fake := clocktest.New(time.Now())
-			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t)})
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t), lifetime: lifetime})
 			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 			logs := &logtest.Buffer{}
 			logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
@@ -489,21 +498,38 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			if err != nil {
 				t.Fatalf("the session did not receive its Stop request: %v", err)
 			}
+			respond := func() {
+				t.Helper()
+				if err := msg.Respond([]byte(`{"v":1,"outcome":"stopped","withdrawn":["` + message.ID + `","not-a-uuid"]}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.afterShutdown {
+				// Make the answer late by Now without firing either timer, so only
+				// transport can win the coordinator's first select.
+				fake.StepWall(deadline.Sub(fake.Now()) + time.Second)
+				shutdown()
+				respond()
+				reply := testwait.Receive(t, "the valid NATS answer after shutdown", gotAnswer)
+				// The coordinator cancels reply when it exits. Wait for its decision
+				// before making the HTTP deadline ready.
+				testwait.Receive(t, "the Stop coordinator to finish after shutdown", reply.Done())
+			}
 			fake.Set(deadline)
-			testwait.Receive(t, "the keyed Stop's HTTP refusal before the session answers", returned)
+			testwait.Receive(t, "the keyed Stop's HTTP refusal at its deadline", returned)
 			expectStopRefusal(t, response, apicode.AgentNoAnswer, "The turn may still stop.")
 			if got := response.Header().Get(contracts.IdempotencyKeyHeader); got != key {
 				t.Fatalf("Stop answered with key %q, want %q", got, key)
 			}
-			if got := withdrawalEvents(t, database); len(got) != 0 {
-				t.Fatalf("Stop timed out before the session answered but wrote %+v", got)
-			}
 
-			fake.Set(cutoff.Add(-time.Second))
-			if err := msg.Respond([]byte(`{"v":1,"outcome":"stopped","withdrawn":["` + message.ID + `","not-a-uuid"]}`)); err != nil {
-				t.Fatal(err)
+			if !row.afterShutdown {
+				if got := withdrawalEvents(t, database); len(got) != 0 {
+					t.Fatalf("Stop timed out before the session answered but wrote %+v", got)
+				}
+				fake.Set(cutoff.Add(-time.Second))
+				respond()
 			}
-			if expired {
+			if row.expired {
 				testwait.Receive(t, "the valid NATS answer ready before the cutoff", gotAnswer)
 				fake.Set(cutoff)
 				release()
@@ -521,9 +547,9 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 				"turn_id": turn, "session_id": interruptTestSession, "person": "alice", "cause": "timeout",
 				"outcome": "no_answer", "withdrawn_recorded": float64(0), "withdrawn_skipped": float64(0),
 			})
-			if expired {
+			if row.expired || row.afterShutdown {
 				if withdrawn != nil || len(recorded) != 0 || len(late) != 0 {
-					t.Fatalf("expired late answer marked %v, wrote %+v and logged %v", withdrawn, recorded, late)
+					t.Fatalf("late answer %s marked %v, wrote %+v and logged %v", row.name, withdrawn, recorded, late)
 				}
 				return
 			}
@@ -1108,9 +1134,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 }
 
 // Shutdown ends only the wait for a late answer. A session that answers before the deadline,
-// while Dispatch drains, still answers its caller (found at 90d36079 by the tester's rig: a
-// Stop pressed 0.5 s before SIGTERM, answered stopped at 2 s, got 409 AGENT_NO_ANSWER with
-// cause=timeout, and its withdrawal was not recorded).
+// while Dispatch drains, still answers its caller.
 func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
