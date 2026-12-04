@@ -5570,7 +5570,7 @@ So a rollback past it also removes each key from each project's `default_steps`,
 The `register_plan` of the release before refuses `409 PLAN_REFUSED` each version of a plan that keeps a key on a step, all but `acceptance:owner`'s (`plan.Supported`), and a version that drops the key changes the steps of a running task, which it refuses too (`plan.RunningChange`).
 So a running task whose steps hold such a key runs on, but its architect can give its later starts no new text.
 Before the rollback, let each such task finish; or, once the release before runs, have its architect stop it (`stop_task`) and give the plan again with no key but `acceptance:owner`'s (`register_plan`), which that release takes for a stopped task and which starts the task again at its first step.
-Give that version only to the release before: this release refuses it where a step that drops a key takes the name the key's agent holds (`intake.AgentUnnamed`).
+Give that version to the release before; this release takes it too, naming a step that drops a key and would take the name the key's agent holds `<role>-2`, a name, a claim and a session of its own (`record.NameAgents`), where the release before refused it.
 
 20261201074923_fleet_alert_lines adds the table `fleet_alert_lines`, empty, and touches none of the six.
 The block therefore holds over this migration and leaves the table standing.

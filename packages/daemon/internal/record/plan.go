@@ -280,16 +280,32 @@ func (s PlanStep) AgentName() claim.Agent {
 	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }
 
-// StepToken is the claim token of the agent of step, a step of issue, whose tree is tree, in
-// project (already a claim.ProjectToken): the one rule of a step's token, which the workflow writes
-// when the step starts and a launch's addressing names. A step of the key owner is the tree's
-// architect's, whose token names the tree and no name on the issue; every other step's is the token
-// of its agent's name (AgentName), so the steps of one key are one claim.
+// RunsAsAgent is the name of the agent whose claim runs step, a planned step that is not the key
+// owner's: the stored agent (AgentName) where it is a name of the step's own role — the role's own
+// name or a numbered name of it (claim.AgentOfRole) — else the step's role's own name. It is the
+// one rule both StepToken (the claim a start runs the step on) and PlaceAgent (the name the step's
+// design news is kept under) read, so the claim and the name never drift. A second agent of a role
+// runs its step on its own numbered claim; a keyed agent that works a step of another role runs it
+// on that role's own claim, as this release does until its re-role lands.
+func (s PlanStep) RunsAsAgent() claim.Agent {
+	role := claim.Role(s.Role)
+	if agent := s.AgentName(); claim.AgentOfRole(agent, role) {
+		return agent
+	}
+	return claim.Agent(role)
+}
+
+// StepToken is the claim token of the agent whose claim runs step, a step of issue, whose tree is
+// tree, in project (already a claim.ProjectToken): the one rule of a step's token, which the
+// workflow writes when the step starts and a launch's addressing names. A step of the key owner is
+// the tree's architect's, whose token names the tree and no name on the issue; every other step's
+// is the token of the name its claim ends in (RunsAsAgent) — a second agent of a role its own
+// numbered name, a keyed agent of another role its role's own name.
 func StepToken(project, issue, tree string, step PlanStep) (claim.Token, error) {
 	if step.PlanAgent().Owner() {
 		return claim.NewToken(project, tree, claim.RoleArchitect)
 	}
-	return claim.AgentToken(project, issue, step.AgentName())
+	return claim.AgentToken(project, issue, step.RunsAsAgent())
 }
 
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by

@@ -37,6 +37,26 @@ func NumberedAgentName(role Role, n int) Agent {
 	return Agent(name + suffix)
 }
 
+// AgentOfRole says whether agent is a name an agent of role takes: the role's own name
+// (RoleAgentName) or a numbered name of it (`<role>-<n>` from FirstAgentNumber, NumberedAgentName).
+// A keyed agent that works a step of another role holds a name of that other role, so AgentOfRole
+// of the step's role tells a second agent of the step's own role, whose own claim runs the step,
+// from a keyed agent of another role, whose role's own claim runs it until its re-role lands.
+func AgentOfRole(agent Agent, role Role) bool {
+	if agent == RoleAgentName(role) {
+		return true
+	}
+	cut := strings.LastIndexByte(string(agent), '-')
+	if cut < 0 {
+		return false
+	}
+	n, err := strconv.Atoi(string(agent)[cut+1:])
+	if err != nil || n < FirstAgentNumber {
+		return false
+	}
+	return NumberedAgentName(role, n) == agent
+}
+
 // NumberedAgentRole is the role of roles whose numbered agent name is (NumberedAgentName, from
 // FirstAgentNumber), and false where it is none's: the rule read back, so a name an agent of an
 // issue's plan can take beside its role's own name is told from one no agent can take. Only a

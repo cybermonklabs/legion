@@ -12,6 +12,15 @@ body: |-
     with it. A production check's look starts, retires and closes on the claim that worked the
     checking role's step, a second agent's among them, and the issue's close at the merge keeps that
     claim open for the looks.
+    A step whose role an earlier agent of the issue holds now runs as a second agent of that role,
+    `<role>-2`: its start runs on the claim of that agent (`record.StepToken`, `claim.AgentToken`)
+    and in a session of its own from the moment its entry is raised, and its phases row names that
+    claim from the entry on, so every read of the step's worker reaches it (`record.PlaceAgent`,
+    `record.WorkerClaim`) and a completion from another claim of the role is refused as the step's
+    worker's (`intake.StepWorkerFence`), where the release before refused the version that named it.
+    `record.PlaceAgent` gives the name of the claim that runs a place: the step's agent for a
+    planned step that is not the owner's, none for the owner's, and the role's own where no plan
+    step works the place.
 time: 2026-12-03T18:30:00.000000000Z
 custom:
     Issue: INFRA-4377

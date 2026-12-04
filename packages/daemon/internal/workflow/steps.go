@@ -534,6 +534,19 @@ func stepClaim(issue record.Issue, key string, role claim.Role) (claim.Token, er
 	return claim.NewToken(project, key, role)
 }
 
+// stepTokenOf is the claim token the start of step, a step of issue, runs that step on
+// (record.StepToken under issue's project token): the token of the step's agent's name, the issue's
+// own architect's for a step of the key owner. It is the one rule for the claim a numbered agent's
+// step runs on, the same rule a keyed agent of another role's step runs on, so a second agent of a
+// role runs on a claim and in a session of its own.
+func stepTokenOf(issue record.Issue, step record.PlanStep) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.StepToken(project, issue.Key, issue.Tree, step)
+}
+
 // stepWrite is the identity of one run of a step of issue, the fields every write of its record
 // carries, and drawn, the experiment and the variant of issue's group (variantOf), nil for an issue
 // of no group. Every write of a step record is built here, and each caller reads drawn with

@@ -985,17 +985,23 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 
 // PlaceAgent is the name of the agent that works a place of a task whose phase is at: the name
 // RunningStep.Agent holds, under which the record of what that agent took of the design is kept
-// (DesignTold.Agent). It is the one rule of that name. Where a plan step works the place (planned),
-// it is that step's agent (PlanStep.AgentName), the name the plan gives it and the name the claim
-// that runs the step ends in, since this release runs a planned step on the claim of its own agent
-// (claim.AgentToken of the stored name); "" for a planned step of the key owner, so its record is
-// the issue's own, which runs on the claim of the issue's own architect (OwnerClaim). Every place
-// no plan step works — the merge, a retro no step of the type implementation runs, every place of a
-// run with no plan rows — gives the role of at (phase.RoleFor), as the role's own claim token names
-// it, the accepting place among them, where that role is the architect (OwnerClaim).
+// (DesignTold.Agent). It is the one rule of that name, and reads it from the one the claim a start
+// runs the place on is named by (PlanStep.RunsAsAgent, which StepToken reads too), so the claim and
+// the name never drift. Where a plan step works the place (planned) and it is not the key owner's,
+// it is the step's stored agent (PlanStep.AgentName) where that agent is of the step's own role — a
+// second agent of the role runs on its own numbered claim — else the step's role's own name, which
+// is where a keyed agent of another role runs its step until its re-role lands; "" for a planned
+// step of the key owner, so its record is the issue's own, which runs on the claim of the issue's
+// own architect (OwnerClaim). Every place no plan step works — the merge, a retro no step of the
+// type implementation runs, every place of a run with no plan rows — gives the role of at
+// (phase.RoleFor), as the role's own claim token names it, the accepting place among them, where
+// that role is the architect (OwnerClaim).
 func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
 	if planned {
-		return step.AgentName()
+		if step.PlanAgent().Owner() {
+			return ""
+		}
+		return step.RunsAsAgent()
 	}
 	return claim.Agent(phase.RoleFor(at))
 }
