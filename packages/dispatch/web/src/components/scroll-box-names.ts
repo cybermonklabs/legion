@@ -36,7 +36,7 @@ function scrolls(element: Element): boolean {
 }
 
 /** Whether `element`'s content runs past its box on either axis, so it has somewhere to scroll. */
-function overflows(element: Element): boolean {
+export function overflows(element: Element): boolean {
   return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
 }
 

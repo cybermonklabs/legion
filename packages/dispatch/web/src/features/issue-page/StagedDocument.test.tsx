@@ -420,6 +420,18 @@ test("the box of a read-only document carries the kept mark only while its conte
     expect(box.hasAttribute(KEPT_SCROLLER), "a document that runs past again has no mark").toBe(
       true
     );
+
+    // Content that runs past the box's width alone makes it scroll, and a Tab stop, all the same.
+    heights.client = 1000;
+    Object.defineProperties(box, {
+      clientWidth: { configurable: true, get: () => 600 },
+      scrollWidth: { configurable: true, get: () => 900 },
+    });
+    sizes.resize(box);
+    expect(
+      box.hasAttribute(KEPT_SCROLLER),
+      "a document that runs past the box's width alone has no mark"
+    ).toBe(true);
   } finally {
     staged.view.unmount();
     sizes.restore();

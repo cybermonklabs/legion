@@ -5261,7 +5261,7 @@ test("Down on a link in a read-only staged document that fits its box moves to t
     await expect(
       box,
       "a staged document box that fits its document carries the mark of a scroller that keeps its stop"
-    ).not.toHaveAttribute(KEPT_SCROLLER, "");
+    ).not.toHaveAttribute(KEPT_SCROLLER);
 
     const link = box.getByRole("link", { name: "the guide" });
     await expect(link, "the read-only document draws no link").toBeVisible();

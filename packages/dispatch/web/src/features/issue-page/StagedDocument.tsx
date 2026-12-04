@@ -11,7 +11,7 @@ import {
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { KEPT_SCROLLER } from "../../components/scroll-box-names";
+import { KEPT_SCROLLER, overflows } from "../../components/scroll-box-names";
 import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
@@ -244,8 +244,8 @@ const NAMED_REGION = {
 } as const;
 
 /**
- * Marks `box` `KEPT_SCROLLER` while `enabled` holds and its content runs past it
- * (`scrollHeight > clientHeight`), where the engine gives it a stop, and takes the mark off as
+ * Marks `box` `KEPT_SCROLLER` while `enabled` holds and its content runs past it on either axis
+ * (`overflows`), where the engine gives it a stop, and takes the mark off as
  * soon as the content fits or `enabled` ends. It reads the box as it mounts and whenever the
  * box, or a child of it, changes size: a document grows as its editor draws, and a window's
  * resize changes the box's height. The box's children are watched as they come and go, since
@@ -257,7 +257,7 @@ function useMarkWhileScrolling(box: RefObject<HTMLElement | null>, enabled: bool
     const element = box.current;
     if (element === null || !enabled) return;
     const mark = (): void => {
-      if (element.scrollHeight > element.clientHeight) element.setAttribute(KEPT_SCROLLER, "");
+      if (overflows(element)) element.setAttribute(KEPT_SCROLLER, "");
       else element.removeAttribute(KEPT_SCROLLER);
     };
     const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(mark);
