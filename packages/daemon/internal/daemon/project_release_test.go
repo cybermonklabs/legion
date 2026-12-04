@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -54,7 +54,7 @@ func TestProjectReleaseRefusesARuntimeThatRunsNoPod(t *testing.T) {
 // refuses the release is the transaction's read (store.StartProjectRelease).
 type pausePreCheckSkipped struct{ releasingStore }
 
-func (pausePreCheckSkipped) PauseRefusesProjectRelease(context.Context, string, string) error {
+func (pausePreCheckSkipped) PauseRefusesProjectRelease(context.Context, string) error {
 	return nil
 }
 
@@ -175,7 +175,8 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 // A `file-name`, a name no trailer carries (claim.SessionIDRule) and a name of another issue's
 // claim are left out. Claims that hold more names than the frame carries are read through no
 // shim: the pod's read is a refusal that names both numbers, which asks the pod's roles, as a read
-// of the names or of the record that failed is, with its error; names up to the bound are read.
+// of the claims, of the names or of the record that failed is, with its error; names up to the
+// bound are read.
 func TestProjectReleaseReadCarriesTheIssuesSessionNamesAndWhetherItsPullRequestMerged(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -258,6 +259,13 @@ func TestProjectReleaseReadCarriesTheIssuesSessionNamesAndWhetherItsPullRequestM
 	t.Run("a read of the names that failed", func(t *testing.T) {
 		got, reads := read(t, &releaseRecord{holdsErr: errors.New("the store did not answer")})
 		if len(reads) != 0 || !got.read || !strings.Contains(got.refusal, "the store did not answer") {
+			t.Fatalf("the read is %+v after %d reads of the shim, want a refusal with the store's error and no read", got, len(reads))
+		}
+	})
+
+	t.Run("a read of the claims that failed", func(t *testing.T) {
+		got, reads := read(t, &releaseRecord{issueClaimsErr: errors.New("the store did not list the issue's claims")})
+		if len(reads) != 0 || !got.read || !strings.Contains(got.refusal, "the store did not list the issue's claims") {
 			t.Fatalf("the read is %+v after %d reads of the shim, want a refusal with the store's error and no read", got, len(reads))
 		}
 	})
@@ -405,6 +413,203 @@ func answerAtOnce(sup *supervisor) func(*projectReleaser) {
 			return true, nil
 		}
 	}
+}
+
+// A pod where only the reviewer runs is read through no shim (read), and a reviewer in no turn
+// whose activity report names background work that runs holds it as any role's report does (asks,
+// background): the release asks the reviewer and, once it has answered, holds the pod at each of
+// its rereads while the report runs (wait), and deletes it once the session reports that nothing
+// runs, before the bound, its line naming the reviewer answered.
+func TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWork(t *testing.T) {
+	t.Parallel()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	reviewer := mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
+	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: reviewer, Project: "legion", Tree: "LEGION-209",
+		Issue: "LEGION-209", Role: claim.RoleReviewer, Generation: 1, Session: "ses_reviewer", State: supervise.StateReady,
+		Locator: workingPane(reviewer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	rel := releaseOverReports(t, sup, "LEGION-209", nil, time.Minute)
+	rel.awaitAnswered(t, "its reviewer, in no turn, reports a running subagent")
+	rel.heldWhileReported(t, "its reviewer reports a running subagent")
+
+	reportOf(t, sup, reviewer, time.Now())
+	result, at := rel.finished(t)
+	if !at.Before(rel.boundAt) {
+		t.Errorf("the release finished at %s, at or after its bound %s, want it finished once the reviewer's report ended",
+			at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano))
+	}
+	line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-209")
+	if len(line.Asked) != 1 || line.Asked[0].Token != reviewer || line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
+		t.Errorf("the pod's line is %s, want its reviewer asked and answered before the bound", lineJSON(line))
+	}
+	if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-209"}) {
+		t.Errorf("the release deleted the pods of %v, want LEGION-209's", deleted)
+	}
+}
+
+// Every asked role of a pod has answered and no turn of it runs, and a role still reports
+// background work running: the release holds the pod at each of its rereads while that report
+// runs (wait, background), and deletes it only once the report ends, or once the bound passes
+// where it does not end. The implementer is asked for its turn, answers at once and ends the
+// turn, and its report, read since its last turn started, still names a running subagent.
+func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		bound time.Duration
+		ends  bool
+	}{
+		{name: "until the report ends", bound: time.Minute, ends: true},
+		{name: "until the bound", bound: 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+			m, _, err := sup.Create(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+				Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateWorking,
+				Locator: workingPane(implementer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel := releaseOverReports(t, sup, "LEGION-208", &runtime.UnpushedWork{}, tc.bound)
+			rel.awaitAnswered(t, "its implementer is in a turn")
+			if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: implementer}); err != nil {
+				t.Fatalf("end the implementer's turn: %v", err)
+			}
+			m.Wait()
+			rel.heldWhileReported(t, "its implementer, which answered and ended its turn, reports a running subagent")
+
+			if tc.ends {
+				reportOf(t, sup, implementer, time.Now())
+			}
+			result, at := rel.finished(t)
+			switch {
+			case tc.ends && !at.Before(rel.boundAt):
+				t.Errorf("the release finished at %s, at or after its bound %s, want it finished once the implementer's report ended",
+					at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano))
+			case !tc.ends && at.Before(rel.boundAt):
+				t.Errorf("the release finished at %s, before its bound %s, while the implementer's report still named a running subagent",
+					at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano))
+			}
+			line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-208")
+			if line.Outcome != api.ReleaseDeletedClean || len(line.Asked) != 1 || line.Asked[0].Token != implementer ||
+				line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
+				t.Errorf("the pod's line is %s, want deleted_clean with its implementer answered before the bound", lineJSON(line))
+			}
+			if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-208"}) {
+				t.Errorf("the release deleted the pods of %v, want LEGION-208's", deleted)
+			}
+		})
+	}
+}
+
+// reportRelease is a project release over one issue pod whose roles' activity reports a test
+// drives (reportOf): each ask of it is answered at once (answerAtOnce) and counted (answered),
+// each read of a role's report is counted (reads), and its finish comes on records.finished.
+type reportRelease struct {
+	records  *releaseRecord
+	pods     *releasePods
+	answered atomic.Int64
+	reads    atomic.Int64
+	boundAt  time.Time
+}
+
+// releaseOverReports starts a project release of the project legion, bounded by bound, over
+// sup's machines and the one pod of issue, whose role's shim reads unpushed, nil for a pod read
+// through no shim, and whose launcher reads a clean workspace. The release looks at an asked pod
+// again every 10 ms.
+func releaseOverReports(t *testing.T, sup *supervisor, issue string, unpushed *runtime.UnpushedWork, bound time.Duration) *reportRelease {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	rel := &reportRelease{pods: &releasePods{
+		sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-" + strings.ToLower(issue), Kind: runtime.ProjectSandboxIssue,
+			Issue: issue, Tree: issue, PodUID: "uid-" + issue, ConfiguredImage: true}},
+		unpushed: unpushed, launcherAnswers: []launcherAnswer{{work: runtime.WorkspaceWork{Head: passedOverHead}}},
+	}}
+	rel.records = &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
+		activityRead: func(claim.Token) { rel.reads.Add(1) }}
+	r := testReleaser(ctx, &projectRelease{}, rel.records, sup, rel.pods)
+	r.reread = 10 * time.Millisecond
+	answerAtOnce(sup)(r)
+	answer := r.enqueue
+	r.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+		written, err := answer(ctx, issue, payloads...)
+		if err == nil {
+			rel.answered.Add(int64(len(payloads)))
+		}
+		return written, err
+	}
+	view, started, err := r.Start(ctx, bound, false)
+	if err != nil || !started {
+		t.Fatalf("Start = started %v, %v; want the release started", started, err)
+	}
+	rel.boundAt = view.BoundAt
+	return rel
+}
+
+// awaitAnswered waits until the release has asked the pod and its roles have answered, and fails
+// t where the release finished first, having asked the pod nothing, though why holds.
+func (rel *reportRelease) awaitAnswered(t *testing.T, why string) {
+	t.Helper()
+	testwait.Eventually(t, "the answers to the release's ask of the pod, or the release's finish", func() bool {
+		return rel.answered.Load() > 0 || rel.records.finishWrites() > 0
+	})
+	if rel.answered.Load() == 0 {
+		t.Fatalf("the release finished having asked the pod nothing, want it asked: %s", why)
+	}
+}
+
+// heldWhileReported fails t unless the release reads the pod's reports three times more, the
+// looks of three of its rereads (wait), and deletes nothing and does not finish meanwhile, while
+// why holds.
+func (rel *reportRelease) heldWhileReported(t *testing.T, why string) {
+	t.Helper()
+	from := rel.reads.Load()
+	testwait.Eventually(t, "three more reads of the pod's activity reports, or the release's finish", func() bool {
+		return rel.reads.Load() >= from+3 || rel.records.finishWrites() > 0
+	})
+	if deleted, finishes := rel.deleted(), rel.records.finishWrites(); len(deleted) != 0 || finishes != 0 {
+		t.Fatalf("the release deleted the pods of %v and wrote its finish %d times while %s, want the pod held", deleted, finishes, why)
+	}
+}
+
+// finished is the result the release's finish recorded, and when the test read it.
+func (rel *reportRelease) finished(t *testing.T) (api.ProjectReleaseResult, time.Time) {
+	t.Helper()
+	raw := testwait.Receive(t, "the release's finish", rel.records.finished)
+	at := time.Now()
+	var result api.ProjectReleaseResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("decode the finished result: %v", err)
+	}
+	return result, at
+}
+
+// deleted is the issues whose pods the release deleted, in order.
+func (rel *reportRelease) deleted() []string {
+	rel.pods.mu.Lock()
+	defer rel.pods.mu.Unlock()
+	return slices.Clone(rel.pods.deleted)
+}
+
+// reportOf stores token's activity report as the activity route stores it, read at at and naming
+// kinds as the background work that runs, none where kinds is empty: the route writes the store
+// alone, and the release reads the report from there (background).
+func reportOf(t *testing.T, sup *supervisor, token claim.Token, at time.Time, kinds ...string) {
+	t.Helper()
+	stored := sup.deps.Store.(*outboxClaimStore)
+	stored.mu.Lock()
+	defer stored.mu.Unlock()
+	c, ok := stored.claims[token]
+	if !ok {
+		t.Fatalf("the store holds no claim %s to report for", token)
+	}
+	c.ActivityAt, c.ActivityBackground, c.ActivityKinds = at, len(kinds) > 0, kinds
+	stored.claims[token] = c
 }
 
 // A pod where only the reviewer runs is read through no shim, so the release reads it through its
@@ -991,464 +1196,5 @@ func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 				}
 			})
 		})
-	}
-}
-
-// The release's workspace read gathers session names from every stored claim of the issue, not
-// only Legion's six built-in roles: a deployment-defined role's claim (checker) and two keyed
-// agents of one role (implementer-1, implementer-2) each have their sessions carried in
-// UnpushedRead.Sessions, while another issue's claim is left out.
-func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := outboxTreeStore(t, isolatedOutboxPool(t))
-
-	checker, err := claim.NewToken("legion", "LEGION-208", claim.Role("checker"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	impl1, err := claim.AgentToken("legion", "LEGION-208", claim.Agent("implementer-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	impl2, err := claim.AgentToken("legion", "LEGION-208", claim.Agent("implementer-2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherIssue := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
-
-	for _, tc := range []struct {
-		token   claim.Token
-		issue   string
-		role    claim.Role
-		state   supervise.ClaimState
-		session string
-	}{
-		{checker, "LEGION-208", claim.Role("checker"), supervise.StateReady, "ses_checker"},
-		{impl1, "LEGION-208", claim.RoleImplementer, supervise.StateIdle, "ses_impl_1"},
-		{impl2, "LEGION-208", claim.RoleImplementer, supervise.StateRetired, "ses_impl_2"},
-		{otherIssue, "LEGION-209", claim.RoleImplementer, supervise.StateIdle, "ses_other_issue"},
-	} {
-		if err := st.PutClaim(ctx, supervise.Claim{Token: tc.token, Project: "legion", Tree: tc.issue, Issue: tc.issue,
-			Role: tc.role, Generation: 1, Session: tc.session, State: tc.state}); err != nil {
-			t.Fatalf("seed claim %s: %v", tc.token, err)
-		}
-		if _, err := st.HoldSessions(ctx, "legion", tc.token, []supervise.Hold{{Kind: supervise.HoldSessionID, Name: tc.session}}); err != nil {
-			t.Fatalf("hold session for %s: %v", tc.token, err)
-		}
-	}
-
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: checker, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.Role("checker"), Generation: 1, Session: "ses_checker", State: supervise.StateReady, Locator: workingPane(checker)}, ""); err != nil {
-		t.Fatal(err)
-	}
-	pods := &releasePods{}
-	r := &projectReleaser{ctx: ctx, project: "legion", store: releasingStore{st}, machines: sup, pods: pods,
-		now: time.Now, log: quietLogger()}
-	got := r.read(ctx, "LEGION-208")
-	if !got.read {
-		t.Fatalf("the read = %+v, want a read through the checker's shim", got)
-	}
-	pods.mu.Lock()
-	reads := slices.Clone(pods.reads)
-	pods.mu.Unlock()
-	want := []string{"ses_checker", "ses_impl_1", "ses_impl_2"}
-	if len(reads) != 1 || reads[0].Issue != "LEGION-208" || !slices.Equal(reads[0].Sessions, want) {
-		t.Fatalf("the release asked the shim to read %+v, want LEGION-208 with sessions %v", reads, want)
-	}
-}
-
-func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
-	const podName = "legion-legion-legion-208"
-	impl1, err := claim.AgentToken("legion", issue, claim.Agent("implementer-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	impl2, err := claim.AgentToken("legion", issue, claim.Agent("implementer-2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	setup := func(t *testing.T, bound time.Duration, reach func(mark *projectRelease, token claim.Token)) (
-		*projectReleaser, *releaseRecord, time.Time, *supervise.Machine, *supervise.Machine, chan []record.UpdateAsk,
-	) {
-		t.Helper()
-		ctx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel)
-		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-		reported := time.Now()
-		var m1, m2 *supervise.Machine
-		for i, spec := range []struct {
-			token   claim.Token
-			session string
-		}{{impl1, "ses_impl_1"}, {impl2, "ses_impl_2"}} {
-			m, _, err := sup.Create(ctx, supervise.Claim{Token: spec.token, Project: "legion", Tree: issue, Issue: issue,
-				Role: claim.RoleImplementer, Generation: 1, Session: spec.session, State: supervise.StateWorking,
-				Locator: workingPane(spec.token), ActivityAt: reported}, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if i == 0 {
-				m1 = m
-			} else {
-				m2 = m
-			}
-		}
-		pods := &releasePods{
-			sandboxes: []runtime.ProjectSandbox{{Name: podName, Kind: runtime.ProjectSandboxIssue, Issue: issue, Tree: issue,
-				PodUID: "uid-208", ConfiguredImage: true}},
-			unpushed: &runtime.UnpushedWork{Commits: 1},
-		}
-		records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
-		mark := &projectRelease{}
-		r := testReleaser(ctx, mark, records, sup, pods)
-		r.reread = 10 * time.Millisecond
-		askedCh := make(chan []record.UpdateAsk, 1)
-		r.enqueue = func(_ context.Context, gotIssue string, payloads ...record.OutboxPayload) (bool, error) {
-			var asks []record.UpdateAsk
-			for _, payload := range payloads {
-				ask, ok := payload.(record.UpdateAsk)
-				if !ok {
-					return false, fmt.Errorf("the release wrote %T, want only its asks", payload)
-				}
-				if gotIssue != issue {
-					return false, fmt.Errorf("the ask was queued on %s, want %s", gotIssue, issue)
-				}
-				asks = append(asks, ask)
-				if reach != nil {
-					if token, err := ask.ClaimOf("legion", gotIssue); err == nil {
-						reach(mark, token)
-					}
-				}
-			}
-			askedCh <- asks
-			return true, nil
-		}
-		view, started, err := r.Start(ctx, bound, false)
-		if err != nil || !started {
-			t.Fatalf("Start = started %v, %v; want the release recorded", started, err)
-		}
-		return r, records, view.BoundAt, m1, m2, askedCh
-	}
-	checkAsks := func(t *testing.T, asks []record.UpdateAsk) {
-		t.Helper()
-		var targets []claim.Token
-		for _, ask := range asks {
-			if ask.Role != claim.RoleImplementer {
-				t.Fatalf("the ask named role %q, want implementer", ask.Role)
-			}
-			token, err := ask.ClaimOf("legion", issue)
-			if err != nil {
-				t.Fatalf("ClaimOf(%+v): %v", ask, err)
-			}
-			targets = append(targets, token)
-		}
-		slices.Sort(targets)
-		if want := []claim.Token{impl1, impl2}; !slices.Equal(targets, want) {
-			t.Fatalf("the release's asks targeted %v, want both keyed agents %v", targets, want)
-		}
-	}
-	finishResult := func(t *testing.T, records *releaseRecord, timeout time.Duration) api.ProjectReleaseResult {
-		t.Helper()
-		select {
-		case raw := <-records.finished:
-			var res api.ProjectReleaseResult
-			if err := json.Unmarshal(raw, &res); err != nil {
-				t.Fatalf("decode finished result: %v", err)
-			}
-			return res
-		case <-time.After(timeout):
-			t.Fatalf("the release did not finish within %s", timeout)
-			return api.ProjectReleaseResult{}
-		}
-	}
-	askByToken := func(t *testing.T, line api.ReleasedSandbox, token claim.Token) api.ReleasedAsk {
-		t.Helper()
-		i := slices.IndexFunc(line.Asked, func(a api.ReleasedAsk) bool { return a.Token == token })
-		if i < 0 {
-			t.Fatalf("the pod's line %s has no ask for %s", lineJSON(line), token)
-		}
-		return line.Asked[i]
-	}
-
-	t.Run("an answer from one waits for the other until it answers", func(t *testing.T) {
-		t.Parallel()
-		r, records, _, m1, m2, askedCh := setup(t, 5*time.Second, func(mark *projectRelease, token claim.Token) {
-			if hook := mark.runningHook(); hook != nil {
-				hook.reached(token)
-			}
-		})
-		asks := testwait.Receive(t, "the release to enqueue both agents' asks", askedCh)
-		checkAsks(t, asks)
-
-		if err := r.Answer(context.Background(), impl1, "ses_impl_1", 1, passedOverHead); err != nil {
-			t.Fatalf("first agent's answer: %v", err)
-		}
-		for _, pair := range []struct {
-			m     *supervise.Machine
-			token claim.Token
-		}{{m1, impl1}, {m2, impl2}} {
-			if err := pair.m.Handle(context.Background(), supervise.StreamTurnEnd{Claim: pair.token}); err != nil {
-				t.Fatalf("end %s's turn: %v", pair.token, err)
-			}
-			pair.m.Wait()
-		}
-		// Neither agent is in a turn now, yet impl2 has not answered, so the release keeps waiting.
-		select {
-		case raw := <-records.finished:
-			t.Fatalf("the release finished after only %s answered, while %s had not: %s", impl1, impl2, raw)
-		case <-time.After(60 * time.Millisecond):
-		}
-
-		if err := r.Answer(context.Background(), impl2, "ses_impl_2", 1, passedOverHead); err != nil {
-			t.Fatalf("second agent's answer: %v", err)
-		}
-		result := finishResult(t, records, 2*time.Second)
-		line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, podName)
-		if len(line.Asked) != 2 {
-			t.Fatalf("the pod's asked list is %s, want both agents", lineJSON(line))
-		}
-		for _, token := range []claim.Token{impl1, impl2} {
-			a := askByToken(t, line, token)
-			if a.Role != claim.RoleImplementer || a.AnsweredAt == nil || a.Bound {
-				t.Errorf("the ask of %s is %+v, want implementer answered before the bound", token, a)
-			}
-		}
-	})
-
-	t.Run("an answer from one waits for the other until the bound", func(t *testing.T) {
-		t.Parallel()
-		const bound = 150 * time.Millisecond
-		r, records, boundAt, m1, m2, askedCh := setup(t, bound, func(mark *projectRelease, token claim.Token) {
-			if hook := mark.runningHook(); hook != nil {
-				hook.reached(token)
-			}
-		})
-		asks := testwait.Receive(t, "the release to enqueue both agents' asks", askedCh)
-		checkAsks(t, asks)
-
-		if err := r.Answer(context.Background(), impl1, "ses_impl_1", 1, passedOverHead); err != nil {
-			t.Fatalf("first agent's answer: %v", err)
-		}
-		for _, pair := range []struct {
-			m     *supervise.Machine
-			token claim.Token
-		}{{m1, impl1}, {m2, impl2}} {
-			if err := pair.m.Handle(context.Background(), supervise.StreamTurnEnd{Claim: pair.token}); err != nil {
-				t.Fatalf("end %s's turn: %v", pair.token, err)
-			}
-			pair.m.Wait()
-		}
-		result := finishResult(t, records, 2*time.Second)
-		if time.Now().Before(boundAt) {
-			t.Fatalf("the release finished before its bound %s while %s had not answered", boundAt, impl2)
-		}
-		line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, podName)
-		if len(line.Asked) != 2 {
-			t.Fatalf("the pod's asked list is %s, want both agents", lineJSON(line))
-		}
-		a1 := askByToken(t, line, impl1)
-		if a1.Role != claim.RoleImplementer || a1.AnsweredAt == nil || a1.Bound {
-			t.Errorf("the ask of %s is %+v, want implementer answered before the bound", impl1, a1)
-		}
-		a2 := askByToken(t, line, impl2)
-		if a2.Role != claim.RoleImplementer || a2.AnsweredAt != nil || !a2.Bound {
-			t.Errorf("the ask of %s is %+v, want implementer unanswered with the bound passed", impl2, a2)
-		}
-	})
-
-	t.Run("at the bound an unreached agent is dropped while a reached agent of the same role keeps the bound", func(t *testing.T) {
-		t.Parallel()
-		const bound = 150 * time.Millisecond
-		_, records, _, m1, m2, askedCh := setup(t, bound, func(mark *projectRelease, token claim.Token) {
-			if token == impl1 {
-				if hook := mark.runningHook(); hook != nil {
-					hook.reached(token)
-				}
-			}
-		})
-		asks := testwait.Receive(t, "the release to enqueue both agents' asks", askedCh)
-		checkAsks(t, asks)
-		for _, pair := range []struct {
-			m     *supervise.Machine
-			token claim.Token
-		}{{m1, impl1}, {m2, impl2}} {
-			if err := pair.m.Handle(context.Background(), supervise.StreamTurnEnd{Claim: pair.token}); err != nil {
-				t.Fatalf("end %s's turn: %v", pair.token, err)
-			}
-			pair.m.Wait()
-		}
-		result := finishResult(t, records, 2*time.Second)
-		line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, podName)
-		if len(line.Asked) != 1 || line.Asked[0].Token != impl1 || line.Asked[0].Role != claim.RoleImplementer || !line.Asked[0].Bound {
-			t.Fatalf("the pod's asked list at the bound is %s, want %s alone with the bound passed and unreached %s dropped",
-				lineJSON(line), impl1, impl2)
-		}
-	})
-}
-
-// heldBy names a keyed claim beside its role ("role (agent)") when its agent name differs from its
-// role, so two suspended agents of one role are distinct rather than reading "implementer, implementer".
-func TestProjectReleaseHeldByNamesKeyedAgents(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
-	own := mustClaimToken(t, issue, claim.RoleImplementer)
-	impl1, err := claim.AgentToken("legion", issue, claim.Agent("implementer-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	impl2, err := claim.AgentToken("legion", issue, claim.Agent("implementer-2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	workerA, err := claim.AgentToken("legion", issue, claim.Agent("worker-a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	held := func(token claim.Token, role claim.Role, by supervise.SuspendSource) supervise.ClaimView {
-		return supervise.ClaimView{Claim: supervise.Claim{
-			Token: token, Project: "legion", Tree: issue, Issue: issue, Role: role,
-			State: supervise.StateSuspended, SuspendedBy: by,
-		}}
-	}
-	for _, tc := range []struct {
-		name   string
-		claims []supervise.ClaimView
-		want   string
-	}{
-		{
-			name:   "a role's own claim names the role alone",
-			claims: []supervise.ClaimView{held(own, claim.RoleImplementer, supervise.SuspendedByOperator)},
-			want:   "an operator suspended its implementer",
-		},
-		{
-			name: "two keyed agents of one role name each agent beside its role",
-			claims: []supervise.ClaimView{
-				held(impl1, claim.RoleImplementer, supervise.SuspendedByOperator),
-				held(impl2, claim.RoleImplementer, supervise.SuspendedByOperator),
-			},
-			want: "an operator suspended its implementer (implementer-1), implementer (implementer-2)",
-		},
-		{
-			name: "operator and controller holds over keyed agents name each holder and agent",
-			claims: []supervise.ClaimView{
-				held(impl1, claim.RoleImplementer, supervise.SuspendedByOperator),
-				held(workerA, claim.RoleTester, supervise.SuspendedByController),
-			},
-			want: "an operator suspended its implementer (implementer-1), and the controller suspended its tester (worker-a)",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := heldBy(tc.claims); got != tc.want {
-				t.Fatalf("heldBy = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-// The update_ask executor publishes a running project release's ask to the Envoy topic of the
-// claim named on the row (payload.ClaimOf) and reports that same token to the release's reached
-// hook; an ask without Claim still goes to the role's own token.
-func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	const issue = "LEGION-208"
-	putOutboxIssue(t, pool, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: issue, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	own := mustClaimToken(t, issue, claim.RoleImplementer)
-	keyed, err := claim.AgentToken("legion", issue, claim.Agent("implementer-2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var reached []claim.Token
-	mark := &projectRelease{}
-	mark.mark()
-	mark.recorded(releaseAskHook{
-		id:      1,
-		bound:   time.Now().Add(time.Minute),
-		reached: func(token claim.Token) { reached = append(reached, token) },
-	})
-
-	publisher := &outboxPublisher{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion",
-		log: quietLogger(), now: time.Now, release: mark}
-
-	round := projectReleaseRound(1)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.UpdateAsk{
-		Role: claim.RoleImplementer, Claim: keyed, Round: round, Pod: "uid-208", Text: "Push your work.",
-	}, time.Now()))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.UpdateAsk{
-		Role: claim.RoleImplementer, Round: round, Pod: "uid-208", Text: "Push your work.",
-	}, time.Now()))
-
-	if ran := runDue(t, runner, time.Now().UTC()); ran != 2 {
-		t.Fatalf("rows run = %d, want 2 asks", ran)
-	}
-	wantTopics := []string{notify.RoleTopicPrefix + string(keyed), notify.RoleTopicPrefix + string(own)}
-	if got := publisher.topics(); !slices.Equal(got, wantTopics) {
-		t.Fatalf("updateAsk published to topics %v, want %v", got, wantTopics)
-	}
-	wantReached := []claim.Token{keyed, own}
-	if !slices.Equal(reached, wantReached) {
-		t.Fatalf("updateAsk reported reached tokens %v, want %v", reached, wantReached)
-	}
-}
-
-// A dry run lists every running keyed agent of a pod it would ask with each entry's own claim
-// token, and reads the pod through the picked keyed claim.
-func TestProjectReleaseDryRunNamesEachKeyedAgentAsked(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	const issue = "LEGION-208"
-	const podName = "legion-legion-legion-208"
-	impl1, err := claim.AgentToken("legion", issue, claim.Agent("implementer-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	impl2, err := claim.AgentToken("legion", issue, claim.Agent("implementer-2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	reported := time.Now()
-	for _, spec := range []struct {
-		token   claim.Token
-		session string
-	}{{impl1, "ses_impl_1"}, {impl2, "ses_impl_2"}} {
-		if _, _, err := sup.Create(ctx, supervise.Claim{Token: spec.token, Project: "legion", Tree: issue, Issue: issue,
-			Role: claim.RoleImplementer, Generation: 1, Session: spec.session, State: supervise.StateReady,
-			Locator: workingPane(spec.token), ActivityAt: reported}, ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pods := &releasePods{
-		sandboxes: []runtime.ProjectSandbox{{Name: podName, Kind: runtime.ProjectSandboxIssue, Issue: issue, Tree: issue,
-			PodUID: "uid-208", ConfiguredImage: true}},
-		unpushed: &runtime.UnpushedWork{Commits: 1},
-	}
-	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
-	view, started, err := testReleaser(ctx, &projectRelease{}, records, sup, pods).Start(ctx, time.Second, true)
-	if err != nil || started || !view.DryRun {
-		t.Fatalf("dry run Start = %+v, started %v, %v; want a dry run", view, started, err)
-	}
-	pods.mu.Lock()
-	readClaims := slices.Clone(pods.readClaims)
-	pods.mu.Unlock()
-	if !slices.Equal(readClaims, []claim.Token{impl1}) {
-		t.Fatalf("dry run read the pod through %v, want %v", readClaims, []claim.Token{impl1})
-	}
-	line := releaseLine(t, view, podName)
-	wantAsked := []api.ReleasedAsk{
-		{Token: impl1, Role: claim.RoleImplementer},
-		{Token: impl2, Role: claim.RoleImplementer},
-	}
-	if !slices.Equal(line.Asked, wantAsked) {
-		t.Fatalf("dry run asked = %+v, want %+v", line.Asked, wantAsked)
 	}
 }

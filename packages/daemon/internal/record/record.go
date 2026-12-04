@@ -4141,9 +4141,10 @@ type Store interface {
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
-	// HoldOutbox returns row id to the outbox unrun while leaseToken holds it: due again at nextAt
-	// with lastErr as its last error and its lease cleared, and its attempts as they were, since
-	// nothing of the row was tried. A stale lease's hold is a no-op.
+	// HoldOutbox returns row id to the outbox unrun while leaseToken holds it, a lease an enqueue
+	// marked queued again included: due again at nextAt with lastErr as its last error and its
+	// lease cleared, and its attempts as they were, since nothing of the row was tried. A stale
+	// lease's hold is a no-op.
 	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest

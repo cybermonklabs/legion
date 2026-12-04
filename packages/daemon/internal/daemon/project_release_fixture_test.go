@@ -22,7 +22,8 @@ import (
 // releaseRecord is a project release's store with the release's own record in memory: the start
 // records release 1 with the stop set it is given and answers takenOver as the idle releases it
 // took over, the finish hands its result to finished, and the claims are the ones the machines
-// store (claims), after claimsFails reads of them that fail, each with claimsErr where it is set.
+// store (claims), after claimsFails reads of them that fail, each with claimsErr where it is set,
+// and each read of one issue's claims refused with issueClaimsErr where it is set.
 // finishFails is how many finish writes it refuses before it takes one, and with loseFinishAnswer
 // the write it takes answers an error all the same, as one whose answer the connection lost; once
 // a write was taken, every later one is refused as the store refuses a write of a finished
@@ -63,9 +64,13 @@ type releaseRecord struct {
 // PauseRefusesProjectRelease answers that no pause holds the project: the release's refusal is
 // the store's own, which TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject runs over a real
 // one.
-func (*releaseRecord) PauseRefusesProjectRelease(context.Context, string, string) error { return nil }
+func (*releaseRecord) PauseRefusesProjectRelease(context.Context, string) error { return nil }
 
-func (s *releaseRecord) StartProjectRelease(_ context.Context, project, _ string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error) {
+func (s *releaseRecord) StartProjectRelease(_ context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error) {
+	project, err := claim.ProjectToken(dispatchProject)
+	if err != nil {
+		return store.ProjectRelease{}, nil, nil, err
+	}
 	startedAt := now().UTC()
 	return store.ProjectRelease{ID: 1, Project: project, StartedAt: startedAt, BoundAt: startedAt.Add(bound)}, s.takenOver, s.stop, nil
 }

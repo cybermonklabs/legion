@@ -261,6 +261,10 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 	if err != nil {
 		return err
 	}
+	owned := make(map[claim.Token]*suspendedOwner, len(owners.suspended))
+	for i := range owners.suspended {
+		owned[owners.suspended[i].token] = &owners.suspended[i]
+	}
 	for _, stopped := range candidates {
 		run := runs[stopped.held.Token]
 		// The claim is read again with its run, and one no longer stopped by the release — a
@@ -271,7 +275,7 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 		// Only a claim of an issue in the workflow has an answer that starts nothing: one of an
 		// issue taken out is a candidate only where its answer starts it.
 		if !stopped.out.Starts() {
-			if err := e.startStoppedClaim(ctx, tx, project, stopped, run); err != nil {
+			if err := e.startStoppedClaim(ctx, tx, project, stopped, run, owned[stopped.held.Token]); err != nil {
 				return err
 			}
 			continue
@@ -419,40 +423,15 @@ func (e *Engine) startStoppedRetroWake(ctx context.Context, tx pgx.Tx, stopped r
 
 // startStoppedClaim gives a claim the project release stopped, of an issue in the workflow whose
 // tree runs, its one start of the boot, unless a queued start covers it (startReleaseStopped): a
-// claim that works an open step of the issue (OpenRoleSteps, workersOf) carries the entry it is
-// behind, or else that step's phase's resume task; every other claim starts as a member with no
-// phase and no task.
-func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
+// claim that works an open step of the issue, which the boot's read of the phase owners names
+// with that step's issue and role (owner, from suspendedPhaseOwners; nil for a claim that works
+// none), carries the entry it is behind, or else that step's phase's resume task; every other
+// claim starts as a member with no phase and no task.
+func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun,
+	owner *suspendedOwner) error {
 	issue, root, role := stopped.issue, stopped.root, stopped.held.Role
-	var owned *record.RunningStep
-	var workers stepWorkers
-	if steps := OpenRoleSteps(issue); len(steps) > 0 {
-		// A phase its own terminating fact has met has no owner, as the resume by rule and the
-		// promotion read it (suspendedPhaseOwners, startMidPhaseMembers): its role comes back
-		// with no work, like a role of an earlier phase.
-		finished, err := e.phaseFinished(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		if !finished {
-			workers, err = e.workersOf(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			for i, step := range steps {
-				token, err := workers.of(step.Role)
-				if err != nil {
-					return err
-				}
-				if token == stopped.held.Token {
-					owned = &steps[i]
-					break
-				}
-			}
-		}
-	}
-	if owned != nil {
-		stepIssue, stepRole := IssueAtStep(issue, *owned), owned.Role
+	if owner != nil {
+		stepIssue, stepRole := owner.issue, owner.role
 		stepRun := run
 		if stepRole != role {
 			var err error
@@ -467,12 +446,12 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project strin
 		if err != nil {
 			return err
 		}
-		named, err := record.SuperviseClaimNamed(workers.project, issue.Key, stepRole, stopped.held.Token)
+		named, err := record.SuperviseClaimNamed(project, issue.Key, stepRole, stopped.held.Token)
 		if err != nil {
 			return err
 		}
 		if OwedEntry(stepRun, root, row.Entry) {
-			if err := e.sendOwedEntry(ctx, tx, stepIssue, stepRole, row, &workers, startMarks{ruleResume: true, claim: named}); err != nil {
+			if err := e.sendOwedEntry(ctx, tx, stepIssue, stepRole, row, nil, startMarks{ruleResume: true, claim: named}); err != nil {
 				return err
 			}
 			e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped behind the entry its phases row names on that entry's work",
@@ -481,7 +460,7 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project strin
 		}
 		// Level with its entry: the phase's resume task rides this start, so readyWorkerTask finds
 		// the task held once the worker reports ready and writes no second start.
-		resume, err := e.resumeTaskFrom(ctx, tx, stepIssue, &workers)
+		resume, err := e.ResumeTask(ctx, tx, stepIssue)
 		if err != nil {
 			return err
 		}

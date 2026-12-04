@@ -424,6 +424,18 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 		c, ok := rig.claimsByToken()[controller]
 		return ok && c.State == string(supervise.StateWorking)
 	})
+	// The clean pod's role takes its start task's turn before the release starts, so the report
+	// the release's start waits for (startRelease, awaitReportsSinceLastTurn) is one sent after
+	// that turn, and the release asks the pod nothing and ends it at once. A turn that begins only
+	// after that wait, as a start slowed by a loaded machine can, leaves the role with no report
+	// since its last turn at the release's first read, and the release asks it; the role answers
+	// no ask, so the pod stands to the bound, and the controller's stop, asked once every issue pod
+	// has ended, is asked only then. Its wait then ends the stop timeout after the bound, before
+	// this test ends the controller's turn, the stop timeout and five seconds after the clean pod
+	// ended.
+	idleRigEventually(t, "the end of the start task's turn of "+clean.key+"'s role", func() bool {
+		return rig.api.claim(rig.token(clean)).LastTurnEnd != nil
+	})
 
 	rig.startRelease("2m")
 	idleRigEventually(t, "the clean pod ended", func() bool {
@@ -431,6 +443,10 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 		line, listed := releaseLineNow(release, clean.pod)
 		return listed && line.Outcome != api.ReleaseWaiting
 	})
+	if release, _ := rig.readRelease(); len(releaseLine(t, release, clean.pod).Asked) != 0 {
+		t.Fatalf("the clean pod's line is %s, want it ended with no role asked: the controller's stop is asked as it ends, "+
+			"and this test needs that well before the bound", lineJSON(releaseLine(t, release, clean.pod)))
+	}
 	// The controller's stop was asked as the clean pod ended, and its turn holds the stop. The
 	// turn runs on past the stop timeout, well before the bound.
 	time.Sleep(rig.cfg.WorkerStopTimeout + 5*time.Second)

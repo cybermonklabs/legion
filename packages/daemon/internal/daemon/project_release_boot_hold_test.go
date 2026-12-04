@@ -43,7 +43,7 @@ func TestASecondDaemonDuringAReleaseLeavesItUnended(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, _, _, err := st.StartProjectRelease(ctx, project, cfg.Project, time.Now, time.Hour)
+	release, _, _, err := st.StartProjectRelease(ctx, cfg.Project, time.Now, time.Hour)
 	if err != nil {
 		t.Fatalf("record the live daemon's release: %v", err)
 	}

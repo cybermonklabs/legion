@@ -98,12 +98,13 @@ type ProjectReleaseClaim struct {
 	State   supervise.ClaimState
 }
 
-// StartProjectRelease records a project release of project, the claim token's spelling, started
-// when a run of its write reads now and bound bound after that start, in one transaction with the
-// two things the release must read from that same moment. dispatchProject is the project's
-// Dispatch key, by which the release's refusal reads the project's pause (releasePauseRefusal). A
-// release with no project, no Dispatch key, no clock or a negative bound is refused before anything
-// is written.
+// StartProjectRelease records a project release of dispatchProject, the project's Dispatch key,
+// started when a run of its write reads now and bound bound after that start, in one transaction
+// with the two things the release must read from that same moment. The release's record, its
+// take-over and its stop set are of the claim token's spelling of the project
+// (claim.ProjectToken, claims.project), and its refusal reads the project's pause by the key
+// (releasePauseRefusal). A release whose key spells no token, with no clock or with a negative
+// bound is refused before anything is written.
 //
 // It takes over every idle release of the project still in flight: each issue_releases mark of the
 // project is deleted, and the outbox rows of that release still queued — its workspace check
@@ -136,9 +137,10 @@ type ProjectReleaseClaim struct {
 // are the committed run's, and a run that did not commit takes nothing of the bound. It answers
 // ErrCommitOutcomeUnknown when ctx ends, or the pool closes, before the store says a run's outcome,
 // and that run's record, which Runs, may then stand.
-func (s *Store) StartProjectRelease(ctx context.Context, project, dispatchProject string, now func() time.Time, bound time.Duration) (ProjectRelease, []TakenOverIdleRelease, []ProjectReleaseClaim, error) {
-	if project == "" {
-		return ProjectRelease{}, nil, nil, errors.New("a project release needs its project")
+func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (ProjectRelease, []TakenOverIdleRelease, []ProjectReleaseClaim, error) {
+	project, err := claim.ProjectToken(dispatchProject)
+	if err != nil {
+		return ProjectRelease{}, nil, nil, fmt.Errorf("a project release needs its project: %w", err)
 	}
 	if now == nil {
 		return ProjectRelease{}, nil, nil, fmt.Errorf("a project release of %s needs a clock to read its start from", project)
@@ -151,7 +153,7 @@ func (s *Store) StartProjectRelease(ctx context.Context, project, dispatchProjec
 		takenOver []TakenOverIdleRelease
 		stop      []ProjectReleaseClaim
 	)
-	err := transactUntilCommitted(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err = transactUntilCommitted(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		takenOver, stop = nil, nil
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
@@ -225,28 +227,28 @@ func (e *ProjectPausedError) Error() string {
 }
 
 // PauseRefusesProjectRelease is the *ProjectPausedError with which the project's pause refuses a
-// project release of project, the claim token's spelling, read in a read-only transaction of its
-// own, and nil while neither the pause nor a pod hold stands (releasePauseRefusal). dispatchProject
-// is the project's Dispatch key. The release asks it before it sets its mark, and a dry run before
-// it reads anything; StartProjectRelease asks the same again inside its own transaction, across
-// which no pause commits.
-func (s *Store) PauseRefusesProjectRelease(ctx context.Context, project, dispatchProject string) error {
+// project release of dispatchProject, the project's Dispatch key, read in a read-only transaction
+// of its own, and nil while neither the pause nor a pod hold stands (releasePauseRefusal). The
+// release asks it before it sets its mark, and a dry run before it reads anything;
+// StartProjectRelease asks the same again inside its own transaction, across which no pause
+// commits. A key that spells no token (claim.ProjectToken) is refused.
+func (s *Store) PauseRefusesProjectRelease(ctx context.Context, dispatchProject string) error {
+	project, err := claim.ProjectToken(dispatchProject)
+	if err != nil {
+		return fmt.Errorf("a project release needs its project to read its pause: %w", err)
+	}
 	return TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		return releasePauseRefusal(ctx, tx, project, dispatchProject)
 	})
 }
 
 // releasePauseRefusal reads in tx what of the project's pause refuses a project release of
-// project, the claim token's spelling: the open pause and each pod hold that stands
-// (openPausePodHolds), both read by dispatchProject, the Dispatch key their rows hold, and the
-// claims of each held pod's issue stored suspended by `released` (heldPausePods). It answers the
-// *ProjectPausedError that refuses the release, a read that failed, or nil while neither the pause
-// nor a pod hold stands. It refuses an empty dispatchProject, which no pause's row holds, so a
-// caller that lost the key is not read as a project no pause holds.
+// project, the claim token's spelling of dispatchProject: the open pause and each pod hold that
+// stands (openPausePodHolds), both read by dispatchProject, the Dispatch key their rows hold, and
+// the claims of each held pod's issue stored suspended by `released` (heldPausePods). It answers
+// the *ProjectPausedError that refuses the release, a read that failed, or nil while neither the
+// pause nor a pod hold stands.
 func releasePauseRefusal(ctx context.Context, tx pgx.Tx, project, dispatchProject string) error {
-	if dispatchProject == "" {
-		return fmt.Errorf("a project release of %s needs the project's Dispatch key to read its pause", project)
-	}
 	open, paused, err := readOpenPause(ctx, tx, dispatchProject, "")
 	if err != nil {
 		return err

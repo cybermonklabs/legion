@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -314,7 +315,8 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 
 // Every outbox row that would start or prompt a role waits while the release holds, and every other
 // kind runs (record.HeldByProjectRelease). Every kind of every lane is named here, so a kind added
-// to the outbox without a decision for the release fails this test, and so is every supervise op, a
+// to the outbox without a decision for the release fails this test, and so is every supervise op
+// (record.SuperviseOps), so an op added without one fails it too: a
 // project pause's `pause_stop` and a stopped task's `step_stop` (stops, which run), the retirement
 // of a stopped phase's task (`retire_task`) and of an ended look's task (`retire_look`), which run:
 // each writes the claim's record alone, since the machine hands no claim anything while the
@@ -432,6 +434,17 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 					}
 				})
 			}
+		}
+	}
+	ops := record.SuperviseOps()
+	for _, op := range ops {
+		if !slices.ContainsFunc(cases[record.OutboxKindSupervise], func(tc row) bool { return tc.payload.(record.SuperviseRequest).Op == op }) {
+			t.Errorf("the supervise op %q has no row here: decide whether a project release holds it", op)
+		}
+	}
+	for _, tc := range cases[record.OutboxKindSupervise] {
+		if op := tc.payload.(record.SuperviseRequest).Op; !slices.Contains(ops, op) {
+			t.Errorf("the row %q carries the supervise op %q, which no supervise row may carry", tc.name, op)
 		}
 	}
 	t.Run("every ask while the release's record has not committed", func(t *testing.T) {

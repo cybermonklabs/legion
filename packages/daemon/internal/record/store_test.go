@@ -1808,6 +1808,25 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 				token, lastError, nextAt.Format(time.RFC3339), leased.LeaseToken)
 		}
 	})
+
+	// A row an enqueue queued again while the run held it (queuedAgainMark) is still that run's
+	// to put back, as its retry and its renewal are (heldUnder): the hold frees it, due at the
+	// hold's moment with the one attempt its retry counted.
+	inTx(t, st, func(tx pgx.Tx) {
+		if _, err := tx.Exec(ctx, `update outbox set lease_token = lease_token || $2 where id = $1`, id, queuedAgainMark); err != nil {
+			t.Fatalf("queue the row again while its run holds it: %v", err)
+		}
+		due := now.Add(30 * time.Second)
+		must(t, records.HoldOutbox(ctx, tx, id, leased.LeaseToken, due, held))
+		var token string
+		var attempts int
+		var nextAt time.Time
+		must(t, tx.QueryRow(ctx, "select lease_token, attempts, next_at from outbox where id = $1", id).Scan(&token, &attempts, &nextAt))
+		if token != "" || attempts != 1 || !nextAt.Equal(due) {
+			t.Fatalf("after the hold of a row queued again under its run's lease, the row is leased %q with %d attempts, due at %s; want it unleased with its one attempt, due at %s",
+				token, attempts, nextAt.Format(time.RFC3339), due.Format(time.RFC3339))
+		}
+	})
 }
 
 // ClaimRow decides by the row as it is at the claim, not as the lane listed it: a start the branch
