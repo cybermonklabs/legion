@@ -53,8 +53,8 @@ func WithCutDecorator() store.PoolOption {
 // see, such as a read that calls nextval. A statement that Bind refuses is not sent, and the call
 // returns the refusal. The decorator refuses each connection that it hands out (Acquire,
 // AcquireFunc) and a copy (CopyFrom) with a *RefusedAtCutError, takes no idle connection
-// (AcquireAllIdle), and refuses the connections that a store.Pool dials of its own, Listener's and
-// Dedicated's, before they are dialled (CheckContext). The pool runs its nested-acquire guard
+// (AcquireAllIdle), and refuses the connections dialled beside a store.Pool, store.Hijack's and
+// store.Dedicated's, before they are dialled (CheckContext). The pool runs its nested-acquire guard
 // before it calls the decorator, so a caller that holds a connection is refused that way first.
 func Decorate(inner store.Conn) store.Conn {
 	return decorator{inner: inner}
@@ -69,9 +69,9 @@ type decorator struct {
 var readAtCut = pgx.TxOptions{AccessMode: pgx.ReadOnly}
 
 // CheckContext refuses method under a context that carries a cut, and answers nil under one that
-// carries none. The decorator asks it before it hands out a connection or copies, and a store.Pool
-// asks it before it dials a connection of its own (Listener, Dedicated), which sends what its
-// caller writes, through no decorator.
+// carries none. The decorator asks it before it hands out a connection or copies, and
+// store.Hijack and store.Dedicated ask it, through the pool, before they dial a connection of their
+// own, which sends what its caller writes, through no decorator.
 func (d decorator) CheckContext(ctx context.Context, method string) error {
 	if cut, ok := CutFrom(ctx); ok {
 		return &RefusedAtCutError{Method: method, Cut: cut}

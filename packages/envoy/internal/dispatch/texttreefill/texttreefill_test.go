@@ -20,15 +20,18 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// openFill is a migrated database of this test's own and the pool the pass works through.
+// openFill is a migrated database of this test's own and the pool the pass works through: Run's,
+// a pool of PoolPurpose beside the database's under its decorators, closed after the test ends.
 func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	t.Helper()
 	database := storetest.Open(t)
-	fill, err := database.Pool.TextTrees()
+	purpose := store.NewPurposePool(database.Pool, PoolPurpose)
+	t.Cleanup(purpose.Close)
+	opened, err := purpose.Open()
 	if err != nil {
 		t.Fatalf("open the display tree fill's pool: %v", err)
 	}
-	return database, fill
+	return database, store.NewPool(opened, store.WithSameDecorators(database.Pool))
 }
 
 // seed runs each statement against the database, failing the test on the first that will not run.

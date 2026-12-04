@@ -173,13 +173,13 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 		if err := database.Pool.AcquireFunc(atCut, func(*pgxpool.Conn) error { return nil }); !refusedAtCut(err, "AcquireFunc") {
 			t.Errorf("a connection acquired for a function at the cut: %v, want it refused", err)
 		}
-		if connection, err := database.Pool.Listener(atCut); !refusedAtCut(err, "Listener") {
+		if connection, err := storetest.Listener(t, database.Pool)(atCut); !refusedAtCut(err, "Listener") {
 			if connection != nil {
 				_ = connection.Close(ctx)
 			}
 			t.Errorf("a listening connection at the cut: %v, want it refused", err)
 		}
-		if connection, err := database.Pool.Dedicated(atCut, "asof-test"); !refusedAtCut(err, "Dedicated") {
+		if connection, err := storetest.Dedicated(t, database.Pool)(atCut, "asof-test"); !refusedAtCut(err, "Dedicated") {
 			if connection != nil {
 				_ = connection.Close(ctx)
 			}

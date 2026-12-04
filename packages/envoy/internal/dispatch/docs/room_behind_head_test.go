@@ -2055,7 +2055,7 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
 	// failingBrowserAppendStore fails nothing here; it is the hook that runs just before the
 	// backfill's append, inside the transaction that holds the document's advisory lock.
-	appends := &failingBrowserAppendStore{VersionedStore: NewPgVersioned(database)}
+	appends := &failingBrowserAppendStore{VersionedStore: testVersioned(t, database)}
 	service := New(Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {

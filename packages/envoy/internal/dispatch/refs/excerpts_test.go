@@ -296,7 +296,7 @@ func TestAMentionLeftOwedAnExcerptNotifies(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	listener, err := database.Pool.Listener(ctx)
+	listener, err := storetest.Listener(t, database.Pool)(ctx)
 	if err != nil {
 		t.Fatalf("open a listener: %v", err)
 	}

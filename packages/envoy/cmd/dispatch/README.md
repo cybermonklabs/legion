@@ -25,7 +25,7 @@ Each item below names a variable, then its purpose.
 
   Postgres connection string.
   Dispatch applies embedded migrations before serving.
-  The pool size is fixed in code (`store.sharedPoolSize`), so a connection string carrying `pool_max_conns` is refused at startup; remove the parameter.
+  The pool size is fixed in code (`store.SharedPoolSize`), so a connection string carrying `pool_max_conns` is refused at startup; remove the parameter.
 
 - `DISPATCH_AGENT_TOKEN`
 
@@ -84,7 +84,7 @@ Each item below names a variable, then its purpose.
   The meaning answer wins whenever it comes within the bound: the search answers it in full and cancels the keyword statement if it still runs, whose connection pgx then closes and whose backend Postgres ends within its 1 s `client_connection_check_interval`.
   A meaning statement that runs out is answered, once Postgres has ended it, by the keyword hits, marked `degraded: "meaning_timeout"`, or by `503 SEARCH_TIMEOUT` naming the meaning statement's bound where the keyword read failed or found nothing.
   A search whose meaning statement answers before the hedge runs no second statement, and a search at a past time keeps its own split of the bound, 9 s and then 6 s, whatever the setting (Reads at a past time, below).
-  What the hedge costs is that second statement: a search whose meaning statement runs past the hedge holds two of the shared pool's connections (`store.sharedPoolSize`) until it answers, and a broad word's keyword statement reads every row it matches (3.7 s for `merge window` on production).
+  What the hedge costs is that second statement: a search whose meaning statement runs past the hedge holds two of the shared pool's connections (`store.SharedPoolSize`) until it answers, and a broad word's keyword statement reads every row it matches (3.7 s for `merge window` on production).
   Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
   Read once at boot; a value that is not a positive Go duration below 15 s refuses startup, naming the variable.
 
@@ -1695,7 +1695,7 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Twenty-four names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`) and the merge window reconcile (lease `merge-window-reconcile`, Merge window, above), and the lease pool holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold, thirty-two (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
+  Twenty-four names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`) and the merge window reconcile (lease `merge-window-reconcile`, Merge window, above), and the lease pool holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold, thirty-two (`duty.LeasePoolSize`'s comment in `internal/dispatch/duty/exclusive.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
@@ -1720,7 +1720,7 @@ What the two processes share, and what each keeps to itself:
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
   Each process serves its own browser sockets - the Delivery and Pipeline pages' `GET /ws/delivery`, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The cost is up to five Postgres connections per process outside the shared pool (`store.listenerConnections`):
+  The cost is up to five Postgres connections per process outside the shared pool (`pglisten.ListenerConnections`):
   those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
 
 - A Delivery page configuration warning is logged once across the processes.
@@ -1900,21 +1900,21 @@ During the roll that releases this behaviour, processes of the earlier build beh
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
 **Each process holds its own connections, so a second process doubles them.**
-Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 32 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 123 connections to Postgres (`store.ConnectionsPerProcess`):
+Every pool's size is fixed in code, by the package that uses the pool, and a serving process opens at most 64 + 32 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 123 connections to Postgres (`testlimits.ConnectionsPerProcess`, the sum of the sizes below):
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
-| Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
-| Leases (`store.LeasePoolSize`) | 32 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's lease, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
-| Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
-| Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
-| Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
-| Display tree fill (`textTreePoolSize`) | 2 | The background fill's own reads and writes (`Pool.TextTrees`, `texttreefill`): a pass reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight, so two is every connection it can use. |
-| Health (`healthPoolSize`) | 1 | The boot and `/healthz` probes; `application_name=dispatch-health`. |
-| Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
-| Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
-| Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
-| Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
+| Shared (`store.SharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
+| Leases (`duty.LeasePoolSize`) | 32 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's lease, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
+| Room appends (`docs.RoomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
+| Rooms (`docs.RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
+| Compaction (`docs.CompactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`docs.CompactionPurpose`); `application_name=dispatch-compaction`. |
+| Display tree fill (`texttreefill.PoolSize`) | 2 | The background fill's own reads and writes (`texttreefill.PoolPurpose`, opened by `texttreefill.Run`): a pass reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight, so two is every connection it can use. |
+| Health (`processes.HealthPoolSize`) | 1 | The boot and `/healthz` probes, and shutdown's, closed last; `application_name=dispatch-health`. |
+| Outbox (`outbox.PoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
+| Horizon (`events.HorizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write, one pool the API's horizon and the document service's share. |
+| Registry (`processes.RegistryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
+| Listeners (`pglisten.ListenerConnections`) | 5 | What the process may hold at once, each on a connection of its own, dialled from one listener pool (`pglisten.DialPoolSize`, one dial at a time) and hijacked: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
 
 Two processes at their ceiling hold 246, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
 
@@ -5854,7 +5854,7 @@ So a read at a cut applies the filters, the joins, the order and the pages of th
 Each statement that the shared pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
 The database holds each of them to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
-The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
+The purpose pools (`store.PurposePool`: the document loads', the rooms' appends', the compaction's, the event horizon's and the lease pool) check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.

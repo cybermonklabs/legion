@@ -620,7 +620,7 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	appends := &burstStore{VersionedStore: NewPgVersioned(database), room: artifactID}
+	appends := &burstStore{VersionedStore: testVersioned(t, database), room: artifactID}
 	appends.armed.Store(true)
 	service := newShutdownTestService(t, database, appends)
 	// Compaction folds the stored rows this test counts; ygo's count-based one is off here.
@@ -664,7 +664,9 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 		liveRows := storedHead(t, database, artifactID) - before
 		storedNow := func() crdt.StateVector {
 			t.Helper()
-			loaded, err := NewPgVersioned(database).Load(ctx, artifactID)
+			reader := NewPgVersioned(database)
+			defer reader.Close()
+			loaded, err := reader.Load(ctx, artifactID)
 			if err != nil {
 				t.Fatalf("round %d: load the stored document: %v", round, err)
 			}
@@ -723,7 +725,9 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 		if duplicated != 0 {
 			t.Fatalf("round %d: %d updates are stored more than once", round, duplicated)
 		}
-		loaded, err := NewPgVersioned(database).Load(ctx, artifactID)
+		reader := NewPgVersioned(database)
+		loaded, err := reader.Load(ctx, artifactID)
+		reader.Close()
 		if err != nil {
 			t.Fatalf("round %d: load the stored document: %v", round, err)
 		}
@@ -849,7 +853,7 @@ func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 					gate.let()
 				}
 			})
-			appends := &countingBurstStore{burstStore: burstStore{VersionedStore: NewPgVersioned(database), room: artifactID, gates: gates}}
+			appends := &countingBurstStore{burstStore: burstStore{VersionedStore: testVersioned(t, database), room: artifactID, gates: gates}}
 			service := newShutdownTestService(t, database, appends)
 			seedServiceText(t, service, artifactID, "First.\n")
 			settleCurrentGeneration(t, service, artifactID)
@@ -1001,7 +1005,7 @@ func TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt(t *testing.T) 
 	// The rows are stored before any room of this process holds the document, as the rows a prune
 	// crashed on were: they come from a store of its own, which no room here shares.
 	writer := newProofHistory(t, 606)
-	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, database)), artifactID,
+	appendUpdates(t, testVersioned(t, storetest.SecondProcess(t, database)), artifactID,
 		writer.write("one\n"), writer.write("one\n\ntwo\n"), writer.write("one\n\ntwo\n\nthree\n"),
 		writer.write("one\n\ntwo\n\nthree\n\nfour\n"), writer.write("one\n\ntwo\n\nthree\n\nfour\n\nfive\n"))
 	if head := storedHead(t, database, artifactID); head <= ceiling {
@@ -1124,9 +1128,9 @@ func TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	artifactID := createDocument(t, database, "one")
-	appends, err := database.Pool.RoomAppends()
+	appends, err := versioned.pools.roomAppends.Open()
 	if err != nil {
 		t.Fatalf("open the room-appends pool: %v", err)
 	}
@@ -1308,16 +1312,17 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 		t.Fatalf("open a pool through the proxy: %v", err)
 	}
 	proxied := &store.Store{Pool: store.NewPool(opened)}
+	versioned := NewPgVersioned(proxied)
 	defer func() {
 		// The link goes first: a pool whose connection is parked on the proxy cannot close.
 		proxy.release()
+		versioned.Close()
 		proxied.Pool.Close()
 	}()
-	appends, err := proxied.Pool.RoomAppends()
+	appends, err := versioned.pools.roomAppends.Open()
 	if err != nil {
 		t.Fatalf("open the room-appends pool: %v", err)
 	}
-	versioned := NewPgVersioned(proxied)
 	var stopped atomic.Bool
 	rollingBack := make(chan struct{})
 	versioned.beforeAppendRollback = func(room string, _ *pgxpool.Conn) {

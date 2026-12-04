@@ -1053,7 +1053,7 @@ func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 		defer close(done)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
+			Listen: storetest.Listener(t, database.Pool), RoleClaims: holders, Sessions: holders,
 		}).Run(ctx)
 	}()
 	defer func() {

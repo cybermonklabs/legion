@@ -27,10 +27,11 @@ import (
 // (TestApprovalRequestOpensAnAskWhoseAnswerPinsAReviewToTheDocumentVersion).
 func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testing.T) {
 	t.Parallel()
+	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-		return documents
+		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		return documentService
 	})
 	first := createInteractionIssue(t, handler, "APPR", "Approve the first", "A spec")
 	documents := []string{first.PrimaryArtifactID}
@@ -97,7 +98,8 @@ func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testin
 			t.Fatalf("document %s approval = %#v, want awaiting its open request", artifactID, got.Approval)
 		}
 	}
-	if use := database.Pool.Use(); use.InUse != 0 {
+	rooms, roomAppends := documentService.RoomPools()
+	if use := store.ConnectionUseOf(database.Pool, rooms, roomAppends); use.InUse != 0 {
 		t.Fatalf("connections still in use after every request answered: %d", use.InUse)
 	}
 }

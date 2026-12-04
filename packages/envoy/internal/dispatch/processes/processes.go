@@ -86,6 +86,25 @@ const registryLock int64 = 0x4450524F43524547
 // PruneInterval however many serve the database.
 const pruneLease = "server-processes"
 
+// RegistryPoolSize bounds the pool the registry's statements run on (Register): one connection of
+// its own, opened from the shared pool's configuration outside every other pool and closed by
+// Deregister.
+const RegistryPoolSize = 1
+
+// HealthPoolSize bounds the connections the health probe uses (HealthPurpose). The probe answers
+// one question - is Postgres reachable, and at which schema - and asks it on a connection nothing
+// else can take, so one is not a ration but the whole design.
+const HealthPoolSize = 1
+
+// HealthPurpose is the health probe's pool, which /healthz reads (store.Healthy), the boot's one
+// probe before this process joins the registry reads (store.ReadSchemaVersion, cmd/dispatch's
+// joinRegistry), and cmd/dispatch's shutdown asks whether the database still answers through. The
+// server declares one per process and closes it last, once the shared pool has closed, so the
+// probe answers for as long as that close waits. Its connections name themselves dispatch-health
+// in pg_stat_activity, so a reader of the database's sessions, and a test's proxy that holds the
+// probe by name, tells the probe from a request.
+var HealthPurpose = store.Purpose{Name: "health probe", Size: HealthPoolSize, ApplicationName: "dispatch-health"}
+
 // ErrKeySetMismatch is Register refusing to start a process beside a live process whose signing
 // key set does not share this process's both ways, or a heartbeat refusing to count a process that
 // had dropped out of Live as live again beside one (Registration.Lost). The error wraps it and
@@ -274,19 +293,20 @@ type Registration struct {
 // process resume, its heartbeat checks its keys against this one before it counts as live again
 // (Registration.renew).
 //
-// The registry's statements, the heartbeat above all, run on a pool of one connection of its own,
-// opened here from the shared pool's configuration and closed by Deregister. Not the shared pool,
-// for two reasons. A heartbeat queued behind sixteen requests that wait on one writer's lock is a
-// heartbeat that lands late, and three late ones make a process that still serves look gone. And
-// cmd/dispatch's shutdown decides that the database has stopped answering from the shared pool's
-// connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
-// back each time, which reads as a database still answering, and the process would never exit.
+// The registry's statements, the heartbeat above all, run on a pool of one connection of its own
+// (RegistryPoolSize), opened here from the shared pool's configuration and closed by Deregister.
+// Not the shared pool, for two reasons. A heartbeat queued behind sixteen requests that wait on
+// one writer's lock is a heartbeat that lands late, and three late ones make a process that still
+// serves look gone. And cmd/dispatch's shutdown decides that the database has stopped answering
+// from the shared pool's connections (store.ConnectionUseOf): a heartbeat timing out there every
+// few seconds hands a connection back each time, which reads as a database still answering, and
+// the process would never exit.
 func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Registration, error) {
 	if len(instance.SigningKeys) == 0 {
 		return nil, errors.New("register this server process: it names no signing key")
 	}
 	config := pool.Config()
-	config.MaxConns = 1
+	config.MaxConns = RegistryPoolSize
 	config.MinConns = 0
 	config.MinIdleConns = 0
 	own, err := pgxpool.NewWithConfig(ctx, config)

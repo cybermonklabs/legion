@@ -361,7 +361,7 @@ func newRoomSyncSender(service *Service) *roomSyncSender {
 	name := roomSyncSenderApplicationPrefix + service.processID
 	return &roomSyncSender{
 		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return service.store.Pool.Dedicated(ctx, name)
+			return service.dedicated(ctx, name)
 		},
 		turn: make(chan struct{}, 1),
 	}

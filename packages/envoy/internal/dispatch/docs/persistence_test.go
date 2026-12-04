@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -179,7 +180,7 @@ func newMappedTestPersistence(t *testing.T, database *store.Store) *mappedTestPe
 	t.Helper()
 	return &mappedTestPersistence{
 		t:     t,
-		store: NewPgVersioned(database),
+		store: testVersioned(t, database),
 		db:    database,
 		rooms: make(map[string]string),
 	}
@@ -236,26 +237,38 @@ func (p *mappedTestPersistence) artifactIDForRoom(room string) string {
 	return id
 }
 
-// The rooms pool a cold load uses belongs to the store's pool and is released with it. A load
-// after that is an error - a caller that reaches one has outlived the process's shutdown - and
-// never a nil-pool dereference, including when nothing had loaded a room before the close.
+// The rooms pool a load uses belongs to the store that loads through it (PgVersioned's document
+// pools) and is released with it (Close). A load after that is an error - a caller that reaches one
+// has outlived its store - and never a nil-pool dereference, including when nothing had loaded a
+// room before the close.
 func TestLoadAfterClosingThePoolErrors(t *testing.T) {
 	t.Parallel()
-	unusedDatabase := storetest.Open(t)
-	unusedArtifact := createDocument(t, unusedDatabase, "before")
-	unusedDatabase.Pool.Close()
-	if _, err := NewPgVersioned(unusedDatabase).Load(context.Background(), unusedArtifact); err == nil {
-		t.Fatal("load after closing an unused pool: no error, want one")
-	}
-
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
+	unused := NewPgVersioned(database)
+	unused.Close()
+	if _, err := unused.Load(context.Background(), artifactID); !errors.Is(err, store.ErrPoolClosed) {
+		t.Fatalf("load after closing an unused store: %v, want store.ErrPoolClosed", err)
+	}
+
 	versioned := NewPgVersioned(database)
 	if _, err := versioned.Load(context.Background(), artifactID); err != nil {
+		versioned.Close()
 		t.Fatalf("load before close: %v", err)
 	}
-	database.Pool.Close()
-	if _, err := versioned.Load(context.Background(), artifactID); err == nil {
-		t.Fatal("load after closing a used pool: no error, want one")
+	versioned.Close()
+	if _, err := versioned.Load(context.Background(), artifactID); !errors.Is(err, store.ErrPoolClosed) {
+		t.Fatalf("load after closing a used store: %v, want store.ErrPoolClosed", err)
 	}
+}
+
+// testVersioned is NewPgVersioned(database) for a test: the store's document pools close once t
+// and its subtests end, before database's own pool closes (storetest.Open's cleanup runs after
+// this one), so a test that reads or writes through a store it built leaves no connection open
+// for its database's drop to wait on. A test that reads in a loop builds one before the loop.
+func testVersioned(t testing.TB, database *store.Store) *PgVersioned {
+	t.Helper()
+	versioned := NewPgVersioned(database)
+	t.Cleanup(versioned.Close)
+	return versioned
 }

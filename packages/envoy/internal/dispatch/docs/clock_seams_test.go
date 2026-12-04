@@ -396,7 +396,7 @@ func TestShutdownsDrainEndsAtItsDeadlineOnTheWallClockWhateverDepsClockIs(t *tes
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+	appends := &heldStore{VersionedStore: testVersioned(t, database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
 	// Past for the wall clock and a year ahead for the fake: armed on the wall clock the drain ends
 	// at once, armed on the fake it never ends, and the shared wait below names it.
 	deps := testServiceDeps(database)

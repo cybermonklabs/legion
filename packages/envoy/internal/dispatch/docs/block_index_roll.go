@@ -459,17 +459,18 @@ func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *B
 
 // blockIndexHorizon is the events.Horizon the block-index tick reads the event log's safe horizon
 // through (readEventsAfterCursor), built by the first tick that asks for it and observing through
-// the store's horizon pool (store.Pool.Horizon), so an observation never queues behind the
-// requests holding the shared pool, as the API server's one Horizon does (api's server.horizon).
-// It is the service's own rather than that one because the service is built before the API
-// server, and the tick also runs where no API server is: the service's own tests and the
-// harnesses that drain the block index. It observes once a tick, and a tick runs under the
-// block-index lease, so the fleet spends one transaction id on it a tick. A horizon pool that
-// cannot open is logged once, and the Horizon then observes through the shared pool.
+// the event horizon's pool (Deps.Horizon, events.HorizonPurpose), so an observation never queues
+// behind the requests holding the shared pool, as the API server's one Horizon does (api's
+// server.horizon), whose pool cmd/dispatch hands this service too. The Horizon is the service's
+// own rather than that one because the service is built before the API server, and the tick also
+// runs where no API server is: the service's own tests and the harnesses that drain the block
+// index. It observes once a tick, and a tick runs under the block-index lease, so the fleet spends
+// one transaction id on it a tick. A horizon pool that cannot open is logged once, and the Horizon
+// then observes through the shared pool.
 func (s *Service) blockIndexHorizon() *events.Horizon {
 	s.horizonOnce.Do(func() {
 		var db events.HorizonDB = s.store.Pool
-		switch pool, err := s.store.Pool.Horizon(); {
+		switch pool, err := s.horizonPool.Open(); {
 		case err == nil:
 			db = pool
 		case !errors.Is(err, store.ErrPoolClosed):

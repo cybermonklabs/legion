@@ -13,10 +13,10 @@ import (
 )
 
 // Every session Dispatch opens on its database runs with JIT off (sessionSettings says why): the
-// shared pool, before and after the reset the migration runner gives a connection; each pool
-// Pool.separate opens and the connections Listener and Dedicated hand out; a pool or a connection
-// opened from Pool.Config or from a pooled connection's own configuration, as the server process
-// registry's pool, the migration runner's lock watch and the tests' own pools are; and the
+// shared pool, before and after the reset the migration runner gives a connection; each purpose
+// pool PurposePool.Open opens and the connections Hijack and Dedicated hand out; a pool or a
+// connection opened from Pool.Config or from a pooled connection's own configuration, as the server
+// process registry's pool, the migration runner's lock watch and the tests' own pools are; and the
 // connections of Census and CheckVersions. The database is given jit = on as its own default
 // first, so a session that does not send the setting reads on whatever the server's default is,
 // and the control, a plain connection to the same database, must read on: a row that reads off
@@ -53,13 +53,19 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		t.Helper()
 		read(t, name, "off", query)
 	}
-	separate := func(name string, open func() (*pgxpool.Pool, error)) {
+	purpose := func(spec Purpose) *PurposePool {
 		t.Helper()
-		pool, err := open()
+		pool := NewPurposePool(store.Pool, spec)
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	separate := func(spec Purpose) {
+		t.Helper()
+		pool, err := purpose(spec).Open()
 		if err != nil {
-			t.Fatalf("open the %s pool: %v", name, err)
+			t.Fatalf("open the %s pool: %v", spec.Name, err)
 		}
-		off("the "+name+" pool", pool.QueryRow)
+		off("the "+spec.Name+" pool", pool.QueryRow)
 	}
 
 	off("the shared pool", store.Pool.QueryRow)
@@ -80,36 +86,36 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	t.Cleanup(func() { watch.Close(context.Background()) })
 	off("a connection opened from a pooled connection's configuration", watch.QueryRow)
 
-	separate("document rooms", store.Pool.Rooms)
-	separate("document room appends", store.Pool.RoomAppends)
-	separate("document compaction", store.Pool.Compaction)
-	separate("event horizon", store.Pool.Horizon)
-	separate("health", store.Pool.healthPool)
-	separate("loop leases", func() (*pgxpool.Pool, error) {
-		leases, err := store.Pool.Leases()
+	for _, spec := range []Purpose{
+		testRoomsPurpose, testRoomAppendsPurpose, testCompactionPurpose, testHorizonPurpose, testHealthPurpose,
+	} {
+		separate(spec)
+	}
+	callers, err := NewLeaseCallers(purpose(testLeasePurpose), int(testLeasePurpose.Size))
+	if err != nil {
+		t.Fatalf("open the loop leases pool: %v", err)
+	}
+	leases, err := callers.For("session settings test")
+	if err != nil {
+		t.Fatalf("reserve a lease: %v", err)
+	}
+	off("the loop leases pool", leases.QueryRow)
+	for _, spec := range []Purpose{testOutboxPurpose, testTextTreesPurpose} {
+		opened, err := purpose(spec).Open()
 		if err != nil {
-			return nil, err
+			t.Fatalf("open the %s pool: %v", spec.Name, err)
 		}
-		return leases.For("session settings test")
-	})
-	outbox, err := store.Pool.Outbox()
-	if err != nil {
-		t.Fatalf("open the events outbox pool: %v", err)
+		off("the "+spec.Name+" pool under the shared pool's decorators", NewPool(opened, WithSameDecorators(store.Pool)).QueryRow)
 	}
-	off("the events outbox pool", outbox.QueryRow)
-	trees, err := store.Pool.TextTrees()
-	if err != nil {
-		t.Fatalf("open the display tree fill pool: %v", err)
-	}
-	off("the display tree fill pool", trees.QueryRow)
 
-	listener, err := store.Pool.Listener(ctx)
+	listen := purpose(testListenerPurpose)
+	listener, err := Hijack(ctx, store.Pool, listen)
 	if err != nil {
 		t.Fatalf("open a listener connection: %v", err)
 	}
 	t.Cleanup(func() { listener.Close(context.Background()) })
 	off("a listener connection", listener.QueryRow)
-	dedicated, err := store.Pool.Dedicated(ctx, "session settings test")
+	dedicated, err := Dedicated(ctx, store.Pool, listen, "session settings test")
 	if err != nil {
 		t.Fatalf("open a dedicated connection: %v", err)
 	}

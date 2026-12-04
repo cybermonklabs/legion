@@ -13,7 +13,28 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// CompactionPoolSize bounds the pool a document's compaction reads and writes through
+// (CompactionPurpose). A compaction holds one connection at a time - its read transaction, then,
+// after a fold that holds none, its write under the document's lock - so one would serve one
+// compaction; two let a second compaction (a room closing while another compacts) read while the
+// first writes.
+const CompactionPoolSize = 2
+
+// CompactionPurpose is where a document's compaction takes its connections: the repeatable-read
+// transaction it reads the rows to fold in, and the connection it holds the document's advisory
+// lock on while it writes the fold back. Compaction is housekeeping. On the shared pool its write
+// would hold a connection every request reads through while it waits for the document's lock, and
+// on the rooms pool (RoomsPurpose) its read would queue a room's load behind a log it is folding;
+// on a pool of its own it takes neither. Like the rooms pool it is outside the nested-acquire
+// guard, because a separate pool cannot close the cycle the guard prevents. Its connections name
+// themselves dispatch-compaction in pg_stat_activity, as the room pools' do, so a reader of the
+// database's sessions - the load harness's count of the shared pool's share among them - tells a
+// compaction from a request.
+var CompactionPurpose = store.Purpose{Name: "document compaction", Size: CompactionPoolSize, ApplicationName: "dispatch-compaction"}
 
 // compactTail is how long a stored row stays as it was written: no compaction folds or rewrites a
 // row created within it of the database's clock. A document being edited keeps appending rows, and
@@ -109,7 +130,7 @@ func (f compactFold) point() rowVersion {
 // written, byte for byte.
 //
 // It holds no lock while it folds, so no write waits for a fold. It reads on the compaction pool
-// (store.Pool.Compaction), in one repeatable-read transaction, each row's version and xmin and
+// (CompactionPurpose), in one repeatable-read transaction, each row's version and xmin and
 // either the rows themselves, for a fold with no connection held, or, past foldBufferBytes, a
 // stream of them it folds before that transaction ends. Its write takes a connection of the same
 // pool and the room's lock (lockRoom), waiting for the lock only when wait is set and otherwise
@@ -134,7 +155,7 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	if err := ctx.Err(); err != nil {
 		return compactResult{}, err
 	}
-	pool, err := p.store.Pool.Compaction()
+	pool, err := p.pools.compaction.Open()
 	if err != nil {
 		return compactResult{}, err
 	}

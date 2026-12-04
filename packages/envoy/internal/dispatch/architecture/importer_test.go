@@ -768,7 +768,7 @@ func TestASlowSourceDoesNotBlockAnotherSourceOfItsProject(t *testing.T) {
 
 	slow := syncInBackground(importer)
 	fake.blobs.waitHeld(t)
-	if use := database.Pool.Use(); use.InUse != 0 {
+	if use := store.ConnectionUseOf(database.Pool); use.InUse != 0 {
 		t.Fatalf("%d pooled connections are in use while a sync waits on GitHub; want 0, because no fetch may run inside a transaction", use.InUse)
 	}
 

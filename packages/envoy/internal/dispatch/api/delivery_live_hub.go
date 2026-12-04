@@ -471,12 +471,7 @@ var deliveryReconciledSources = []string{"prs", "runs", "ci"}
 // newDeliveryHub is the hub of s's open pages, on s's event stream relay. Nothing runs until the
 // first Subscribe, which starts a generation on lifetime.
 func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *deliveryHub {
-	return &deliveryHub{
-		server: s, clock: clock, lifetime: lifetime,
-		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return s.deps.Store.Pool.Listener(ctx)
-		},
-	}
+	return &deliveryHub{server: s, clock: clock, lifetime: lifetime, dial: s.listen}
 }
 
 // startLocked runs a new generation's listener, intake, worker and first relay subscribe, with mu

@@ -986,7 +986,7 @@ func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener,
+			Listen: storetest.Listener(t, database.Pool),
 			// No role is claimed here, so a role route counts as reached with nothing sent and the
 			// role's topic is what the event records (unclaimedRoles). An outbox with no reader at
 			// all leaves every role route pending, which would leave a routed event unpublished.

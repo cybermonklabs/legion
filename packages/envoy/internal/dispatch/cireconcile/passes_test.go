@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -106,10 +107,7 @@ func holdLease(t *testing.T, pool *store.Pool, body func(ctx context.Context)) (
 	// The lease pool is handed out as reservations, one per caller that can be inside a lease
 	// statement at the same moment (`store.LeaseCallers`), so this hold takes a name of its own
 	// as the server's CI reconcile loop does.
-	callers, err := pool.Leases()
-	if err != nil {
-		t.Fatalf("the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, pool)
 	leases, err := callers.For("CI reconcile test hold")
 	if err != nil {
 		t.Fatalf("reserve a caller of the lease pool: %v", err)

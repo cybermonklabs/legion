@@ -161,9 +161,9 @@ func TestCommentAndAskReadsStandWhenTheAnchorDocumentCannotBeRead(t *testing.T) 
 		store docs.VersionedStore
 		want  string
 	}{
-		{"the store cannot load the document", failingLoadStore{VersionedStore: docs.NewPgVersioned(database)}, apicode.DocServiceUnavailable.V1Name()},
-		{"the live tree leaves the schema", outsideSchemaStore{VersionedStore: docs.NewPgVersioned(database)}, apicode.DocSchema.V1Name()},
-		{"the live tree holds an element this build does not know", outsideSchemaStore{VersionedStore: docs.NewPgVersioned(database), element: docs.UnknownElementForTest}, apicode.DocNewerContent.V1Name()},
+		{"the store cannot load the document", failingLoadStore{VersionedStore: testVersioned(t, database)}, apicode.DocServiceUnavailable.V1Name()},
+		{"the live tree leaves the schema", outsideSchemaStore{VersionedStore: testVersioned(t, database)}, apicode.DocSchema.V1Name()},
+		{"the live tree holds an element this build does not know", outsideSchemaStore{VersionedStore: testVersioned(t, database), element: docs.UnknownElementForTest}, apicode.DocNewerContent.V1Name()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			reader := readingServer(t, database, test.store, nil)
@@ -217,7 +217,7 @@ func TestAnAnchoredReadDecidesCancellationByItsOwnRequest(t *testing.T) {
 	failedRoom := fmt.Errorf("%w: %w", docs.ErrServiceUnavailable, fmt.Errorf("commit live document write: %w", context.Canceled))
 
 	for _, read := range reads {
-		live := readingServer(t, database, docs.NewPgVersioned(database), func(documents docs.API) docs.API {
+		live := readingServer(t, database, testVersioned(t, database), func(documents docs.API) docs.API {
 			return failingBlockPath{API: documents, err: failedRoom}
 		})
 		response := dispatchRequest(t, live, http.MethodGet, read.path, nil, "alice")
@@ -234,7 +234,7 @@ func TestAnAnchoredReadDecidesCancellationByItsOwnRequest(t *testing.T) {
 		}
 
 		ctx, cancel := context.WithCancel(context.Background())
-		gone := readingServer(t, database, docs.NewPgVersioned(database), func(documents docs.API) docs.API {
+		gone := readingServer(t, database, testVersioned(t, database), func(documents docs.API) docs.API {
 			return failingBlockPath{API: documents, err: failedRoom, during: cancel}
 		})
 		request := httptest.NewRequest(http.MethodGet, read.path, nil).WithContext(ctx)
@@ -291,7 +291,7 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 		{"an unclassified failure", errors.New("unexpected document failure"), http.StatusInternalServerError, apicode.InternalError.V1Name()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			reader := readingServer(t, database, docs.NewPgVersioned(database), func(documents docs.API) docs.API {
+			reader := readingServer(t, database, testVersioned(t, database), func(documents docs.API) docs.API {
 				return failingBlockPath{API: documents, err: test.err}
 			})
 			route := dispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+blockID, nil, "alice")

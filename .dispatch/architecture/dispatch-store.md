@@ -97,8 +97,9 @@ It also refuses a statement whose first token after its WITH list is not `select
 With no `WITH` list and no `U&"..."` identifier, it passes unchanged a single `show`, `savepoint`, `release` or `rollback [work | transaction] to` statement, and a `set` statement whose next token after any `session` or `local` is not the word `transaction` or `characteristics` and does not name `transaction_read_only` or `default_transaction_read_only`.
 `Bind` judges a read by its first token after its WITH list, so a read that calls a function that writes, such as `nextval`, passes `Bind`.
 So `store.Pool` runs each statement that it sends at a cut in a read-only transaction, and PostgreSQL refuses in it each write that a read-only transaction may not make (`store/pool_cut.go`).
-At a cut the pool also refuses each connection it hands out (`Acquire`, `AcquireFunc`, `Listener`, `Dedicated`) and each copy (`RefusedAtCutError`), and `AcquireAllIdle` takes no connection, so the shared pool sends no insert, update, delete or merge at a cut.
-The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand out check no cut, and send each statement as the caller wrote it.
+At a cut the pool also refuses each connection it hands out (`Acquire`, `AcquireFunc`) and each connection dialled beside it (`store.Hijack`, `store.Dedicated`) and each copy (`RefusedAtCutError`), and `AcquireAllIdle` takes no connection, so the shared pool sends no insert, update, delete or merge at a cut.
+`store.Pool` holds no purpose pool: each is declared by the package that uses it (`store.Purpose`) and opened beside the shared pool through `store.PurposePool`.
+The purpose pools of the document loads, the rooms' appends, the compaction and the event horizon check no cut, and send each statement as the caller wrote it.
 The lease pool that `LeaseCallers.For` hands out checks no cut too.
 `asof.MachineryTables` names, each with its reason, tables with no shadow that a read at a cut reads as they are now.
 `asof.CutReadTables` names tables with no shadow that a read at a cut reads, each with the predicate that such a read must apply to it.

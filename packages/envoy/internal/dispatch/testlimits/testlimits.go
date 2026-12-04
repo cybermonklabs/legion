@@ -14,7 +14,30 @@
 // or a socket.
 package testlimits
 
-import "github.com/sjawhar/envoy/internal/dispatch/store"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/pglisten"
+)
+
+// ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres:
+// the shared pool's size and every purpose pool's, each declared by the package that uses it - the
+// document rooms, their appends and the compaction (docs), the leases (duty), the events outbox
+// (outbox), the display tree fill (texttreefill), the event horizon (events), the registry's own
+// pool and the health probe's (processes) - and one connection per listener the process may hold
+// at once (pglisten.ListenerConnections), which the listener pool dials and hands off rather than
+// holds. It lives here, beside the tests' budget it sizes, because every package it sums imports
+// store, so store cannot sum them; a new purpose pool, or a new permanent listener, is a term
+// added here with it (TestDeclaredPurposePoolsSumToConnectionsPerProcess).
+const ConnectionsPerProcess = store.SharedPoolSize +
+	docs.RoomsPoolSize + docs.RoomAppendsPoolSize + docs.CompactionPoolSize +
+	duty.LeasePoolSize + outbox.PoolSize + texttreefill.PoolSize + events.HorizonPoolSize +
+	processes.RegistryPoolSize + processes.HealthPoolSize + pglisten.ListenerConnections
 
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against
 // one Postgres. The count is the binary's, not one test's: one `go test` binary is what one lane's
@@ -40,7 +63,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 const MaxProcessesAtOnce = 8
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.
-const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
+const RequiredConnections = MaxProcessesAtOnce * ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each
 // package's own pool and the harness's reads. Nothing counts these at run time. A lane whose

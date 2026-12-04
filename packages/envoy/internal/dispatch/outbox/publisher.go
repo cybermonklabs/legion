@@ -81,14 +81,14 @@ type Publisher interface {
 type Deps struct {
 	// Store is what the outbox reads and records events through, and its pool is the one the
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
-	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
-	// renewal back.
+	// (PoolPurpose), so the requests queued on the shared pool never hold a publish or a renewal
+	// back.
 	Store     *store.Store
 	Publisher Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
-	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
-	// store.Pool.Listener.
+	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes a
+	// dial of store.Hijack on its process's listener pool (pglisten.DialPoolName).
 	Listen func(ctx context.Context) (*pgx.Conn, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.

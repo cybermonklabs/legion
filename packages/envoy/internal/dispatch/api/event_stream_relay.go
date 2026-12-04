@@ -385,7 +385,7 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	}
 	dial := r.dial
 	if dial == nil {
-		dial = r.server.deps.Store.Pool.Listener
+		dial = r.server.listen
 	}
 	// The listener's waits run on the relay's clock, as run's timers do (one clock, so a test on a
 	// fake moves the relay through a redial as it moves it through a coalescing window).
@@ -819,23 +819,31 @@ func firstEventInGaps(ctx context.Context, q queryer, gaps eventLogGaps) (int64,
 	return id, err
 }
 
+// listen dials a LISTEN connection of its own on the server's listener pool (Deps.Listen),
+// hijacked so it holds no pooled connection (store.Hijack): the event stream relay's, the delivery
+// hub's and the test hooks' listeners dial here.
+func (s *server) listen(ctx context.Context) (*pgx.Conn, error) {
+	return store.Hijack(ctx, s.deps.Store.Pool, s.deps.Listen)
+}
+
 // horizon is the server's one events.Horizon (eventHorizon), built by the first reader that asks
-// for it and observing through the store's horizon pool (store.Pool.Horizon), so an observation
-// never queues behind the requests holding the shared pool. Every global-id reader of the event
-// log on this server reads through it: one per process is what lets concurrent readers share an
+// for it and observing through the event horizon's pool (Deps.Horizon), so an observation never
+// queues behind the requests holding the shared pool. Every global-id reader of the event log on
+// this server reads through it: one per process is what lets concurrent readers share an
 // observation, each of which consumes a transaction id, rather than each reader observing on its
 // own.
 //
-// The horizon pool opens only on a store that is still open. A closed store's Horizon observes
-// through the shared pool, which is closed too, so every observation fails with its error: that
-// fallback says nothing worth logging. Any other failure to open the pool also falls back to the
-// shared pool, so the process still serves its live readers, but now their observations queue
-// behind the API's requests, which is what the horizon pool exists to prevent, and horizonOnce
-// keeps that choice for the process's lifetime; so it is logged, once, with its cause.
+// The horizon pool refuses to open once it is closed (store.ErrPoolClosed), which the process does
+// as it shuts down, just before it closes the shared pool. A Horizon built then observes through
+// the shared pool, which is closing too, so every observation fails with its error: that fallback
+// says nothing worth logging. Any other failure to open the pool also falls back to the shared
+// pool, so the process still serves its live readers, but now their observations queue behind the
+// API's requests, which is what the horizon pool exists to prevent, and horizonOnce keeps that
+// choice for the process's lifetime; so it is logged, once, with its cause.
 func (s *server) horizon() *events.Horizon {
 	s.horizonOnce.Do(func() {
 		var db events.HorizonDB = s.deps.Store.Pool
-		switch pool, err := s.deps.Store.Pool.Horizon(); {
+		switch pool, err := s.deps.Horizon.Open(); {
 		case err == nil:
 			db = pool
 		case !errors.Is(err, store.ErrPoolClosed):

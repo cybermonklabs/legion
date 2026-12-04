@@ -2262,7 +2262,7 @@ func pidsOf(conns []*pgx.Conn) []int32 {
 // after it, so a wait that reads the LISTEN alone reads nothing once a wait before it, such as one
 // behind a held event horizon, has outlasted that period. The ping still says the LISTEN stands:
 // the listener pings a connection only once its LISTEN has succeeded there, and a recorded
-// connection runs no other statement before it (store.Pool.Listener hands the listener a new
+// connection runs no other statement before it (store.Hijack hands the listener a new
 // connection, hijacked from a pool that keeps none idle, so the pool never pings it). The wait
 // ends on that backend's LISTEN; the wait is the shared one (testwait.Until), at its own pace, and
 // its one bound is the test binary's deadline.

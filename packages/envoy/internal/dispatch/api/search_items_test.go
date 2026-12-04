@@ -639,10 +639,7 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	// The other process, with a pool of its own on the same database, takes the lease through the
 	// machinery the server takes it through and stands inside its pass.
 	other := storetest.SecondProcess(t, database)
-	otherCallers, err := other.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the other process's lease pool: %v", err)
-	}
+	otherCallers := storetest.LeaseCallers(t, other.Pool)
 	otherLeases, err := otherCallers.For("search items fill test hold")
 	if err != nil {
 		t.Fatalf("reserve a caller of the other process's lease pool: %v", err)

@@ -53,26 +53,26 @@ type Store struct {
 var migrationFiles embed.FS
 
 // poolSizeParam is the connection-string parameter Open refuses. Open fixes MaxConns at
-// sharedPoolSize, so a connection string that asks for a pool size is asking for something
+// SharedPoolSize, so a connection string that asks for a pool size is asking for something
 // that will not happen, and ignoring it silently would leave the operator tuning a number
 // nobody reads.
 //
 // The other pool parameters are not refused because they are not ignored: the shared pool
-// keeps whatever minimums the connection string sets, and only the rooms and health pools
-// override them, deliberately and per pool (Pool.separate).
+// keeps whatever minimums the connection string sets, and only the purpose pools override them,
+// deliberately and per pool (PurposePool.Open).
 const poolSizeParam = "pool_max_conns"
 
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
 const DSNSetting = "DATABASE_URL"
 
 // Open connects to databaseURL and verifies the database is reachable. The pool's size is
-// sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
+// SharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
 // string that names its database. Its pool is PoolConfig's, so every connection it opens scans
 // timestamptz in UTC and carries sessionSettings, as every connection opened from Pool.Config
 // does; each also adds each statement and each wait for a connection a request makes to that
 // request's access-log line (requestTimer), and gives back a large statement's encoded arguments
-// when it returns to its pool (argumentReleaser). The pools Pool.separate copies from its
-// configuration do all four. A URL holding an "@" after its user part, where a password holding
+// when it returns to its pool (argumentReleaser). The purpose pools PurposePool.Open copies from
+// its configuration do all four. A URL holding an "@" after its user part, where a password holding
 // an "@" or a "/" leaves part of itself, is refused by DSNSetting alone before anything connects
 // (pgdsn.Refusal), and every failure to parse, open or reach the database is named without the
 // URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
@@ -89,14 +89,14 @@ func Open(ctx context.Context, databaseURL string, opts ...PoolOption) (*Store, 
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the pool is fixed at %d in code (store.sharedPoolSize). Remove the parameter",
-			poolSizeParam, sharedPoolSize)
+			"DATABASE_URL sets %s, which Dispatch does not honour: the pool is fixed at %d in code (store.SharedPoolSize). Remove the parameter",
+			poolSizeParam, SharedPoolSize)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sharedPoolSize
+	config.MaxConns = SharedPoolSize
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -111,12 +111,13 @@ func Open(ctx context.Context, databaseURL string, opts ...PoolOption) (*Store, 
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
 // its startup message (applySessionSettings): every pool PoolConfig configures, Open's shared pool
-// among them, and so every pool Pool.separate copies from its configuration and every connection
-// opened from Pool.Config (the server process registry's pool, the migration runner's lock watch,
-// the test helpers' pools), and every connection opened from ConnConfig (Census, CheckVersions,
-// the measurements of benchtime, the reads of horizontest.Dialed). Sent at startup, a setting is
-// the session's default rather than a SET: `discard all` (pgmigrate.ResetSession) and `reset all`
-// keep it, and it replaces whatever the connection string sets for the same name.
+// among them, and so every purpose pool PurposePool.Open copies from its configuration and every
+// connection opened from Pool.Config (the server process registry's pool, the migration runner's
+// lock watch, the test helpers' pools), and every connection opened from ConnConfig (Census,
+// CheckVersions, the measurements of benchtime, the reads of horizontest.Dialed). Sent at
+// startup, a setting is the session's default rather than a SET: `discard all`
+// (pgmigrate.ResetSession) and `reset all` keep it, and it replaces whatever the connection string
+// sets for the same name.
 //
 // jit = off. A server built with LLVM JIT (pg_jit_available(); the official postgres image and the
 // pgdg packages are) compiles a statement, again at each execution, when the planner's estimate of

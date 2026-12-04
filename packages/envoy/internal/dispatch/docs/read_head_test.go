@@ -104,7 +104,7 @@ func newReadPair(t *testing.T) readPair {
 	artifactID := createDocument(t, database, "# First")
 	writer, _ := newTestServiceInstance(t, database)
 	second := storetest.SecondProcess(t, database)
-	loads := &loadCountingStore{VersionedStore: NewPgVersioned(second)}
+	loads := &loadCountingStore{VersionedStore: testVersioned(t, second)}
 	reader := newReadCacheService(t, second, loads)
 	seedServiceText(t, writer, artifactID, "The quick brown fox.\n\nSecond.\n")
 	settleCurrentGeneration(t, writer, artifactID)

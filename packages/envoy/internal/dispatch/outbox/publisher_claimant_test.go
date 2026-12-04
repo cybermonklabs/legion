@@ -570,7 +570,7 @@ func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 	// The asker's follower route comes after the claimant's, so failing it ends the first attempt
 	// with the claimant already reached.
 	publisher := &recordingPublisher{failTopic: askerTopic}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	stop, retryNow := startRetryTest(t, outboxOn(t, database, publisher, broker))
 	defer stop()
 
 	waitFor(t, "the first attempt backed off after reaching the claimant", func() bool {

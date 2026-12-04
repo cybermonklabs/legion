@@ -308,7 +308,7 @@ func newHeldWriteFixture(t *testing.T, settle time.Duration, configure ...func(*
 	f := &heldWriteFixture{settles: clocktest.New(time.Now()), headers: http.Header{"X-Dispatch-User": []string{"alice"}}}
 	f.handler, f.database = newInteractionHandler(t, func(database *store.Store) docs.API {
 		f.persistence = &recordingVersionedStore{
-			PgVersioned: docs.NewPgVersioned(database),
+			PgVersioned: testVersioned(t, database),
 			updates:     make(chan struct{}, 8),
 		}
 		f.docs = docs.New(docs.Deps{

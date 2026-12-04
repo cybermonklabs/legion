@@ -119,6 +119,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -161,6 +163,28 @@ const (
 	// horizonPersistTimeout bounds one such write.
 	horizonPersistTimeout = 2 * time.Second
 )
+
+// HorizonPoolSize bounds the pool the event log's safe horizon (Horizon) works through
+// (HorizonPurpose). The server keeps one Horizon, whose concurrent callers share the one
+// observation in flight, so one connection serves every observation. The other statements the
+// Horizon runs share both connections with it: the stall diagnosis and the write of the proven
+// horizon (event_horizon), which run after an observation has released its waiters, and the reads
+// every GET /auth/whoami and the relay's first start make (a mark, the oldest transaction that can
+// write the event log, the persisted horizon), each one statement.
+const HorizonPoolSize = 2
+
+// HorizonPurpose is the pool the event log's safe horizon (Horizon) takes its observations, its
+// marks and the reads beside them, its stall diagnosis and its persist write through. Every reader
+// that pages the event log by a global id cursor - the event stream relay, the delivery hub, a
+// references read since a cursor - reads only up to what an observation has proven safe. Under load
+// the API's requests queue for the shared pool's connections, and an observation queued behind
+// them holds back every live reader of the event log; on a pool of its own it waits for none of
+// them, and holds no connection a request could use. Like every purpose pool it is outside the
+// nested-acquire guard, because a separate pool cannot close the cycle the guard prevents: none of
+// those statements (each one batch or one row) asks for a second connection while it holds one.
+// cmd/dispatch declares one per process, which the API server's Horizon and the document service's
+// block-index Horizon both observe through, and closes it before the shared pool.
+var HorizonPurpose = store.Purpose{Name: "event horizon", Size: HorizonPoolSize}
 
 // persistHorizonSQL writes H ($1) to event_horizon with $2, the created_at of the event at H as the
 // observation that saw it read it, keeping the higher value, unless the row holds a value of a log
@@ -294,7 +318,7 @@ type Horizon struct {
 	warnedAt     time.Time
 	failWarnedAt time.Time
 	// diagnosing is whether a warnStall is in flight. Its pg_stat_activity scan runs on h.db,
-	// which for a server is the horizon pool (horizonPoolSize, store/pool.go): the two
+	// which for a server is the horizon pool (HorizonPoolSize, HorizonPurpose): the two
 	// connections the horizon's own observations use. One diagnosis is bounded by
 	// horizonDiagnosisTimeout and cannot overlap the next at the production warnEvery, but a
 	// test process runs warnEvery an order of magnitude below that bound, and several

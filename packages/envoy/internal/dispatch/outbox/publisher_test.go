@@ -1250,7 +1250,7 @@ func TestRunRetriesSubscriptionRemovedWhenTheAuthorRoutePublishFails(t *testing.
 	// author-route publish must leave the event unpublished so the outbox
 	// retries, rather than losing the removed session's only notice for good.
 	publisher := &recordingPublisher{failTopic: "notifications.agent.planner"}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	stop, retryNow := startRetryTest(t, outboxOn(t, database, publisher, broker))
 	defer stop()
 
 	waitFor(t, "issue-topic publication despite the failing author route", func() bool {
@@ -1756,7 +1756,7 @@ func TestRunRetriesEventWhenRequiredRoleRouteFails(t *testing.T) {
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Retry role delivery"},
 	})
 	publisher := &recordingPublisher{failTopic: "notifications.role.legion-controller-x"}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	stop, retryNow := startRetryTest(t, outboxOn(t, database, publisher, broker))
 	defer stop()
 
 	waitFor(t, "issue topic publication despite a failing role route", func() bool {
@@ -1794,7 +1794,7 @@ func TestRunRetriesEventWhenRequiredAuthorRouteFails(t *testing.T) {
 		}},
 	})
 	publisher := &recordingPublisher{failTopic: "notifications.agent.writer"}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	stop, retryNow := startRetryTest(t, outboxOn(t, database, publisher, broker))
 	defer stop()
 
 	waitFor(t, "issue topic publication despite a failing author route", func() bool {
@@ -1827,7 +1827,7 @@ func TestRunRetriesFailedIssuePublication(t *testing.T) {
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Retry me"},
 	})
 	publisher := &recordingPublisher{failures: 1, attempt: make(chan struct{}, 1)}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	stop, retryNow := startRetryTest(t, outboxOn(t, database, publisher, broker))
 	defer stop()
 
 	testwait.Receive(t, "the initial publication attempt", publisher.attempt)
@@ -1988,7 +1988,7 @@ func TestRunReplacesOverflowedSubscriptionWithoutBusyLoop(t *testing.T) {
 		Payload:  model.Message{ID: "message-1", IssueKey: new("T-1"), Body: "Retry me"},
 	})
 	publisher := &blockingFailPublisher{started: make(chan struct{}), release: make(chan struct{})}
-	outbox := outboxOn(database, publisher, broker)
+	outbox := outboxOn(t, database, publisher, broker)
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
 
@@ -2076,15 +2076,29 @@ func TestRunSettlesAPriorityEventPublishedWithoutASend(t *testing.T) {
 // run runs an outbox on database, publishing through publisher, until the returned func stops it.
 func run(t *testing.T, database *store.Store, publisher Publisher, broker *events.Broker) func() {
 	t.Helper()
-	return runOn(t, outboxOn(database, publisher, broker))
+	return runOn(t, outboxOn(t, database, publisher, broker))
 }
 
 // outboxOn is the outbox run runs: on database, publishing through publisher, its LISTEN
-// connection on database's pool and every role's holder held (withHeldRoles). The attempt test
-// builds it here to set a hook (restReading) before Run starts; a test that needs other Deps, as
-// the idle test does, builds its own with New. Either runs it with runOn.
-func outboxOn(database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {
-	return New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener}))
+// connection dialled from a listener pool beside database's (storetest.Listener) and every role's
+// holder held (withHeldRoles). The attempt test builds it here to set a hook (restReading) before
+// Run starts; a test that needs other Deps, as the idle test does, builds its own with New. Either
+// runs it with runOn.
+func outboxOn(t testing.TB, database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {
+	return New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: storetest.Listener(t, database.Pool)}))
+}
+
+// openOutboxPool is a pool of PoolPurpose beside database's, under its decorators, as cmd/dispatch
+// opens the outbox's own, closed after t ends.
+func openOutboxPool(t testing.TB, database *store.Store) *store.Pool {
+	t.Helper()
+	purpose := store.NewPurposePool(database.Pool, PoolPurpose)
+	t.Cleanup(purpose.Close)
+	opened, err := purpose.Open()
+	if err != nil {
+		t.Fatalf("open the outbox's pool: %v", err)
+	}
+	return store.NewPool(opened, store.WithSameDecorators(database.Pool))
 }
 
 // runDeps runs New(deps) until the returned func stops it (runOn). A test that needs more of

@@ -249,7 +249,7 @@ func (r *rig) publishAll(t *testing.T) {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: r.database, Publisher: r.sent, Broker: r.broker, Listen: r.database.Pool.Listener,
+			Store: r.database, Publisher: r.sent, Broker: r.broker, Listen: storetest.Listener(t, r.database.Pool),
 			RoleClaims: heldRoles{}, Sessions: heldRoles{},
 		}).Run(ctx)
 	}()

@@ -147,12 +147,12 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		for _, connection := range idle {
 			connection.Release()
 		}
-		listener, err := traced.Listener(ctx)
+		listener, err := storetest.Listener(t, traced)(ctx)
 		if err != nil {
 			t.Fatalf("dial a listener: %v", err)
 		}
 		_ = listener.Close(ctx)
-		dedicated, err := traced.Dedicated(ctx, "asof-decorator-test")
+		dedicated, err := storetest.Dedicated(t, traced)(ctx, "asof-decorator-test")
 		if err != nil {
 			t.Fatalf("dial a dedicated connection: %v", err)
 		}
@@ -483,18 +483,19 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if _, err := traced.BeginTx(cancelled, pgx.TxOptions{BeginQuery: "begin"}); !refusedAtCut(err, "BeginTx with BeginQuery") {
 			t.Errorf("a transaction at the cut that names its begin query: %v, want it refused", err)
 		}
-		// Listener and Dedicated are outside the nested-acquire guard, so a caller holding a
+		// Hijack and Dedicated are outside the nested-acquire guard, so a caller holding a
 		// connection is refused them at the cut all the same.
 		held, release := store.HoldsConnection(cancelled)
 		defer release()
+		listen, dedicate := storetest.Listener(t, traced), storetest.Dedicated(t, traced)
 		for _, asked := range []context.Context{cancelled, held} {
-			if connection, err := traced.Listener(asked); !refusedAtCut(err, "Listener") {
+			if connection, err := listen(asked); !refusedAtCut(err, "Listener") {
 				if connection != nil {
 					_ = connection.Close(context.Background())
 				}
 				t.Errorf("a listening connection at the cut: %v, want it refused", err)
 			}
-			if connection, err := traced.Dedicated(asked, "asof-decorator-test"); !refusedAtCut(err, "Dedicated") {
+			if connection, err := dedicate(asked, "asof-decorator-test"); !refusedAtCut(err, "Dedicated") {
 				if connection != nil {
 					_ = connection.Close(context.Background())
 				}

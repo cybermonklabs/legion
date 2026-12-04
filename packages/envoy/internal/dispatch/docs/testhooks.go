@@ -115,7 +115,9 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 	}); err != nil {
 		return fmt.Errorf("write render-only violation: %w", err)
 	}
-	if _, err := NewPgVersioned(database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
+	versioned := NewPgVersioned(database)
+	defer versioned.Close()
+	if _, err := versioned.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
 		return fmt.Errorf("persist render-only violation: %w", err)
 	}
 	return nil
@@ -162,6 +164,7 @@ var OutsideSchemaCorruptionsForTest = []OutsideSchemaCorruptionForTest{
 // pmdoc.Update's validation while no room holds the document.
 func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artifactID string, change func(*crdt.Transaction, *crdt.YXmlFragment) error) error {
 	versioned := NewPgVersioned(database)
+	defer versioned.Close()
 	loaded, err := versioned.Load(ctx, artifactID)
 	if err != nil {
 		return fmt.Errorf("load document before crafted update: %w", err)
@@ -218,7 +221,9 @@ func appendSchemaInvalidUpdate(ctx context.Context, database *store.Store, artif
 	doc.Transact(func(transaction *crdt.Transaction) {
 		fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
 	})
-	if _, err := NewPgVersioned(database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
+	versioned := NewPgVersioned(database)
+	defer versioned.Close()
+	if _, err := versioned.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
 		return fmt.Errorf("append crafted document update: %w", err)
 	}
 	return nil
@@ -228,6 +233,7 @@ func appendSchemaInvalidUpdate(ctx context.Context, database *store.Store, artif
 // the first paragraph's text, which the tree reader refuses and pmdoc.Update cannot diff against.
 func appendTextEmbed(ctx context.Context, database *store.Store, artifactID string) error {
 	versioned := NewPgVersioned(database)
+	defer versioned.Close()
 	loaded, err := versioned.Load(ctx, artifactID)
 	if err != nil {
 		return fmt.Errorf("load document before crafted embed: %w", err)
@@ -265,6 +271,7 @@ func appendTextEmbed(ctx context.Context, database *store.Store, artifactID stri
 // as could write.
 func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifactID string) error {
 	versioned := NewPgVersioned(database)
+	defer versioned.Close()
 	loaded, err := versioned.Load(ctx, artifactID)
 	if err != nil {
 		return fmt.Errorf("load document before crafted link: %w", err)

@@ -244,7 +244,7 @@ func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	reader := newReadCacheService(t, database, versioned)
 	seedServiceText(t, reader, artifactID, "# Heading\n\nwrite 0\n")
 	headingID := firstBlockID(t, reader, artifactID)

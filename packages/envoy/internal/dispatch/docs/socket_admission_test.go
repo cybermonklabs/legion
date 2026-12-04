@@ -648,7 +648,7 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	testcleanup.Add(t, letLoad)
 	// The load holds inside its own read of the store, once that read has returned and before
 	// Load hands it back, which is where LoadDoc makes it: after takePreload has found nothing.
-	store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID, during: func() {
+	store := &insideFirstLoadStore{VersionedStore: testVersioned(t, database), room: artifactID, during: func() {
 		close(reading)
 		<-release
 	}}

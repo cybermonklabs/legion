@@ -2670,7 +2670,9 @@ func awaitMarkProjection(t *testing.T, database *store.Store, artifactID, markID
 
 func findMarkProjection(t *testing.T, database *store.Store, artifactID, markID string) (map[string]any, bool) {
 	t.Helper()
-	loaded, err := docs.NewPgVersioned(database).Load(context.Background(), artifactID)
+	versioned := docs.NewPgVersioned(database)
+	defer versioned.Close()
+	loaded, err := versioned.Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load persisted document: %v", err)
 	}

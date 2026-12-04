@@ -583,6 +583,21 @@ func main() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
+	// The purpose pools this process declares beside the shared pool, each by its user's Purpose,
+	// each opened at its first use: the health probe's (/healthz, the boot's probe and shutdown's
+	// probes), the listener pool every LISTEN and dedicated connection is dialled from, the event
+	// horizon's, which the API's and the document service's Horizons both observe through, and the
+	// lease pool, which is handed out only as reservations (leaseCallers, below). The document
+	// service declares its own three (docs.RoomsPurpose and the others), the events outbox's is
+	// declared where the outbox is built, and the display tree fill's inside its Run. Shutdown
+	// closes them all (closePool): the health pool last, once the shared pool has closed.
+	health := store.NewPurposePool(database.Pool, processes.HealthPurpose)
+	listen := store.NewPurposePool(database.Pool, store.Purpose{Name: pglisten.DialPoolName, Size: pglisten.DialPoolSize})
+	horizon := store.NewPurposePool(database.Pool, events.HorizonPurpose)
+	leasePool := store.NewPurposePool(database.Pool, store.Purpose{Name: duty.LeasePoolName, Size: duty.LeasePoolSize})
+	listenDial := func(ctx context.Context) (*pgx.Conn, error) {
+		return store.Hijack(ctx, database.Pool, listen)
+	}
 
 	// A test process told to creates the elements its manifest stages for the next version. The
 	// switch is set before the first install and is apart from the manifest, so no reinstall
@@ -759,6 +774,10 @@ func main() {
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+			return store.Dedicated(ctx, database.Pool, listen, applicationName)
+		},
+		Horizon: horizon,
 	})
 	// The restoration below schedules settlements, whose version writes carry approvals, before
 	// the API is built: the form of The Spec is built first, and sets its gate on the service, so
@@ -841,6 +860,8 @@ func main() {
 		Files:          fileStore,
 		Lifetime:       ctx,
 		AnswersLatency: answersLatency,
+		Listen:         listen,
+		Horizon:        horizon,
 	}
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
@@ -981,7 +1002,7 @@ func main() {
 	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
 	//     renameRepositories above, repairIssueAsks after the parent status fix below, and the
 	//     embedding coverage pass (two processes' passes at once leave what one leaves).
-	leaseCallers, err := database.Pool.Leases()
+	leaseCallers, err := store.NewLeaseCallers(leasePool, duty.LeasePoolSize)
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
 		os.Exit(1)
@@ -1153,8 +1174,12 @@ func main() {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	var outboxPurpose *store.PurposePool
 	if natsClient != nil {
-		outboxPool, err := database.Pool.Outbox()
+		// The outbox's own pool (outbox.PoolPurpose), which serves under the shared pool's
+		// decorators.
+		outboxPurpose = store.NewPurposePool(database.Pool, outbox.PoolPurpose)
+		outboxPool, err := outboxPurpose.Open()
 		if err != nil {
 			slog.Error("dispatch: open the events outbox's pool", "error", err)
 			os.Exit(1)
@@ -1164,10 +1189,10 @@ func main() {
 		// by the windows this deployment gave its listeners (roleHolderWindows).
 		holders := roles.NewBuckets(natsClient, boot.RoleHolderWindows)
 		outboxPublisher = outbox.New(outbox.Deps{
-			Store:      &store.Store{Pool: outboxPool},
+			Store:      &store.Store{Pool: store.NewPool(outboxPool, store.WithSameDecorators(database.Pool))},
 			Publisher:  natsClient,
 			Broker:     broker,
-			Listen:     database.Pool.Listener,
+			Listen:     listenDial,
 			RoleClaims: holders,
 			Sessions:   holders,
 			KeptLanes:  natsClient,
@@ -1193,7 +1218,7 @@ func main() {
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
 	// one connection per process can answer for that, so the woken loops' wakes and the document
 	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
-	// still hold listener connections of their own (store.Pool.Listener).
+	// still hold listener connections of their own, from the same listener pool (store.Hijack).
 	//
 	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
 	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
@@ -1203,7 +1228,7 @@ func main() {
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
+			return store.Dedicated(ctx, database.Pool, listen, docs.ListenerApplicationPrefix+documentService.ProcessID())
 		},
 	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
@@ -1747,7 +1772,7 @@ func main() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+	handler := dispatchHandler(routesHandler, met, health, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
@@ -1772,7 +1797,7 @@ func main() {
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
-	registration, err := joinRegistry(ctx, database, processes.Instance{
+	registration, err := joinRegistry(ctx, database, health, processes.Instance{
 		Commit:           buildCommit,
 		DashboardBuild:   dashboardBuild.Build,
 		SigningKeys:      signingKey.Fingerprints(),
@@ -1818,7 +1843,11 @@ func main() {
 		waitCounts()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
+	pools := processPools{shared: database.Pool, documents: documentService, features: []*store.PurposePool{listen, leasePool, horizon}, health: health}
+	if outboxPurpose != nil {
+		pools.features = append(pools.features, outboxPurpose)
+	}
+	if err := serveUntilStopped(ctx, cancel, server, listener, pools, waitBackground, waitIntakes,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain); err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
@@ -2953,10 +2982,11 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 // so whoever reaches Dispatch's HTTP port can read it, and registry serves it.
 //
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
-// every answer the process writes.
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.Handler {
+// every answer the process writes. health is the health probe's pool /healthz reads through
+// (processes.HealthPurpose); nil is a process with no database, whose probe answers 503.
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, health *store.PurposePool, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer, issuers, reads))
+	mux.Handle("GET /healthz", healthzHandler(health, natsClient, publisher, fileStore, commit, announcer, issuers, reads))
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.Handle("GET /metrics", registry.Handler())
 	mux.Handle("/", handler)
@@ -3235,9 +3265,10 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 }
 
 // healthzHandler answers the readiness probe: 200 while this process can serve requests, which is
-// while Postgres answers on the health pool's own connection, and 503 while it does not; `ok` says
-// the same. The store's block schema never decides it: a store a newer build migrated is installed
-// at this build's own version (pmdoc.Install), and the process keeps serving, so a release that
+// while Postgres answers on the health pool's own connection (health, store.Healthy), and 503
+// while it does not; `ok` says the same. The store's block schema never decides it: a store a
+// newer build migrated is installed at this build's own version (pmdoc.Install), and the process
+// keeps serving, so a release that
 // ships a type migration takes no process of the previous build out of service. Nothing
 // here waits on the shared pool, and each probe bounds its own wait
 // (store.healthProbeTimeout, files.healthTimeout), which records why a probe that answers late is
@@ -3304,7 +3335,7 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // api/request_keys.go): the deploy check reads it (scripts/e2e/lib/dispatch-keyed-comment.ts), since
 // an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
 // binary, never of the probe, so it is true whatever the database or NATS answer.
-func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.HandlerFunc {
+func healthzHandler(health *store.PurposePool, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.HandlerFunc {
 	var reportedCommit *string
 	if commit != "" {
 		reportedCommit = &commit
@@ -3325,14 +3356,14 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 		} else {
 			close(filesProbed)
 		}
-		databaseOK := database != nil && database.Pool != nil
+		databaseOK := health != nil
 		var schemaVersion *int
 		if databaseOK {
 			// A 503 that records no reason works against the point of the probe: a closed
 			// pool, a deadline on a stalled link, an authentication failure and a refused
 			// dial are four incidents with four next steps, and the body distinguishes
 			// none of them. One line per failed poll, for as long as the outage lasts.
-			version, err := database.Pool.Healthy(req.Context())
+			version, err := store.Healthy(req.Context(), health)
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
 				databaseOK = false

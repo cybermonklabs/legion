@@ -32,7 +32,7 @@ import (
 )
 
 // busyPoolSize is the shared pool's size in the busy case. A full pool is what the case needs, of
-// any size; filling one of production's store.sharedPoolSize would hold that many server
+// any size; filling one of production's store.SharedPoolSize would hold that many server
 // connections while the other packages' tests share the server, past a default Postgres's
 // hundred.
 const busyPoolSize = 8
@@ -851,11 +851,8 @@ func wiredOutbox(t *testing.T, database *store.Store, client *bus.Client, publis
 // registrations on roleRigNow, so a row on one passes roles.Windows{Now: roleRigNow}.
 func wiredOutboxJudgedBy(t *testing.T, database *store.Store, client *bus.Client, publisher Publisher, broker *events.Broker, windows roles.Windows) *Outbox {
 	t.Helper()
-	pool, err := database.Pool.Outbox()
-	if err != nil {
-		t.Fatalf("open the outbox's pool: %v", err)
-	}
+	pool := openOutboxPool(t, database)
 	holders := roles.NewBuckets(client, windows)
-	return New(Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
+	return New(Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: storetest.Listener(t, database.Pool),
 		RoleClaims: holders, Sessions: holders})
 }

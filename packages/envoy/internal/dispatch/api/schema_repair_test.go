@@ -21,7 +21,9 @@ import (
 // loadStoredDocument is the document artifactID's stored history decodes to.
 func loadStoredDocument(t *testing.T, database *store.Store, artifactID string) *crdt.Doc {
 	t.Helper()
-	loaded, err := docs.NewPgVersioned(database).Load(context.Background(), artifactID)
+	versioned := docs.NewPgVersioned(database)
+	defer versioned.Close()
+	loaded, err := versioned.Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load stored document: %v", err)
 	}

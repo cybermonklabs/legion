@@ -501,7 +501,7 @@ func startFillWith(t *testing.T, db *store.Store, released <-chan struct{}, serv
 // release's notification.
 func releasedWake(t *testing.T, db *store.Store) <-chan struct{} {
 	t.Helper()
-	hub := &pglisten.Hub{Owner: "textversions test", Dial: db.Pool.Listener}
+	hub := &pglisten.Hub{Owner: "textversions test", Dial: storetest.Listener(t, db.Pool)}
 	wake := make(chan struct{}, 1)
 	hub.Handle(duty.HoldReleasedChannel, func(payload string) {
 		if payload != fillHoldName {

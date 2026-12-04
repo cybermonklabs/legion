@@ -18,7 +18,7 @@ import (
 )
 
 // This file stores a room's browser updates in batches on the room-appends pool
-// (store.Pool.RoomAppends): one transaction stores a run of the room's queued updates in the
+// (RoomAppendsPurpose): one transaction stores a run of the room's queued updates in the
 // room's commit order, one row per update. ygo's persistence worker calls StoreUpdateContext with
 // an update; StoreUpdateContext calls AppendRoomFlush, which runs appendRoomTx.
 //
@@ -41,6 +41,31 @@ import (
 // when the update's class is marked stored or a suppression slot takes an update with no class,
 // which leave the update to another writer, and when the gate refuses the update (ErrIssueClosed)
 // or cuts it (RoomFlush.cut). It fails the room (failRoom) before it returns an error.
+
+// RoomAppendsPoolSize bounds the connections the document rooms' browser updates are stored on
+// (RoomAppendsPurpose). appendRoomTx takes one for each transaction it runs, a room's batch of
+// browser updates and the append of its parked bytes among them, and a room's load can open one
+// ahead of its first batch (warmRoomAppends). A room's queued browser updates are stored together,
+// in one transaction, so a room holds a connection for its batch's few round trips, and a handful
+// of connections serve many rooms writing at once. Eight is twice the rooms pool (RoomsPoolSize)
+// and an eighth of the shared one (store.SharedPoolSize): every connection here is one more in the
+// server's total against the database's limit, so it is small on purpose, and a room that finds
+// all eight held waits until one is given back.
+//
+// It cannot deadlock. A batch holds its connection and the document's advisory lock and takes no
+// other connection (store.HoldsConnection stays on its context, so a read of the shared pool under
+// it is refused), and no holder of a document lock ever waits for a connection of this pool:
+// settlements, live writes and the other withRoomLock callers take theirs where they always have,
+// so every holder of a lock a batch can wait on finishes without one of these connections.
+const RoomAppendsPoolSize = 8
+
+// RoomAppendsPurpose is where a document room stores its browser updates: a batch of one room's
+// queued updates takes a connection here, holds it and the document's advisory lock for one
+// transaction, and gives it back (RoomAppendsPoolSize says why that cannot deadlock). On a pool of
+// their own the appends wait for no request and hold no connection a request could use, and a
+// request waits for none of them. Its connections name themselves dispatch-room-appends in
+// pg_stat_activity.
+var RoomAppendsPurpose = store.Purpose{Name: "document room appends", Size: RoomAppendsPoolSize, ApplicationName: "dispatch-room-appends"}
 
 // roomAppendLinger is how long after the room's observer took an update the update's call can
 // wait for more of the room's updates before it runs its batch (roomBatchThrough,
@@ -116,7 +141,7 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // document owing a settlement (appendWrites).
 //
 // It takes the room's in-process lock and then a connection of the room-appends pool
-// (store.Pool.RoomAppends), through holdRoom, and sends on that connection, in order: a pipeline
+// (RoomAppendsPurpose), through holdRoom, and sends on that connection, in order: a pipeline
 // that takes the document's session-level advisory lock, begins and reads the gate
 // (queueAppendGate); the gate read again under a prune checkpoint's ceiling when the first read
 // finds one; the reads gateAppend makes of a replaced history (storedHistoryHolds); and, once
@@ -135,7 +160,7 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // (ErrIssueClosed when it admits no update of the run, ErrRoomBehindHead) or appendWrites.
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
-		appends, err := p.store.Pool.RoomAppends()
+		appends, err := p.pools.roomAppends.Open()
 		if err != nil {
 			return nil, err
 		}
@@ -402,13 +427,13 @@ func (s *Service) suppressionQueued(room string) bool {
 	return len(s.suppressed[room]) > 0
 }
 
-// warmRoomAppends opens a connection of the room-appends pool (store.Pool.RoomAppends) on a
+// warmRoomAppends opens a connection of the room-appends pool (RoomAppendsPurpose) on a
 // goroutine of its own and gives it back to the pool, when the pool holds no connection and no
 // other warm-up runs (warmingAppends), so a room's next batch can find one idle rather than dial
 // one while its update waits to be durable. It does not wait for the open and drops its error.
 // onLoadDocument calls it.
 func (s *Service) warmRoomAppends() {
-	appends, err := s.store.Pool.RoomAppends()
+	appends, err := s.pools.roomAppends.Open()
 	if err != nil || appends.Stat().TotalConns() > 0 || !s.warmingAppends.CompareAndSwap(false, true) {
 		return
 	}

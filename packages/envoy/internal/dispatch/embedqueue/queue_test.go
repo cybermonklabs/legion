@@ -2298,7 +2298,7 @@ func TestAWriteIsEmbeddedOnItsNotification(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "NTFY", "NTFY-1", "Written before the queue started")
-	hub := &pglisten.Hub{Owner: "embedqueue test", Dial: database.Pool.Listener}
+	hub := &pglisten.Hub{Owner: "embedqueue test", Dial: storetest.Listener(t, database.Pool)}
 	wake := hub.Wake(WakeChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
@@ -2540,7 +2540,7 @@ func TestEnqueueNotifiesOnlyWhenItWritesARow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	listener, err := database.Pool.Listener(ctx)
+	listener, err := storetest.Listener(t, database.Pool)(ctx)
 	if err != nil {
 		t.Fatalf("open a listening connection: %v", err)
 	}

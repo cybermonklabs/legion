@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -167,17 +168,13 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 		ctx, cancel := context.WithCancel(t.Context())
-		leases, err := r.pool.Leases()
-		if err != nil {
-			cancel()
-			t.Fatal(err)
-		}
+		leases := storetest.LeaseCallers(t, r.pool)
 		lease, err := leases.For(windowReconcileLease)
 		if err != nil {
 			cancel()
 			t.Fatal(err)
 		}
-		hub := &pglisten.Hub{Owner: "window-test", Dial: r.pool.Listener}
+		hub := &pglisten.Hub{Owner: "window-test", Dial: storetest.Listener(t, r.pool)}
 		wake := hub.Wake(MergeWindowRefreshChannel)
 		listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
 		go func() { defer close(listenerDone); hub.Run(ctx) }()

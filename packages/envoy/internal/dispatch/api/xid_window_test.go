@@ -463,7 +463,7 @@ func TestXidWindowDocumentRebuild(t *testing.T) {
 	var broken *invalidLoadOnceStore
 	f := newXidFixture(t, testServerOptions{
 		persistence: func(database *store.Store) docs.VersionedStore {
-			broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
+			broken = &invalidLoadOnceStore{VersionedStore: testVersioned(t, database), invalid: make(map[string]bool)}
 			return broken
 		},
 	}, "")

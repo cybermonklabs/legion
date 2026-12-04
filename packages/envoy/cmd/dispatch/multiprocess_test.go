@@ -3860,7 +3860,7 @@ func TestSyncedEditorWaitsForItsOwnAppend(t *testing.T) {
 	var began atomic.Int64
 	go func() { marked <- pair.markEditor(t.Name(), pair.a, dispatchTestLogin, artifactID, editor, &began) }()
 	// The tab's append is stored on the room-appends pool, whose connections name themselves
-	// dispatch-room-appends in pg_stat_activity (store's roomAppendsApplicationName). Every other
+	// dispatch-room-appends in pg_stat_activity (docs.RoomAppendsPurpose). Every other
 	// insert into doc_updates - a settlement's, a server write's (docs' append_writes.go and
 	// persistence.go) - runs on another pool, so the name tells the marker's append from them.
 	testwait.Until(t, "the marker's append to be waiting on the lock", func() (string, bool) {

@@ -33,7 +33,7 @@ func TestAFoldedHistoryReadsAsTheMergedHistory(t *testing.T) {
 	t.Parallel()
 	fixtures := readHistoryFixtures(t)
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	ctx := context.Background()
 	for index, fixture := range fixtures {
 		t.Run(fixture.Name, func(t *testing.T) {
@@ -79,7 +79,7 @@ func TestAFoldedHistoryReadsAsTheMergedHistory(t *testing.T) {
 func TestCompactionLeavesTheStateNotTheContentItDeleted(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	ctx := context.Background()
 	artifactID := createDocument(t, database, "history")
 	const recordBytes = 64 << 10
@@ -125,7 +125,7 @@ func TestCompactionLeavesTheStateNotTheContentItDeleted(t *testing.T) {
 func TestALoadAndACompactionKeepWhatTheDocumentParked(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	ctx := context.Background()
 	stored, lost, gone := parkedHistory(t)
 	artifactID := createDocument(t, database, "parked")
@@ -216,7 +216,7 @@ func TestALogWithASkippedClockRangeFoldsIntoItsState(t *testing.T) {
 		"AQdlO0cBAAMHaGVhZGluZwcAZTsGBABlPBFjbG1pZ3BjYyBnbW8gYmZnaSgAZTsCaWQBdwMzNDnGZTNlNARjb2RlBHRydWXGZRFlEgRjb2RlBG51bGzEAQUBBgdvZWJocGFoAgECBwMLAmUDFAE4ATwS",
 	)
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	ctx := context.Background()
 	artifactID := createDocument(t, database, "skip")
 	for _, row := range rows {
@@ -298,7 +298,7 @@ func TestACompactionBeforeAMissingUpdateLosesNothingOnceItArrives(t *testing.T) 
 		"AQFlB8RlAWUCA2JmZwA=",
 	)
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	ctx := context.Background()
 	artifactID := createDocument(t, database, "gap")
 	for index, row := range rows {
@@ -355,7 +355,7 @@ func TestACompactedDocumentKeepsItsOrderThroughLaterUpdates(t *testing.T) {
 		"AAFlAQAB",
 	)
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	ctx := context.Background()
 	artifactID := createDocument(t, database, "right-origin")
 	for index, row := range rows {
@@ -400,7 +400,7 @@ func TestALogTheFoldCannotApplyIsLoadedMergedAndKept(t *testing.T) {
 	t.Parallel()
 	rows, _ := unfoldableHistory()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	shrinkPendingItems(t, nil, versioned)
 	ctx := context.Background()
 	artifactID := createDocument(t, database, "unfoldable")

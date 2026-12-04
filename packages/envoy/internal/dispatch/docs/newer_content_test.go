@@ -35,7 +35,9 @@ func newerContentDocument(t *testing.T) (*Service, string) {
 // InjectUnknownElementForTest wrote, and the head version that history stands at.
 func storedHoldsUnknownElement(t *testing.T, service *Service, artifactID string) (bool, int64) {
 	t.Helper()
-	loaded, err := NewPgVersioned(service.store).Load(context.Background(), artifactID)
+	versioned := NewPgVersioned(service.store)
+	defer versioned.Close()
+	loaded, err := versioned.Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load the stored document: %v", err)
 	}

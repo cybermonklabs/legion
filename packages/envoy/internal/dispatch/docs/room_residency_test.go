@@ -958,8 +958,8 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 				seedServiceText(t, service, artifactID, markdown(paragraphs, "before"))
 				// Every trial's transaction runs on a connection of its own that the pool does
 				// not own: Acquire takes one out of the pool and Hijack removes it from the
-				// pool altogether, which is how this repository's own Pool.Listener gets a
-				// connection no Close of the pool waits for (store/pool.go:318-335). A trial
+				// pool altogether, which is how this repository's own store.Hijack gets a
+				// connection no Close of the pool waits for (store/pool.go, hijack). A trial
 				// that ends while it owns the transaction gives the connection back by closing
 				// it in the release below; a trial whose commit is still in flight leaves it
 				// where it is, since nothing may take a connection a live Commit is writing,
@@ -971,8 +971,8 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 					t.Fatal(err)
 				}
 				conn := pooled.Hijack()
-				// Bounded, as Pool.Dedicated bounds the close of the connection it hijacked
-				// (pool.go:350-356): a connection that went half-open must not hold the trial
+				// Bounded, as store.Dedicated bounds the close of the connection it hijacked
+				// (store/pool.go): a connection that went half-open must not hold the trial
 				// in its Terminate.
 				closeConn := func() {
 					terminate, cancel := context.WithTimeout(context.Background(), 5*time.Second)

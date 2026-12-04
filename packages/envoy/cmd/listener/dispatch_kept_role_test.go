@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -102,7 +103,7 @@ func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *d
 	stopped := make(chan struct{})
 	go func() {
 		outbox.New(outbox.Deps{
-			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
+			Store: database, Publisher: publisher, Broker: broker, Listen: storetest.Listener(t, database.Pool),
 			RoleClaims: holders, Sessions: holders, KeptLanes: harness.client,
 		}).Run(ctx)
 		close(stopped)

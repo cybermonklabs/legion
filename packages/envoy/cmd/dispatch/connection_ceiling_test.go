@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 )
 
-// Every Dispatch process a test starts against one Postgres may open store.ConnectionsPerProcess
-// connections, so n processes running at once need n * store.ConnectionsPerProcess beside the
+// Every Dispatch process a test starts against one Postgres may open testlimits.ConnectionsPerProcess
+// connections, so n processes running at once need n * testlimits.ConnectionsPerProcess beside the
 // slots Postgres reserves for superusers. A server that allows fewer does not fail where the
 // arithmetic is wrong. It fails later and elsewhere: a room that cannot take a connection (503
 // DOC_SERVICE_UNAVAILABLE), a socket dropped mid-read, a lease that cannot be taken, or a process
@@ -68,7 +68,7 @@ func requireConnectionCeiling(t *testing.T, databaseURL string) (release func())
 	defer conn.Close(ctx)
 	allowed := serverInt(t, conn, "max_connections")
 	reserved := serverInt(t, conn, "superuser_reserved_connections")
-	opened := processes * store.ConnectionsPerProcess
+	opened := processes * testlimits.ConnectionsPerProcess
 	need := opened + reserved
 	if allowed >= need {
 		return release
@@ -78,7 +78,7 @@ func requireConnectionCeiling(t *testing.T, databaseURL string) (release func())
 	// the minimum for one process refuses the next row that runs more.
 	suite := testlimits.ServerConnections + reserved
 	t.Fatalf("this start would run %d Dispatch process(es) at once in this test binary, which may open %d "+
-		"connections (store.ConnectionsPerProcess=%d each), against a Postgres that allows %d with %d of "+
+		"connections (testlimits.ConnectionsPerProcess=%d each), against a Postgres that allows %d with %d of "+
 		"them reserved for superusers. The server must allow at least %d for this start, and %d for the "+
 		"whole suite (testlimits.ServerConnections + the reserve). A smaller one does not fail here but "+
 		"later, as 53300 refusals inside a room, a lease or a socket.\n"+
@@ -90,7 +90,7 @@ func requireConnectionCeiling(t *testing.T, databaseURL string) (release func())
 		"- In a Legion pod whose legion-testpg still starts the server at 100 connections (an image "+
 		"built before legion-testpg was sized from testlimits), start a Postgres of your own on the "+
 		"issue's volume with -c max_connections=%d and point DISPATCH_TEST_DATABASE_URL at it.",
-		processes, opened, store.ConnectionsPerProcess, allowed, reserved, need, suite, suite, suite)
+		processes, opened, testlimits.ConnectionsPerProcess, allowed, reserved, need, suite, suite, suite)
 	return release
 }
 
@@ -127,10 +127,10 @@ func connectionRefusalCause(refused, databaseURL string) string {
 	}
 	return reason + fmt.Sprintf("The server allows max_connections=%d and has %d client backends open now "+
 		"(pg_stat_activity), while %d other Dispatch process(es) of this test binary run, each of which may "+
-		"open %d (store.ConnectionsPerProcess). The connection ceiling check counts only those processes; "+
+		"open %d (testlimits.ConnectionsPerProcess). The connection ceiling check counts only those processes; "+
 		"the rest are this binary's own pools and the server's other clients. Free the server's "+
 		"connections, or raise max_connections.",
-		allowed, open, dispatchProcessesRunning.Load(), store.ConnectionsPerProcess)
+		allowed, open, dispatchProcessesRunning.Load(), testlimits.ConnectionsPerProcess)
 }
 
 // serverInt is one integer setting of the server this test's database is on.

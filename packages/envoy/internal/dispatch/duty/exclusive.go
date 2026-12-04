@@ -15,13 +15,112 @@ import (
 )
 
 // Leases is the slice of a connection pool a lease needs, named here so this package depends on no
-// store: *pgxpool.Pool satisfies it, and the one the server passes is store.Pool.Leases, a pool of
-// its own so a pass that runs for minutes holds none of the shared pool's connections.
+// store: *pgxpool.Pool satisfies it, and the one the server passes is a reservation of its lease
+// pool (LeasePoolName, store.LeaseCallers.For), a pool of its own so a pass that runs for minutes
+// holds none of the shared pool's connections.
 type Leases interface {
 	// Acquire takes one connection the caller holds until it releases it: where a leased pass
 	// keeps its advisory lock, which Postgres scopes to the session that took it.
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
+
+// LeasePoolName names the server's lease pool: the pool a periodic maintenance loop takes the
+// connection it holds its lease on from, so that only one process runs each pass (Exclusive). The
+// lease is a session-level advisory lock, so it lives on one connection for the length of the pass
+// and dies with it; a connection of the shared pool held that long would be one fewer for every
+// request, and a pass that then read through the shared pool - which is what a pass does - would
+// be a caller holding two of its connections (store.ErrNestedAcquire). The intakes - the delivery
+// intakes and the Legion state intake - and the keyword fill take and renew their holds here too
+// (Hold), so a renewal never waits behind a request for a shared connection, and the keyword fill
+// writes its batches here beside its hold. cmd/dispatch declares the pool as a store.Purpose of
+// this name and LeasePoolSize, and hands it out only as reservations (store.NewLeaseCallers).
+const LeasePoolName = "loop leases"
+
+// LeasePoolSize bounds the lease pool (LeasePoolName): the pool the once-overall leases
+// (Exclusive), the intakes' holds (Hold: the two delivery intakes' and the Legion state intake's)
+// and the keyword fill's hold are taken on, and the keyword fill's batches run on. The requirement
+// is one connection per caller that can be using one at the same moment, and it is a caller and
+// not a lease or a hold that needs one.
+//
+// Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
+// because the other process holds the lease holds a connection for that round trip too. These
+// names are leased - the document compaction, the keyed writes' maintenance sweep
+// (api.RunMaintenanceSweep, which keeps the lease name suggestion-outcomes the suggestion sweep
+// carried that work under), the reference-excerpt reconciliation, the block-index reconciliation,
+// the reference forms drain (docs.RefsFormsLease, beside the block index on a goroutine of its
+// own), the term-statistics refresh, the GitHub webhook redelivery sweep, the CI reconcile pass
+// (cireconcile.Lease), the CI verify loop (cireconcile.VerifyLease, taken only by a pass with a
+// verify request to answer, beside a reconcile pass that holds its own for minutes), the
+// architecture import, the delivery reconcile, the edit-notice sweep, the
+// document settlement resumption (docs.Service.RunSettlementResumption), the repair of closed and
+// reopened issues' asks (api.RunIssueAskRepair), the per-issue Legion facts (legionfacts.Lease, a
+// pass on each of its three feeds' wakes, one PassRetry after a pass that failed and one soon
+// after a pass whose safe horizon held an event back), one per durable for its intake's take-over
+// (delivery.consumerLease, a name each for delivery-events, delivery-jobs and the Legion state
+// intake's legion-state-events) and the server process registry's prune (processes.RunPrune), the
+// embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the search items fill
+// (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
+// (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
+// merge-window-reconcile) and R25's one-time fix of parents' statuses at boot
+// (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one caller each, since each intake
+// takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
+// at once. The two fills are the ones that are no loop of a cadence: the embeddings fill labels
+// in a single pass of one to two hours and the search items fill writes the row of every
+// searchable item in a single pass, each holds its connection for the whole of its pass, tries
+// for its lease again every five minutes while another process makes that pass, and gives the
+// connection back for good once its record reads done, so each is counted here like any other
+// caller. The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
+// lease, since the transaction lock each of its batches and each of the fill's batches takes
+// serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
+// cursor row each of its pages holds for update serialises two processes by itself
+// (api/suggestion_outcomes.go).
+//
+// Each of the three intakes also holds its durable's hold, whose every statement is one statement
+// on a connection of this pool for that statement alone. Two can be in flight per intake at once:
+// the hold's renewal goroutine (Hold's renew, every 5 s, each bounded by the renew interval), and
+// the intake's own goroutine (HoldToken, TryHold, SetToken, Release, one at a time), whose
+// SetToken runs inside the take-over and so needs a connection beside the one its lease is held
+// on. That is six more callers.
+//
+// The keyword fill (textversions.Run) holds a hold of its own, search-text-versions-fill, for as
+// long as its process fills the keyword table. Its own goroutine takes and releases the hold and
+// runs the fill's batches and reads on this pool, one statement or one batch's transaction at a
+// time, and the hold's renewal goroutine renews it beside them, so a renewal never waits behind a
+// batch: that is two more callers (textversions.ReserveLeases).
+//
+// LeasePoolSize is exactly those callers: the headroom is zero. A renewal that waited
+// for a connection behind a compaction pass, which holds its lease for minutes, would see its hold
+// reported lost at the loss deadline and the durable's delivery stop, so the next caller added
+// here - a leased loop, or another hold - takes a connection of its own in this count. They
+// cannot come from the shared pool: a lease is held for the whole pass, which is minutes for the
+// compaction, and the shared pool's store.SharedPoolSize connections are what every request reads
+// through. The document compaction holds only its lease here: each document it compacts reads and
+// writes on the compaction pool (docs.CompactionPurpose).
+//
+// The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
+// lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
+// hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
+// one more, the per-issue Legion facts one more, the merge window reconcile one more and the
+// search items fill one more, and that is what they cost the instance: a serving process opens at
+// most 123 (testlimits.ConnectionsPerProcess), where it opened 112 without them, and the default
+// tier's 500 connections less PostgreSQL's 3 reserved slots still admit four app pods holding
+// connections at once (492 of 497) and still refuse five (615), exactly as they did at 112 (448
+// and 560), so none of them moves a replica boundary. A deployment on another tier reads SHOW
+// max_connections against its own roll, as store.SharedPoolSize's note says.
+//
+// Nothing counts the callers by hand. Each of them reserves one of these connections by name
+// before the server starts any of its loops, whether or not this configuration runs that loop
+// (store.LeaseCallers.For, cmd/dispatch/main.go), and the server refuses to serve unless the
+// reservations are exactly LeasePoolSize (store.LeaseCallers.Complete). So a leased loop or a hold
+// added without a connection here, and a connection added here without a caller, stops the
+// process at its start rather than leaving a renewal to wait behind a pass that runs for
+// minutes.
+//
+// The check sees only callers that reserve a name. store.LeaseCallers.For hands every name the same
+// pool, so a goroutine added inside a caller that has reserved already, and one reservation passed
+// to a second consumer, take a connection nothing counted, and the count still matches: each
+// caller that can hold a connection while another does needs a reservation of its own.
+const LeasePoolSize = 32
 
 // leaseNamespace is the first key of every loop lease ("LOOP"), and the reason a lease is taken in
 // the two-key form at all: Postgres keeps the two-key space apart from the single-key one, which

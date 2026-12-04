@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // issueKeyShape is a Dispatch issue key, `INFRA-431`, unanchored. Go's regular expressions and
@@ -214,6 +215,14 @@ type Deps struct {
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
+	// Listen is the listener pool (pglisten.DialPoolName) the delivery hub's, the event stream
+	// relay's and the test hooks' LISTEN connections are dialled from (store.Hijack), and Horizon
+	// the event horizon's pool (events.HorizonPurpose) the server's one events.Horizon observes
+	// through (server.horizon): cmd/dispatch passes the process's, which it closes, and hands the
+	// document service the same two (docs.Deps). A server registered with a Store and given
+	// neither declares its own beside the Store's pool, and closes them once lifetime ends.
+	Listen  *store.PurposePool
+	Horizon *store.PurposePool
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
 	// drawn as it opens. Nil draws it uniformly from [contracts.LiveSocketMinAge,
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
@@ -426,6 +435,9 @@ type DepsInput struct {
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
+	// Listen and Horizon are the process's listener pool and event horizon pool; see Deps.Listen.
+	Listen  *store.PurposePool
+	Horizon *store.PurposePool
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
@@ -545,6 +557,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
 		HorizonStallAfter:      input.HorizonStallAfter,
 		HorizonWarnEvery:       input.HorizonWarnEvery,
+		Listen:                 input.Listen,
+		Horizon:                input.Horizon,
 		ListenerRosterUncached: input.ListenerRosterUncached,
 		OutboxPublishes:        input.OutboxPublishes,
 		Metrics:                input.Metrics,
@@ -1170,10 +1184,29 @@ func (h *relatedMeaningSlot) release() {
 // a handler, the relay's first subscriber or the hub's, or on a goroutine of its own, as the event
 // log's boot mark does (takeBootMark), for a server that has a Store. The test hooks' listener is
 // one of those: it needs Deps.TestHooksEnabled and a Store and dials on a goroutine of its own,
-// since a process has to be listening before another process calls a hook.
+// since a process has to be listening before another process calls a hook. The listener and
+// event horizon pools it declares for a Store given none (Deps.Listen) open nothing until used.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
+	}
+	if deps.Store != nil {
+		var owned []*store.PurposePool
+		if deps.Listen == nil {
+			deps.Listen = store.NewPurposePool(deps.Store.Pool, store.Purpose{Name: pglisten.DialPoolName, Size: pglisten.DialPoolSize})
+			owned = append(owned, deps.Listen)
+		}
+		if deps.Horizon == nil {
+			deps.Horizon = store.NewPurposePool(deps.Store.Pool, events.HorizonPurpose)
+			owned = append(owned, deps.Horizon)
+		}
+		if len(owned) > 0 {
+			context.AfterFunc(lifetime, func() {
+				for _, pool := range owned {
+					pool.Close()
+				}
+			})
+		}
 	}
 	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,

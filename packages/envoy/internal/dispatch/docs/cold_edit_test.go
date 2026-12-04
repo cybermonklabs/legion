@@ -156,7 +156,7 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "# First")
-			store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID}
+			store := &insideFirstLoadStore{VersionedStore: testVersioned(t, database), room: artifactID}
 			deps := testServiceDeps(database)
 			deps.Persistence, deps.Settle = store, stagedAhead
 			service := New(deps)

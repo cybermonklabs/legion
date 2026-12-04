@@ -215,10 +215,7 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	// The process that is about to die, with a pool of its own on the same database: it takes
 	// the lease through the machinery the server takes it through and stands inside its pass.
 	dying := storetest.SecondProcess(t, database)
-	dyingCallers, err := dying.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the dying process's lease pool: %v", err)
-	}
+	dyingCallers := storetest.LeaseCallers(t, dying.Pool)
 	// The lease pool is handed out as reservations, one per caller that can be inside a lease
 	// statement at the same moment (`store.LeaseCallers`), so this holder takes a name of its
 	// own as the server's fill does.

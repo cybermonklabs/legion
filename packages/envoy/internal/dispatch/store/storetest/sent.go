@@ -131,10 +131,10 @@ func (r *SentStatements) blindTo(what string) {
 }
 
 // SentStore is a store on database's database whose every connection records what it sends in
-// sent: the pool's connections, and the lease and listener connections opened from its
-// configuration (store.Pool.Leases, store.Pool.Listener). It opens no encrypted connection, since
-// sent could not read one: a server that requires encryption refuses the connection, and the test
-// fails rather than reading nothing.
+// sent: the pool's connections, and those of every purpose pool opened from its configuration
+// (store.PurposePool: the lease and listener pools among them). It opens no encrypted connection,
+// since sent could not read one: a server that requires encryption refuses the connection, and the
+// test fails rather than reading nothing.
 func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store.Store {
 	t.Helper()
 	return &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {

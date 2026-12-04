@@ -15,8 +15,25 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The purposes this package's tests open purpose pools of: the server's own, which the packages
+// that use them declare (docs.RoomsPurpose, processes.HealthPurpose, events.HorizonPurpose and the
+// others) and which store's tests cannot import, since each of those packages imports store. The
+// lease pool's is the one duty declares, which store imports.
+var (
+	testRoomsPurpose       = Purpose{Name: "document rooms", Size: 4, ApplicationName: "dispatch-rooms"}
+	testRoomAppendsPurpose = Purpose{Name: "document room appends", Size: 8, ApplicationName: "dispatch-room-appends"}
+	testCompactionPurpose  = Purpose{Name: "document compaction", Size: 2, ApplicationName: "dispatch-compaction"}
+	testHealthPurpose      = Purpose{Name: "health probe", Size: 1, ApplicationName: "dispatch-health"}
+	testListenerPurpose    = Purpose{Name: "listener", Size: 1}
+	testLeasePurpose       = Purpose{Name: duty.LeasePoolName, Size: duty.LeasePoolSize}
+	testOutboxPurpose      = Purpose{Name: "events outbox", Size: 2}
+	testTextTreesPurpose   = Purpose{Name: "display tree fill", Size: 2}
+	testHorizonPurpose     = Purpose{Name: "event horizon", Size: 2}
 )
 
 // The pool refuses a second connection to a caller that already holds one of its transactions:
@@ -56,9 +73,11 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	if _, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, ErrNestedAcquire) {
 		t.Fatalf("second transaction with options: %v, want ErrNestedAcquire", err)
 	}
-	// Healthy is the deliberate exception: it probes its own pool, so it cannot close the
-	// cycle the guard prevents and must answer even for a caller holding a connection.
-	if _, err := database.Pool.Healthy(ctx); err != nil {
+	// The health probe is the deliberate exception: it probes its own pool, so it cannot close
+	// the cycle the guard prevents and must answer even for a caller holding a connection.
+	health := NewPurposePool(database.Pool, testHealthPurpose)
+	t.Cleanup(health.Close)
+	if _, err := Healthy(ctx, health); err != nil {
 		t.Fatalf("health probe inside a transaction: %v, want success", err)
 	}
 	if _, err := database.Pool.Acquire(ctx); !errors.Is(err, ErrNestedAcquire) {
@@ -367,11 +386,12 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 	}
 }
 
-// Listener hands out a connection of its own, outside the shared pool: one taken while every shared
-// connection is held is still served, it receives notifications, and once it is closed the next
-// call is served too. The shared pool here holds four connections rather than sharedPoolSize's:
-// the property is the same at any size, and holding sixty-four server connections while the
-// other packages' tests share the server would push a default Postgres past its hundred.
+// Hijack hands out a connection of its own, from the listener pool and outside the shared pool:
+// one taken while every shared connection is held is still served, it receives notifications, and
+// once it is closed the next call is served too. The shared pool here holds four connections
+// rather than SharedPoolSize's: the property is the same at any size, and holding sixty-four
+// server connections while the other packages' tests share the server would push a default
+// Postgres past its hundred.
 func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	ctx := context.Background()
 	config := openTestStore(t).Pool.Config().Copy()
@@ -382,6 +402,8 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	}
 	database := &Store{Pool: NewPool(shared)}
 	t.Cleanup(database.Pool.Close)
+	listen := NewPurposePool(database.Pool, testListenerPurpose)
+	t.Cleanup(listen.Close)
 	held := make([]*pgxpool.Conn, 0, database.Pool.Config().MaxConns)
 	for range database.Pool.Config().MaxConns {
 		conn, err := database.Pool.Acquire(ctx)
@@ -401,10 +423,10 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 
 	for round := range 2 {
 		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		listener, err := database.Pool.Listener(waitCtx)
+		listener, err := Hijack(waitCtx, database.Pool, listen)
 		if err != nil {
 			cancel()
-			t.Fatalf("round %d: Listener with the shared pool fully acquired: %v", round, err)
+			t.Fatalf("round %d: Hijack with the shared pool fully acquired: %v", round, err)
 		}
 		if _, err := listener.Exec(waitCtx, "listen pool_listener_test"); err != nil {
 			t.Fatalf("round %d: listen: %v", round, err)
@@ -423,27 +445,33 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	}
 }
 
-// RoomAppends hands out connections of a pool of its own: a connection taken there is not one of
-// the shared pool's, names itself dispatch-room-appends to Postgres, and is counted by Use, which
-// the process drain waits on (cmd/dispatch's waitUntilIdle) before it closes the pool. A rooms
-// connection names itself dispatch-rooms, so pg_stat_activity tells a load from a room's append
-// and both from a request.
-func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
+// A purpose pool hands out connections of a pool of its own: a connection taken there is not one
+// of the shared pool's, names itself its Purpose's ApplicationName to Postgres, and is counted by
+// ConnectionUseOf, which the process drain waits on (cmd/dispatch's waitUntilIdle) before it
+// closes the pools. A document load's pool names itself dispatch-rooms and a room's appends'
+// dispatch-room-appends, so pg_stat_activity tells a load from a room's append and both from a
+// request.
+func TestAPurposePoolIsAPoolOfItsOwnThatConnectionUseOfCounts(t *testing.T) {
 	database := openTestStore(t)
 	ctx := context.Background()
-	appends, err := database.Pool.RoomAppends()
+	appendsPool := NewPurposePool(database.Pool, testRoomAppendsPurpose)
+	t.Cleanup(appendsPool.Close)
+	if stat := appendsPool.Stat(); stat != nil {
+		t.Fatalf("an unopened pool's Stat = %+v, want nil: reading it opened the pool", stat)
+	}
+	appends, err := appendsPool.Open()
 	if err != nil {
 		t.Fatalf("open the room-appends pool: %v", err)
 	}
-	if again, err := database.Pool.RoomAppends(); err != nil || again != appends {
-		t.Fatalf("a second RoomAppends = %p, %v; want the pool the first opened, %p", again, err, appends)
+	if again, err := appendsPool.Open(); err != nil || again != appends {
+		t.Fatalf("a second Open = %p, %v; want the pool the first opened, %p", again, err, appends)
 	}
-	if got := appends.Config().MaxConns; got != roomAppendsPoolSize {
-		t.Fatalf("room-appends pool holds at most %d connections, want %d", got, roomAppendsPoolSize)
+	if got := appends.Config().MaxConns; got != testRoomAppendsPurpose.Size {
+		t.Fatalf("room-appends pool holds at most %d connections, want %d", got, testRoomAppendsPurpose.Size)
 	}
 
 	sharedAcquires := database.Pool.Stat().AcquireCount()
-	before := database.Pool.Use()
+	before := ConnectionUseOf(database.Pool, appendsPool)
 	conn, err := appends.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a room-appends connection: %v", err)
@@ -458,44 +486,55 @@ func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
 	if err := conn.QueryRow(ctx, "select current_setting('application_name')").Scan(&name); err != nil {
 		t.Fatalf("read the room-appends connection's application name: %v", err)
 	}
-	if name != roomAppendsApplicationName {
-		t.Fatalf("room-appends connection's application_name = %q, want %q", name, roomAppendsApplicationName)
+	if name != testRoomAppendsPurpose.ApplicationName {
+		t.Fatalf("room-appends connection's application_name = %q, want %q", name, testRoomAppendsPurpose.ApplicationName)
 	}
 	if got := database.Pool.Stat().AcquireCount(); got != sharedAcquires {
 		t.Fatalf("a room-appends connection took %d connections of the shared pool, want none", got-sharedAcquires)
 	}
-	if use := database.Pool.Use(); use.InUse != before.InUse+1 {
-		t.Fatalf("Use counts %d connections in use with one room-appends connection held, want %d", use.InUse, before.InUse+1)
+	if use := ConnectionUseOf(database.Pool, appendsPool); use.InUse != before.InUse+1 {
+		t.Fatalf("ConnectionUseOf counts %d connections in use with one room-appends connection held, want %d", use.InUse, before.InUse+1)
 	}
 	conn.Release()
 	released = true
-	if use := database.Pool.Use(); use.InUse != before.InUse || use.Returned != before.Returned+1 {
-		t.Fatalf("after the room-appends connection's release Use = %+v, want %d in use and %d returned",
+	if use := ConnectionUseOf(database.Pool, appendsPool); use.InUse != before.InUse || use.Returned != before.Returned+1 {
+		t.Fatalf("after the room-appends connection's release ConnectionUseOf = %+v, want %d in use and %d returned",
 			use, before.InUse, before.Returned+1)
 	}
 
-	rooms, err := database.Pool.Rooms()
+	roomsPool := NewPurposePool(database.Pool, testRoomsPurpose)
+	t.Cleanup(roomsPool.Close)
+	rooms, err := roomsPool.Open()
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
 	}
 	if err := rooms.QueryRow(ctx, "select current_setting('application_name')").Scan(&name); err != nil {
 		t.Fatalf("read the rooms connection's application name: %v", err)
 	}
-	if name != roomsApplicationName {
-		t.Fatalf("rooms connection's application_name = %q, want %q", name, roomsApplicationName)
+	if name != testRoomsPurpose.ApplicationName {
+		t.Fatalf("rooms connection's application_name = %q, want %q", name, testRoomsPurpose.ApplicationName)
 	}
 }
 
-// Close waits for every connection in use to come back, and the health probe answers for as long
-// as it waits: a caller waiting on Close (cmd/dispatch's closePool) asks it whether the connection
-// it waits on will ever come back. Use keeps counting that connection, and once Close has returned
-// the health probe's pool has closed too.
+// The shared pool's Close waits for every connection in use to come back, and the health probe
+// answers for as long as it waits: a caller waiting on that close (cmd/dispatch's closePool, which
+// closes the purpose pools, then the shared pool, then the health pool last) asks it whether the
+// connection it waits on will ever come back. A purpose pool refuses from the moment its close
+// begins, ConnectionUseOf keeps counting the shared connection the close waits for, and once the
+// health pool has closed too the probe refuses.
 func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	database := openTestStore(t)
 	ctx := context.Background()
 	// The health probe reads the applied schema version, so the database must have one.
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
+	}
+	health := NewPurposePool(database.Pool, testHealthPurpose)
+	t.Cleanup(health.Close)
+	rooms := NewPurposePool(database.Pool, testRoomsPurpose)
+	t.Cleanup(rooms.Close)
+	if _, err := rooms.Open(); err != nil {
+		t.Fatalf("open the rooms pool: %v", err)
 	}
 	held, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -511,22 +550,23 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
+		rooms.Close()
 		database.Pool.Close()
 	}()
-	// Close refuses the other separate pools from the moment it begins.
+	// A purpose pool refuses from the moment its close begins.
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := database.Pool.Rooms(); errors.Is(err, ErrPoolClosed) {
+		if _, err := rooms.Open(); errors.Is(err, ErrPoolClosed) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("Close never began")
+			t.Fatal("the close never began")
 		}
 	}
-	if _, err := database.Pool.Healthy(ctx); err != nil {
+	if _, err := Healthy(ctx, health); err != nil {
 		t.Fatalf("health probe while Close waits for a connection in use: %v, want an answer", err)
 	}
-	if use := database.Pool.Use(); use.InUse != 1 {
-		t.Fatalf("Use counts %d connections in use while Close waits for the one held, want 1", use.InUse)
+	if use := ConnectionUseOf(database.Pool, rooms); use.InUse != 1 {
+		t.Fatalf("ConnectionUseOf counts %d connections in use while Close waits for the one held, want 1", use.InUse)
 	}
 	select {
 	case <-closed:
@@ -541,7 +581,8 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Close did not return once the connection in use came back")
 	}
-	if _, err := database.Pool.Healthy(ctx); !errors.Is(err, ErrPoolClosed) {
+	health.Close()
+	if _, err := Healthy(ctx, health); !errors.Is(err, ErrPoolClosed) {
 		t.Fatalf("health probe after Close: %v, want ErrPoolClosed", err)
 	}
 }
@@ -579,7 +620,9 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 		t.Fatalf("shared pool holds %d of %d connections, want all", stat.AcquiredConns(), stat.MaxConns())
 	}
 
-	horizon, err := database.Pool.Horizon()
+	horizonPool := NewPurposePool(database.Pool, testHorizonPurpose)
+	t.Cleanup(horizonPool.Close)
+	horizon, err := horizonPool.Open()
 	if err != nil {
 		t.Fatalf("open the horizon pool: %v", err)
 	}

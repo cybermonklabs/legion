@@ -171,7 +171,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	target := createOutcomeIssue(t, handler, project, "Target issue")
 	source := createOutcomeIssue(t, handler, project, "Source issue")
 
-	hub := &pglisten.Hub{Owner: "suggestion outcome test", Dial: database.Pool.Listener}
+	hub := &pglisten.Hub{Owner: "suggestion outcome test", Dial: storetest.Listener(t, database.Pool)}
 	wake := hub.Wake(EventsChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
@@ -187,7 +187,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 		counter: counter, clock: fake, waits: waits,
 	}
 	// The sweep reads through the counted pool and observes the horizon through the server's own
-	// (store.Pool.Horizon), so the counter sees the sweep's own statements alone.
+	// (Deps.Horizon), so the counter sees the sweep's own statements alone.
 	runSweep(t, func(ctx context.Context) { runSuggestionOutcomeSweep(ctx, counted, srv.horizon(), wake, schedule) })
 	// Finish the boot pass before starting the hub so its initial wake earns its own pass.
 	sweepWaitAfterPage(t, "the boot pass", waits, 1).requireRest(t, fake)

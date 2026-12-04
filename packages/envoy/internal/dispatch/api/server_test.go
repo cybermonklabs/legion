@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -453,6 +454,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
 	broker := events.NewBroker()
+	listen, horizon := processPurposePools(t, database.Pool)
 	var documentPersistence docs.VersionedStore
 	if options.persistence != nil {
 		documentPersistence = options.persistence(database)
@@ -469,6 +471,10 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+			return store.Dedicated(ctx, database.Pool, listen, applicationName)
+		},
+		Horizon: horizon,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -524,6 +530,8 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		// (horizontest.WaitInProcess).
 		HorizonStallAfter:      horizontest.StallWarning,
 		HorizonWarnEvery:       horizontest.StallWarning,
+		Listen:                 listen,
+		Horizon:                horizon,
 		OIDC:                   options.oidc,
 		BrokerTokens:           brokerTokens,
 		AgentSecretsURL:        options.agentSecretsURL,
@@ -592,12 +600,33 @@ func waitBackgroundOf(t testing.TB, served *server) {
 }
 
 // directServer is a server a test calls a handler or a delivery step on directly, without the
-// mux: it runs on the dependencies of the server under test - the same store, listener, broker
-// and document service - so what it writes and what it reads are the rows that handler left. Its
-// lifetime is context.Background(): a related-item check it runs starts a statistics refresh and
-// may retry its record on that lifetime, which nothing here cancels.
+// mux: it runs on the dependencies of the server under test - the same store, listener pool,
+// horizon pool, broker and document service - so what it writes and what it reads are the rows
+// that handler left. Its lifetime is context.Background(): a related-item check it runs starts a
+// statistics refresh and may retry its record on that lifetime, which nothing here cancels.
 func directServer(deps Deps) *server {
 	return &server{deps: deps, lifetime: context.Background()}
+}
+
+// processPurposePools are the listener pool and the event horizon pool a test server is given, as
+// cmd/dispatch gives its own (api.Deps.Listen, docs.Deps.Dedicated and Horizon), beside pool and
+// closed after t ends.
+func processPurposePools(t testing.TB, pool *store.Pool) (listen, horizon *store.PurposePool) {
+	t.Helper()
+	listen = store.NewPurposePool(pool, store.Purpose{Name: pglisten.DialPoolName, Size: pglisten.DialPoolSize})
+	horizon = store.NewPurposePool(pool, events.HorizonPurpose)
+	t.Cleanup(listen.Close)
+	t.Cleanup(horizon.Close)
+	return listen, horizon
+}
+
+// testVersioned is docs.NewPgVersioned(database) for a test: the store's document pools close once
+// t and its subtests end, before database's own pool closes.
+func testVersioned(t testing.TB, database *store.Store) *docs.PgVersioned {
+	t.Helper()
+	versioned := docs.NewPgVersioned(database)
+	t.Cleanup(versioned.Close)
+	return versioned
 }
 
 // awaitArmedAt waits until a timer for at is pending on fake, the server's clock, and fails naming
@@ -1045,7 +1074,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store:       database,
-		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
+		Persistence: failingLoadStore{VersionedStore: testVersioned(t, database)},
 		Events:      broker,
 	})
 	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })

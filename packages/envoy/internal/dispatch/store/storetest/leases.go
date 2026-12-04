@@ -1,32 +1,81 @@
 package storetest
 
 import (
+	"context"
 	"strconv"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// LeasePoolSize is the size of the lease pool a test opens (LeaseCallers): the server's own,
+// duty.LeasePoolSize, which this package cannot import, since duty's tests import this package. A
+// test reserves whatever it needs, so the count only bounds the connections its reservations take
+// at once, as the server's pool bounds its callers'.
+const LeasePoolSize = 32
+
 // testLeaseCallers numbers the reservations Leases takes, so that two in one test are two
 // callers: the lease pool refuses one name twice.
 var testLeaseCallers atomic.Uint64
 
-// Leases reserves a connection of pool's lease pool and returns the pool it is taken from. The
-// server reserves one per caller that can be inside a lease or a hold statement at the same
-// moment (store.Pool.Leases), and a test that takes a lease or a hold is such a caller; the
-// count the server checks is the server's own wiring, so a test reserves whatever it needs.
-func Leases(t testing.TB, pool *store.Pool) *pgxpool.Pool {
+// LeaseCallers opens a lease pool of LeasePoolSize beside pool, as the server opens its own
+// (duty.LeasePoolName, store.NewLeaseCallers), closed after t ends, and returns the registry of its
+// callers. A test that wires the server's callers itself reserves them here and may check them
+// (store.LeaseCallers.Complete).
+func LeaseCallers(t testing.TB, pool *store.Pool) *store.LeaseCallers {
 	t.Helper()
-	callers, err := pool.Leases()
+	leases := store.NewPurposePool(pool, store.Purpose{Name: "test leases", Size: LeasePoolSize})
+	t.Cleanup(leases.Close)
+	callers, err := store.NewLeaseCallers(leases, LeasePoolSize)
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
-	leases, err := callers.For(t.Name() + " " + strconv.FormatUint(testLeaseCallers.Add(1), 10))
+	return callers
+}
+
+// Leases reserves a connection of a lease pool of its own beside pool (LeaseCallers) and returns
+// the pool it is taken from. The server reserves one per caller that can be inside a lease or a
+// hold statement at the same moment (store.LeaseCallers), and a test that takes a lease or a hold
+// is such a caller; the count the server checks is the server's own wiring, so a test reserves
+// whatever it needs.
+func Leases(t testing.TB, pool *store.Pool) *pgxpool.Pool {
+	t.Helper()
+	leases, err := LeaseCallers(t, pool).For(t.Name() + " " + strconv.FormatUint(testLeaseCallers.Add(1), 10))
 	if err != nil {
 		t.Fatalf("reserve a connection of the lease pool: %v", err)
 	}
 	return leases
+}
+
+// listenerPurpose is the listener pool a test dials its LISTEN and dedicated connections from
+// (Listener, Dedicated): the server's own, pglisten.DialPoolName and pglisten.DialPoolSize, which
+// this package cannot import, since pglisten's tests import this package.
+var listenerPurpose = store.Purpose{Name: "test listener", Size: 1}
+
+// Listener opens a listener pool beside pool, as the server opens its own, closed after t ends,
+// and returns the dial a pglisten.Listener or pglisten.Hub takes: each call is a connection of its
+// own, hijacked from that pool (store.Hijack), so it holds none of pool's.
+func Listener(t testing.TB, pool *store.Pool) func(ctx context.Context) (*pgx.Conn, error) {
+	t.Helper()
+	listen := store.NewPurposePool(pool, listenerPurpose)
+	t.Cleanup(listen.Close)
+	return func(ctx context.Context) (*pgx.Conn, error) {
+		return store.Hijack(ctx, pool, listen)
+	}
+}
+
+// Dedicated is Listener for a connection pg_stat_activity names applicationName
+// (store.Dedicated): the dial a document service's room sync sender and the server's listener hub
+// take.
+func Dedicated(t testing.TB, pool *store.Pool) func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+	t.Helper()
+	listen := store.NewPurposePool(pool, listenerPurpose)
+	t.Cleanup(listen.Close)
+	return func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+		return store.Dedicated(ctx, pool, listen, applicationName)
+	}
 }

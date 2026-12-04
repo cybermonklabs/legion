@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,7 +46,7 @@ func TestAForwardTheStreamDoesNotAcknowledgeDoesNotDelayAnotherIssuesEvents(t *t
 	live := rig.receiver(t, liveHolder)
 
 	deps := rig.deps()
-	deps.Listen = rig.database.Pool.Listener
+	deps.Listen = storetest.Listener(t, rig.database.Pool)
 	stop := runDeps(t, deps)
 	defer stop()
 

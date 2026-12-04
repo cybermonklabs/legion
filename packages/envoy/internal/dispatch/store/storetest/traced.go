@@ -57,11 +57,11 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 }
 
 // Traced opens a pool on pool's database whose every statement tracer sees, with params set on
-// each of its connections, closed after t ends. The lease and listener connections opened from its
-// configuration (store.Pool.Leases, store.Pool.Listener) are traced too. Only the code under test
-// is given it, so everything tracer sees is that code's. pgx reports one query start per statement
-// sent on its own and one batch start per batch, whatever that batch holds, so a tracer that also
-// implements pgx.BatchTracer counts a read's round trips.
+// each of its connections, closed after t ends. The connections of every purpose pool opened from
+// its configuration (store.PurposePool: the lease and listener pools among them) are traced too.
+// Only the code under test is given it, so everything tracer sees is that code's. pgx reports one
+// query start per statement sent on its own and one batch start per batch, whatever that batch
+// holds, so a tracer that also implements pgx.BatchTracer counts a read's round trips.
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
 	return reopenedPool(t, pool, func(config *pgxpool.Config) {

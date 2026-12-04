@@ -37,14 +37,14 @@ func TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened(t *testi
 	}
 	ageUpdatesThrough(t, database, artifactID, foldPoint, time.Hour)
 	rows, cursor := storedRows(t, database, artifactID), settlementCursor(t, database, artifactID)
-	reading := storedReading(t, NewPgVersioned(database), artifactID)
+	reading := storedReading(t, testVersioned(t, database), artifactID)
 
 	restarted := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = restarted.Shutdown(context.Background()) })
 	restarted.compactionSweepTick(ctx, excerptLeases(t, database))
 
 	requireCompactedFrom(t, database, artifactID, rows, foldPoint, cursor)
-	if got := storedReading(t, NewPgVersioned(database), artifactID); got != reading {
+	if got := storedReading(t, testVersioned(t, database), artifactID); got != reading {
 		t.Fatalf("the swept document reads\n%s\nwant\n%s", got, reading)
 	}
 }
@@ -175,10 +175,10 @@ func TestTheCompactionSweepListsADocumentOnceAnAppendGivesItASecondRow(t *testin
 	two := storeAgedRows(t, database, 2, 0)
 	three := storeAgedRows(t, database, 3, time.Hour)
 	requireOwed(t, database, "the documents of two and three rows", two, three)
-	appendUpdates(t, NewPgVersioned(database), one, newProofHistory(t, 202).write("Second.\n"))
+	appendUpdates(t, testVersioned(t, database), one, newProofHistory(t, 202).write("Second.\n"))
 	requireOwed(t, database, "the documents of two and three rows and the one given its second", one, two, three)
 
-	pool, err := database.Pool.Compaction()
+	pool, err := testVersioned(t, database).pools.compaction.Open()
 	if err != nil {
 		t.Fatalf("open the compaction pool: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestTheCompactionSweepListsADocumentOnceAnAppendGivesItASecondRow(t *testin
 func TestACompactionTakesItsDocumentOffTheSweepsListOnceNoRowStaysAboveTheFoldPoint(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	whole := storeAgedRows(t, database, 3, time.Hour)
 	tail := storeAgedRows(t, database, 3, 0)
 	ageUpdatesThrough(t, database, tail, 2, time.Hour)
@@ -227,7 +227,7 @@ func TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	deleted := storeAgedRows(t, database, 2, time.Hour)
 	rebuilt := storeAgedRows(t, database, 3, time.Hour)
 	requireOwed(t, database, "both documents", deleted, rebuilt)
@@ -275,7 +275,7 @@ func TestTheCompactionSweepForgetsADocumentWithNoRowAfterItsFirst(t *testing.T) 
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	pruned := storeAgedRows(t, database, 3, time.Hour)
-	if err := NewPgVersioned(database).PruneAfter(ctx, pruned, 1, nil); err != nil {
+	if err := testVersioned(t, database).PruneAfter(ctx, pruned, 1, nil); err != nil {
 		t.Fatalf("prune to version 1: %v", err)
 	}
 	emptied := storeAgedRows(t, database, 2, time.Hour)
@@ -332,14 +332,14 @@ func TestTheCompactionSweepReadsNoRowOfADocumentThatIsNotDue(t *testing.T) {
 	const notDue = 2000
 	createDocuments(t, database, notDue)
 	due := storeAgedRows(t, database, 3, 20*time.Minute)
-	before := docUpdatesTuplesRead(t, database)
+	before := docUpdatesTuplesRead(t, database, service.pools.compaction)
 
 	service.compactionSweepTick(ctx, excerptLeases(t, database))
 
 	if got := storedRows(t, database, due); len(got) != 1 {
 		t.Fatalf("the due document holds rows %v after the sweep, want it folded into one", rowVersions(got))
 	}
-	if read := docUpdatesTuplesRead(t, database) - before; read >= notDue {
+	if read := docUpdatesTuplesRead(t, database, service.pools.compaction) - before; read >= notDue {
 		t.Fatalf("the sweep read %d doc_updates rows to fold one document of 3 rows among %d documents with nothing to fold, want fewer than %d: it reads every document", read, notDue, notDue)
 	}
 }
@@ -348,10 +348,10 @@ func TestTheCompactionSweepReadsNoRowOfADocumentThatIsNotDue(t *testing.T) {
 // sequential scan or through any index of the table, once every compaction pool connection has
 // flushed the statistics it holds: a backend flushes them when it goes idle after
 // pg_stat_force_next_flush.
-func docUpdatesTuplesRead(t *testing.T, database *store.Store) int64 {
+func docUpdatesTuplesRead(t *testing.T, database *store.Store, compaction *store.PurposePool) int64 {
 	t.Helper()
 	ctx := context.Background()
-	pool, err := database.Pool.Compaction()
+	pool, err := compaction.Open()
 	if err != nil {
 		t.Fatalf("open the compaction pool: %v", err)
 	}

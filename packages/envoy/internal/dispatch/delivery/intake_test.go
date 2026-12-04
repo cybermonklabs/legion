@@ -147,10 +147,7 @@ func deliveryTestLeases(t *testing.T, pool *store.Pool) *pgxpool.Pool {
 // test's own pool (ReserveIntakeLeases).
 func deliveryTestIntakeLeases(t *testing.T, pool *store.Pool) IntakeLeases {
 	t.Helper()
-	callers, err := pool.Leases()
-	if err != nil {
-		t.Fatalf("open the leases pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, pool)
 	leases, err := ReserveIntakeLeases(callers)
 	if err != nil {
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)

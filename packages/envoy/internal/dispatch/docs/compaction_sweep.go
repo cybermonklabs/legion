@@ -60,7 +60,7 @@ func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Durat
 // compaction queue rather than retried here: the queue retries it with backoff, and the pass goes
 // on to the next document. It ends at the document it is on once ctx ends.
 func (s *Service) compactionSweepPass(ctx context.Context) {
-	pool, err := s.store.Pool.Compaction()
+	pool, err := s.pools.compaction.Open()
 	if err != nil {
 		s.log().Error("dispatch: document compaction sweep", "error", err)
 		return
