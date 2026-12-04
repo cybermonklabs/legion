@@ -561,8 +561,8 @@ const (
 // seedStoredAnswer stores an answer listing ses-old holding sre as a fetch sent at the database's
 // now() stores one (storeRouteRoster), under served's answered TTL, and moves its expiry to left
 // past that clock (storedRosterExpiresIn). No fetch of served made it, so served's last fetch
-// (rosterCache.took) is as it was. It answers the answer's sent_at.
-func seedStoredAnswer(t *testing.T, served *server, left time.Duration) time.Time {
+// (rosterCache.took) is as it was.
+func seedStoredAnswer(t *testing.T, served *server, left time.Duration) {
 	t.Helper()
 	sent := databaseNow(t, served.deps.Store.Pool)
 	old := buildRouteRoster([]envoy.Session{{SessionID: "ses-old", Title: "worker", Roles: []string{"sre"}, State: envoy.StateLive}})
@@ -570,7 +570,6 @@ func seedStoredAnswer(t *testing.T, served *server, left time.Duration) time.Tim
 		t.Fatalf("store the seeded answer: the store answered a roster sent at %s (answered %t), want the answer sent at %s", stored.sent, stored.answered, sent)
 	}
 	storedRosterExpiresIn(t, served, left)
-	return sent
 }
 
 // storedRosterExpiresIn moves the stored listener answer's expiry to left past the database's
@@ -619,7 +618,7 @@ func rosterFetchInFlight(served *server) *rosterFetch {
 // clock stands still (heldRosterServer), so no bound ends the held call.
 func TestAReadOfAnAnswerDueToExpireWithinTheLeadAnswersItAtOnceAndFetchesTheNext(t *testing.T) {
 	t.Parallel()
-	served, calls, release := heldRosterServerOn(t, testServerOptions{clock: clocktest.Held()})
+	served, calls, release := heldRosterServer(t)
 	served.rosters.ttl = aheadTTL
 	seedStoredAnswer(t, served, withinTheLead)
 	setLastFetch(served, aheadFetch)
@@ -797,20 +796,9 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 // asked the listener on its own request, answers 503 rather than an answer it did not get.
 func TestAnAgentsPageThatAsksTheListenerItselfAnswersItsFailureOverAFreshStoredAnswer(t *testing.T) {
 	t.Parallel()
-	var down atomic.Bool
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
-		if down.Load() {
-			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"],"last_seen":1}]`))
-	}))
-	t.Cleanup(listener.Close)
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, listenerRosterUncached: true})
+	listener := newRosterListener(t)
+	listener.answers(t, []envoy.Session{{SessionID: "ses-sre", Title: "worker", Roles: []string{"sre"}, LastSeen: 1}})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url, listenerRosterUncached: true})
 	// pastTheRun, so the answer the first page stores is inside its TTL for the whole run.
 	served.rosters.ttl = pastTheRun
 
@@ -818,7 +806,7 @@ func TestAnAgentsPageThatAsksTheListenerItselfAnswersItsFailureOverAFreshStoredA
 		t.Fatalf("GET /api/v2/agents with the listener up: status %d: %s", response.Code, response.Body.String())
 	}
 	_, answerSent := storedRosterAnswer(t, served)
-	down.Store(true)
+	listener.fail()
 	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice"); response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /api/v2/agents with the listener down: status %d: %s, want 503", response.Code, response.Body.String())
 	}

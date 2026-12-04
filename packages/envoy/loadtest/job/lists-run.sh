@@ -49,8 +49,8 @@
 # failed them (the report says which: at the base, the agents lists are c-limits' negative control
 # and must fail), and 4 when the harness itself failed, which it reads from the text its tools print
 # as well as from their status: the stack's Postgres not 18, a seed that did not say it was done, a
-# front that does not answer the pad, a probe or a step that did not pass, a step set aside, an
-# agents list that did not carry the padded roster, a report that does not judge. The manifest's
+# front that does not answer the pad, a probe or a step that did not pass, a step set aside, a
+# stored roster that did not hold the padded sessions, a report that does not judge. The manifest's
 # podFailurePolicy ends the Job on 3 and 4 rather than running it again; a reclaimed pod (any
 # other status) runs again from the start.
 set -euo pipefail
@@ -205,7 +205,8 @@ fi
 # the ephemeral range: the stack's Postgres port plus 2000. Dispatch's ENVOY_URL names it through
 # LOADTEST_DISPATCH_ENV; loadgen and the stack's checks reach the listener itself.
 listener_port=$(jq -er .ports.listener "$LOADTEST_ROOT/stack.json")
-front_port=$(($(jq -er .ports.postgres "$LOADTEST_ROOT/stack.json") + 2000))
+pg_port=$(jq -er .ports.postgres "$LOADTEST_ROOT/stack.json")
+front_port=$((pg_port + 2000))
 "$lt/stack.sh" loadgen roster-front -listen "127.0.0.1:$front_port" -upstream "http://127.0.0.1:$listener_port" -pad "$pad" \
   >"$out/roster-front.log" 2>&1 &
 front_pid=$!
@@ -250,10 +251,9 @@ upload "$out/step.log" "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$o
 # compresses for a client that takes gzip, as loadgen's does, so they count no sessions.
 from=$(jq -er .window_start "$step/meta.json")
 to=$(jq -er .window_end "$step/meta.json")
-pg_port=$(jq -er .ports.postgres "$LOADTEST_ROOT/stack.json")
 step_db=$(jq -r '.dispatch_db // "dispatch"' "$LOADTEST_ROOT/stack.json")
 stored=$("$LOADTEST_PG_BINDIR/psql" -X -At -h 127.0.0.1 -p "$pg_port" -U postgres -d "$step_db" -c \
-  "select jsonb_array_length(sessions) || ' ' || sent_at from public.route_roster where answered and sent_at >= '$from'::timestamptz order by sent_at desc limit 1") ||
+  "select jsonb_array_length(sessions) || ' ' || sent_at from public.route_roster where answered and sent_at >= '$from'::timestamptz") ||
   fail "the step's stored roster could not be read from database $step_db"
 [ -n "$stored" ] || fail "Dispatch stored no listener answer during the window: it did not read the front"
 [ "${stored%% *}" = "$pad" ] || fail "the roster Dispatch stored during the window holds ${stored%% *} sessions, not the front's $pad"

@@ -288,14 +288,7 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 				cache.mu.Unlock()
 				return roster, nil
 			}
-			fetch = &rosterFetch{done: make(chan struct{})}
-			cache.fetch = fetch
-			// The fetch is every waiting read's, so it runs on the server's lifetime rather than
-			// on the request that started it, whose end must not end it and whose values (its
-			// transaction-tracking mark among them) belong to that request alone; the fetch bound
-			// still limits it, and a shutdown ends it. now, the database's clock on the read that
-			// found the row stale, is when its call counts as sent.
-			s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+			fetch = s.startRouteRosterFetch(now, time.Time{})
 		}
 		cache.waiting.Add(1)
 		cache.mu.Unlock()
@@ -330,9 +323,22 @@ func (s *server) fetchRouteRosterAhead(left time.Duration, now, seen time.Time) 
 	if left > lead || cache.fetch != nil || cache.built.sent.After(seen) || cache.failedAhead.Equal(seen) {
 		return
 	}
-	fetch := &rosterFetch{done: make(chan struct{}), ahead: seen}
-	cache.fetch = fetch
+	s.startRouteRosterFetch(now, seen)
+}
+
+// startRouteRosterFetch makes a fetch this process's one in flight and starts it, its call counted
+// as sent at now, the database's clock on the read that starts it; ahead is the sent_at of the
+// stored answer it runs ahead of, zero for a read of a stale or missing row. It is called with
+// s.rosters.mu held and no fetch in flight.
+func (s *server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
+	fetch := &rosterFetch{done: make(chan struct{}), ahead: ahead}
+	s.rosters.fetch = fetch
+	// The fetch is every waiting read's, so it runs on the server's lifetime rather than on the
+	// request that started it, whose end must not end it and whose values (its
+	// transaction-tracking mark among them) belong to that request alone; the fetch bound still
+	// limits it, and a shutdown ends it.
 	s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+	return fetch
 }
 
 // routeRosterOrUnknown is readRouteRoster for a read that only shows a route: a failed read of the
@@ -400,7 +406,8 @@ func (s *server) storedRouteRoster(ctx context.Context) (roster routeRoster, lef
 	return roster, expiresAt.Sub(now), now, *sentAt, nil
 }
 
-// remember builds the roster a stored answer holds and keeps it as this process's built roster.
+// remember builds the roster a stored answer holds and keeps it as this process's built roster,
+// answering the roster this process holds for that answer (keep).
 // The stored sessions are envoy.Session rows; a field a row lacks reads as its zero value. A
 // stored silence carries the reason the fetching process saw and the Retry-After that came with
 // it, so a refill that process met reads as a refill here too; a row that carries no reason of
@@ -437,18 +444,24 @@ func (c *rosterCache) remember(sent time.Time, answered bool, reason, retryAfter
 		roster = buildRouteRoster(listed)
 	}
 	roster.sent = sent
-	c.keep(roster)
-	return roster, nil
+	return c.keep(roster), nil
 }
 
 // keep makes roster this process's built roster, unless the one it holds came from a later
-// answer; roster's sent is the sent_at of the answer it was built from.
-func (c *rosterCache) keep(roster routeRoster) {
+// answer; roster's sent is the sent_at of the answer it was built from. It answers the roster
+// this process serves for that answer: the one it holds when that came from the same answer, so
+// that reads which each found the row changed and decoded it share one roster, and with it one
+// agents listing, and roster otherwise.
+func (c *rosterCache) keep(roster routeRoster) routeRoster {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if roster.sent.After(c.built.sent) {
+	switch {
+	case roster.sent.Equal(c.built.sent):
+		return c.built
+	case roster.sent.After(c.built.sent):
 		c.built = roster
 	}
+	return roster
 }
 
 // fetchRouteRoster runs one listener read, stores its answer for every process, and hands every

@@ -55,16 +55,21 @@ type agentActivity struct {
 	lastActivity *time.Time
 }
 
-// agentAnswerRow is one row of GET /api/v2/agents' page: session as the listener answered it,
-// with the machine_id standing in for a host the listener did not name, and its kept counts. GET
-// /api/v1/agents writes the same row's bytes from its listing (agentsListing), which gives each
-// session the same host.
-func agentAnswerRow(session envoy.Session, kept agentActivity) agentResponse {
+// hostedSession is session as GET /api/v1/agents and GET /api/v2/agents list it: with the
+// machine_id standing in for a host the listener did not name.
+func hostedSession(session envoy.Session) envoy.Session {
 	// A listener that predates the "host" field (packages/envoy/internal/session's
 	// SessionEntry.Host) answers with none; fall back to the routing machine_id rather than
 	// showing an empty machine on the Agents page during a partial rollout.
 	session.Host = cmp.Or(session.Host, session.MachineID)
-	return agentResponse{Session: session, OpenAsks: kept.openAsks, LastActivity: timestampPtr(kept.lastActivity)}
+	return session
+}
+
+// agentAnswerRow is one row of GET /api/v2/agents' page: session as hostedSession lists it, and
+// its kept counts. GET /api/v1/agents writes the same row's bytes from its listing
+// (agentsListing).
+func agentAnswerRow(session envoy.Session, kept agentActivity) agentResponse {
+	return agentResponse{Session: hostedSession(session), OpenAsks: kept.openAsks, LastActivity: timestampPtr(kept.lastActivity)}
 }
 
 // listAgents is readable by any authenticated caller: a session picks a target by the
@@ -201,7 +206,7 @@ type agentsListing struct {
 	rows []agentsListingRow
 	// objects is each row's JSON object as WriteJSON encodes it in an agentResponse, without the
 	// two counts that end it and its closing brace: the session's fields, with the host
-	// agentAnswerRow gives it.
+	// hostedSession gives it.
 	objects []byte
 }
 
@@ -225,7 +230,7 @@ func (l *agentsListing) built(sessions []envoy.Session) error {
 // listed twice with one heartbeat keeps the listener's order, as the stable sort of a copy of the
 // sessions the list made before kept it.
 //
-// Each object is what json.Marshal answers for the session, with the host agentAnswerRow gives
+// Each object is what json.Marshal answers for the session, with the host hostedSession gives
 // it, but its closing brace: agentResponse embeds the session first, so its object is the
 // session's fields, then open_asks and last_activity. One encoder writes every object into one
 // buffer, json.Marshal's bytes and a newline each, and the newline and the brace are cut off.
@@ -249,9 +254,7 @@ func (l *agentsListing) build(sessions []envoy.Session) error {
 	encoder := json.NewEncoder(&objects)
 	var session envoy.Session
 	for position, index := range order {
-		session = sessions[index]
-		// A listener that predates the "host" field answers with none (agentAnswerRow).
-		session.Host = cmp.Or(session.Host, session.MachineID)
+		session = hostedSession(sessions[index])
 		if err := encoder.Encode(&session); err != nil {
 			return fmt.Errorf("encode session %q of the agents list: %w", session.SessionID, err)
 		}
@@ -323,7 +326,9 @@ var agentsListWriters = sync.Pool{New: func() any { return bufio.NewWriterSize(n
 // by ",", then "]" and the newline json.Encoder ends a value with; each row is its object, then
 // `,"open_asks":` and the count, `,"last_activity":` and null or the time between quotes, and the
 // brace that closes it. The time is timestampValue's text, RFC 3339 in UTC, which holds no
-// character JSON escapes. A write that fails is logged as WriteJSON logs it.
+// character JSON escapes. A write that fails ends the rows there and is logged as WriteJSON logs
+// it: the writer keeps its first error, so every later write would fail at once, and Flush answers
+// that error.
 func (l *agentsListing) write(w http.ResponseWriter, activity []listedActivity) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -353,7 +358,9 @@ func (l *agentsListing) write(w http.ResponseWriter, activity []listedActivity) 
 			counts = append(counts, "null"...)
 		}
 		counts = append(counts, '}')
-		_, _ = out.Write(counts)
+		if _, err := out.Write(counts); err != nil {
+			break
+		}
 	}
 	_, _ = out.WriteString("]\n")
 	if err := out.Flush(); err != nil {

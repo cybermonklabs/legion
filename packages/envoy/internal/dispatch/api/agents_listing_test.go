@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -76,6 +77,7 @@ func TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster(t *testing.T)
 			if kept := builtRouteRoster(served); !kept.sent.Equal(sent) {
 				t.Fatalf("%s: the server holds the roster sent at %s, want the one stored at %s", what, kept.sent, sent)
 			}
+			fractions := map[int]bool{}
 			for index, kept := range []map[string]agentActivity{first, second} {
 				holdAgentActivity(t, database, kept)
 				want := agentsListBeforeTheListing(row.sessions, kept)
@@ -87,11 +89,24 @@ func TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster(t *testing.T)
 				if want.Body.Len() <= row.longerThan {
 					t.Fatalf("%s: the list WriteJSON wrote is %d bytes, want more than %d", what, want.Body.Len(), row.longerThan)
 				}
+				for _, match := range agentsListTimes.FindAllStringSubmatch(want.Body.String(), -1) {
+					fractions[len(match[1])] = true
+				}
 				requireAgentsListAnswered(t, list(), want, fmt.Sprintf("%s, list %d", what, index+1))
+			}
+			for length := range 7 {
+				if len(row.sessions) > 0 && !fractions[length] {
+					t.Fatalf("%s: the two lists WriteJSON wrote hold no time with a fraction of %d digits (0 for a whole second), want one of each length from 0 to 6: agentsListActivity's times no longer cover them", what, length)
+				}
 			}
 		}
 	}
 }
+
+// agentsListTimes matches each time a list's body holds in a row's last_activity, and captures the
+// fraction of it: the digits after the "." RFC 3339 writes, with their trailing zeros trimmed,
+// none for a whole second.
+var agentsListTimes = regexp.MustCompile(`"last_activity":"[^".]*(?:\.([0-9]+))?Z"`)
 
 // agentsListBeforeTheListing is GET /api/v1/agents' answer as the list wrote it before its listing
 // (agentsListing), for the roster sessions and the counts kept holds: WriteJSON of the
@@ -170,7 +185,10 @@ func holdAgentActivity(t *testing.T, database *store.Store, kept map[string]agen
 // one, a count with no activity for the next, and a count, zero for some, with a time for the one
 // after; the second set moves each id one step on. So each set holds every kind of row, each
 // session holds a row in one set at least, and a second list of a roster answers other counts
-// than its first.
+// than its first. The times, in the order the ids hand them out, are each a second after the one
+// before, and a part of a second that cycles through every fraction length RFC 3339 trims to, a
+// whole second among them, so that each roster's two lists hold a time of each length
+// (TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster holds them to it).
 func agentsListActivity(rosters ...[]envoy.Session) (first, second map[string]agentActivity) {
 	ids := []string{"ses-listed-nowhere"}
 	for _, roster := range rosters {
@@ -180,11 +198,15 @@ func agentsListActivity(rosters ...[]envoy.Session) (first, second map[string]ag
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	// The times are written in a zone of their own and read back in UTC; steps of 1,001 µs give
-	// them fractions of each length RFC 3339 trims to, and step 1,000 a whole second.
+	// The times are written in a zone of their own and read back in UTC. Their fractions are
+	// 0, .1, .12, .123, .1234, .12345 and .123456 of a second, as microseconds.
 	zone := time.FixedZone("UTC+2", 2*60*60)
-	at := func(step int) *time.Time {
-		at := time.Date(2026, 12, 4, 11, 0, 0, 0, zone).Add(time.Duration(step) * 1001 * time.Microsecond)
+	fractions := [...]time.Duration{0, 100_000, 120_000, 123_000, 123_400, 123_450, 123_456}
+	step := 0
+	at := func() *time.Time {
+		at := time.Date(2026, 12, 4, 11, 0, 0, 0, zone).
+			Add(time.Duration(step)*time.Second + fractions[step%len(fractions)]*time.Microsecond)
+		step++
 		return &at
 	}
 	first, second = map[string]agentActivity{}, map[string]agentActivity{}
@@ -194,9 +216,9 @@ func agentsListActivity(rosters ...[]envoy.Session) (first, second map[string]ag
 			second[id] = agentActivity{openAsks: index%5 + 1}
 		case 1:
 			first[id] = agentActivity{openAsks: index%5 + 1}
-			second[id] = agentActivity{openAsks: index % 4, lastActivity: at(index)}
+			second[id] = agentActivity{openAsks: index % 4, lastActivity: at()}
 		default:
-			first[id] = agentActivity{openAsks: index % 4, lastActivity: at(index)}
+			first[id] = agentActivity{openAsks: index % 4, lastActivity: at()}
 		}
 	}
 	return first, second
