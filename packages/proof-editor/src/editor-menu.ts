@@ -59,14 +59,26 @@ export function positionMenuControl(
   box: HTMLElement,
   left: number,
   lineMiddle: number,
-  overlayBorder: boolean
+  fallbackLeft: (width: number) => number
 ): void {
   const bounds = box.getBoundingClientRect();
-  const x = left - bounds.left - box.clientLeft + box.scrollLeft;
+  const editorWindow = box.ownerDocument.defaultView;
+  let clipLeft = 0;
+  for (
+    let ancestor = box.parentElement;
+    editorWindow && ancestor;
+    ancestor = ancestor.parentElement
+  ) {
+    const { overflowX } = editorWindow.getComputedStyle(ancestor);
+    if (overflowX && overflowX !== "visible") {
+      clipLeft = ancestor.getBoundingClientRect().left + ancestor.clientLeft;
+      break;
+    }
+  }
   const width = button.offsetWidth;
   const gap = 4;
-  const offset = x >= width + gap ? -width - gap : overlayBorder ? -Math.min(x, width / 2) : 0;
-  button.style.left = `${x + offset}px`;
+  const controlLeft = left - clipLeft >= width + gap ? left - width - gap : fallbackLeft(width);
+  button.style.left = `${controlLeft - bounds.left - box.clientLeft + box.scrollLeft}px`;
   button.style.top = `${lineMiddle - bounds.top - box.clientTop + box.scrollTop}px`;
 }
 

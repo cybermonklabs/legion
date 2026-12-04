@@ -91,21 +91,35 @@ function chooser(view: EditorView): HTMLInputElement {
   return input;
 }
 
-test("A1: a focused empty paragraph shows Insert, not a menu", async () => {
+test("A1: Insert uses the page gutter beside a focused empty paragraph", async () => {
   await inEmptyLine(({ view }) => {
     const button = control(view, "Insert");
     const box = view.dom.parentElement;
     if (!button || !box) throw new Error("missing Insert button or editor box");
     Object.defineProperty(button, "offsetWidth", { value: 28 });
-    box.getBoundingClientRect = () => new window.DOMRect(20, 0, 300, 100);
-    let left = 80;
-    view.coordsAtPos = () => ({ left, right: left, top: 10, bottom: 30 });
+    box.getBoundingClientRect = () => new window.DOMRect(40, 0, 300, 100);
+    view.coordsAtPos = () => ({ left: 48, right: 48, top: 10, bottom: 30 });
     view.dispatch(view.state.tr);
-    expect(button.style.left).toBe("28px");
+    expect(button.style.left).toBe("-24px");
     expect(button.style.top).toBe("20px");
-    left = 28;
+    expect(menu(view)).toBeNull();
+  });
+});
+
+test("A1: Insert starts at the caret when a clipping ancestor leaves no room", async () => {
+  await inEmptyLine(({ view }) => {
+    const button = control(view, "Insert");
+    const box = view.dom.parentElement;
+    const clip = box?.parentElement;
+    if (!button || !box || !clip) throw new Error("missing Insert button or its ancestors");
+    Object.defineProperty(button, "offsetWidth", { value: 28 });
+    box.getBoundingClientRect = () => new window.DOMRect(10, 0, 300, 100);
+    clip.getBoundingClientRect = () => new window.DOMRect(15, 0, 300, 100);
+    clip.style.overflowX = "hidden";
+    Object.defineProperty(clip, "clientLeft", { value: 2 });
+    view.coordsAtPos = () => ({ left: 48, right: 48, top: 10, bottom: 30 });
     view.dispatch(view.state.tr);
-    expect(button.style.left).toBe("8px");
+    expect(button.style.left).toBe("38px");
     expect(menu(view)).toBeNull();
   });
 });

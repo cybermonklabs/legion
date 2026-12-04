@@ -87,7 +87,7 @@ class InsertMenu {
     this.button.hidden = !show;
     if (show && $head) {
       const { left, top, bottom } = view.coordsAtPos($head.pos);
-      positionMenuControl(this.button, this.box, left, (top + bottom) / 2, false);
+      positionMenuControl(this.button, this.box, left, (top + bottom) / 2, () => left);
     }
     const opened = this.opened;
     if (!opened?.menu.isOpen) return;

@@ -512,6 +512,62 @@ test("table menu: keyboard add and delete, Escape, header promotion and minimum 
   await expectSaved(page, document, specWithTable([["A two"], ["C two"]], [centered]));
 });
 
+// @phone: Touch and the narrower gutter can put a press on the button instead of the cell text.
+// SLOW(>=2s): The live editor mounts a table before the row sends pointer input.
+test("table menu: a tap and a drag that start on the first cell's text reach the cell, not the button @phone", async ({
+  page,
+}, testInfo) => {
+  const grid = [
+    ["First heading", "Second heading"],
+    ["A one", "A two"],
+    ["B one", "B two"],
+  ];
+  const document = await spec.seed(specWithTable(grid, [plain, plain]));
+  await openDocument(page, document);
+  const firstCell = cell(page, 1, 0);
+  await placeCaret(page, "after", "A one");
+  await expectCaretIn(firstCell);
+  await expect(tableButton(page)).toBeVisible();
+  const firstText = firstCell.locator("p");
+  const lastCell = cell(page, 2, 1);
+  await expect(firstText).toBeVisible();
+  await expect(lastCell).toBeVisible();
+  // The phone's fixed review-panel handle covers the bottom of the viewport.
+  await table(page).evaluate((element) => element.scrollIntoView({ block: "center" }));
+  // The paragraph was waited for above, so it has a box at the start of its text.
+  const start = await firstText.boundingBox();
+  // The destination cell was waited for above too, so it has a box at its centre.
+  const end = await lastCell.boundingBox();
+  if (!start || !end) throw new Error("the cells have no layout");
+  const x = start.x + 5;
+  const y = start.y + start.height / 2;
+  if (testInfo.project.name === "iphone") {
+    await page.touchscreen.tap(x, y);
+    // The caret was at the end of the text; a tap at its start must move it within that text.
+    await expect
+      .poll(() =>
+        firstText.evaluate((paragraph) => {
+          const selection = paragraph.ownerDocument.getSelection();
+          const anchor = selection?.anchorNode;
+          return (
+            selection?.isCollapsed === true &&
+            anchor?.nodeType === Node.TEXT_NODE &&
+            paragraph.contains(anchor) &&
+            selection.anchorOffset < (anchor.textContent?.length ?? 0)
+          );
+        })
+      )
+      .toBe(true);
+    await expect(tableMenu(page)).toHaveCount(0);
+  }
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await expect(table(page).locator(".selectedCell")).toHaveCount(4);
+  await expect(tableMenu(page)).toHaveCount(0);
+});
+
 // SLOW(>=2s): Touch places the caret and picks an add and a delete, each with a saved version.
 test("table menu: taps add a row and delete it on a phone @phone @phone-only", async ({ page }) => {
   const document = await spec.seed(specWithTable(rows, alignment));

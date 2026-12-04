@@ -112,7 +112,13 @@ class TableMenu {
     if (!caret) return;
     const { left } = caret.table.getBoundingClientRect();
     const { top, bottom } = caret.row.getBoundingClientRect();
-    positionMenuControl(this.button, this.box, left, (top + bottom) / 2, true);
+    positionMenuControl(this.button, this.box, left, (top + bottom) / 2, (width) => {
+      const firstCell = caret.row.firstElementChild;
+      if (!firstCell) return left - width;
+      const style = firstCell.ownerDocument.defaultView?.getComputedStyle(firstCell);
+      const paddingLeft = Number.parseFloat(style?.paddingLeft ?? "") || 0;
+      return firstCell.getBoundingClientRect().left + firstCell.clientLeft + paddingLeft - width;
+    });
     if (!opened?.menu.isOpen) return;
     const choices: MenuChoice[] = [];
     for (const item of tableItems(this.view.state)) {

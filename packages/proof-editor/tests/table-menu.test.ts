@@ -65,9 +65,9 @@ test("B1: the Edit table button is outside the table and level with the caret's 
     const table = view.dom.querySelector("table");
     if (!container || !table || !row) throw new Error("missing a table, row, or editor container");
     const box = (left: number, top: number) => new window.DOMRect(left, top, 200, 30);
-    container.getBoundingClientRect = () => box(15, 20);
-    table.getBoundingClientRect = () => box(65, 35);
-    row.getBoundingClientRect = () => box(65, 87);
+    container.getBoundingClientRect = () => box(50, 20);
+    table.getBoundingClientRect = () => box(50, 35);
+    row.getBoundingClientRect = () => box(50, 87);
     view.dispatch(view.state.tr);
     const button = tableButton(view);
     if (!button) throw new Error("missing Edit table button");
@@ -75,11 +75,38 @@ test("B1: the Edit table button is outside the table and level with the caret's 
     view.dispatch(view.state.tr);
     expect(button.closest("table, td, th, .ProseMirror")).toBeNull();
     expect(button.parentElement).toBe(container);
-    expect(button.style.left).toBe("18px");
+    expect(button.style.left).toBe("-32px");
     expect(button.style.top).toBe("82px");
-    table.getBoundingClientRect = () => box(27, 35);
+  });
+});
+
+test("B1: without room, Edit table ends at the first cell's text", async () => {
+  await inBodyCell(({ view }) => {
+    const container = view.dom.parentElement;
+    const clip = container?.parentElement;
+    const table = view.dom.querySelector("table");
+    const firstCell = table?.rows[2].cells[0];
+    const button = tableButton(view);
+    if (!container || !clip || !table || !firstCell || !button) {
+      throw new Error("missing the table, first cell, button or its ancestors");
+    }
+    const width = 28;
+    container.getBoundingClientRect = () => new window.DOMRect(50, 20, 200, 150);
+    table.getBoundingClientRect = () => new window.DOMRect(50, 35, 200, 120);
+    clip.getBoundingClientRect = () => new window.DOMRect(25, 0, 225, 170);
+    clip.style.overflowX = "hidden";
+    Object.defineProperty(clip, "clientLeft", { value: 4 });
+    firstCell.getBoundingClientRect = () => new window.DOMRect(51, 87, 100, 30);
+    Object.defineProperty(firstCell, "clientLeft", { value: 1 });
+    firstCell.style.paddingLeft = "12px";
+    Object.defineProperty(button, "offsetWidth", { value: width });
     view.dispatch(view.state.tr);
-    expect(button.style.left).toBe("0px");
+    const buttonLeft = 50 + Number.parseFloat(button.style.left);
+    const buttonRight = buttonLeft + width;
+    const textLeft = 51 + 1 + 12;
+    expect(buttonRight).toBe(textLeft);
+    const pressX = textLeft + 5;
+    expect(pressX >= buttonLeft && pressX < buttonRight).toBe(false);
   });
 });
 
