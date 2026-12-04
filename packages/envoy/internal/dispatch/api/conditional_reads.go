@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // Every /api/v2 read whose answer is JSON is a conditional GET (RFC 9110 §13.1.2): its answer
@@ -24,9 +25,12 @@ import (
 // route's data keeps, and it is worth that cost only where it saves the database read as well as
 // the transfer, which a hash cannot do: the answer is read and encoded before it is hashed. So a
 // 304 from this layer saves the bytes on the wire and the browser's parse, not the read. The routes
-// that do save the read keep the validators they read before answering (answerNotModified's
-// callers, the five lists), and a file version keeps its stored sha: an answer whose handler set an
-// ETag passes through with that ETag, and its handler answers its own 304. No hash of the body
+// that keep a validator of their own are the five lists that answer their own 304
+// (answerNotModified) and a file version. The comment lists of an issue and of a document and an
+// issue's event feed read theirs from metadata before they read their rows, so their 304 saves the
+// read as well; an issue's references and reference-targets hash their own answer once they have
+// read it, so theirs saves no read. A file version carries its stored hash and answers no 304
+// (serveFileVersion). The layer passes each of these through with its own tag: no hash of the body
 // replaces a validator a route chose.
 //
 // The layer sits outside compressAnswers, so the bytes it hashes are the bytes that go on the
@@ -155,8 +159,30 @@ type taggingWriter struct {
 	decided bool
 	// holding is true while the answer's body is held for its tag.
 	holding bool
-	// held is the body of a held answer: the one buffer the answer costs.
-	held bytes.Buffer
+	// held is the body of a held answer, in a buffer from heldAnswers that decide takes when the
+	// answer is first held and finish or Hijack gives back once its bytes are written (releaseHeld),
+	// and nil otherwise. A handler that panics never reaches finish, so its buffer is left to the
+	// GC.
+	held *bytes.Buffer
+}
+
+// heldAnswers keeps the buffers held answers are gathered in between answers: a gzip answer
+// reaches this layer in many small writes, through which a fresh buffer would regrow by doubling
+// on every read.
+var heldAnswers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+// heldAnswerPoolBytes bounds the capacity of a buffer given back to heldAnswers: 1 MiB. A buffer
+// that one large answer grew past it is left to the GC rather than pooled, so the pool never pins
+// that answer's memory for the smaller answers after it.
+const heldAnswerPoolBytes = 1 << 20
+
+// releaseHeld gives the held answer's buffer back to heldAnswers once its bytes are written, but
+// for one whose capacity grew past heldAnswerPoolBytes, which is left to the GC.
+func (w *taggingWriter) releaseHeld() {
+	if w.held.Cap() <= heldAnswerPoolBytes {
+		heldAnswers.Put(w.held)
+	}
+	w.held = nil
 }
 
 // decide makes the choice at the answer's status, and reports whether the answer is held.
@@ -168,6 +194,10 @@ func (w *taggingWriter) decide(status int) bool {
 		return false
 	}
 	w.holding = status == http.StatusOK && answersJSON(header)
+	if w.holding {
+		w.held = heldAnswers.Get().(*bytes.Buffer)
+		w.held.Reset()
+	}
 	return w.holding
 }
 
@@ -256,6 +286,7 @@ func (w *taggingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		w.holding = false
 		w.ResponseWriter.WriteHeader(http.StatusOK)
 		_, _ = w.ResponseWriter.Write(w.held.Bytes())
+		w.releaseHeld()
 	}
 	// Past the upgrade the connection's bytes are the handler's frames, not an answer's body.
 	w.decided = true
@@ -293,6 +324,7 @@ func (w *taggingWriter) finish(ifNoneMatch []string) {
 		header.Del("Content-Encoding")
 		header.Del("Content-Length")
 		w.ResponseWriter.WriteHeader(http.StatusNotModified)
+		w.releaseHeld()
 		return
 	}
 	// The answer was held for naming application/json, but its handler could still take the type
@@ -305,4 +337,5 @@ func (w *taggingWriter) finish(ifNoneMatch []string) {
 	if len(body) > 0 {
 		_, _ = w.ResponseWriter.Write(body)
 	}
+	w.releaseHeld()
 }

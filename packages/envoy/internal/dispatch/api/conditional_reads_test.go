@@ -20,7 +20,9 @@ import (
 // bytes it sends and answers 304 to it (R1), a route that makes its own validator keeps it (R2), a
 // row that names NoETag carries none (R3), and If-None-Match is read as RFC 9110 §13.1.2 reads it
 // (R4). The route tour's subtest conditional-reads reads every route the tour walks through
-// requireConditionalReads, and TestTheTwoINFRA979ReadsAnswerAnETagAndA304 the two the tour leaves out.
+// requireConditionalReads, and TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two rows of the
+// INFRA-979 tree that carry an ETag, which the tour leaves out. No test of this file reads the test
+// hooks' /api/v2/_test GET mounts, which the layer serves as it serves every other /api/v2 GET.
 
 // routeCacheControls are the /api/v2 GET routes whose JSON answer carries a Cache-Control its
 // handler sets, each with that value, which the layer keeps rather than its own
@@ -412,7 +414,8 @@ func TestIfNoneMatchMatchesAListAWeakTagAndAStar(t *testing.T) {
 		{"another tag", []string{`"b"`}, false},
 		{"an unquoted tag", []string{`a`}, false},
 		{"an unterminated quote", []string{`"a`}, false},
-		{"a star inside a list", []string{`"b", *`}, false},
+		{"a star inside a list", []string{`"a", *`}, false},
+		{"a missing comma", []string{`"a" "b"`}, false},
 	} {
 		if got := ifNoneMatchMatches(row.values, `"a"`); got != row.match {
 			t.Errorf("%s: ifNoneMatchMatches(%q, %q) = %t, want %t", row.name, row.values, `"a"`, got, row.match)
