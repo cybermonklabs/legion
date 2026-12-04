@@ -1165,9 +1165,10 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 // any text not in the table), reads each under every credential kind over AccessTree, verifies
 // every page and total against the Go oracle, checks GET /api/v2/projects/PB/issues as a
 // non-member answers the 404 of a missing project, and runs the frozen base plain /api/v2 text as
-// a negative control showing it leaks PB's issues to the non-member. A text that keeps a first
-// page's whole list (dispatch://INFRA-7641) is read through a first page with continuation=true,
-// and the keys its continuation kept are held to the oracle.
+// a negative control showing it leaks PB's issues to the non-member. A key statement of a first page
+// with continuation=true (dispatch://INFRA-7641), in each form of the priority and advances terms
+// and its routes form, is read through such a first page, the keys its continuation kept are held
+// to the oracle, and its text holds the terms its form names and no other.
 //
 // Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, new filters
 // are 400 QUERY_KEY_UNKNOWN, /api/v2/projects/PB/issues answers 200 to non-member, and the builder
@@ -1515,10 +1516,28 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 	}
 
-	// The texts that keep a first page's whole list (dispatch://INFRA-7641 plan section 4): one for
-	// each set of filters other than changed_after, pinned or not, and one that keeps the keys a
-	// route_status read's roster chose. Each row reads a first page of one issue, so every list of
-	// two or more keeps the rest, and its kept keys are held to the oracle.
+	// The key statements of a first page with continuation=true (dispatch://INFRA-7641 plan section
+	// 4): one for each set of filters other than changed_after, pinned or not, in each form of the
+	// filter terms its priority=, advances= and own= filters need, each also in its routes form under
+	// route_status=live, and the statement that keeps the keys a route_status read's roster chose.
+	// Each row reads a first page of one issue, so every list of two or more keeps the rest, and its
+	// kept keys are held to the oracle: priority= of the level the most issues resolve to
+	// (oracleResolvedPriority), advances=any of the relations the issues state
+	// (loadStatedAdvances), and own=true beside it, which a set with ancestor= or key= reads in its
+	// advances form. Each key statement's text holds the terms its form names and no other
+	// (requireKeyStatementTerms).
+	stated := loadStatedAdvances(t, database)
+	levels := map[int16]int{}
+	var level int16
+	for key := range issues {
+		if resolved := oracleResolvedPriority(issues, key); resolved != nil {
+			levels[*resolved]++
+			if levels[*resolved] > levels[level] || levels[*resolved] == levels[level] && *resolved < level {
+				level = *resolved
+			}
+		}
+	}
+	anyPriority := func(string) bool { return true }
 	for _, set := range []struct {
 		prefix, query string
 		keep          func(storedIssueMeta) bool
@@ -1529,19 +1548,36 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		{"ancestor_key", "ancestor=" + corpus.Root + "&" + keyPair, func(m storedIssueMeta) bool { return rootSub[m.Key] && isKeyPair(m) }},
 	} {
 		for _, pinned := range []bool{false, true} {
-			name, target := set.prefix, withQuery("/api/v2/issues", "continuation=true&limit=1")
-			if set.query != "" {
-				target = withQuery(target, set.query)
+			for _, form := range []struct{ priority, advances, own bool }{
+				{}, {priority: true}, {advances: true}, {advances: true, own: true}, {priority: true, advances: true}, {priority: true, advances: true, own: true},
+			} {
+				for _, routes := range []bool{false, true} {
+					target := withQuery("/api/v2/issues", "continuation=true&limit=1")
+					for _, query := range []struct {
+						set   bool
+						query string
+					}{
+						{set.query != "", set.query}, {pinned, "pinned=true"},
+						{form.priority, "priority=" + strconv.Itoa(int(level))}, {form.advances, "advances=any"}, {form.own, "own=true"},
+						{routes, "route_status=live"},
+					} {
+						if query.set {
+							target = withQuery(target, query.query)
+						}
+					}
+					inventory = append(inventory, textRow{
+						name: keyStatementName(set.prefix, pinned, form.priority, form.advances, form.own, routes), target: target,
+						pinned: pinned, continued: true,
+						expected: func(c accessCred) []storedIssueMeta {
+							return filterOracle(c, func(m storedIssueMeta) bool {
+								return set.keep(m) && (!pinned || isPinned(c, m)) && (!routes || isLiveRoute(m)) &&
+									(!form.priority || oracleResolvesTo(issues, m.Key, level)) &&
+									(!form.advances || oracleAdvances(issues, stated, m.Key, anyPriority, form.own))
+							})
+						},
+					})
+				}
 			}
-			if pinned {
-				name, target = name+"_pinned", withQuery(target, "pinned=true")
-			}
-			inventory = append(inventory, textRow{
-				name: name + "_continued", target: target, pinned: pinned, continued: true,
-				expected: func(c accessCred) []storedIssueMeta {
-					return filterOracle(c, func(m storedIssueMeta) bool { return set.keep(m) && (!pinned || isPinned(c, m)) })
-				},
-			})
 		}
 	}
 	inventory = append(inventory, textRow{
@@ -1569,6 +1605,9 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			sawExpectedSQL := false
 			wantSQL := builtTexts[row.name]
+			if row.continued && isKeyStatementName(row.name) {
+				requireKeyStatementTerms(t, row.name, wantSQL)
+			}
 			for _, cred := range creds {
 				t.Run(cred.name, func(t *testing.T) {
 					if row.pinned && !cred.hasPerson {

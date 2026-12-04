@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -120,24 +121,32 @@ func continuationHeadCommit(t *testing.T) string {
 	return commit
 }
 
-// walkProjectSeed holds the keys written for project WALK: 120 issues with a 40-issue subtree
-// under root, 20 routed issues (standing unknown without a listener), and 20 issues pinned by the
-// reader.
+// walkProjectSeed holds the keys and values written for project WALK: 120 issues with a 40-issue
+// subtree under root, 20 routed issues (standing unknown without a listener), 20 issues pinned by
+// the reader, and the named values the filtered walks read: label on 24 issues, the priority level
+// 1 of their own on 30 issues (priority), and advances, a priority that 16 issues state and 16
+// issues below them only inherit, so advances= keeps 32 issues and advances= with own=true the 16
+// that state it.
 type walkProjectSeed struct {
-	project string
-	root    string
-	all     []string
+	project  string
+	root     string
+	all      []string
+	label    string
+	priority string
+	advances string
 }
 
 // arrangeWalkProject inserts project WALK and its 120 issues by SQL alongside AccessTree and
 // arrangeChangedAfterPages's padding so every walk fits one limit=250 read while spanning more
-// than three pages at its walk limit.
-func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader string) walkProjectSeed {
+// than three pages at its walk limit. advances is a live priority of the corpus, which 16 of
+// WALK's issues state as prioritystore.Advance appends a relation, by owner.
+func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader, advances string) walkProjectSeed {
 	t.Helper()
 	ctx := context.Background()
 	const (
 		project = "WALK"
 		total   = 120
+		label   = "walk-label"
 	)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee, next_number)
@@ -148,10 +157,13 @@ func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader strin
 	// WALK-1 is the root of a 40-issue subtree (WALK-2..WALK-41: 20 backlog, 20 todo).
 	// WALK-42..WALK-61 are 20 routed open issues (10 backlog, 10 todo).
 	// WALK-62..WALK-81 are 20 pinned open issues (10 backlog, 10 todo) for reader.
-	// WALK-82..WALK-120 are 39 plain open issues (20 backlog, 19 todo).
+	// WALK-82..WALK-120 are 39 plain open issues (20 backlog, 19 todo); WALK-82..WALK-97 state
+	// advances, and WALK-98..WALK-113 hang one each under them, so they only inherit it.
+	// Every fifth issue carries label, and every fourth has priority 1 of its own, which
+	// WALK-98..WALK-113 under one of those inherit too.
 	// Ranks use base-62 prefix 'm' so PATCH {"rank": {"before": ...}} always has room ahead of them.
 	if _, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, route)
+		insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, route, labels, priority)
 		select
 			'WALK-' || n,
 			'WALK',
@@ -170,10 +182,12 @@ func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader strin
 			end,
 			jsonb_build_object('kind', 'user', 'id', $1::text),
 			'm' || lpad(n::text, 7, '0'),
-			case when n between 2 and 41 then 'WALK-1' else null end,
-			case when n between 42 and 61 then 'role:walk-unknown' else null end
+			case when n between 2 and 41 then 'WALK-1' when n between 98 and 113 then 'WALK-' || (n - 16) else null end,
+			case when n between 42 and 61 then 'role:walk-unknown' else null end,
+			case when n % 5 = 0 then array[$3::text] else '{}'::text[] end,
+			case when n % 4 = 0 then 1::smallint end
 		from generate_series(1, $2::int) as n
-	`, owner, total); err != nil {
+	`, owner, total, label); err != nil {
 		t.Fatalf("insert issues for %s: %v", project, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
@@ -184,11 +198,18 @@ func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader strin
 	`, reader); err != nil {
 		t.Fatalf("pin issues for %s: %v", reader, err)
 	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select $1, 'WALK-' || n, $2, $3, $4, now(), jsonb_build_object('kind', 'user', 'id', $5::text), $6, true
+		from generate_series(82, 97) as n
+	`, prioritystore.KindIssue, prioritystore.RelationAdvances, prioritystore.KindPriority, advances, owner, prioritystore.NoEvent); err != nil {
+		t.Fatalf("state %s on WALK-82..WALK-97: %v", advances, err)
+	}
 	all := make([]string, total)
 	for i := range total {
 		all[i] = fmt.Sprintf("%s-%d", project, i+1)
 	}
-	return walkProjectSeed{project: project, root: "WALK-1", all: all}
+	return walkProjectSeed{project: project, root: "WALK-1", all: all, label: label, priority: "1", advances: advances}
 }
 
 // continuationTablesCounts reads the row counts of both continuation tables.
@@ -239,15 +260,17 @@ func waitForBuiltAccessLine(t *testing.T, process *dispatchProcess, userAgent st
 // TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer is check c-continuation on the
 // built server: envoy-dispatch built from this tree and stamped with the head's commit, running
 // with a 1 s maintenance sweep interval against AccessTree, arrangeChangedAfterPages's padding,
-// and project WALK (120 issues: a 40-issue subtree, 20 routed issues, 20 pinned issues). It proves
-// opt-in behaviour, single-page no-write, cut-token 403 AS_OF_TOKEN_NOT_SERVED through a stub
-// broker with DPoP, whole-list continued walks under concurrent HTTP writers (plain,
-// route_status=unknown, pinned=true, ancestor=, key= with next_number, and a read-only personal
-// token) beside an offset negative control, every row of plan section 13's refusal table including
-// the 1 s sweep's deletion of expired rows (row 7 and row 9 held FOR KEY SHARE), access loss
-// between pages, the changed_after rel="next" cursor link, and beside DISPATCH_BASE_SERVER the
-// base build's refusal of continuation=true. When ISSUE_CONTINUATION_CAPTURE_DIR is set, it also
-// captures the load client and judge fixtures there.
+// and project WALK (120 issues: a 40-issue subtree, 20 routed issues, 20 pinned issues, and the
+// named label, priority and advances values of walkProjectSeed). It proves opt-in behaviour,
+// single-page no-write, cut-token 403 AS_OF_TOKEN_NOT_SERVED through a stub broker with DPoP,
+// whole-list continued walks under concurrent HTTP writers (plain, route_status=unknown,
+// pinned=true, ancestor=, key= with next_number, a read-only personal token, priority=, advances=,
+// advances= with own=true, whose lists it first holds apart, and label=), each compared with the
+// same filters' list read whole just before its first page, beside an offset negative control,
+// every row of plan section 13's refusal table including the 1 s sweep's deletion of expired rows
+// (row 7 and row 9 held FOR KEY SHARE), access loss between pages, the changed_after rel="next"
+// cursor link, and beside DISPATCH_BASE_SERVER the base build's refusal of continuation=true. When
+// ISSUE_CONTINUATION_CAPTURE_DIR is set, it also captures the load client and judge fixtures there.
 //
 // Base verdict: fails at the base commit (continuation=true and page_token are each 400
 // QUERY_KEY_UNKNOWN on both /api/v2 issue-list routes).
@@ -294,7 +317,10 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	}
 	changedRows := arrangeChangedAfterPages(t, database)
 	horizon := changedRows.ids[changedRows.padding[len(changedRows.padding)-1]]
-	walkSeed := arrangeWalkProject(t, database, corpus.Owner, corpus.Member)
+	if len(corpus.Priorities) == 0 {
+		t.Fatal("AccessTree names no priority for WALK's issues to advance")
+	}
+	walkSeed := arrangeWalkProject(t, database, corpus.Owner, corpus.Member, corpus.Priorities[0].ID)
 
 	owner, member, outsider := corpus.Owner, corpus.Member, corpus.Outsider
 	broker := ciphertokentest.NewStubBroker(t)
@@ -718,8 +744,19 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 				"status":  "todo",
 				"force":   true,
 			}
+			// The create matches the walk's own filters: under the anchor, with the label, with the
+			// priority level, and stating the priority, which it then originates too.
 			if w.filters.Has("ancestor") {
 				payload["parent"] = walkSeed.root
+			}
+			if w.filters.Has("label") {
+				payload["labels"] = []string{walkSeed.label}
+			}
+			if w.filters.Has("priority") {
+				payload["priority"] = json.RawMessage(walkSeed.priority)
+			}
+			if w.filters.Has("advances") {
+				payload["advances"] = []string{walkSeed.advances}
 			}
 			raw, _ := json.Marshal(payload)
 			ans := sendAs(t, owner, http.MethodPost, "/api/v1/issues", string(raw))
@@ -813,7 +850,29 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		{"ancestor=", url.Values{"ancestor": {walkSeed.root}}, 4, false, readAsMember},
 		{"key=", url.Values{}, 4, true, readAsMember},
 		{"read-only personal token", url.Values{}, 25, false, readAsReadOnlyToken},
+		{"priority=", url.Values{"priority": {walkSeed.priority}}, 4, false, readAsMember},
+		{"advances=", url.Values{"advances": {walkSeed.advances}}, 4, false, readAsMember},
+		{"advances= with own=true", url.Values{"advances": {walkSeed.advances}, "own": {"true"}}, 4, false, readAsMember},
+		{"label=", url.Values{"label": {walkSeed.label}}, 4, false, readAsMember},
 	}
+
+	// The two advances walks read different lists: WALK-98..WALK-113 only inherit the priority, so
+	// advances= keeps them and advances= with own=true does not. Each walk below records its own
+	// list just before its first page; this reads both before any writer has run.
+	t.Run("advances= and advances= with own=true read different lists", func(t *testing.T) {
+		lists := map[string][]string{}
+		for _, own := range []string{"", "&own=true"} {
+			target := "/api/v2/projects/" + walkSeed.project + "/issues?limit=250&advances=" + url.QueryEscape(walkSeed.advances) + own
+			lists[own] = builtPage(t, target, readAsMember(t, target)).keys()
+			if len(lists[own]) <= 12 {
+				t.Fatalf("%s answers %d issues, too few for more than three pages of 4", target, len(lists[own]))
+			}
+		}
+		if slices.Equal(lists[""], lists["&own=true"]) {
+			t.Fatalf("advances= and advances= with own=true answer the same %d issues, so the two walks would read one list", len(lists[""]))
+		}
+		t.Logf("advances= keeps %d issues and with own=true %d", len(lists[""]), len(lists["&own=true"]))
+	})
 
 	for _, wc := range walkCases {
 		for _, route := range walkRoutes {

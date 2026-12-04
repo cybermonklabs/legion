@@ -816,7 +816,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		viewerArg,
 	}
 	read := v2IssueListRead{
-		filters: filterSet, common: common,
+		filters: filterSet, terms: v2IssueFilterTermsOf(filterSet.hasFilter(), priorities, unsetPriority, advances, noAdvances, anyAdvances, filters.Own),
+		common: common,
 		anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.pageQuery,

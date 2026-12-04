@@ -136,60 +136,70 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, page.total, read.page))
 }
 
-// readContinuedFirstPage reads, on tx, the first page of read's list by the statements the same
-// page without continuation sends, and, only where rows stay after the page, keeps the list as
-// row's continuation (keepIssueList). Without route_status the page statement counts the list
-// (its total), and the key statement of read's filters (continuedText) writes the kept keys from
-// the list's own filtered and ordered text, reading no summary. With route_status the roster,
-// read before the transaction, chooses the kept keys in Go, as it chooses the page's: from every
-// match's summary of the unpaged text where the list has none of its own filters
-// (applyRouteRoster), and from the candidates' keys and routes otherwise (routeStatusPageOf, which
-// reads the page's summaries by their keys); the kept keys go as one array to the key statement of
-// route_status (issueRouteStatusContinuedV2Query).
+// readContinuedFirstPage reads, on tx, the first page of read's list, reading the list once, and,
+// only where more keys stand than the page takes, keeps the list as row's continuation
+// (dispatch://INFRA-7641/spec, "The first page's statements"). It never runs the page statement of
+// the same list without continuation=true. Without route_status its first statement is the key
+// statement of read's filters in the form of the filter terms they need (continuedText,
+// issueContinuedListingV2Query): it filters and orders the keys of the whole list, reads no
+// summary, keeps the list where its count is above the page's limit, and answers the count, the
+// page's keys and the continuation's expires_at. With route_status it is the key statement's
+// routes form, which answers the candidates' keys and routes in the list's order and writes
+// nothing; the roster, read before the transaction, keeps the keys whose route stands in
+// route_status (keptRouteCandidates), and where more of them stand than the page takes, the kept
+// keys go as one array to the statement that keeps them (issueRouteStatusContinuedV2Query). Its
+// last statement reads the page's items by their keys (readPageSummaries), which the page answers
+// in the kept order (inKeptOrder), each under route_status with the roster's reach; a page that
+// holds no key reads none.
 func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead, roster routeRoster, row issueContinuationRow) (continuedFirstPage, error) {
-	if read.routeStatus == "" {
-		items, total, err := scanIssuePageV2(ctx, tx, read.text(false), read.arguments(false, 0, 0))
-		if err != nil || total <= len(items) {
-			return continuedFirstPage{items: items, total: total}, err
-		}
-		expires, err := keepIssueList(ctx, tx, read.continuedText(), append(read.arguments(true, 0, 0), row.arguments()...))
-		return continuedFirstPage{items: items, total: total, expires: expires}, err
-	}
-
 	var page continuedFirstPage
-	var kept []string
-	if !read.filters.hasFilter() {
-		summaries, err := scanIssueSummariesV2(ctx, tx, read.text(true), read.arguments(true, 0, 0))
-		if err != nil {
+	var pageKeys []string
+	if read.routeStatus == "" {
+		arguments := append(append(read.arguments(true, 0, 0), read.page.Limit), row.arguments()...)
+		if err := tx.QueryRow(ctx, read.continuedText(false), arguments...).Scan(&page.total, &pageKeys, &page.expires); err != nil {
 			return continuedFirstPage{}, err
-		}
-		summaries = applyRouteRoster(summaries, roster, read.routeStatus)
-		page.items = pageOf(summaries, read.page).Items
-		kept = make([]string, len(summaries))
-		for index, summary := range summaries {
-			kept[index] = summary.Key
 		}
 	} else {
-		candidates, err := scanIssueRouteCandidatesV2(ctx, tx, read.text(true), read.arguments(true, 0, 0), false)
+		candidates, err := scanIssueRouteCandidatesV2(ctx, tx, read.continuedText(true), read.arguments(true, 0, 0), false)
 		if err != nil {
 			return continuedFirstPage{}, err
 		}
-		if kept, page.items, err = routeStatusPageOf(ctx, tx, read, candidates, roster); err != nil {
-			return continuedFirstPage{}, err
+		kept := routeCandidateKeys(keptRouteCandidates(candidates, roster, read.routeStatus, 0))
+		page.total, pageKeys = len(kept), pageOf(kept, read.page).Items
+		if len(kept) > len(pageKeys) {
+			page.expires, err = keepIssueList(ctx, tx, v2IssueListBuiltByKey[v2IssueListTextKey{continued: true, keptKeys: true}],
+				append([]any{kept, read.viewer}, row.arguments()...))
+			if err != nil {
+				return continuedFirstPage{}, err
+			}
 		}
 	}
-	page.total = len(kept)
-	if len(kept) <= len(page.items) {
+	if len(pageKeys) == 0 {
 		return page, nil
 	}
-	var err error
-	page.expires, err = keepIssueList(ctx, tx, v2IssueListBuiltByKey[v2IssueListTextKey{routes: true, continued: true}],
-		append([]any{kept, read.viewer}, row.arguments()...))
-	return page, err
+	summaries, err := readPageSummaries(ctx, tx, read.viewer, read.moved, pageKeys)
+	if err != nil {
+		return continuedFirstPage{}, err
+	}
+	items, ok := inKeptOrder(summaries, pageKeys)
+	if !ok {
+		return continuedFirstPage{}, errFirstPageKeysUnread
+	}
+	if read.routeStatus != "" {
+		items = applyRouteRoster(items, roster, "")
+	}
+	page.items = items
+	return page, nil
 }
 
-// keepIssueList runs a key statement, text with arguments, which writes a continuation's row and
-// its key rows in one statement (issueContinuationWrite), and answers the row's expires_at.
+// errFirstPageKeysUnread is readContinuedFirstPage's answer where its read by key answers fewer
+// issues than the page's keys. Both statements read one snapshot under the same access clause, so
+// it does not happen; the first page answers it as the server's failure rather than a short page.
+var errFirstPageKeysUnread = errors.New("the first page's read by key answered fewer issues than its key statement kept")
+
+// keepIssueList runs the statement that keeps a route_status read's kept keys, text with
+// arguments, which writes a continuation's row and its key rows in one statement
+// (issueContinuationWrite), and answers the row's expires_at.
 func keepIssueList(ctx context.Context, tx pgx.Tx, text string, arguments []any) (*time.Time, error) {
 	var expires time.Time
 	if err := tx.QueryRow(ctx, text, arguments...).Scan(&expires); err != nil {
@@ -198,10 +208,10 @@ func keepIssueList(ctx context.Context, tx pgx.Tx, text string, arguments []any)
 	return &expires, nil
 }
 
-// continuedText is the builder's key statement of read's filters, pinned or not
-// (issueContinuedListingV2Query).
-func (read v2IssueListRead) continuedText() string {
-	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, pinned: read.pinned, continued: true}]
+// continuedText is the builder's key statement of read's filters, pinned or not, in the form of
+// the filter terms they need (read.terms), or its routes form (issueContinuedListingV2Query).
+func (read v2IssueListRead) continuedText(routes bool) string {
+	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, pinned: read.pinned, routes: routes, continued: true, terms: read.terms}]
 }
 
 // issueContinuedColumns are the columns of an issue a key statement takes from the list's filtered
@@ -209,20 +219,32 @@ func (read v2IssueListRead) continuedText() string {
 const issueContinuedColumns = `i.key, i.project_key, i.status, i.rank, i.created_at`
 
 // issueContinuedListingV2Query writes the key statement of a first page with continuation=true
-// and no route_status, for f, a set of the list's own filters other than changed_after, pinned or
-// not (dispatch://INFRA-7641/spec, "The first page's statements"). It reads the list's filtered
-// issues by the terms of the same set's paged text (issueFilteredStartTerms and
-// issueFilteredMatchTerms for ancestor= and key=, issueListFiltered over issueListFiltersV2 for
-// the plain list), under the reader's access clause, numbers them in issueListOrder in `kept`,
-// and writes them as the continuation (issueContinuationWrite), reading no summary: no chain, no
-// summary join and no page. It reads the list whole once, and its row's total and projects come
-// from that same read. Neither text reads the move a summary would (moved, $14), so each holds $14
+// for f, a set of the list's own filters other than changed_after, pinned or not, in the form of
+// the filter terms terms names, or with routes its routes form (dispatch://INFRA-7641/spec, "The
+// first page's statements"). It holds only the terms of the list's text that the form needs: the
+// list's order (issueListOrder) reads no priority or advances term, so a form without them holds
+// none and binds their parameters by type alone (issuePriorityTypeGuard, issueAdvancesTypeGuard),
+// and no pinned join without pinned. Over the plain list, `filtered` reads the issues table itself
+// under the arms the form needs (issueContinuedPlainTerms, issueContinuedPlainFilters); under
+// ancestor= or key= it reads the set the paged text starts from (issueFilteredStartTerms), through
+// that text's filter chain where the form holds a filter's terms (issueFilteredMatchTerms) and by
+// the row-local filters alone where it holds none, with no parent chain. Every form reads the
+// reader's access clause, and none reads the move a summary would (moved, $14), so each holds $14
 // to its type alone (issueMovedTypeGuard).
+//
+// The routes form answers the key and the route of each issue of the list, in issueListOrder, and
+// writes nothing: a route_status read's roster chooses the kept keys in Go. With both filters'
+// terms under ancestor= or key=, it is that set's routes text. The key statement numbers the list's
+// issues in issueListOrder in `kept`, reading no summary, keeps them as the continuation where
+// their count is above the page's limit (issueContinuationWrite), and answers the count, the keys
+// of the page (the first limit places) and the continuation's expires_at, null where it kept none.
+// It reads the list whole once, and its row's total and projects come from that same read.
 //
 // Parameters: $1 to $19 as issueFilteredListingV2Query's; then in order the anchor text (if
 // f.Ancestor), the keys text[] (if f.Key) and the login text (if pinned), as the paged text binds
-// them; then the row's id, owner, route, path and filters (issueContinuationRow.arguments).
-func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool) string {
+// them; then, in the key statement alone, the page's limit and the row's id, owner, route, path
+// and filters (issueContinuationRow.arguments).
+func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool) string {
 	param := nextParameters(issueListFiltersV2WithAccessParameters)
 	anchorParam, keyParam, pinnedJoin := "", "", ""
 	if f.Ancestor {
@@ -234,25 +256,107 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool) string {
 	if pinned {
 		pinnedJoin = issuePinnedJoin(param())
 	}
-	var terms string
-	if f.hasFilter() {
-		startTerms, chainSource := issueFilteredStartTerms(f, anchorParam, keyParam)
-		terms = startTerms + `, ` + issueFilteredMatchTerms("candidates i", pinnedJoin, chainSource, true, issueContinuedColumns, "")
-	} else {
-		terms = issueAdvancesFilterTerms + `, ` + issuePriorityFilterTermsV2WithAccess + `, ` +
-			issueListFiltered(issueListFiltersV2WithAccess+issueMovedTypeGuard, issueContinuedColumns, pinnedJoin)
+	columns := issueContinuedColumns
+	if routes {
+		columns = issueFilteredRouteColumns
 	}
-	return `with recursive ` + terms + `, kept as (
+	var with string
+	switch {
+	case !f.hasFilter():
+		with = issueContinuedPlainTerms(terms) + issueContinuedFiltered("issues i", pinnedJoin, columns, issueContinuedPlainFilters(terms))
+	case terms.Priority || terms.Advances:
+		startTerms, chainSource := issueFilteredStartTerms(f, anchorParam, keyParam, true)
+		with = startTerms + `, ` + issueFilteredMatchTerms("candidates i", pinnedJoin, chainSource, true, columns, "", terms.Priority, terms.Advances)
+	default:
+		startTerms, _ := issueFilteredStartTerms(f, anchorParam, keyParam, false)
+		with = startTerms + `, ` + issueContinuedFiltered("candidates i", pinnedJoin, columns,
+			`where `+issueFilteredRowFilter(true)+issuePriorityTypeGuard+issueAdvancesTypeGuard)
+	}
+	if routes {
+		return `with recursive ` + with + `
+	select i.key, i.route
+	from filtered i
+	order by ` + issueListOrder + `
+`
+	}
+	limit := param()
+	return `with recursive ` + with + `, kept as (
 		select i.key, i.project_key, row_number() over (order by ` + issueListOrder + `) - 1 as place
 		from filtered i
-	), ` + issueContinuationWrite(param)
+	), ` + issueContinuationWrite(param, limit) + `
+	select (select count(*) from kept),
+	       array(select k.key from kept k where k.place < ` + limit + ` order by k.place),
+	       (select c.expires_at from continuation c)
+`
 }
 
-// issueRouteStatusContinuedV2Query writes the key statement of a first page with continuation=true
-// and route_status, for every set of filters: the roster chose the kept keys in Go, so they come
-// as one array, in their order, and `kept` reads each one's project by its key under the reader's
-// access clause, which the read that chose them held too, before issueContinuationWrite writes
-// them.
+// issueContinuedPlainTerms are the terms of the priority and advances filters that a key
+// statement of the plain list holds in the form terms, each followed by ", ": the advances
+// filter's relations (issueAdvancesStatedTerms) and, under own, the climb its own= arm reads
+// (issueAdvancesOriginatingTerms), else the descent its other arm reads (issueAdvancingTerms); and
+// the priority filter's (issuePriorityFilterTermsV2WithAccess). The form without either holds none.
+func issueContinuedPlainTerms(terms v2IssueFilterTerms) string {
+	with := ""
+	if terms.Advances {
+		with += issueAdvancesStatedTerms(issueLiveAdvancesJoin) + `, `
+		if terms.Own {
+			with += issueAdvancesOriginatingTerms + `, `
+		} else {
+			with += issueAdvancingTerms + `, `
+		}
+	}
+	if terms.Priority {
+		with += issuePriorityFilterTermsV2WithAccess + `, `
+	}
+	return with
+}
+
+// issueContinuedPlainFilters is the where clause of a key statement of the plain list in the form
+// terms, over `issues i`: the arms one row decides alone with the reader's access
+// (issueFilteredRowFilter), the priority filter's arm (issueListPriorityFilter) where the form
+// holds its terms, and the advances filter's arm with the one disjunct the request's own= value
+// reads (issueListAdvancesOriginatingFilter under own, issueListAdvancingFilter otherwise) where
+// it holds theirs. Each is the arm the list's own text reads (issueListFilterTerms), so the key
+// statement keeps the rows the list keeps for every request that chooses the form
+// (v2IssueFilterTermsOf). A filter whose terms the form leaves out holds its parameters to their
+// types alone.
+func issueContinuedPlainFilters(terms v2IssueFilterTerms) string {
+	filters := `where ` + issueFilteredRowFilter(true)
+	if terms.Priority {
+		filters += "\n\t\t  and " + issueListPriorityFilter
+	} else {
+		filters += issuePriorityTypeGuard
+	}
+	switch {
+	case terms.Own:
+		filters += "\n\t\t  and (" + issueListAdvancesUnfiltered + "\n\t\t       or " + issueListAdvancesOriginatingFilter + ")"
+	case terms.Advances:
+		filters += "\n\t\t  and (" + issueListAdvancesUnfiltered + "\n\t\t       or " + issueListAdvancingFilter + ")"
+	default:
+		filters += issueAdvancesTypeGuard
+	}
+	return filters
+}
+
+// issueContinuedFiltered is a key statement's term `filtered`: columns of each issue of from, the
+// issues table or a set the text starts from (aliased i), joined to the reader's pinned rows by
+// pinnedJoin, that the where clause filters keeps. It reads each issue's row once, by the scan
+// that filters it: a key statement attaches no value to its rows, so it needs no read of the
+// matched issues back by their addresses as the list's page does (issueListFiltered).
+func issueContinuedFiltered(from, pinnedJoin, columns, filters string) string {
+	return `filtered as (
+		select ` + columns + `
+		from ` + from + pinnedJoin + `
+		` + filters + `
+	)`
+}
+
+// issueRouteStatusContinuedV2Query writes the statement that keeps the kept keys of a first page
+// with continuation=true and route_status, for every set of filters, where more of them stand than
+// the page takes: the roster chose the kept keys in Go, so they come as one array, in their order,
+// and `kept` reads each one's project by its key under the reader's access clause, which the read
+// that chose them held too, before issueContinuationWrite writes them. It answers the row's
+// expires_at.
 //
 // Parameters: $1 the kept keys text[]; $2 the viewer jsonb (access.VisibilityArgument); then the
 // row's id, owner, route, path and filters (issueContinuationRow.arguments).
@@ -262,35 +366,40 @@ func issueRouteStatusContinuedV2Query() string {
 		from unnest($1::text[]) with ordinality as k(key, place)
 		join issues i on i.key = k.key
 		where ` + access.ProjectClause("i.project_key", "$2") + `
-	), ` + issueContinuationWrite(nextParameters(2))
+	), ` + issueContinuationWrite(nextParameters(2), "") + `
+	select c.expires_at from continuation c
+`
 }
 
-// issueContinuationWrite writes the end of a key statement, after its term `kept`, the list's kept
-// keys, each with its project and its place from 0 (dispatch://INFRA-7641/spec, "The tables"). It
-// inserts the issue_continuations row, binding the next five parameters param names (the row's
-// id, owner, route, path and filters), with projects each project of a kept key once, total the
-// count of kept keys, created_at the transaction's now() and expires_at that now() plus
-// continuation.Life, both on the database's clock; and it inserts the key rows,
-// continuation.ChunkSize keys to a row, chunk n holding the places from ChunkSize*n, each row
-// after the continuation's own in the same statement, whose foreign key checks at the statement's
-// end. It answers the row's expires_at, which the token carries.
-func issueContinuationWrite(param func() string) string {
+// issueContinuationWrite writes the terms of a statement that keep its term `kept`, the list's
+// kept keys, each with its project and its place from 0 (dispatch://INFRA-7641/spec, "The
+// tables"). `continuation` inserts the issue_continuations row, binding the next five parameters
+// param names (the row's id, owner, route, path and filters), with projects each project of a kept
+// key once, total the count of kept keys, created_at the transaction's now() and expires_at that
+// now() plus continuation.Life, both on the database's clock, and answers its id and expires_at;
+// `chunks` inserts the key rows, continuation.ChunkSize keys to a row, chunk n holding the places
+// from ChunkSize*n, each row after the continuation's own in the same statement, whose foreign key
+// checks at the statement's end. Where more, a parameter, is given, the row is written only where
+// the count of kept keys is above it, the page's limit, and with no row no key row is written.
+func issueContinuationWrite(param func() string, more string) string {
 	id, owner, route, path, filters := param(), param(), param(), param(), param()
+	having := ""
+	if more != "" {
+		having = "\n\t\thaving count(*) > " + more
+	}
 	return fmt.Sprintf(`continuation as (
 		insert into issue_continuations (id, owner, route, path, filters, projects, total, created_at, expires_at)
 		select %[1]s::uuid, %[2]s::text, %[3]s::text, %[4]s::text, %[5]s::text,
 		       array(select distinct k.project_key from kept k order by k.project_key), count(*),
 		       now(), now() + interval '%[6]d seconds'
-		from kept
+		from kept%[8]s
 		returning id, expires_at
 	), chunks as (
 		insert into issue_continuation_keys (continuation_id, chunk, keys)
 		select c.id, k.place / %[7]d, array_agg(k.key order by k.place)
 		from continuation c cross join kept k
 		group by c.id, k.place / %[7]d
-	)
-	select c.expires_at from continuation c
-`, id, owner, route, path, filters, int64(continuation.Life/time.Second), continuation.ChunkSize)
+	)`, id, owner, route, path, filters, int64(continuation.Life/time.Second), continuation.ChunkSize, having)
 }
 
 // The messages of a later page's refusals, each saying what the reader does next. A list that is

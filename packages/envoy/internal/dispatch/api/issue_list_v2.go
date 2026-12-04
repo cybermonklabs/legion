@@ -134,23 +134,70 @@ func (f v2IssueFilterSet) prefix() string {
 	return strings.Join(parts, "_")
 }
 
+// v2IssueFilterTerms names the terms of the priority= and advances= filters that a first page's
+// key statement holds (issueContinuedListingV2Query), the ones its request's filters need and no
+// other (dispatch://INFRA-7641/spec, "The first page's statements"): the list's order
+// (issueListOrder) reads none of them. Priority is the priority filter's terms
+// (issuePriorityFilterTermsV2WithAccess over the plain list, filter_priority over a set with
+// ancestor= or key=), Advances the advances filter's (issueAdvancesStatedTerms and
+// issueAdvancingTerms, filter_advances), and Own, beside Advances and over the plain list alone,
+// issueAdvancesOriginatingTerms in place of issueAdvancingTerms, the arm that `?own=true` reads.
+// A set with ancestor= or key= tests own= over the one term filter_advances (its own_ids beside
+// its inherited_ids), which both arms read, so its forms have no Own.
+type v2IssueFilterTerms struct {
+	Priority bool
+	Advances bool
+	Own      bool
+}
+
+// v2IssueFilterTermsOf is the form of key statement whose terms a request needs, over a set of the
+// list's own filters with or without ancestor= or key= (filtered): the priority terms where it
+// names a level or none (priorities, unset); the advances terms where it names an `advances` id or
+// keyword (advances, none, some); and, over the plain list, the own= arm's in place of the other
+// where own is sent beside them. own= alone filters nothing (issueListAdvancesUnfiltered) and needs
+// no term.
+func v2IssueFilterTermsOf(filtered bool, priorities []int16, unset bool, advances []string, none, some, own bool) v2IssueFilterTerms {
+	terms := v2IssueFilterTerms{
+		Priority: len(priorities) > 0 || unset,
+		Advances: len(advances) > 0 || none || some,
+	}
+	terms.Own = terms.Advances && own && !filtered
+	return terms
+}
+
+// v2IssueFilterTermsForms are the forms of key statement the builder writes for a set: none, the
+// priority terms, the advances terms and both, and over the plain list (filtered false) each
+// form with the advances terms again with Own.
+func v2IssueFilterTermsForms(filtered bool) []v2IssueFilterTerms {
+	forms := []v2IssueFilterTerms{{}, {Priority: true}, {Advances: true}, {Priority: true, Advances: true}}
+	if !filtered {
+		forms = append(forms, v2IssueFilterTerms{Advances: true, Own: true}, v2IssueFilterTerms{Priority: true, Advances: true, Own: true})
+	}
+	return forms
+}
+
 // v2IssueListTextKey identifies one compiled statement text in v2IssueListTexts. examined is a
 // changed_after set's second statement, which counts the issues its read examined
 // (issueChangedAfterExaminedV2Query) and takes neither pinned nor routes. continued is the key
-// statement of a first page with continuation=true, which keeps the list's whole set of keys
-// (dispatch://INFRA-7641): one for each set without changed_after, pinned or not, that reads the
-// list's filtered text (issueContinuedListingV2Query), and one with routes, for every route_status
-// read, that keeps the keys its roster chose (issueRouteStatusContinuedV2Query).
+// statement of a first page with continuation=true (dispatch://INFRA-7641), which reads the list's
+// keys once: one for each set without changed_after, pinned or not, in each form of the filter
+// terms (terms, v2IssueFilterTermsForms), which filters and orders the whole list, answers the
+// page's keys and the count and keeps the list where more keys stand than the page takes; and with
+// routes its routes form, which reads the keys and routes of a route_status read's candidates and
+// writes nothing (issueContinuedListingV2Query). keptKeys is the statement that keeps the keys a
+// route_status read's roster chose (issueRouteStatusContinuedV2Query).
 type v2IssueListTextKey struct {
 	filters   v2IssueFilterSet
 	pinned    bool
 	routes    bool // for plain: unpaged (route_status); for filtered: keys-and-routes only
 	examined  bool
 	continued bool
+	terms     v2IssueFilterTerms
+	keptKeys  bool
 }
 
 func (k v2IssueListTextKey) name() string {
-	if k.continued && k.routes {
+	if k.keptKeys {
 		return "route_status_continued"
 	}
 	name := k.filters.prefix()
@@ -162,6 +209,14 @@ func (k v2IssueListTextKey) name() string {
 	}
 	switch {
 	case k.continued:
+		for _, part := range []struct {
+			set  bool
+			name string
+		}{{k.terms.Priority, "_priority"}, {k.terms.Advances, "_advances"}, {k.terms.Own, "_own"}, {k.routes, "_routes"}} {
+			if part.set {
+				name += part.name
+			}
+		}
 		name += "_continued"
 	case !k.filters.hasFilter() && k.routes:
 		name += "_unpaged"
@@ -196,8 +251,10 @@ const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1
 // buildV2IssueListTexts writes every /api/v2 issue-list statement text, keyed by what the handler
 // reads it by. A set with none of the list's own filters is a plain text, issueListingQuery over
 // the /api/v2 filters with the reader's access, answering each issue's last_event_id after its
-// summary. Beside the texts of each set without changed_after it writes the key statements that
-// keep a first page's whole list, so the access inventory names them too.
+// summary. Beside the texts of each set without changed_after it writes the key statements of a
+// first page with continuation=true, in each form of the filter terms and each with its routes
+// form, and the statement that keeps a route_status read's kept keys, so the access inventory names
+// them too.
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
 	var sets []v2IssueFilterSet
@@ -214,9 +271,6 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 			texts[v2IssueListTextKey{filters: set, examined: true}] = issueChangedAfterExaminedV2Query(set)
 		}
 		for _, pinned := range []bool{false, true} {
-			if !set.ChangedAfter {
-				texts[v2IssueListTextKey{filters: set, pinned: pinned, continued: true}] = issueContinuedListingV2Query(set, pinned)
-			}
 			for _, routes := range []bool{false, true} {
 				key := v2IssueListTextKey{filters: set, pinned: pinned, routes: routes}
 				switch {
@@ -228,10 +282,17 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 				default:
 					texts[key] = issueFilteredListingV2Query(set, pinned, routes)
 				}
+				if set.ChangedAfter {
+					continue
+				}
+				for _, terms := range v2IssueFilterTermsForms(set.hasFilter()) {
+					key := v2IssueListTextKey{filters: set, pinned: pinned, routes: routes, continued: true, terms: terms}
+					texts[key] = issueContinuedListingV2Query(set, pinned, terms, routes)
+				}
 			}
 		}
 	}
-	texts[v2IssueListTextKey{routes: true, continued: true}] = issueRouteStatusContinuedV2Query()
+	texts[v2IssueListTextKey{continued: true, keptKeys: true}] = issueRouteStatusContinuedV2Query()
 	return texts
 }
 
@@ -268,13 +329,20 @@ func issueFilteredCandidateColumnsOf(alias string) string {
 	return alias + "." + strings.ReplaceAll(issueFilteredCandidateColumns, ", ", ", "+alias+".")
 }
 
+// issueFilteredRouteColumns are the columns `filtered` answers of each issue in a filtered /api/v2
+// text's page or routes read, and in the routes form of a first page's key statement
+// (issueContinuedListingV2Query): the key, the columns of issueListOrder and the route.
+const issueFilteredRouteColumns = `i.key, i.status, i.rank, i.created_at, i.route`
+
 // issueFilteredStartTerms writes the terms of the set a filtered /api/v2 text starts from in place
 // of `issues i`, which end in `candidates`, and names the table the text's parent chains climb
 // (chainSource): the walk's own rows for ancestor= (ancestor_nodes, so a chain reads no issue
 // outside the subtree and the anchor's own chain), and issues otherwise. A set with neither
 // ancestor= nor key= starts from no such term: terms is empty, and a changed_after text then scans
-// the index of last_event_id itself (issueChangedCandidatesTerm).
-func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string) (terms, chainSource string) {
+// the index of last_event_id itself (issueChangedCandidatesTerm). chain says whether the text
+// climbs parent chains at all: a first page's key statement without the priority and advances
+// terms climbs none, so under ancestor= it leaves out the anchor's chain and ancestor_nodes.
+func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string, chain bool) (terms, chainSource string) {
 	switch {
 	case f.Ancestor:
 		candidateWhere := ""
@@ -285,7 +353,7 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string) (
 		// issues_parent_key to depth parentDepthCap. ancestor_all keeps depth > 0 (the anchor is
 		// never answered). anchor_chain climbs strictly above depth 0 (0 reads of issues for a
 		// root; 3 reads for an issue 3 below its root), gated on ancestor_all being non-empty.
-		return fmt.Sprintf(`ancestor_walk as (
+		walk := fmt.Sprintf(`ancestor_walk as (
 		select %[3]s,
 		       0 as depth
 		from issues i
@@ -301,7 +369,16 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string) (
 		from ancestor_walk w
 		where w.depth > 0
 		order by w.key, w.depth
-	), anchor_chain as materialized (
+	)`, anchorParam, parentDepthCapSQL, issueFilteredCandidateColumnsOf("i"), issueFilteredCandidateColumnsOf("c"),
+			issueFilteredCandidateColumns)
+		candidates := fmt.Sprintf(`candidates as materialized (
+		select %s
+		from ancestor_all w%s
+	)`, issueFilteredCandidateColumns, candidateWhere)
+		if !chain {
+			return walk + `, ` + candidates, ""
+		}
+		return walk + `, ` + fmt.Sprintf(`anchor_chain as materialized (
 		select p.key, p.parent_key, p.project_key, p.priority, p.repo, 1 as depth
 		from ancestor_walk root
 		join issues p on p.key = root.parent_key
@@ -310,7 +387,7 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string) (
 		select p.key, p.parent_key, p.project_key, p.priority, p.repo, a.depth + 1
 		from anchor_chain a
 		join issues p on p.key = a.parent_key
-		where a.depth < %[2]s
+		where a.depth < %[1]s
 	), ancestor_nodes as materialized (
 		select distinct on (key) key, parent_key, project_key, priority, repo
 		from (
@@ -319,11 +396,7 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string) (
 			select key, parent_key, project_key, priority, repo from anchor_chain
 		) u
 		order by key
-	), candidates as materialized (
-		select %[5]s
-		from ancestor_all w%[6]s
-	)`, anchorParam, parentDepthCapSQL, issueFilteredCandidateColumnsOf("i"), issueFilteredCandidateColumnsOf("c"),
-			issueFilteredCandidateColumns, candidateWhere), "ancestor_nodes"
+	)`, parentDepthCapSQL) + `, ` + candidates, "ancestor_nodes"
 	case f.Key:
 		return fmt.Sprintf(`candidates as materialized (
 		select %s
@@ -343,12 +416,17 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string) (
 // text leaves out the move read (issueMovedJoin), so $14 (moved) stands as a constant guard to keep
 // the parameter types ($1..$19) of the paged and the routes texts the same.
 //
+// priority and advances say which of the two filters' terms and arms the text holds: every text
+// but a first page's key statement holds both, and a key statement those its request needs, at
+// least one (issueContinuedListingV2Query); a filter left out holds its parameters to their types
+// (issuePriorityTypeGuard, issueAdvancesTypeGuard).
+//
 // cursorOrder is the order of a cursor read (changedAfterOrder), in which from comes: base_matched
 // keeps it, since a materialized term's scan is in order only where its own query orders it, and
 // filtered is left for the page to inline, so the page reads base_matched, and through it from, in
 // that order and stops at its limit. Without one, filtered is materialized, read whole by the
 // page's sort and by its count.
-func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, filteredColumns, cursorOrder string) string {
+func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, filteredColumns, cursorOrder string, priority, advances bool) string {
 	materialized, ordered := " materialized", ""
 	if cursorOrder != "" {
 		materialized, ordered = "", "\n\t\torder by "+cursorOrder
@@ -360,7 +438,11 @@ func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, 
 	)`
 
 	filterChainSeed := `base_matched i where (` + issueFilterChainGate + `)`
-	filterChainTerms := refs.IssueChainTermOver("filter_chain", filterChainSeed, chainSource) + `, filter_priority_chain as (
+	terms := []string{refs.IssueChainTermOver("filter_chain", filterChainSeed, chainSource)}
+	var arms []string
+	guards := ""
+	if priority {
+		terms = append(terms, `filter_priority_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from filter_chain c
 		where c.priority_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
@@ -369,12 +451,21 @@ func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, 
 		from filter_priority_chain c
 		where c.priority is not null
 		group by c.start
-	), filter_advances_chain as not materialized (
+	)`)
+		arms = append(arms, `((cardinality($7::smallint[]) = 0 and not $8::boolean)
+		       or i.priority = any($7::smallint[])
+		       or i.key in (select key from filter_priority where priority = any($7::smallint[]))
+		       or ($8::boolean and i.priority is null and i.key not in (select key from filter_priority)))`)
+	} else {
+		guards += issuePriorityTypeGuard
+	}
+	if advances {
+		terms = append(terms, `filter_advances_chain as not materialized (
 		select c.start collate "C" as start, c.key as issue_key, c.depth
 		from filter_chain c
 		where cardinality($11::text[]) > 0 or $12::boolean or $13::boolean
 	), filter_advances_current as (
-		` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.from_id in (select issue_key from filter_advances_chain)`) + `
+		`+prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.from_id in (select issue_key from filter_advances_chain)`)+`
 	), filter_advances as (
 		select c.start as key,
 		       coalesce(array_agg(distinct cu.to_id)
@@ -383,18 +474,10 @@ func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, 
 		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited_ids
 		from filter_advances_chain c
 		left join filter_advances_current cu on cu.from_id = c.issue_key
-		left join ` + prioritystore.AdvancesLiveJoin + `
+		left join `+prioritystore.AdvancesLiveJoin+`
 		group by c.start
-	)`
-
-	filtered := `filtered as` + materialized + ` (
-		select ` + filteredColumns + `
-		from base_matched i
-		where ((cardinality($7::smallint[]) = 0 and not $8::boolean)
-		       or i.priority = any($7::smallint[])
-		       or i.key in (select key from filter_priority where priority = any($7::smallint[]))
-		       or ($8::boolean and i.priority is null and i.key not in (select key from filter_priority)))
-		  and ((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
+	)`)
+		arms = append(arms, `((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
 		       or (not $15::boolean and (
 		           i.key in (select key from filter_advances where own_ids && $11::text[] or inherited_ids && $11::text[])
 		           or ($13::boolean and i.key in (select key from filter_advances where cardinality(own_ids) > 0 or cardinality(inherited_ids) > 0))
@@ -407,10 +490,28 @@ func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, 
 		               where not (p = any(fa.inherited_ids))
 		                 and ($13::boolean or p = any($11::text[]))
 		           )
-		       )))
+		       )))`)
+	} else {
+		guards += issueAdvancesTypeGuard
+	}
+
+	filtered := `filtered as` + materialized + ` (
+		select ` + filteredColumns + `
+		from base_matched i
+		where ` + strings.Join(arms, "\n\t\t  and ") + guards + `
 	)`
-	return baseMatched + `, ` + filterChainTerms + `, ` + filtered
+	return baseMatched + `, ` + strings.Join(terms, ", ") + `, ` + filtered
 }
+
+// issuePriorityTypeGuard and issueAdvancesTypeGuard hold the parameters of the priority filter
+// ($7, $8) and of the advances filter ($11, $12, $13 and $15, own) to their types in a first page's
+// key statement that holds none of that filter's terms: a constant arm, as issueMovedTypeGuard is,
+// so every form of key statement binds the same parameter types ($1..$19) and one argument list
+// binds them all.
+const (
+	issuePriorityTypeGuard = "\n\t\t  and ($7::smallint[] is null or $8::boolean or true)"
+	issueAdvancesTypeGuard = "\n\t\t  and ($11::text[] is null or $12::boolean or $13::boolean or $15::boolean or true)"
+)
 
 // issueMovedTypeGuard holds $14 (moved) to its type in a text that reads no move (issueMovedJoin):
 // a constant arm, so the text binds the same parameter types ($1..$19) as the paged text of its
@@ -501,9 +602,9 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool) string
 	if pinned {
 		pinnedJoin = issuePinnedJoin(param())
 	}
-	startTerms, chainSource := issueFilteredStartTerms(f, anchorParam, keyParam)
+	startTerms, chainSource := issueFilteredStartTerms(f, anchorParam, keyParam, true)
 	terms := startTerms + `, ` +
-		issueFilteredMatchTerms("candidates i", pinnedJoin, chainSource, routes, "i.key, i.status, i.rank, i.created_at, i.route", "")
+		issueFilteredMatchTerms("candidates i", pinnedJoin, chainSource, routes, issueFilteredRouteColumns, "", true, true)
 
 	if routes {
 		return `with recursive ` + terms + `
@@ -638,9 +739,9 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 		passes = "(" + issueFilteredRowFilter(false) + pinnedPasses + ")"
 		goOn = "w.passed < " + limitParam + " or " + issueFilterChainGate
 	}
-	startTerms, chainSource := issueFilteredStartTerms(f, anchorParam, keyParam)
+	startTerms, chainSource := issueFilteredStartTerms(f, anchorParam, keyParam, true)
 	terms := issueChangedCandidatesTerm(f, "$1", cursorParam, horizonParam, passes, goOn) + `, ` +
-		issueFilteredMatchTerms("changed_candidates i", pinnedJoin, chainSource, routes, "i.key, i.route, i.last_event_id", changedAfterOrder)
+		issueFilteredMatchTerms("changed_candidates i", pinnedJoin, chainSource, routes, "i.key, i.route, i.last_event_id", changedAfterOrder, true, true)
 	if startTerms != "" {
 		terms = startTerms + `, ` + terms
 	}
@@ -690,7 +791,7 @@ func issueChangedAfterExaminedV2Query(f v2IssueFilterSet) string {
 		projectsParam = param()
 	}
 	cursorParam, horizonParam := param(), param()
-	startTerms, _ := issueFilteredStartTerms(f, anchorParam, keyParam)
+	startTerms, _ := issueFilteredStartTerms(f, anchorParam, keyParam, true)
 	terms := issueChangedCandidatesTerm(f, projectsParam, cursorParam, horizonParam, "", "")
 	if startTerms != "" {
 		terms = startTerms + `, ` + terms
@@ -887,9 +988,12 @@ func applyRouteRoster(items []issueListItemV2, roster routeRoster, routeStatus s
 // v2IssueListRead is one /api/v2 issue-list request as its texts bind it: the set of filters its
 // texts are built for (none of the list's own filters for the plain list, whose texts its page and
 // a first page with continuation=true read through it too), the parameters $1 to $19 every such
-// text binds first (common, issueFilteredListingV2Query's), and what the texts bind after them.
+// text binds first (common, issueFilteredListingV2Query's), and what the texts bind after them;
+// and terms, the form of key statement its filters need where it is a first page with
+// continuation=true (v2IssueFilterTermsOf).
 type v2IssueListRead struct {
 	filters     v2IssueFilterSet
+	terms       v2IssueFilterTerms
 	common      []any
 	anchor      string
 	keys        []string
@@ -951,8 +1055,9 @@ func (read v2IssueListRead) examinedArguments(cursor, horizon int64) []any {
 
 // readPageSummaries reads, through q, the summaries of pageKeys alone through the key-set text, in
 // issueListOrder: the second step of a route_status read beside one of the list's own filters,
-// every filter and the reader's access having run in its first step, and the read of a later
-// page's kept keys (answerLaterIssueListV2), which runs no filter of the list again. The key-set
+// every filter and the reader's access having run in its first step; the read of a first page's
+// items by the keys its key statement answered (readContinuedFirstPage); and the read of a later
+// page's kept keys (answerLaterIssueListV2). None runs a filter of the list again. The key-set
 // text holds the access clause, so every statement enforces it; it binds viewer, the reader's
 // visibility (access.VisibilityArgument), and moved alone of the list's parameters. q is the pool
 // on every read but a first page with continuation=true, whose statements all run on its
@@ -990,20 +1095,24 @@ func keptRouteCandidates(candidates []v2IssueRouteCandidate, roster routeRoster,
 	return kept
 }
 
+// routeCandidateKeys are the keys of candidates, in their order.
+func routeCandidateKeys(candidates []v2IssueRouteCandidate) []string {
+	keys := make([]string, len(candidates))
+	for index, candidate := range candidates {
+		keys[index] = candidate.key
+	}
+	return keys
+}
+
 // routeStatusPageOf is the route_status page of read's list beside one of the list's own filters,
 // from candidates, the keys and routes its first step read under every other filter and the
 // reader's access: kept, the keys of every candidate whose route stands in read's route_status by
 // roster's reach (keptRouteCandidates), in their order, which the list's total counts; and items,
 // the summaries of the page's keys of kept alone, read through q by the key-set text
 // (readPageSummaries), each with roster's reach, and nil, with no statement sent, where the page
-// holds no key. answerFilteredIssueListV2 and a first page with continuation=true
-// (readContinuedFirstPage) both answer it.
+// holds no key. answerFilteredIssueListV2 answers it.
 func routeStatusPageOf(ctx context.Context, q queryer, read v2IssueListRead, candidates []v2IssueRouteCandidate, roster routeRoster) (kept []string, items []issueListItemV2, err error) {
-	chosen := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
-	kept = make([]string, len(chosen))
-	for index, candidate := range chosen {
-		kept[index] = candidate.key
-	}
+	kept = routeCandidateKeys(keptRouteCandidates(candidates, roster, read.routeStatus, 0))
 	pageKeys := pageOf(kept, read.page).Items
 	if len(pageKeys) == 0 {
 		return kept, nil, nil

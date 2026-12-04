@@ -276,14 +276,15 @@ func readMayWrite(row, verb, table, statement string) bool {
 
 // TestTheDriveAllowsTheContinuationInsertOnTheTwoIssueListsAlone holds readMayWrite to the read
 // class of the continued issue lists (issueContinuationWriteNote): the drive reads each key
-// statement the builder writes (v2IssueListBuiltByKey's continued texts) as the insert into
-// issue_continuations and the insert into issue_continuation_keys and no other write, and of every
-// GET row of the table with its test hooks in (readOnlyTable) and of "", the name of a window that
-// is no row's, the rows under which a read may make each of the two inserts are GET /api/v2/issues
-// and GET /api/v2/projects/{key}/issues and no other. GET /api/v1/issues, whose core the two share
-// and which keeps no continuation, is one of the others, and must be a row of the table, so the
-// walk shows it refused rather than missing. An update or a delete of either table is a read's
-// write under no row.
+// statement the builder writes (v2IssueListBuiltByKey's continued texts), and the statement that
+// keeps a route_status read's kept keys, as the insert into issue_continuations and the insert into
+// issue_continuation_keys and no other write, and each key statement's routes form, which reads a
+// route_status read's candidates, as no write; and of every GET row of the table with its test
+// hooks in (readOnlyTable) and of "", the name of a window that is no row's, the rows under which a
+// read may make each of the two inserts are GET /api/v2/issues and GET /api/v2/projects/{key}/issues
+// and no other. GET /api/v1/issues, whose core the two share and which keeps no continuation, is one
+// of the others, and must be a row of the table, so the walk shows it refused rather than missing.
+// An update or a delete of either table is a read's write under no row.
 //
 // Base verdict: fails at the base commit (readMayWrite reads no row, and allows neither insert
 // under any).
@@ -295,9 +296,14 @@ func TestTheDriveAllowsTheContinuationInsertOnTheTwoIssueListsAlone(t *testing.T
 		if !key.continued {
 			continue
 		}
-		statements = append(statements, text)
-		if writes, readable := driveWritesOf(text); !readable || !slices.Equal(writes, inserts) {
-			t.Errorf("the drive reads the key statement %+v as the writes %v (every write word placed: %v), want %v", key, writes, readable, inserts)
+		want := inserts
+		if strings.HasSuffix(key.name(), "_routes_continued") {
+			want = nil
+		} else {
+			statements = append(statements, text)
+		}
+		if writes, readable := driveWritesOf(text); !readable || !slices.Equal(writes, want) {
+			t.Errorf("the drive reads the key statement %s as the writes %v (every write word placed: %v), want %v", key.name(), writes, readable, want)
 		}
 	}
 	if len(statements) == 0 {
