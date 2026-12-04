@@ -436,6 +436,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		want := goldenWant("issue", issue.Key, "why", texts.PlanNotTakenEarlierOwner, "not_taken#", len(earlier))
 		for i, version := range earlier {
 			want[fmt.Sprintf("not_taken[%d].version", i)] = strconv.Itoa(version.Version)
+			want[fmt.Sprintf("not_taken[%d].document", i)] = "dispatch://" + issue.Key + "/artifact/" + version.ArtifactID
 			want[fmt.Sprintf("not_taken[%d].artifact", i)] = version.ArtifactID
 			want[fmt.Sprintf("not_taken[%d].given_by", i)] = string(version.GivenBy)
 		}
@@ -444,6 +445,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		owner := maps.Clone(want)
 		owner["runs"], owner["runs_version"], owner["runs_artifact"], owner["runs_given_by"] = texts.PlanRunsOwner, strconv.Itoa(runs.Version),
 			runs.ArtifactID, string(runs.GivenBy)
+		owner["runs_document"] = "dispatch://" + issue.Key + "/artifact/" + runs.ArtifactID
 		b.notice(r, "owner", arch, workflow.PlanNotTakenNotice(issue.Key, earlier, runs), owner)
 		want["runs"] = texts.PlanRunsDefault
 		b.notice(r, "default", arch, workflow.PlanNotTakenNotice(issue.Key, earlier, record.PlanVersion{Issue: issue.Key, Source: record.PlanSourceDefault}), want)
@@ -458,6 +460,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 			"experiment", group.Experiment, "variant", group.Variant)
 		for i, version := range append(slices.Clone(earlier), own) {
 			grouped[fmt.Sprintf("not_taken[%d].version", i)] = strconv.Itoa(version.Version)
+			grouped[fmt.Sprintf("not_taken[%d].document", i)] = "dispatch://" + issue.Key + "/artifact/" + version.ArtifactID
 			grouped[fmt.Sprintf("not_taken[%d].artifact", i)] = version.ArtifactID
 			grouped[fmt.Sprintf("not_taken[%d].given_by", i)] = string(version.GivenBy)
 		}

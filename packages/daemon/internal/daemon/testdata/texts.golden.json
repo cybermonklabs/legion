@@ -8030,6 +8030,7 @@
         "not_taken": [
           {
             "version": 3,
+            "document": "dispatch://ALPHA-1100/artifact/plan-771ab26f-0ff6-c62a-e320-76c3ee7b4309",
             "artifact": "plan-771ab26f-0ff6-c62a-e320-76c3ee7b4309",
             "given_by": "legion-alpha-alpha-1120-architect"
           }
@@ -8053,11 +8054,13 @@
         "not_taken": [
           {
             "version": 4,
+            "document": "dispatch://BRAVO-2100/artifact/plan-53b0be62-69b0-21a9-daab-a76a9483bc3a",
             "artifact": "plan-53b0be62-69b0-21a9-daab-a76a9483bc3a",
             "given_by": "legion-bravo-bravo-2120-architect"
           },
           {
             "version": 5,
+            "document": "dispatch://BRAVO-2100/artifact/plan-db0c8f1c-01bc-9466-90ac-ae8b04e683d5",
             "artifact": "plan-db0c8f1c-01bc-9466-90ac-ae8b04e683d5",
             "given_by": "legion-bravo-bravo-2121-architect"
           }
@@ -8081,11 +8084,13 @@
         "not_taken": [
           {
             "version": 3,
+            "document": "dispatch://ALPHA-1100/artifact/plan-771ab26f-0ff6-c62a-e320-76c3ee7b4309",
             "artifact": "plan-771ab26f-0ff6-c62a-e320-76c3ee7b4309",
             "given_by": "legion-alpha-alpha-1120-architect"
           },
           {
             "version": 6,
+            "document": "dispatch://ALPHA-1100/artifact/plan-23c1f480-d7a5-5d75-29d3-7dc7085c6c11",
             "artifact": "plan-23c1f480-d7a5-5d75-29d3-7dc7085c6c11",
             "given_by": "legion-alpha-alpha-1100-architect"
           }
@@ -8111,16 +8116,19 @@
         "not_taken": [
           {
             "version": 4,
+            "document": "dispatch://BRAVO-2100/artifact/plan-53b0be62-69b0-21a9-daab-a76a9483bc3a",
             "artifact": "plan-53b0be62-69b0-21a9-daab-a76a9483bc3a",
             "given_by": "legion-bravo-bravo-2120-architect"
           },
           {
             "version": 5,
+            "document": "dispatch://BRAVO-2100/artifact/plan-db0c8f1c-01bc-9466-90ac-ae8b04e683d5",
             "artifact": "plan-db0c8f1c-01bc-9466-90ac-ae8b04e683d5",
             "given_by": "legion-bravo-bravo-2121-architect"
           },
           {
             "version": 7,
+            "document": "dispatch://BRAVO-2100/artifact/plan-8eb2b3c2-be3f-0036-480f-66e625705b5e",
             "artifact": "plan-8eb2b3c2-be3f-0036-480f-66e625705b5e",
             "given_by": "legion-bravo-bravo-2100-architect"
           }
@@ -8146,12 +8154,14 @@
         "not_taken": [
           {
             "version": 3,
+            "document": "dispatch://ALPHA-1100/artifact/plan-771ab26f-0ff6-c62a-e320-76c3ee7b4309",
             "artifact": "plan-771ab26f-0ff6-c62a-e320-76c3ee7b4309",
             "given_by": "legion-alpha-alpha-1120-architect"
           }
         ],
         "runs": "owner",
         "runs_version": 6,
+        "runs_document": "dispatch://ALPHA-1100/artifact/plan-23c1f480-d7a5-5d75-29d3-7dc7085c6c11",
         "runs_artifact": "plan-23c1f480-d7a5-5d75-29d3-7dc7085c6c11",
         "runs_given_by": "legion-alpha-alpha-1099-architect"
       }
@@ -8172,17 +8182,20 @@
         "not_taken": [
           {
             "version": 4,
+            "document": "dispatch://BRAVO-2100/artifact/plan-53b0be62-69b0-21a9-daab-a76a9483bc3a",
             "artifact": "plan-53b0be62-69b0-21a9-daab-a76a9483bc3a",
             "given_by": "legion-bravo-bravo-2120-architect"
           },
           {
             "version": 5,
+            "document": "dispatch://BRAVO-2100/artifact/plan-db0c8f1c-01bc-9466-90ac-ae8b04e683d5",
             "artifact": "plan-db0c8f1c-01bc-9466-90ac-ae8b04e683d5",
             "given_by": "legion-bravo-bravo-2121-architect"
           }
         ],
         "runs": "owner",
         "runs_version": 7,
+        "runs_document": "dispatch://BRAVO-2100/artifact/plan-8eb2b3c2-be3f-0036-480f-66e625705b5e",
         "runs_artifact": "plan-8eb2b3c2-be3f-0036-480f-66e625705b5e",
         "runs_given_by": "legion-bravo-bravo-2099-architect"
       }

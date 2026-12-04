@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -248,15 +249,16 @@ func (e *Engine) tellPassedOver(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // PlanNotTakenNotice is the plan-not-taken notice of issue, whose first step took none of earlier,
 // the versions of earlier owners' plans (texts.PlanNotTakenEarlierOwner): each such version once
-// (namedOnce), with its document's artifact and its givers, and the plan the first step runs
-// instead, an owner's version (named the same way) or the project's default steps. To run a plan
-// the first step did not take, the architect gives it again with register_plan as its own, which
-// its prompt says.
+// (namedOnce), with the link to its document, that document's artifact and its givers, and the plan
+// the first step runs instead, an owner's version (named the same way) or the project's default
+// steps. To run a plan the first step did not take, the architect gives it again with
+// register_plan as its own, which its prompt says.
 func PlanNotTakenNotice(issue string, earlier []record.PlanVersion, runs record.PlanVersion) texts.PlanNotTakenRecord {
 	notice := texts.PlanNotTakenRecord{NoticeHead: texts.NoticeHead{Kind: texts.PlanNotTaken, Issue: issue}, Why: texts.PlanNotTakenEarlierOwner,
-		NotTaken: namedOnce(earlier), Runs: texts.PlanRunsDefault}
+		NotTaken: namedOnce(issue, earlier), Runs: texts.PlanRunsDefault}
 	if runs.Source == record.PlanSourceOwner {
-		notice.Runs, notice.RunsVersion, notice.RunsArtifact = texts.PlanRunsOwner, runs.Version, runs.ArtifactID
+		notice.Runs, notice.RunsVersion = texts.PlanRunsOwner, runs.Version
+		notice.RunsDocument, notice.RunsArtifact = planDocument(issue, runs.ArtifactID), runs.ArtifactID
 		notice.RunsGivenBy, notice.RunsEarlierGivers = splitGivers(runs.Givers())
 	}
 	return notice
@@ -283,23 +285,25 @@ func (e *Engine) tellNotTaken(ctx context.Context, tx pgx.Tx, issue record.Issue
 
 // GroupPlanNotTakenNotice is the plan-not-taken notice of issue, whose experiment's group, group,
 // takes no plan from its owner (texts.PlanNotTakenGroup): each version its first step passed over,
-// once (namedOnce), with its document's artifact and its givers, the experiment and the variant
-// that name the group, as intake's GroupClause names them in the refusals of register_plan and
-// stop_task, and the project's default steps, which the run takes. The architect's prompt says
-// that such an issue takes no plan, so the notice offers no register_plan.
+// once (namedOnce), with the link to its document, that document's artifact and its givers, the
+// experiment and the variant that name the group, as intake's GroupClause names them in the
+// refusals of register_plan and stop_task, and the project's default steps, which the run takes.
+// The architect's prompt says that such an issue takes no plan, so the notice offers no
+// register_plan.
 func GroupPlanNotTakenNotice(issue string, group record.Assignment, passed []record.PlanVersion) texts.PlanNotTakenRecord {
 	return texts.PlanNotTakenRecord{NoticeHead: texts.NoticeHead{Kind: texts.PlanNotTaken, Issue: issue}, Why: texts.PlanNotTakenGroup,
-		NotTaken: namedOnce(passed), Runs: texts.PlanRunsDefault, Experiment: group.Experiment, Variant: group.Variant}
+		NotTaken: namedOnce(issue, passed), Runs: texts.PlanRunsDefault, Experiment: group.Experiment, Variant: group.Variant}
 }
 
-// namedOnce is the versions a first step passed over as its plan-not-taken notice names them: each
-// version of a document once, in the order it was first passed over, with its document's artifact
-// and the givers of all its copies (versionFacts). A rerun carries the owner's plan to its new
-// generation with its givers and the time it was given (record.Store's CarryPlan), and a give of
-// the version in force by another owner adds that owner to the copy of its own generation alone
-// (record.Store's AddPlanGiver), so the versions passed over hold one copy of a version for each
-// generation it ran, whose givers can differ, and the notice names the version, not its copies.
-func namedOnce(versions []record.PlanVersion) []texts.PlanVersionFacts {
+// namedOnce is the versions of issue's plans a first step passed over as its plan-not-taken notice
+// names them: each version of a document once, in the order it was first passed over, with the
+// link to its document, that document's artifact and the givers of all its copies (versionFacts).
+// A rerun carries the owner's plan to its new generation with its givers and the time it was given
+// (record.Store's CarryPlan), and a give of the version in force by another owner adds that owner
+// to the copy of its own generation alone (record.Store's AddPlanGiver), so the versions passed
+// over hold one copy of a version for each generation it ran, whose givers can differ, and the
+// notice names the version, not its copies.
+func namedOnce(issue string, versions []record.PlanVersion) []texts.PlanVersionFacts {
 	named := make([]texts.PlanVersionFacts, 0, len(versions))
 	for i, version := range versions {
 		if slices.ContainsFunc(versions[:i], func(earlier record.PlanVersion) bool { return sameDocumentVersion(earlier, version) }) {
@@ -330,18 +334,28 @@ func namedOnce(versions []record.PlanVersion) []texts.PlanVersionFacts {
 				}
 			}
 		}
-		named = append(named, versionFacts(version, givers))
+		named = append(named, versionFacts(issue, version, givers))
 	}
 	return named
 }
 
-// versionFacts is version as a plan-not-taken notice names it: its version, its document's
-// artifact, and givers, the giver the store added last first (GivenBy) and every other after it
-// (EarlierGivers).
-func versionFacts(version record.PlanVersion, givers []claim.Token) texts.PlanVersionFacts {
-	facts := texts.PlanVersionFacts{Version: version.Version, Artifact: version.ArtifactID}
+// versionFacts is version, a plan of issue, as a plan-not-taken notice names it: its version, the
+// link to its document (planDocument), that document's artifact, and givers, the giver the store
+// added last first (GivenBy) and every other after it (EarlierGivers).
+func versionFacts(issue string, version record.PlanVersion, givers []claim.Token) texts.PlanVersionFacts {
+	facts := texts.PlanVersionFacts{Version: version.Version, Document: planDocument(issue, version.ArtifactID), Artifact: version.ArtifactID}
 	facts.GivenBy, facts.EarlierGivers = splitGivers(givers)
 	return facts
+}
+
+// planDocument is the dispatch:// link to artifact, the document of a plan of issue, as a
+// plan-not-taken notice names it: dispatch://<issue>/artifact/<artifact id>, which Dispatch reads
+// by the artifact's id (dispatch.DocumentRef). A plan is a document of the issue it is given for,
+// since register_plan refuses a document of another issue (ARTIFACT_NOT_ON_ISSUE), and no other
+// field of the notice names that document by a link, so the notice gives this one beside the
+// artifact id that register_plan takes.
+func planDocument(issue, artifact string) string {
+	return dispatch.DocumentRef(issue, false, artifact)
 }
 
 // splitGivers is givers as a record names them: the first, the giver the store added last, and the

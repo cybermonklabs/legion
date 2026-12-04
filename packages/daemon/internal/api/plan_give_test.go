@@ -465,8 +465,9 @@ func TestAVersionEveryGiverOfWhichLeftIsPassedOver(t *testing.T) {
 			t.Errorf("LEGION-209 after its first step stands in %s, want planning, the first of the default steps", got)
 		}
 		want := []texts.PlanNotTakenRecord{{NoticeHead: texts.NoticeHead{Kind: texts.PlanNotTaken, Issue: "LEGION-209"}, Why: texts.PlanNotTakenEarlierOwner,
-			NotTaken: []texts.PlanVersionFacts{{Version: 1, Artifact: childDoc, GivenBy: string(w.third.token), EarlierGivers: []string{string(w.sub.token)}}},
-			Runs:     texts.PlanRunsDefault}}
+			NotTaken: []texts.PlanVersionFacts{{Version: 1, Document: "dispatch://LEGION-209/artifact/" + childDoc, Artifact: childDoc, GivenBy: string(w.third.token),
+				EarlierGivers: []string{string(w.sub.token)}}},
+			Runs: texts.PlanRunsDefault}}
 		if got := w.notTaken(t); !reflect.DeepEqual(got, want) {
 			t.Errorf("the plan-not-taken notices of LEGION-209 = %+v, want %+v: version 1 of document %s, given by %s and %s, which runs the default steps", got, want,
 				childDoc, w.third.token, w.sub.token)

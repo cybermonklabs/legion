@@ -916,13 +916,16 @@ type Notice struct {
 	Task string `json:"task,omitempty"`
 	Step int    `json:"step,omitempty"`
 	// The versions of plans that the first step did not take, and the plan it runs instead: a
-	// texts.PlanRuns word, with an owner's version, its artifact and its giver; why it took none is
-	// in Why above (a texts.PlanNotTaken word), and, for an issue whose experiment's group runs the
-	// project's default steps, the experiment and the variant name that group (plan-not-taken,
-	// texts.PlanNotTakenRecord).
+	// texts.PlanRuns word, with an owner's version, the dispatch:// link to its document, its
+	// artifact and its giver; why it took none is in Why above (a texts.PlanNotTaken word), and,
+	// for an issue whose experiment's group runs the project's default steps, the experiment and
+	// the variant name that group (plan-not-taken, texts.PlanNotTakenRecord). A row an earlier
+	// release queued names no link, and decodes with none: the decoder refuses an unknown key,
+	// never a missing one.
 	NotTaken     []texts.PlanVersionFacts `json:"not_taken,omitempty"`
 	Runs         string                   `json:"runs,omitempty"`
 	RunsVersion  int                      `json:"runs_version,omitempty"`
+	RunsDocument string                   `json:"runs_document,omitempty"`
 	RunsArtifact string                   `json:"runs_artifact,omitempty"`
 	RunsGivenBy  string                   `json:"runs_given_by,omitempty"`
 	Experiment   string                   `json:"experiment,omitempty"`

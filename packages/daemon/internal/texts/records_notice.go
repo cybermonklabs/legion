@@ -913,9 +913,14 @@ const (
 // the rows of each plan it passed over and tells the architect that owns the issue once, whatever
 // number of versions it passed over, and it names each version once (workflow's namedOnce): a
 // rerun carries a plan to its new generation, so the plans it passed over can hold a copy of one
-// version for each generation that version ran. Each such version is named with its document's
-// artifact and its giver (NotTaken), and the plan the first step runs instead is named too (Runs,
-// a PlanRuns word), with its version, its artifact and its giver where it is an owner's.
+// version for each generation that version ran. Each such version is named with the dispatch://
+// link to its document, that document's artifact and its giver (NotTaken), and the plan the first
+// step runs instead is named too (Runs, a PlanRuns word), with its version, its link, its artifact
+// and its giver where it is an owner's. A plan is a document of the issue it is given for, since
+// register_plan refuses a document of another issue (ARTIFACT_NOT_ON_ISSUE), so each link names
+// the notice's issue, dispatch://<issue>/artifact/<artifact id> (workflow's planDocument), and the
+// artifact id stays beside it, since register_plan takes that id. A notice an earlier release
+// queued names no link: it decodes and is delivered with Document empty and no RunsDocument.
 //
 // PlanNotTakenEarlierOwner is a plan an earlier owner gave (workflow's passOverEarlierOwners,
 // tellPassedOver, PlanNotTakenNotice): its giver is no architect of the issue's tree now
@@ -936,6 +941,7 @@ type PlanNotTakenRecord struct {
 	NotTaken          []PlanVersionFacts `json:"not_taken"`
 	Runs              string             `json:"runs"`
 	RunsVersion       int                `json:"runs_version,omitempty"`
+	RunsDocument      string             `json:"runs_document,omitempty"`
 	RunsArtifact      string             `json:"runs_artifact,omitempty"`
 	RunsGivenBy       string             `json:"runs_given_by,omitempty"`
 	RunsEarlierGivers []string           `json:"runs_earlier_givers,omitempty"`
@@ -944,12 +950,14 @@ type PlanNotTakenRecord struct {
 }
 
 // PlanVersionFacts is one version of an owner's plan as a notice names it: its version, the
-// Dispatch artifact of its document, the architect claim that gave it last (GivenBy) and every
+// dispatch:// link to its document (Document), the Dispatch artifact of that document, which
+// register_plan takes (Artifact), the architect claim that gave it last (GivenBy) and every
 // architect claim that gave it before that one (EarlierGivers), in the order the store holds
-// them (record.PlanVersion). A notice names the version that runs the same way (RunsGivenBy,
-// RunsEarlierGivers).
+// them (record.PlanVersion). A notice names the version that runs the same way (RunsDocument,
+// RunsArtifact, RunsGivenBy, RunsEarlierGivers).
 type PlanVersionFacts struct {
 	Version       int      `json:"version"`
+	Document      string   `json:"document,omitempty"`
 	Artifact      string   `json:"artifact"`
 	GivenBy       string   `json:"given_by"`
 	EarlierGivers []string `json:"earlier_givers,omitempty"`

@@ -181,8 +181,9 @@ body: |-
   (`med`) names the task, what stopped it (`cause: owner` or `no_return`) and the failed `step`;
   `plan-not-taken` (`low`) names why the first step took no plan (`why: earlier_owner`, a plan of
   an earlier owner, or `why: group`, an issue whose experiment's group runs the default steps, with
-  that group's `experiment` and `variant`), each version it did not take, once (`not_taken`), and
-  the plan it runs (`runs`); `retro-held` (`low`) names each issue the retro waits for
+  that group's `experiment` and `variant`), each version it did not take, once (`not_taken`, each
+  with its artifact id and its `dispatch://` link, `document`), and the plan it runs (`runs`, with
+  `runs_artifact` and `runs_document` for an owner's version); `retro-held` (`low`) names each issue the retro waits for
   (`waiting_for`) and keeps the two texts on ending a child word for word. A `worker-stalled`
   notice whose replacement waits at its issue pod's start gate names `end: relaunch waits for its
   pod`. The merger's task names the head that a forward merge left (`merged_forward` and
