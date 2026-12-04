@@ -4,13 +4,13 @@ import (
 	"testing"
 )
 
-// A red test of the tester's (dispatch://INFRA-7662, R3 and R4): a turn that confirmed the task
-// tentatively ends in a decision whose claim write the store refuses, so the claim is built again
-// over its stored row, which still holds the claim working and the confirmation marked tentative.
+// A turn that confirmed the task tentatively ends in a decision whose claim write the store
+// refuses, so the claim is built again over its stored row, which still holds the claim working
+// and the confirmation marked tentative.
 // The rebuild takes that confirmation back (takeBackStoredTentative) and arms the restart's
 // question of a working claim (askFirst). The prompt's result then comes, and the end of the turn
 // it reports was the refused decision's, so the result's own handling must still leave the claim
-// able to end that turn: the task is retired as served once its turn has ended (R3), and the claim
+// able to end that turn: the task is retired as served once its turn has ended, and the claim
 // does not stay working with nothing that asks whether the turn is over.
 func TestATurnEndTheStoreRefusedDoesNotLeaveTheClaimWorkingAfterTheResult(t *testing.T) {
 	for _, tc := range []struct {

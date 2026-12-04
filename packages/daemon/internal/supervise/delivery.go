@@ -163,10 +163,10 @@ type Delivery struct {
 	MarkedBy    string
 	ConfirmedAt time.Time
 	// ConfirmedTentatively marks ConfirmedAt as a confirmation that rests on held prompts alone, or
-	// on a send with no answer (sendUnproven): no proof that the task ran once the daemon no
-	// longer holds that prompt or that send (R4, dispatch://INFRA-7662). Memory's pending delivery
-	// never carries it. Each write of a delivery sets it on the copy it hands the store, as memory
-	// derives it at that write (tentative) in the three wrappers that write one (putDelivery,
+	// on a send with no answer (sendUnproven): no proof that the task ran once the daemon
+	// holds neither that prompt nor that send. Memory's pending delivery never carries it.
+	// Each write of a delivery sets it on the copy it hands the store, as memory derives it
+	// at that write (tentative) in the three wrappers that write one (putDelivery,
 	// putClaimAndDelivery, putStop), and the machine keeps the mark the store last took
 	// (Machine.tentativeStored), so the write after the proof clears it (settle). The claim store
 	// writes pending_task_deliveries.tentative_confirmed_at as ConfirmedAt where it is true and null
@@ -564,9 +564,9 @@ func pendingID(p *Delivery) string {
 // behind it (refuseBehindPending), whose send sends nothing while a hold lasts (sendPending), and
 // its row retries on its backoff until the send is answered or the hold ends: the prompt's result,
 // its refusal, the agent saying it is in no prompt (releaseHold) or a let-go. A request already
-// given, or the same task again, is accepted as before, since it queues nothing. A prompt that was
+// given, or the same task again, is accepted, since it queues nothing. A prompt that was
 // acknowledged and is not held keeps the paths below: a confirmed task is retired for the newer
-// one as before (look_task_test.go holds that).
+// one (look_task_test.go holds that).
 //
 // A request a pending task refuses sends that task first (sendPending), so a task held back
 // because its root had no architect to hear it never wedges the claim. A start that carries a
@@ -1673,9 +1673,9 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 // that turn's end — and the worker would never receive that task at all.
 //
 // A drop whose retirement write the store owes is answered in retirePending instead, by a clear
-// with no ask (dispatch://INFRA-7662): memory has dropped the task there, every caller returns
-// the write's error before it would run this, and the repair that lands the retirement later
-// answers nothing, so the question would otherwise stay armed over nothing pending.
+// with no ask: memory has dropped the task there, each drop above that runs this returns the
+// write's error before it reaches this, and the repair that lands the retirement later answers
+// nothing, so the question would otherwise stay armed over nothing pending.
 //
 // It asks what a send would have asked, and confirms nothing: no delivery is left to confirm, so
 // an agent the ask finds in a turn only moves the claim to working, dated from the answer
@@ -1690,13 +1690,12 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 // the mark goes all the same, since it is the dropped delivery's, and one busy answer is what a
 // send into a turn this daemon could not read costs, since that answer records the turn.
 //
-// A claim working for this daemon's compaction is answered by the clear alone, with no ask
-// (dispatch://INFRA-7662). Its question is the dropped task's, as a ready or idle claim's is: a
-// compaction is taken only from a ready or idle claim (compactStart), and neither a turn's start
-// nor its end under it clears the question (turnStartedWhileBusy, turnEnded), so nothing pending
-// is left to ask about. Nothing is asked because nothing of the answer is this drop's to record:
-// the claim is already recorded working for the compaction, and the compaction's end reads the
-// claim back (compactEnded).
+// A claim working for this daemon's compaction is answered by the clear alone, with no ask. Its
+// question is the dropped task's, as a ready or idle claim's is: a compaction is taken only from a
+// ready or idle claim (compactStart), and neither a turn's start nor its end under it clears the
+// question (turnStartedWhileBusy, turnEnded), so nothing pending is left to ask about. Nothing is
+// asked because nothing of the answer is this drop's to record: the claim is already recorded
+// working for the compaction, and the compaction's end reads the claim back (compactEnded).
 //
 // Two claims are answered nothing. One that still holds a delivery is one no drop left empty: the
 // question is that delivery's, and sendPending asks it against that delivery. A claim working
@@ -1738,7 +1737,7 @@ func (m *Machine) answerAskFirstAfterDrop(ctx context.Context) error {
 // or idle, or working for this daemon's compaction, which takes only a ready or idle claim and
 // under which nothing clears the question (compactStart, turnStartedWhileBusy, turnEnded). A claim
 // working outside a compaction holds its turn's question instead, which askTurnOver and turnEnded
-// answer (dispatch://INFRA-7662).
+// answer.
 func (m *Machine) askFirstIsTasks() bool {
 	switch m.claim.State {
 	case StateReady, StateIdle:
@@ -3188,8 +3187,8 @@ func (m *Machine) takeBackUnproven(p *Delivery) (cleared, withClaim bool) {
 // the row's mark as the one the store holds (Machine.tentativeStored) and drops it from memory's
 // delivery, which never carries one. A marked confirmation rested on held prompts alone, or on a
 // send with no answer (sendUnproven), and the machine built over the row holds neither that prompt
-// nor that send, so it is no proof that the task ran (R4, dispatch://INFRA-7662): it is taken back
-// in memory as R1 takes such a confirmation back (takeBackUnproven), with the handshake's
+// nor that send, so it is no proof that the task ran: it is taken back in memory as the end of
+// such a send or hold takes it back (takeBackUnproven), with the handshake's
 // confirmation, the credit of the news its prompt carried and what it told, and one line at Info
 // names the delivery. The next decision writes the take-back: the delivery is unsaved, and since
 // the row still holds the confirmation, every claim write carries the delivery until a write of
@@ -3268,17 +3267,16 @@ func (m *Machine) writeTakeBack(ctx context.Context, cleared, withClaim bool) er
 //     send of the task (SendFailures, LastSendFailureAt at the clock's now, LastSendError
 //     releasedNoTurnError), and marks the decision as one that sends nothing (heldReleased), so the
 //     task goes again at the next sweep, hello or turn end, as a lost send does, under its id
-//     unless currentNews or the working copy line takes a new one (R4);
+//     unless currentNews or the working copy line takes a new one;
 //   - it writes what it took back and what it recorded as refused writes a failed send
 //     (writeTakeBack), where an owed failure is carried and a refused write ends the decision with
 //     the rebuild;
 //   - and where the task is left unconfirmed with its look ended, it retires it, unsent and with
-//     no failed send counted, as sendPending's drop of an ended look does (dropTask, R2).
+//     no failed send counted, as sendPending's drop of an ended look does (dropTask).
 //
-// The release of a hold a compaction made keeps today's behaviour (R8: a send a compaction held
-// keeps its behaviour, apart from R4's question to the agent at the end of the wait): it counts no
-// failed send and marks nothing, so its caller's send goes in the same decision, as it did before
-// R4 counted a release.
+// The release of a hold that a compaction alone made counts no failed send and marks nothing, so
+// its caller's send goes in the same decision and the task goes at once, charged nothing. The
+// agent's answer at the end of the wait (askOverHeld) releases such a hold as it releases any.
 //
 // Its callers go on from there: the end of the held wait asks sendPending, which sends nothing in
 // this decision unless a compaction made the hold (askOverHeld), and the sweep of a working claim
@@ -3335,8 +3333,8 @@ func (m *Machine) releaseHold(ctx context.Context) error {
 //     the sweep asks again while it works (askTurnOver); a task that adopts names the line the
 //     adoption's own question writes (adoptionOutstandingTurnLog);
 //   - in no prompt: the hold ends (releaseHold), and sendPending sends nothing in this decision
-//     unless the release kept today's behaviour for a send a compaction held: the task goes again
-//     at the next sweep, hello or turn end, or its ended look's task is retired.
+//     unless a compaction alone made the hold: the task goes again at the next sweep, hello or
+//     turn end, or its ended look's task is retired.
 func (m *Machine) askOverHeld(ctx context.Context) error {
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {

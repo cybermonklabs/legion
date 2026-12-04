@@ -1856,7 +1856,7 @@ const unansweredAsksWarn = 3
 // (settle, resultPending) and nothing as served where the confirmation went back, and it sends
 // nothing in this decision (afterTurn, sendPending's heldReleased): the task goes again at the
 // next sweep, hello or turn end. A hold a compaction made counts no failed send, and the end sends
-// the task where nothing holds it, as before. With no prompt held, the agent is in no prompt, so
+// the task where nothing holds it. With no prompt held, the agent is in no prompt, so
 // no prompt of the task it acknowledged has a result still to come (Machine.outstanding): the
 // wait for them ends with the turn, so a prompt lost on the way cannot hold the task, which the
 // end sends again (afterTurn). The end is counted as every end is (TurnsEnded), so the daemon
@@ -2293,7 +2293,7 @@ func (m *Machine) takesBackConfirmed(r StreamLateRefusal) bool {
 // passes such a refusal (fence), and refusedElsewhere leaves it to the caller's path as a refusal
 // of the pending prompt, which marks the send answered (lateRefused), so the timeout behind it
 // makes no hold. A refusal replayed on the connection a send went through, or an older one, may
-// answer an earlier prompt of the same id and is fenced as before.
+// answer an earlier prompt of the same id and is fenced.
 func (m *Machine) replayedOnNewer(r StreamLateRefusal) bool {
 	return m.replayedPastSends(r) && (m.heldOf(r.DeliveryID) || (m.send != nil && m.send.id == r.DeliveryID))
 }
@@ -3028,7 +3028,7 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // the tentative confirmation back and armed the question (build); cleared here, nothing would end
 // the turn and the claim would hold the task working until the stall backstop, where armed the
 // next sweep asks the agent and every way out of working answers it (askTurnOver, turnEnded,
-// forgetSend, dispatch://INFRA-7662). Under this daemon's compaction the claim was ready or idle
+// forgetSend). Under this daemon's compaction the claim was ready or idle
 // when it began (compactStart) and neither a turn's start nor its end under the compaction clears
 // the question on its own (turnStartedWhileBusy, turnEnded), so the question is the task's and
 // the result answers it. On a ready or idle claim the claim is out of the turn and the settle
@@ -3346,7 +3346,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // (releaseHold), the confirmation it alone held goes back, the release counts one failed send,
 // and the task goes again under its id at the next sweep, hello or turn end, not in this decision,
 // unless new news of it takes a new one; the task of an ended look is retired instead, and a hold
-// a compaction made counts nothing and sends the task at once, as before; with no answer, the
+// a compaction made counts nothing and sends the task at once; with no answer, the
 // hold continues and the next sweep asks again (observe).
 //
 // For an acknowledged prompt the site names OutcomeNoTurnStarted, which the policy charges, unless

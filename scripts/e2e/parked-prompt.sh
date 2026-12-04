@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The live proof that the whole daemon keeps a prompt its agent parks behind a run of its own as
-# the task's held prompt, and settles the task from that prompt's turn (dispatch://INFRA-7662). The
-# whole daemon is booted by the function `legion start` calls, over a real PostgreSQL and a real
+# the task's held prompt, and settles the task from that prompt's turn. The whole daemon is
+# booted by the function `legion start` calls, over a real PostgreSQL and a real
 # nats-server, afresh for each step, with the machines on the wall clock and
 # worker_rpc_timeout_seconds at 3 s, and driven only as production drives it: the operator's
 # deliver route (POST /legion/v1/operator/claims/<token>/deliver) gives the architect of a root in
@@ -125,7 +125,8 @@ base_failures=(
   'the late busy refusal|hold-end-refusal|no hold-end line with the end refusal came within'
 )
 
-# The step the base must pass: the head keeps today's path there.
+# The step the base must pass: a prompt whose connection closes before an answer is lost to the
+# transport there too.
 base_passes='the lost connection'
 
 # The negative control's own state, global because its EXIT trap reads it.

@@ -27,7 +27,7 @@ import (
 // did not come within its wait (runtime.ErrPromptUnanswered), outside a compaction as inside one.
 // An Oh My Pi that parks a client's prompt behind a run the agent started itself answers it only
 // once the prompt is admitted, so the send's wait runs out with the prompt still Oh My Pi's to
-// run. The daemon keeps such a prompt as the task's held prompt (dispatch://INFRA-7662): no newer
+// run. The daemon keeps such a prompt as the task's held prompt: no newer
 // task takes the task's place while it lasts, its own turn settles the task, and the hold ends
 // only where Oh My Pi can no longer run it.
 
@@ -290,7 +290,7 @@ func (h *harness) wantNoFailedSend(when string) {
 // wantReleasedNoTurn fails unless the pending delivery, in the machine and in the store, records
 // exactly one failed send, made at at with releasedNoTurnError, and the log holds no lost line: the
 // release of a held prompt with the agent in no prompt (holdEndNoPrompt) is counted as one failed
-// send, and the held send itself as none (R4, R6).
+// send, and the held send itself as none.
 func (h *harness) wantReleasedNoTurn(when string, at time.Time) {
 	h.t.Helper()
 	if lines := h.logs.lines(lostPromptLine); len(lines) != 0 {
@@ -534,7 +534,7 @@ func (r *heldRig) sentAgain(when, id string) {
 // releasedNoTurn fails unless the decision that released the hold, the agent in no prompt, sent
 // nothing and left no prompt held, and the task records that release as its one failed send, made
 // at at (wantReleasedNoTurn): the task goes again at the next sweep, hello or turn end, never in
-// the decision that released it (R4).
+// the decision that released it.
 func (r *heldRig) releasedNoTurn(when string, at time.Time) {
 	h := r.h
 	h.t.Helper()
@@ -1082,7 +1082,7 @@ func (r *heldRig) busyRefusal(conn uint64, replayed bool) StreamLateRefusal {
 
 // A refusal Oh My Pi gives a held prompt reaches the claim once, as the late refusal of that
 // prompt's delivery, and ends the hold as the same late refusal of an acknowledged prompt ends that
-// prompt today (lateRefused, agentRefusalOutcome): a refusal while the agent is in a turn, or with
+// prompt (lateRefused, agentRefusalOutcome): a refusal while the agent is in a turn, or with
 // code session_busy, costs nothing and the task goes again when that turn ends; any other is
 // charged. The shim's replay of the refusal to a later connection ends the hold too, unless a send
 // of the task went through that connection or a later one: then the refusal answers an earlier
@@ -1255,9 +1255,9 @@ func TestARefusalOfAHeldPromptEndsTheHold(t *testing.T) {
 	})
 }
 
-// A send that wrote no prompt frame, and a send whose connection ended before an answer, keep
-// today's path: the transport lost the prompt, so the task records the failed send, is charged
-// nothing, and goes again under its id at the next hello.
+// A send that wrote no prompt frame, and a send whose connection ended before an answer, are lost
+// to the transport: the task records the failed send, is charged nothing, and goes again under its
+// id at the next hello.
 func TestASendThatWroteNoPromptOrLostItsConnectionIsSentAgainAsToday(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1833,10 +1833,12 @@ func TestAHeldPromptBesideAnAcknowledgedOne(t *testing.T) {
 // that task is outstanding, confirmed tentatively or not, and applies no report's effect, as it
 // does while a send of the task is in flight. The outbox runs the row again, and by then the hold's
 // end has decided the task: its result served it, or the agent in no prompt released it and the
-// release retired it (R2), unsent and not served, with no failed send to count since no task is
+// release retired it, unsent and not served, with no failed send to count since no task is
 // left pending. The row run again answers no error, and a reported row then applies its effects,
 // in either order of the report's row and the close's.
-// A task of another look, and a confirmed task with no hold, keep today's answers.
+// RetireLookTask of a task of another look answers no error, keeps the held task and applies the
+// report's effects; of a confirmed task with no hold, it answers no error, clears the prompt
+// counts and keeps the task until its turn ends.
 func TestRetireLookTaskWhileAPromptOfItIsHeld(t *testing.T) {
 	counted := func() Claim {
 		c := queuedClaim()
@@ -2159,7 +2161,7 @@ func TestAHeldPromptsTakeBackSurvivesAFailedWrite(t *testing.T) {
 }
 
 // A send the compaction held keeps the confirmation a turn took while the send had no answer, the
-// handshake's confirmation and what that confirmation told, as it does today, when its wait runs
+// handshake's confirmation and what that confirmation told, when its wait runs
 // out after the compaction's end: Oh My Pi parks a prompt behind its handoff, so the turn is the
 // prompt's. The prompt is held as every unanswered prompt is, and its held line says the
 // compaction held it.
@@ -2194,7 +2196,7 @@ func TestACompactionHeldSendKeepsTheConfirmationATurnTookBeforeItTimedOut(t *tes
 // rule of supersedes, a confirmed task and an unconfirmed one — at a start whose own task meets the
 // held task (StartedBy) and for the operator's task that would run a parked launch
 // (runParkedLaunchNow). The same request again and a request already given are accepted and queue
-// nothing, as today. Every other is refused behind the pending task, which stays as it was, with
+// nothing. Every other is refused behind the pending task, which stays as it was, with
 // its row and the store, and nothing of it is sent.
 func TestANewerTaskWaitsBehindAHeldPromptOnEveryPathOfQueue(t *testing.T) {
 	deliver := func(req RequestDeliver) func(*testing.T, *heldRig) error {

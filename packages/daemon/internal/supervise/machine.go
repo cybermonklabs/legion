@@ -2017,7 +2017,7 @@ type Machine struct {
 	// heldReleased is whether the decision in flight released a held prompt with the agent in no
 	// prompt and counted that release as one failed send (releaseHold): sendPending sends nothing
 	// for the rest of that decision, so the task goes again at the next sweep, hello or turn end,
-	// as a lost send does (R4). unlock clears it as the decision ends, so it never outlives the
+	// as a lost send does. unlock clears it as the decision ends, so it never outlives the
 	// decision that set it.
 	heldReleased bool
 	// answeredBusy is the id of the pending delivery whose acknowledged prompt the agent said,
@@ -2417,7 +2417,8 @@ type sending struct {
 // (keepHeldPrompt): the request id its prompt went under (request, runtime.PromptRequestID, ""
 // where the send's error named none), which a release remembers so that a late refusal of that
 // prompt is told from a refusal of a later send (releaseHold, releasedPrompts), and whether a
-// compaction held the send (compaction), whose release keeps today's behaviour (releaseHold).
+// compaction held the send (compaction), since the release of a hold that a compaction alone made
+// counts no failed send and sends the task at once (releaseHold).
 //
 // An acknowledged entry (held false) is a prompt Oh My Pi admitted. It runs one admitted prompt at
 // a time, so the session's next turn is that prompt's: a turn that starts is the task's
@@ -2502,7 +2503,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 //
 // A pending delivery whose row marks its confirmation tentative (Delivery.ConfirmedTentatively)
 // holds a confirmation that rested on held prompts alone, or on a send with no answer, which the
-// machine built here no longer holds: no proof the task ran (R4, dispatch://INFRA-7662). It is
+// machine built here does not hold: no proof that the task ran. It is
 // taken back before askFirst is read (takeBackStoredTentative), so a ready or idle claim's restore
 // asks the agent before it sends the task again, and the machine keeps the row's mark as the one
 // the store holds (Machine.tentativeStored), never on memory's delivery.

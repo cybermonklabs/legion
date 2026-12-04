@@ -1,5 +1,5 @@
 -- 20261204100329_tentative_confirmation.up.sql — a pending task's confirmation that rests on held
--- prompts alone, or on a send with no answer, is marked so on its delivery's row (dispatch://INFRA-7662).
+-- prompts alone, or on a send with no answer, is marked so on its delivery's row.
 --
 -- pending_task_deliveries.tentative_confirmed_at is the confirmed_at of such a confirmation: a turn
 -- took the task for its own while the only prompts of it outstanding were held past their wait, or

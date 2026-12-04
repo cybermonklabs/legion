@@ -523,7 +523,7 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	})
 }
 
-// A newer task waits behind an older task whose send is out (dispatch://INFRA-7662 R2). The send
+// A newer task waits behind an older task whose send is out. The send
 // of a task carrying news is past its adoption and on its way when a turn starts, which confirms
 // that task with the news the send carries (turnAnswers). That turn can be the agent's own, and Oh
 // My Pi may still run the older task's prompt, so a newer task carrying news is refused behind the

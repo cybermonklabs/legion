@@ -7,14 +7,13 @@ import (
 	"testing"
 )
 
-// A red test of the tester's (dispatch://INFRA-7662, R3 and R4), beside
-// TestTheQuestionARestartArmedEndsWithATaskARetiredCompactionServed: the question a restart arms
-// (askFirst), left armed by a prompt's result that confirmed the task while the claim was working
-// for a compaction (promptResulted), must end with that task however the task leaves, not only
-// where settle retires it. Here the task leaves by queue's retirement of a confirmed task, which a
-// newer task makes under the compaction, and by a retirement at the compaction's end whose write
-// the store owes. In each, the next task must go to the agent by a send of its own, and never be
-// taken for the agent's own turn (sendPending's askAgent) and retired as served unsent.
+// Beside TestTheQuestionARestartArmedEndsWithATaskARetiredCompactionServed: the question a restart
+// arms (askFirst), where a prompt's result confirmed the task while the claim was working for a
+// compaction (promptResulted), ends with that task however the task leaves, not only where settle
+// retires it. Here the task leaves by queue's retirement of a confirmed task, which a newer task
+// makes under the compaction, and by a retirement at the compaction's end whose write the store
+// owes. In each, the next task must go to the agent by a send of its own, and never be taken for
+// the agent's own turn (sendPending's askAgent) and retired as served unsent.
 
 // retirementAskFirst is the machine's askFirst, read under its lock.
 func retirementAskFirst(h *harness) bool {

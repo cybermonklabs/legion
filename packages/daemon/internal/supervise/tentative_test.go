@@ -9,7 +9,8 @@ import (
 // wantNoTentativeProof fails unless the claim the machine holds has the task id pending and
 // unconfirmed, the handshake want, and its record of the last let-go untold: a confirmation that
 // rested on held prompts alone, or on a send with no answer, went with the prompt or the send it
-// rested on, as R1 takes such a confirmation back, the handshake's and what it told with it.
+// rested on, as the end of such a prompt or send takes it back (takeBackUnproven), the handshake's
+// and what it told with it.
 func (h *harness) wantNoTentativeProof(when, id string, handshake EntryHandshake) {
 	h.t.Helper()
 	c := h.claim()
@@ -26,14 +27,14 @@ func (h *harness) wantNoTentativeProof(when, id string, handshake EntryHandshake
 }
 
 // A confirmation that rests on held prompts alone, or on a send that has no answer, is no proof
-// that the task ran once the daemon no longer holds that prompt or that send (R4,
-// dispatch://INFRA-7662): after the claim's rebuild over its stored row, which a claim write the
-// store refuses makes (settleRefusal), and after a daemon restart, which builds a new machine from
-// the store's row, the task is pending and unconfirmed, and the handshake's confirmation and what
-// it told are taken back as R1 takes them back (or were never stored). So the end of the agent's
-// own turn retires nothing as served, and the task goes again under its delivery id, charged
-// nothing, once nothing holds it. That holds of a prompt held outside a compaction, of a send in
-// flight, and of a send a compaction held, which keeps such a confirmation until then (R1). The
+// that the task ran once the daemon holds neither that prompt nor that send: after the claim's
+// rebuild over its stored row, which a claim write the store refuses makes (settleRefusal), and
+// after a daemon restart, which builds a new machine from the store's row, the task is pending and
+// unconfirmed, and the handshake's confirmation and what it told are taken back as the end of such
+// a prompt or send takes them back (takeBackUnproven), or were never stored. So the end of the
+// agent's own turn retires nothing as served, and the task goes again under its delivery id,
+// charged nothing, once nothing holds it. That holds of a prompt held outside a compaction, of a
+// send in flight, and of a send a compaction held, which keeps such a confirmation until then. The
 // rows read the claim the machine holds and the rows the store holds, never how the store marks
 // such a confirmation.
 func TestATentativeConfirmationIsNoProofAfterARebuildOrARestart(t *testing.T) {
@@ -145,7 +146,7 @@ func TestATentativeConfirmationIsNoProofAfterARebuildOrARestart(t *testing.T) {
 		if got := h.heldEntries(); !slices.Equal(got, []string{r.sent}) {
 			t.Fatalf("after the compaction's held send ran out the held prompts are %v, want %s: this test proves nothing", got, r.sent)
 		}
-		h.wantTentative(r.sent, handshake) // the compaction's hold keeps it (R1)
+		h.wantTentative(r.sent, handshake) // the compaction's hold keeps it
 
 		h.restart()
 

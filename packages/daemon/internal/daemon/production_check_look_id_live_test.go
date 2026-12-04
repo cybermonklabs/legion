@@ -13,7 +13,7 @@
 //
 //   - late turn (c-late-turn), five parts, each on a daemon and a check of its own: a look-2 task
 //     whose send runs out of its deadline after the prompt reached the agent, whose prompt the
-//     daemon holds as the task's (dispatch://INFRA-7662), and whose late turn, which the daemon
+//     daemon holds as the task's, and whose late turn, which the daemon
 //     takes for the task's through that prompt, reports with the look's id (part 1); the same with
 //     the daemon restarted between that prompt and its turn (part 2); an implementer's check,
 //     seeded as a check opened before the rule that the tester checks production, whose look-1
@@ -1296,8 +1296,8 @@ func lookTask(text string, n int) bool {
 }
 
 // The daemon's lines lateSend reads, by their text: the held line, which a send whose prompt frame
-// went out and got no answer within its wait writes (dispatch://INFRA-7662), and the lost line of
-// a send lost to the transport.
+// went out and got no answer within its wait writes, and the lost line of a send lost to the
+// transport.
 const (
 	lookIDHeldLine = "supervise: the prompt got no answer within its wait; it is held as the task's prompt"
 	lookIDLostLine = "supervise: the prompt was lost to the transport; the delivery waits"
@@ -1308,12 +1308,12 @@ const (
 // lateTurn is c-late-turn: a report that the checking role makes in the turn of the open look's
 // task is recorded against that look, also when the turn match fails, and the daemon then stops
 // sending that task and clears the claim's prompt counts. Each part runs on a daemon and a check
-// of its own. At the head, parts 1 and 3 drive the held sequence of dispatch://INFRA-7662
+// of its own. Outside r.base, parts 1 and 3 drive the held sequence
 // (lateSend), where the daemon holds the unanswered prompt and matches its late turn, and part 5
 // keeps c-late-turn's "also when the turn match fails" and its counts clause: the tester answers
 // look 2's send busy before a turn of its own starts, so the daemon takes that turn for no task's,
 // leaving look 2's task unconfirmed and the seeded prompt retirement in place until the report
-// clears it. At the base commit parts 1 and 3, which the check's negative control names failing,
+// clears it. Under r.base parts 1 and 3, which the check's negative control names failing,
 // and part 4, which it names passing there too, run, and parts 2 and 5 do not.
 func (r *lookIDLive) lateTurn() {
 	r.part(1, "the look-2 send runs out of its deadline after the prompt reached the agent, and the late turn reports look 2", func() {
@@ -1513,10 +1513,10 @@ func (f *lookIDFixture) stopAgent(a *lookIDAgent) {
 }
 
 // lateSend is the sequence up to the late turn of a look's task. Under r.base (the negative
-// control over the release before dispatch://INFRA-3518) it drives that release's sequence: the
+// control that --base-commit runs) it drives the sequence of a daemon that holds no prompt: the
 // agent answers the prompt only after the send deadline, so the daemon records that send failed;
-// the agent answers the task's next send busy, and its turn of the first prompt then starts. At
-// the head (dispatch://INFRA-7662) it drives the held sequence: the look's prompt reaches the
+// the agent answers the task's next send busy, and its turn of the first prompt then starts.
+// Outside r.base it drives the held sequence: the look's prompt reaches the
 // agent, which gives no answer within the send deadline; the daemon holds the prompt, writing the
 // held line for that delivery with sendFailures 0; a sweep then sends nothing of the task within
 // one wait; and the agent answers the prompt late and starts its turn, which the daemon confirms
@@ -1836,8 +1836,8 @@ func (r *lookIDLive) refusedNamingLookOne(assertion string, status int, failure 
 // ---- step `ended look` ---------------------------------------------------------------------------
 
 // endedLook is c-ended-look, in two parts on one check. Part 1: the look-1 prompt reaches the agent
-// and its turn runs with the turn match failing, as in part 1 of `late turn` (lateSend: at the
-// head the daemon holds the prompt that got no answer within its wait, and the late turn confirms
+// and its turn runs with the turn match failing, as in part 1 of `late turn` (lateSend: outside
+// r.base the daemon holds the prompt that got no answer within its wait, and the late turn confirms
 // the task through it); while that turn runs the driver brings the bound of look 1 forward (SQL on
 // the next_at of its check_look row), so look 1 ends; before look 2 starts, a report from that turn
 // with check_opened_at, look 1's id, pending and a wake is answered 200 and recorded against look 1.
@@ -2206,13 +2206,13 @@ func (f *lookIDFixture) awaitSuspensionsRan(what string) {
 }
 
 // awaitLookRetirementsRan waits for the outbox to hold no `retire_look` row of the checked issue,
-// once the late turn of a look's task has ended with its result (lateSend). At the head the daemon
-// holds the late turn's prompt as the look's task until that result (dispatch://INFRA-7662), and
+// once the late turn of a look's task has ended with its result (lateSend). Outside r.base the
+// daemon holds the late turn's prompt as the look's task until that result, and
 // answers each retirement of that look's task `ErrTaskSending` meanwhile, a wait: the outbox runs
 // the row again on its backoff, which it can only after the result, so a step that goes on from the
 // late turn's end waits here, within lookIDWait, for those rows to have run, and then reads what
-// they do (the task retired unsent, the report's counts cleared). The base commit holds no prompt
-// and answers no such wait, so no step waits there.
+// they do (the task retired unsent, the report's counts cleared). Under r.base it returns at once:
+// that sequence holds no prompt, so no retirement waits for one.
 func (f *lookIDFixture) awaitLookRetirementsRan(what string) {
 	f.t.Helper()
 	if f.r.base {
@@ -2712,10 +2712,10 @@ func (f *lookIDFixture) freshSession(role claim.Role) string {
 // tester, which answers its send late, so the turn match fails for it (lateSend); while that turn
 // runs a person sets the checked issue back to todo — a child under its live tree re-enters, a
 // root inside its tree's linger is re-admitted — and it runs again (rerun); the turn then ends.
-// At the head the retirement of look 1's task that the rerun queued answers `ErrTaskSending` while
-// the held prompt stands, and the rerun's start waits behind that task, so the part goes on once
-// the turn's result has come and those rows have run again (awaitLookRetirementsRan). It answers
-// what the tester read of look 1's task and the moment the turn ended.
+// Outside r.base the retirement of look 1's task that the rerun queued answers `ErrTaskSending`
+// while the held prompt stands, and the rerun's start waits behind that task, so the part goes on
+// once the turn's result has come and those rows have run again (awaitLookRetirementsRan). It
+// answers what the tester read of look 1's task and the moment the turn ended.
 func (r *lookIDLive) lateTurnAcrossTheRerun(f *lookIDFixture, tester *lookIDAgent) (lookRead, time.Time) {
 	r.t.Helper()
 	task := tester.prompt("the look-1 task", checkTaskLeadText)

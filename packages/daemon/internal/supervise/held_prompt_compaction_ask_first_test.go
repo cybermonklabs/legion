@@ -7,13 +7,13 @@ import (
 	"testing"
 )
 
-// A red test of the tester's (dispatch://INFRA-7662, R3 and R4): the question a restart arms
-// (askFirst) must not outlive the task it was armed for. A prompt's result that confirms the task
-// now leaves that question armed on a working claim (promptResulted), and a claim is working for
-// a compaction too. Where the compaction then gives the claim back idle and the task retires as
-// served, nothing else answers the question, and the next task meets it: the agent's own turn is
-// taken for that task's (sendPending's askAgent), so the task is confirmed and retired as served
-// with no prompt of it ever sent.
+// The question a restart arms (askFirst) does not outlive the task it was armed for. A prompt's
+// result that confirms the task leaves that question armed on a claim working outside a compaction
+// (promptResulted), where the question is the turn's. Under a compaction the claim is working too,
+// but the question is the task's: left armed there, it would outlive the task once the compaction
+// gives the claim back idle and the task retires as served, and the next task would meet it: the
+// agent's own turn would be taken for that task's (sendPending's askAgent), so the task would be
+// confirmed and retired as served with no prompt of it ever sent.
 
 // compactionAskFirst is the machine's askFirst, read under its lock.
 func compactionAskFirst(h *harness) bool {

@@ -31,7 +31,7 @@ const releasedRefusalLine = "supervise: a refusal of a held prompt the daemon re
 // LastSendError) holds for the release of a held prompt with the agent in no prompt
 // (holdEndNoPrompt, releaseHold): the release counts as one failed send, and the task goes again
 // at the next sweep, hello or turn end, never in the decision that released it. The release of a
-// hold a compaction made counts none and sends at once, as before (R8).
+// hold that a compaction alone made counts none and sends the task at once.
 const releasedNoTurnError = "the held prompt started no turn, and the agent says that it is in no prompt"
 
 // releasedPromptsKept is how many request ids of released held prompts the machine keeps for the
@@ -78,7 +78,8 @@ func (r *releasedPrompts) remember(delivery string, requests ...string) {
 }
 
 // names is whether request is the request id of a held prompt of delivery that a release ended.
-// An empty request names none: a refusal that carries no request id is read as today.
+// An empty request names none: a refusal that carries no request id goes through the fence's other
+// rules, as a refusal of a prompt no release ended does (fence).
 func (r releasedPrompts) names(delivery, request string) bool {
 	return request != "" && r.delivery == delivery && slices.Contains(r.requests, request)
 }

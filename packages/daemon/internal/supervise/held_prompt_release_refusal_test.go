@@ -9,12 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A red test of the tester's (dispatch://INFRA-7662, R3, R4 and R5): Oh My Pi's refusal of a held
-// prompt the daemon released with the agent in no prompt reaches the machine after that release,
-// before or after the next sweep sends the task again under its id, and it must not be taken for
-// the refusal of that send again. The refusal names the released prompt's request id
-// (StreamLateRefusal's RequestID), which the send's end gave the machine (runtime's
-// PromptRequestError).
+// Oh My Pi's refusal of a held prompt the daemon released with the agent in no prompt reaches the
+// machine after that release, before or after the next sweep sends the task again under its id,
+// and it must not be taken for the refusal of that send again. The refusal names the released
+// prompt's request id (StreamLateRefusal's RequestID), which the send's end gave the machine
+// (runtime's PromptRequestError).
 
 // releasedRefusalWords is Oh My Pi's refusal of a prompt with no code, as a failed admission gives
 // it, which the stream mints as runtime.OutcomePromptRefused.
@@ -26,9 +25,9 @@ const refusedInNoTurnLine = "supervise: the agent refused an acknowledged prompt
 
 // released holds the task's prompt (r1) at idle on the rig's connection, and has the held wait run
 // out with the agent in no prompt, asked through sendConn (the rig's own connection, or a newer one
-// registered before the wait ran out): the hold ends. The release sends nothing in its own decision
-// (R4); a release that sends at once is an error of this row, which goes on so that it also fails
-// where the refusal is taken for that send. It fails unless the hold ended.
+// registered before the wait ran out): the hold ends. The release sends nothing in its own
+// decision; a release that sends at once is an error of this row, which goes on so that it also
+// fails where the refusal is taken for that send. It fails unless the hold ended.
 func released(t *testing.T, newer bool) (r *heldRig, first, sendConn *standIn) {
 	t.Helper()
 	r = heldAtIdle(t, queuedClaim(), heldTask())
@@ -92,10 +91,10 @@ func (r *heldRig) refusalOfR1(first *standIn) StreamLateRefusal {
 // release's get_state and the next sweep's send again, r2.
 //
 // The shim dropped its record of the delivery at r1's refusal (shimwire.Dedupe.observeResponse),
-// so r2 is a new prompt Oh My Pi runs. R5: a late refusal counts only against the prompt whose
+// so r2 is a new prompt Oh My Pi runs. A late refusal counts only against the prompt whose
 // request it names, and a refusal of a released prompt is no refusal of any later send: it charges
 // nothing, moves no delivery id and sends nothing, and is logged (releasedRefusalLine) and dropped.
-// R3 and R4: the task goes again with no charge and Oh My Pi gets it once. So the refusal of r1
+// The task goes again with no charge and Oh My Pi gets it once. So the refusal of r1
 // leaves the task alone: it stays pending under its id, nothing is charged, the next sweep sends
 // r2 under that id, r2's acknowledgement makes it the task's outstanding prompt, and no third
 // prompt of the task goes while r2 is outstanding.

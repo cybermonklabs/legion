@@ -26,7 +26,7 @@
 #                                  the turn match fails, and the daemon then stops sending that task
 #                                  and clears the claim's prompt counts. Part 1, the look-2 send
 #                                  runs out of its deadline after the prompt reached the agent; at
-#                                  the head the daemon holds that prompt (dispatch://INFRA-7662) and
+#                                  the head the daemon holds that prompt and
 #                                  matches its late turn, and at the base its later sends are
 #                                  answered busy and its late turn reports; part 2, the daemon
 #                                  restarts between that prompt and its turn; part 3, an

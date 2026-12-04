@@ -8,18 +8,16 @@ import (
 	"testing"
 )
 
-// Red tests for two gaps in the question a daemon restart arms (Machine.askFirst) when a pending
-// delivery is dropped rather than sent (answerAskFirstAfterDrop):
+// The question a daemon restart arms (Machine.askFirst) ends with a pending delivery that is
+// dropped rather than sent (answerAskFirstAfterDrop), so the next task goes to the agent by a
+// prompt of its own and is never confirmed by the agent's own turn without being sent:
 //
 //  1. A task dropped under this daemon's compaction (RetireStoppedTask or RetireLookTask while the
-//     claim is working for the compaction): answerAskFirstAfterDrop returns at its state check
-//     without clearing askFirst, so at the compaction's end the next task meets the armed question
-//     and is confirmed by the agent's own turn without ever being sent.
+//     claim is working for the compaction): the drop clears askFirst, so at the compaction's end
+//     the next task is sent.
 //  2. A drop whose retirement write the store owes (RetireDelivery fails with brokenConnection()):
-//     retirePending drops the task from memory and returns the error, and its callers return that
-//     error before calling answerAskFirstAfterDrop; the repair later lands the retirement without
-//     answering the question, so the next task meets askFirst still armed and is confirmed without
-//     ever being sent.
+//     retirePending drops the task from memory, clears askFirst and returns the error, so once the
+//     repair lands the retirement the next task is sent.
 
 // dropAskFirst is the machine's askFirst, read under its lock.
 func dropAskFirst(h *harness) bool {

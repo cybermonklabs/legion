@@ -750,7 +750,7 @@ func nextQueued(t *testing.T, conn *Conn) Event {
 // The connection keeps the request id of the last such prompt, as it keeps the last acknowledged
 // one's, and a refusal of it is pushed once, as a late refusal of that prompt's delivery. A second
 // refusal of the same request, and a refusal of a request a later prompt took the place of, push
-// nothing, as today. The end of the agent's own run does not clear it, and a late success makes
+// nothing. The end of the agent's own run does not clear it, and a late success makes
 // that request the connection's acknowledged prompt. An answer that races the wait's end is one of
 // the two: the call's answer, or the wait's end and one late refusal. A prompt that ended any
 // other way — its context cancelled, its connection closed, its write failed, its negotiation run

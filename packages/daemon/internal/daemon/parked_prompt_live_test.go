@@ -1,9 +1,9 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-7662: the whole daemon, as `legion start` boots it,
-// keeps a prompt that its agent parks behind a run of its own as the task's held prompt — no
-// newer task takes its place, the send is not recorded as failed, and the held prompt's own turn
-// settles the task — and the hold ends with a line that names how it ended.
+// The live proof's driver: the whole daemon, as `legion start` boots it, keeps a prompt that its
+// agent parks behind a run of its own as the task's held prompt — no newer task takes its place,
+// the send is not recorded as failed, and the held prompt's own turn settles the task — and the
+// hold ends with a line that names how it ended.
 // scripts/e2e/parked-prompt.sh builds this driver with `-tags e2e` and owns the nats-server and
 // the PostgreSQL it runs against; with `--base-commit` it lays this one file over a `git archive`
 // of that commit and runs it there, which is the proof's negative control.
@@ -38,11 +38,11 @@
 //     run, the hold ends with the end `refusal`, and the task goes again when the run ends, charged
 //     nothing;
 //   - the lost connection (lost): a prompt whose connection closes before an answer is lost to the
-//     transport as today, and goes again at the shim's next hello.
+//     transport, and goes again at the shim's next hello.
 //
 // Steps 1 to 5 start with one setup, which asserts nothing (parkedLive.parked), so that each step
-// fails over the base commit only at its own assertion; the last step has a setup of its own, with
-// no run of the agent's, since a working claim's hello sends nothing.
+// fails in the negative control's run only at its own assertion; the last step has a setup of its
+// own, with no run of the agent's, since a working claim's hello sends nothing.
 //
 // The claim the steps drive is the architect of a root in accepting, launched by the boot from a
 // launch an earlier daemon never recorded, as busy_relaunch_live_test.go seeds its root architect:
@@ -56,9 +56,9 @@
 // (shimwire.Dedupe): a second prompt frame of a delivery it holds unanswered is not handed to the
 // agent, and the answer the agent gives the first is given to the second too.
 //
-// The driver names no Go symbol the base commit lacks, so it builds over it: it reads the daemon's
-// lines by their text (parkedHeldLine and its siblings), never by a constant of internal/supervise,
-// and the claim through the operator's claim listing.
+// The driver builds over the tree `--base-commit` names as well, so it names no Go symbol that
+// tree may lack: it reads the daemon's lines by their text (parkedHeldLine and its siblings), never
+// by a constant of internal/supervise, and the claim through the operator's claim listing.
 package daemon
 
 import (
@@ -103,8 +103,8 @@ const parkedWait = time.Minute
 
 // parkedRefusalWithin is how long step 5 waits for the hold-end line of a late busy refusal. The
 // line follows the refusal at once, the stream pushing it to the claim as it reads the frame, so
-// the wait is long beside that and short beside parkedWait: over the base commit, which writes no
-// such line, the step then fails at the wait's end and not a minute later.
+// the wait is long beside that and short beside parkedWait: over a daemon that writes no such
+// line, the step fails at the wait's end and not a minute later.
 const parkedRefusalWithin = 20 * time.Second
 
 // parkedRecordWithin is how long step 4 waits, from the get_state question, for the claim's view
@@ -116,7 +116,7 @@ const parkedRecordWithin = 20 * time.Second
 // The daemon's lines a step reads, by their text: the held line, which a send whose prompt went
 // out and got no answer within its wait writes, the hold-end line, which names how a hold ended
 // (its `end`), and the lost line of a send the transport lost. Each names the delivery
-// (`delivery`). The merge base writes the lost line alone.
+// (`delivery`).
 const (
 	parkedHeldLine    = "supervise: the prompt got no answer within its wait; it is held as the task's prompt"
 	parkedHoldEndLine = "supervise: the task's held prompt is no longer held"
@@ -767,9 +767,9 @@ func (r *parkedLive) parked() (*parkedFixture, *parkedShim, shimwire.Prompt, tim
 
 // newerTaskDuringTheSend is step 1, `the newer task during the send`: before the send's wait runs
 // out, with the shim's own run started and the prompt unanswered, a newer operator's task is
-// answered 409 "a delivery is already pending", and the pending task keeps its id. Over the base
-// commit the newer task is answered 200 and takes the pending task's place, since that run
-// confirmed the pending task (supervise's queue).
+// answered 409 "a delivery is already pending", and the pending task keeps its id. A daemon that
+// takes the run for the pending task's lets the newer task take its place (supervise's queue): it
+// answers 200, and the step fails at replaced-during-send.
 func (r *parkedLive) newerTaskDuringTheSend() {
 	f, _, task, reached := r.parked()
 	if waited := time.Since(reached); waited >= parkedRPCTimeout {
@@ -792,7 +792,8 @@ func (r *parkedLive) newerTaskDuringTheSend() {
 // hold is step 2, `the hold`: the send's wait runs out with the shim's run still going. The
 // daemon's log holds the held line for the delivery and no lost line, the claim view counts no
 // failed send, and a newer operator's task is answered 409 with the pending task kept under its
-// id. Over the base commit the send's end writes the lost line and counts one failed send.
+// id. A daemon that takes the send's end for a lost prompt writes the lost line and counts one
+// failed send, and the step fails at held-line.
 func (r *parkedLive) hold() {
 	f, _, task, _ := r.parked()
 	f.awaitSendEnd(task)
@@ -826,9 +827,9 @@ func (r *parkedLive) hold() {
 // the shim's run ends, and the shim answers the prompt, starts its turn, ends it and sends its
 // result. The task retires as served at that turn's end and goes no more, the budgets read 0, one
 // prompt of it reached the agent, and, the step's last assertion, the hold-end line of the
-// delivery names the end `result`. Over the base commit the task settles too, sent again at the
-// run's end and acknowledged through the dedupe's fan-out, and the step fails at the hold-end line
-// alone.
+// delivery names the end `result`. A daemon that holds no prompt settles the task too, sending it
+// again at the run's end, acknowledged through the dedupe's fan-out, and the step fails at the
+// hold-end line alone.
 func (r *parkedLive) turnThatSettles() {
 	f, a, task, _ := r.parked()
 	f.awaitSendEnd(task)
@@ -875,8 +876,8 @@ func (r *parkedLive) turnThatSettles() {
 // answer releases the held prompt: the claim's pending task counts one failed send
 // (release-failed-send), no prompt frame of the task comes within one wait of it, before any sweep
 // (sent-at-release), and the next sweep sends the task again under the same delivery id
-// (sent-at-sweep). Over the base commit a prompt frame comes at the run's end, before any
-// get_state (sent-at-run-end).
+// (sent-at-sweep). A daemon that holds no prompt sends a prompt frame at the run's end, before any
+// get_state, and the step fails at sent-at-run-end.
 func (r *parkedLive) turnThatNeverStarts() {
 	f, a, task, _ := r.parked()
 	f.awaitSendEnd(task)
@@ -944,8 +945,9 @@ func (r *parkedLive) turnThatNeverStarts() {
 // lateBusyRefusal is step 5, `the late busy refusal`: once the send's wait has run out, the shim,
 // its run still going, refuses the prompt with code session_busy. The hold-end line names the end
 // `refusal`; the task is not sent while the run goes on, and goes again when it ends; the budgets
-// read 0. Over the base commit no hold-end line comes within the step's wait: the connection
-// waits on no answer of that request, and the refusal never reaches the claim.
+// read 0. Over a daemon whose connection waits on no answer of that request, the refusal never
+// reaches the claim, no hold-end line comes within the step's wait, and the step fails at
+// hold-end-refusal.
 func (r *parkedLive) lateBusyRefusal() {
 	f, a, task, _ := r.parked()
 	f.awaitSendEnd(task)
@@ -990,8 +992,8 @@ func (r *parkedLive) lateBusyRefusal() {
 // agent's, since a working claim's hello sends nothing (supervise's reconnectedMidTurn): the
 // pending task's prompt reaches the idle shim, which closes its connection before the send's wait
 // runs out. The send's end writes the lost line and no held line and counts one failed send, and
-// the task reaches the connection again at the shim's next hello. The base commit passes it too,
-// and the script's negative control requires that pass.
+// the task reaches the connection again at the shim's next hello. A daemon that holds no prompt
+// passes it too, and the script's negative control requires that pass.
 func (r *parkedLive) lostConnection() {
 	f := r.fixture()
 	a := f.agent()
