@@ -75,3 +75,61 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	}
 	return boot, nil
 }
+
+// oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: oidc's first
+// background wait after a failed discovery (1 s), the shorter of the two waits the setting
+// replaces, so a test shortens both and lengthens neither.
+const oidcDiscoveryRetryBound = time.Second
+
+// testHookDuration reads the test-only duration setting name into target, leaving target as it
+// is when the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so
+// is any value that is not a positive Go duration.
+func testHookDuration(env settingValues, name string, testHooksEnabled bool, target *time.Duration) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 {
+		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
+	}
+	*target = value
+	return nil
+}
+
+// testHookBool reads the test-only yes/no setting name into target, leaving target as it is when
+// the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1; set, only "1"
+// turns the hook on, so a value meant as a yes in another spelling leaves it off rather than
+// quietly changing the server a test reads.
+func testHookBool(env settingValues, name string, testHooksEnabled bool, target *bool) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	*target = raw == "1"
+	return nil
+}
+
+// testHookCount reads the test-only count setting name into target, leaving target as it is when
+// the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any
+// value positiveSetting refuses.
+func testHookCount(env settingValues, name string, testHooksEnabled bool, target *int) error {
+	if strings.TrimSpace(env.get(name)) == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	value, err := positiveSetting(env, name)
+	if err != nil {
+		return err
+	}
+	*target = value
+	return nil
+}

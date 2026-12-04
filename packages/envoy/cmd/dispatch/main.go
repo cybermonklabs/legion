@@ -10,6 +10,10 @@ func main() {
 	defer closeStream()
 	startup.openDatabase()
 	startup.prepareServices()
+	restoreDecidedWordings(startup.ctx, startup.documentService, decidedWordingRestoreTimeout)
+	fillReviewContentHashes(startup.ctx, startup.database.Pool, reviewContentHashFillTimeout)
+	renameRepositories(startup.ctx, startup.database.Pool, startup.renamePairs, startup.renamesErr, repoRenamePassTimeout)
+	startup.startServiceTokens()
 	startup.configureRuntime()
 	startup.openLeasePool()
 	startup.reserveLeases()
@@ -23,6 +27,9 @@ func main() {
 	defer closeWatch()
 	waitIntakes := startup.startDelivery()
 	if startup.natsClient != nil {
+		// A stop before serving (the admission wait, below) returns without shutdown, and a panic
+		// before serving unwinds past it, so the intakes are stopped here too; after shutdown has
+		// waited for them, this returns at once.
 		defer stopIntakesOnExit(startup.cancel, waitIntakes)
 	}
 	startup.prepareServer()

@@ -105,7 +105,6 @@ type startupState struct {
 	announcer        *startup.Announcer
 	background       api.Background
 	routesHandler    http.Handler
-	reads            *gitHubReads
 	serving          chan struct{}
 }
 

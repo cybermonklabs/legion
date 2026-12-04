@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -110,4 +113,58 @@ func prepareStartup() (prepared *startupState) {
 		ctx:         ctx,
 		cancel:      cancel,
 	}
+}
+func defaultDataDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "share", "dispatch"), nil
+}
+
+// appCredentialSource is where loadAppCredentials found the App: the environment, or the data
+// dir's app.json at Path. The dev sign-in fence decides on it; String is the form the boot log
+// prints.
+type appCredentialSource struct {
+	Path string
+}
+
+func (s appCredentialSource) String() string {
+	if s.Path != "" {
+		return "file:" + s.Path
+	}
+	return "env"
+}
+
+// loadAppCredentials returns the App and where it came from. The environment (the DISPATCH_APP_*
+// rows of the settings table) wins over the file; either may be absent, which returns a nil App.
+func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, appCredentialSource, error) {
+	if cfg, err := auth.LoadAppFromEnv(env.get); err != nil {
+		return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
+	} else if cfg != nil {
+		return cfg, appCredentialSource{}, nil
+	}
+	path := filepath.Join(dataDir, "app.json")
+	cfg, err := auth.ReadApp(path)
+	if err != nil {
+		return nil, appCredentialSource{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	if cfg == nil {
+		return nil, appCredentialSource{}, nil
+	}
+	return cfg, appCredentialSource{Path: path}, nil
+}
+
+// loadEnvoyConfig is envoy.json as Dispatch reads it: the files config.Load finds, the user file
+// under the XDG_CONFIG_HOME row, overridden by the DISPATCH_SERVER_URL and NATS_URLS rows of the
+// settings table. Each file config.Load found and did not read is logged at WARN once at start.
+func loadEnvoyConfig(env settingValues, options config.LoadOptions) (*config.EnvoyConfig, error) {
+	cfg, err := config.Load(env.lookup, options)
+	if err != nil {
+		return nil, err
+	}
+	for _, warning := range cfg.Warnings {
+		slog.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
+	}
+	return cfg, nil
 }

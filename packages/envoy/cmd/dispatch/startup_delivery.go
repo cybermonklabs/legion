@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/prclose"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
@@ -103,4 +109,23 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	state.waitIntakes = waitIntakes
 	returned = true
 	return waitIntakes
+}
+
+// pullRequestCloser uses the same GitHub and Envoy clients as the API.
+func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *dispatchenvoy.Client) delivery.PullRequestCloses {
+	if !boot.ClosePullRequests {
+		return nil
+	}
+	return prclose.New(pool, github, broker, attributor, envoyClient)
+}
+
+// stopIntakesOnExit is main's deferred stop of the intakes: it cancels the process context, then
+// waits for them (waitIntakes). The intakes' Runs return only once that context ends, and main's own
+// deferred cancel, made before the intakes start, runs after this one; so a panic between the
+// intakes' start and serveUntilStopped -- in routes.New, newHTTPServer or joinRegistry -- would
+// otherwise wait here forever, with the panic unprinted and the intake still consuming. On every
+// other way out the context has already ended, and the cancel does nothing.
+func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
+	cancel()
+	waitIntakes()
 }

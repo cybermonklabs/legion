@@ -23,12 +23,10 @@ import (
 
 func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
-	boot, natsClient, appCfg := state.boot, state.natsClient, state.appCfg
+	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
 	postSystemMessage := &state.postSystemMessage
 	answersLatency, waitIntakes := state.answersLatency, state.waitIntakes
-	reconcile, sweeper, reconciler := state.reconcile, state.sweeper, state.reconciler
-	gitHubReadCopy := state.gitHubReadCopy
 	leases := state.leases
 	textVersionsLeases := leases.textVersions
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
@@ -137,9 +135,30 @@ func (state *startupState) prepareServer() {
 		waitCounts()
 		os.Exit(1)
 	}
-	// /healthz names each GitHub read this process runs, from the copy of the record kept above. A
-	// loop this process did not start, for want of NATS or of the App's private key, is a read it
-	// does not run.
+	state.announcer = announcer
+	state.background = background
+	state.routesHandler = routesHandler
+	state.waitFill = waitFill
+	state.waitCounts = waitCounts
+	state.exitAfterIntakes = exitAfterIntakes
+	state.serving = serving
+}
+
+func (state *startupState) serve() {
+	ctx, cancel, database := state.ctx, state.cancel, state.database
+	boot, routesHandler, met := state.boot, state.routesHandler, state.met
+	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
+	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
+	exitAfterIntakes, embedder := state.exitAfterIntakes, state.embedder
+	dashboardBuild, signingKey := state.dashboardBuild, state.signingKey
+	registryPruneLeases := state.leases.registryPrune
+	documentService, appCtx := state.documentService, state.appCtx
+	registered, ciInstance := &state.registered, state.ciInstance
+	serving, background := state.serving, state.background
+	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
+	outboxStopped := state.outboxStopped
+	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
+	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	var reads *gitHubReads
 	if appCfg != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
@@ -149,29 +168,6 @@ func (state *startupState) prepareServer() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	state.announcer = announcer
-	state.background = background
-	state.routesHandler = routesHandler
-	state.waitFill = waitFill
-	state.waitCounts = waitCounts
-	state.exitAfterIntakes = exitAfterIntakes
-	state.reads = reads
-	state.serving = serving
-}
-
-func (state *startupState) serve() {
-	ctx, cancel, database := state.ctx, state.cancel, state.database
-	boot, routesHandler, met := state.boot, state.routesHandler, state.met
-	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
-	announcer, signIn, serviceTokens, reads := state.announcer, state.signIn, state.serviceTokens, state.reads
-	exitAfterIntakes, embedder := state.exitAfterIntakes, state.embedder
-	dashboardBuild, signingKey := state.dashboardBuild, state.signingKey
-	registryPruneLeases := state.leases.registryPrune
-	documentService, appCtx := state.documentService, state.appCtx
-	registered, ciInstance := &state.registered, state.ciInstance
-	serving, background := state.serving, state.background
-	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
-	outboxStopped := state.outboxStopped
 	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
@@ -250,3 +246,18 @@ func (state *startupState) serve() {
 		os.Exit(1)
 	}
 }
+
+const (
+	// defaultListenPort is the port when DISPATCH_PORT is unset; listenAddress joins it to the host.
+	defaultListenPort = "8766"
+	// defaultEnvoyURL is the Envoy listener when ENVOY_URL is unset: this machine's.
+	defaultEnvoyURL   = "http://127.0.0.1:9020"
+	readHeaderTimeout = 10 * time.Second
+	// idleTimeout is how long the server keeps an idle client connection open. An internal
+	// Application Load Balancer keeps an idle connection to a backend for 600 seconds, a value
+	// Google fixes, and asks for a backend idle timeout above it ("Backend HTTP keepalive timeout"
+	// on Google's internal Application Load Balancer page): a server that closes first can close a
+	// connection the balancer has just sent a request on, and that request fails with a 502. So
+	// this is 650 seconds, above the balancer's 600 (conn_age_test.go holds it there).
+	idleTimeout = 650 * time.Second
+)
