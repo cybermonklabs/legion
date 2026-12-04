@@ -4,12 +4,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ShipAsALinearHistory replaces every deploy and attribution stored before with those of the
-// stored history read as one whose main is linear (deliveryseed.ShipLinearly): each production
+// stored history read as one whose main is linear (linearhistory.ShipLinearly): each production
 // apply of the deploy repository's deploy runs on main is the deploy the delivery timeline records
 // of it, and each merged pull request of the deploy repository is attributed to the first of them,
 // by completion, whose run GitHub created after the merge, the first deploy whose commit holds the
@@ -30,7 +30,7 @@ func ShipAsALinearHistory(t testing.TB, pool *store.Pool) {
 	if _, err := pool.Exec(ctx, `delete from deploys`); err != nil {
 		t.Fatalf("clear deploys: %v", err)
 	}
-	if _, err := deliveryseed.ShipLinearly(ctx, pool, settings); err != nil {
+	if _, err := linearhistory.ShipLinearly(ctx, pool, settings); err != nil {
 		t.Fatalf("ship the history as a linear one: %v", err)
 	}
 }

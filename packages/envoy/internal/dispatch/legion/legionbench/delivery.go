@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -25,7 +25,7 @@ import (
 // (delivery.RecordProductionDeploys), and a pull request of the deploy repository is attributed to
 // the first deploy whose commit holds its merge (pull_request_deploys): main's history here is
 // linear, so that is the first deploy, by completion, whose run GitHub created after the merge
-// (deliveryseed.ShipLinearly, writeDelivery).
+// (linearhistory.ShipLinearly, writeDelivery).
 
 // The deploy workflow's eight jobs, in the order they run, and the PR-checks workflow's roll-up
 // job. The settings name the production apply, the staging apply and the staging end-to-end job.
@@ -517,7 +517,7 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 	}
 	// The deploys are the rows production records (delivery.RecordProductionDeploys), so the first
 	// deploy a measurement records after the load records none of the history's again;
-	// deliveryseed.ShipLinearly keeps them and attributes each merged pull request of the deploy
+	// linearhistory.ShipLinearly keeps them and attributes each merged pull request of the deploy
 	// repository to the deploy that ships it, as the reconcile's attribution step would over a
 	// linear main, where a deploy's commit holds every merge made before GitHub created its run. It
 	// logs one change for each pull request it attributes, as that step does, a few thousand at
@@ -525,7 +525,7 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 	if _, err := delivery.RecordProductionDeploys(ctx, pool, Settings()); err != nil {
 		return fmt.Errorf("record the history's deploys: %w", err)
 	}
-	if _, err := deliveryseed.ShipLinearly(ctx, pool, Settings()); err != nil {
+	if _, err := linearhistory.ShipLinearly(ctx, pool, Settings()); err != nil {
 		return fmt.Errorf("attribute the history's pull requests to their deploys: %w", err)
 	}
 	return nil

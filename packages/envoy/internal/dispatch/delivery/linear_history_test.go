@@ -18,10 +18,10 @@ import (
 // such a history (reconcileDeployAttribution), written with no GitHub to ask, and it replaces
 // every deploy and attribution stored before.
 //
-// It follows the rule of deliveryseed.ShipLinearly, the writer every other fixture calls, rather
-// than calling it: its callers are tests inside package delivery, and deliveryseed imports
-// delivery, so a test inside the package that imported deliveryseed (or deliverytest, which
-// imports it) would be an import cycle.
+// It follows the rule of linearhistory.ShipLinearly, the writer every other fixture calls, rather
+// than calling it: its callers are tests inside package delivery, and linearhistory imports
+// delivery, so a test inside the package that imported linearhistory (or deliveryseed or
+// deliverytest, which import it) would be an import cycle.
 func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool, repo string, production Production) {
 	t.Helper()
 	for _, table := range []string{"pull_request_deploys", "deploys"} {
