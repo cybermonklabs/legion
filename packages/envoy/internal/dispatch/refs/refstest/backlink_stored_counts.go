@@ -24,9 +24,9 @@ import (
 // credential and the stored read, each check hands in, since this package imports nothing of
 // refs.
 
-// Queryer is what the checks read through: a pool's or a transaction's.
-type Queryer interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
+// storedQueryer adds the single-row reads used to check the stored count and its queue.
+type storedQueryer interface {
+	Queryer
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
@@ -54,7 +54,7 @@ func BacklinkCount(t testing.TB, q Queryer, key string, credential any) int {
 
 // BacklinkOwed is what definition still owes, read through q: the raw marks it has not taken and
 // its issue marks.
-func BacklinkOwed(t testing.TB, q Queryer, definition string) (untaken, issueMarks int64) {
+func BacklinkOwed(t testing.TB, q storedQueryer, definition string) (untaken, issueMarks int64) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select (select count(*) from backlink_marks m
@@ -69,7 +69,7 @@ func BacklinkOwed(t testing.TB, q Queryer, definition string) (untaken, issueMar
 // SettleBacklinks runs pass, one pass of each worker of definitions, until the workers settle:
 // none of definitions has a raw mark it has not taken or an issue mark, read through q, a
 // connection none of the passes holds, after a round of passes. A pass that fails fails t.
-func SettleBacklinks(t testing.TB, q Queryer, pass func(context.Context) error, definitions ...string) {
+func SettleBacklinks(t testing.TB, q storedQueryer, pass func(context.Context) error, definitions ...string) {
 	t.Helper()
 	var failure error
 	testwait.Eventually(t, "the backlink workers to settle", func() bool {
@@ -162,7 +162,7 @@ type BacklinkReads struct {
 // reserved for its author, a part Q(a) − Q(NULL) where that is not 0 and none where it is, and no
 // other part; the stored read for each of readers is that reader's Q; an issue the store does not
 // hold has no part and no stored count.
-func RequireBacklinkCountsAreQ(t testing.TB, q Queryer, reads BacklinkReads, definition string, readers []model.Actor, issues ...string) {
+func RequireBacklinkCountsAreQ(t testing.TB, q storedQueryer, reads BacklinkReads, definition string, readers []model.Actor, issues ...string) {
 	t.Helper()
 	ctx := context.Background()
 	if len(issues) == 0 {

@@ -185,8 +185,9 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // this creates. Every Kubernetes request of the launch is sent again while the API server answers
 // it overloaded, up to the launch's own deadline for it (launching, resend), so a server under load
 // slows the launch rather than failing it.
-// The try is bounded on the runtime's own account from the moment it holds the pod's launch turn
-// (launchBound, LaunchBound): a try that never answers ends at the bound with an error naming it,
+// Once the launch holds the pod's turn it reads the plan under the read's own deadline (issueSlots,
+// call), then bounds the try that follows on the runtime's own account (tryBound): a try that never
+// answers ends at the bound with an error naming it,
 // which the supervisor charges as a launch failure and tries again; one the caller's own context
 // ends is not the bound's, and the supervisor charges it nothing. The cleanups of a failed try
 // (suspendFailedLaunch, stopIssuedChild) run on the caller's context with bounds of their own,
@@ -268,10 +269,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
 	}
 	defer release()
-	bounded, cancel := context.WithTimeout(ctx, r.launchBound)
+	// Read the plan for the pod's extra slots once the launch holds the turn, so a launch that
+	// waited out another's try reads it fresh, and tryBound counts the slots it adds.
+	r.issueSlots(ctx, &l)
+	tryBound := r.tryBound(l)
+	bounded, cancel := context.WithTimeout(ctx, tryBound)
 	defer cancel()
 	fail := func(step string, err error) (runtime.Locator, error) {
-		return runtime.Locator{}, fmt.Errorf("launch %s: %s: %w", spec.Claim, step, boundRanOut(ctx, bounded, r.launchBound, err))
+		return runtime.Locator{}, fmt.Errorf("launch %s: %s: %w", spec.Claim, step, boundRanOut(ctx, bounded, tryBound, err))
 	}
 	s, err := r.ensureSandbox(bounded, l)
 	if err != nil {
@@ -534,10 +539,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			r.forgetTaken(s.Name)
 		}
 		if err := l.kind.provision(bounded, r, &l, s); err != nil {
-			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, r.launchBound, err))
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
 		}
-		// The role Secret of each role the old pod was built with that the new pod is not, a role
-		// the deployment dropped since, goes before the template that names it does: once the new
+		// The role Secret of each slot the old pod's template names that the new pod's roles lack,
+		// whatever added it (sandboxRoles), goes before the template that names it does: once the new
 		// template is written, no read of the Sandbox names that role again, and a kept volume's
 		// Sandbox outlives its pod (deleteRoleSecrets).
 		dropped := slices.DeleteFunc(templateRoles(s), func(role claim.Role) bool { return slices.Contains(l.roles, role) })
@@ -639,7 +644,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		credential, release, err := r.writeLaunchCredential(starting, pod, l, session.credentialWait, deadline)
 		defer release()
 		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, r.launchBound, err))
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
 		}
 		l.gitHubCredential = credential
 	}
@@ -1090,7 +1095,8 @@ const (
 	cacheEnsureCalls = 15
 )
 
-// launchBound is the longest one launch try may run once it holds its pod's launch turn, from the
+// launchBound is the base of a try's bound (tryBound): the longest one launch try of a pod of its
+// roles alone may run once it holds its pod's launch turn, from the
 // runtime's boot timeout, the longest start bound any of its pods gets (startBound),
 // ProvisionBound and termination grace (LaunchBound): the sum of a replacing try's waits —
 // ensureSandbox's wait for a Sandbox being deleted, awaitPodGone and awaitNewPod, the boot timeout
@@ -1100,6 +1106,21 @@ const (
 func launchBound(bootTimeout, startBound, provisionBound, terminationGrace time.Duration, roles int) time.Duration {
 	waits := 3*bootTimeout + cacheWaits(bootTimeout) + launcherBackstop(startBound, bootTimeout, provisionBound) + terminationGrace
 	return waits + time.Duration(relaunchCalls(roles))*apiTimeout
+}
+
+// tryBound is the bound of one launch try of l once it holds its pod's launch turn (relaunch): the
+// runtime's launchBound, which counts the calls of every role of its issue pods, and the calls of
+// one more slot (relaunchRoleCalls) at apiTimeout for each slot of l's pod that is no role of its
+// kind — an agent name of the issue's plan, or l's own claim's slot (issueSlots).
+func (r *Runtime) tryBound(l launch) time.Duration {
+	roles := l.kind.roles(r.issueRoles)
+	extra := 0
+	for _, slot := range l.roles {
+		if !slices.Contains(roles, slot) {
+			extra++
+		}
+	}
+	return r.launchBound + time.Duration(relaunchRoleCalls*extra)*apiTimeout
 }
 
 // cacheWaits is the most a launch try's provision waits on its repository's cache: the cache's
@@ -1828,8 +1849,8 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // name can sort first and be taken; a controller works no repository, so its every directory is
 // read-only.
 //
-// A slot's bundle follows its stored claim, or its own name when no claim holds it. The launch
-// spec supplies the role of the starting claim. One memo shares a bundle between slots that use
+// An issue pod's slot's bundle is for the role builtSlotApp gives it. The launch spec supplies the
+// role of the starting claim. One memo shares a bundle between slots that use
 // the same App and repository.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
 	l.gitHubDirs, l.gitHubDefault = nil, ""
@@ -1856,14 +1877,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, "")
 		} else {
-			slot := claim.Agent(role)
-			app := r.slotAppRole(holders, l.name, slot, "")
-			// A claim of a dropped role cannot start. It must not prevent another slot
-			// from building this pod, so build its slot as if nobody holds it.
-			if slot != launching && !r.namesApp(app) {
-				app = launcherOf(slot)
-			}
-			bundle, err = memo.Bundle(minting, app, l.spec.Repository)
+			bundle, err = memo.Bundle(minting, r.builtSlotApp(l, holders, role), l.spec.Repository)
 		}
 		cancel()
 		switch {
@@ -1897,6 +1911,22 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 	}
 	l.gitHubDirs = shared
 	return bundles, nil
+}
+
+// builtSlotApp is the role whose App the slot of role's name holds in the pod l builds: the role of
+// the stored claim that runs in it where that role names an App, else the App of a plan agent's
+// first step (l.agentRoles), else its own name's. A launching claim whose role names no App — a
+// claim of a role the deployment does not define — holds no slot built for its role: a plan agent's
+// slot it runs in holds its agent's first step's App instead, so the build does not fail for it.
+func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, role claim.Role) claim.Role {
+	slot := slotOf(role)
+	if h, held := holders[slotKey{sandbox: l.name, slot: slot}]; held && r.namesApp(h.role) {
+		return h.role
+	}
+	if first, planned := l.agentRoles[slot]; planned {
+		return first
+	}
+	return role
 }
 
 // ghDirsShared is the directories every role's bundle holds, sorted — what a pod of those roles
