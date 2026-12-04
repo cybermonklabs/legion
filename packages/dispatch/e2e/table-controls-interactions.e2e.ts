@@ -374,8 +374,8 @@ test("Clear filters stays in view in the Inbox's row however many narrowings are
     await settledChipsLine(row, 9, `${size.width}x${size.height}`);
     const clear = row.getByRole("button", { exact: true, name: "Clear filters" });
     await expect(clear).toHaveCount(1);
-    // The nine chips and Clear filters were waited for above; how much of it shows is the reading.
     const shown = await functionInPage(page, shownOf);
+    // The nine chips and Clear filters were waited for above; how much of it shows is the reading.
     const reading = await clear.evaluate((button, shown) => shown(button), shown);
     if (reading.shown < reading.width - 1) {
       hidden.push(

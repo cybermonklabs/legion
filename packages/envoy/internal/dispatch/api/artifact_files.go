@@ -189,7 +189,7 @@ const (
 // passes the page policy's script-src 'self' (routes.pageReportPolicy). The stored type is kept.
 func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
 	headers := func(length int64) {
-		w.Header().Set("Content-Type", versionAnswerType(deref(contentType)))
+		w.Header().Set("Content-Type", cmp.Or(deref(contentType), "application/octet-stream"))
 		if sha != nil {
 			w.Header().Set("ETag", *sha)
 		}
