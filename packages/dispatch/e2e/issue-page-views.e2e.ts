@@ -349,6 +349,15 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
 // in turn, so each group reads the seed, or writes it, once, and no row of another file empties
 // its database between two rows of the group.
 
+// The trace keeps the config's mode, its screenshots and its sources, and takes no snapshot.
+// The trace takes a snapshot of the whole DOM at each call of a row: a seed of 2,244 rows makes
+// each snapshot a walk of every row, and a wait that polls the page calls `page.evaluate` every
+// 100 to 500 ms. A profile of a cold load of the seed's Conversation in a builds Job (4 CPUs, at
+// 2cb39720) gave Playwright's `captureSnapshot` 16.6 s of the load's 33 s at 1440 px and 29.6 s
+// of 52.5 s at 390 px, more than the page's own work, so the rows timed the trace and the chunks
+// of rows waited behind it. A failure keeps its screenshots and Playwright's `error-context.md`.
+test.use({ trace: { mode: "retain-on-first-failure", snapshots: false } });
+
 let written: ViewsSeed | undefined;
 
 test.beforeAll(async () => {
