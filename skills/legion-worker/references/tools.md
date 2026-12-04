@@ -24,7 +24,8 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
   It deletes only `$TMPDIR/go-build<digits>` directories, `-a` and `-d` entries of `/legion/go/build`, directories directly under `/legion/scratch/cache` but `ms-playwright` and `legion-claude-code`, and directories directly under `/legion/scratch/bun/install/cache`.
   It skips anything open or changed in the last fifteen minutes, and deletes nothing a role put anywhere else.
 
-- `$TMPDIR` is yours to clean: nothing else deletes what you leave there, and it fills the volume for every role.
+- `$TMPDIR` is yours to clean while the pod lives: it fills the volume for every role.
+  A pod's release or replacement deletes all of `$TMPDIR`, unless the deployment keeps the volume, so keep nothing there that must outlive the pod.
 
 - Chain a command that enters a scratch directory with `&&`: after a failed `cd`, `;` runs the command where the shell last stood, often the shared workspace.
 
@@ -45,7 +46,7 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 
 ## What the image carries
 
-- `command -v psql redis-cli sqlite3 nc dig unzip yq legion-testpg` shows which your digest has.
+- `command -v psql redis-cli sqlite3 nc dig unzip xz bzip2 pigz zstd yq legion-testpg` shows which your digest has.
   `yq` is mikefarah's v4, not Debian's Python `yq`.
 
 - `command -v gcloud bq az mise tmux busybox` shows the cloud CLIs and rig tools.
