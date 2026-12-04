@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
@@ -427,12 +428,13 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
+	registrations := make([]*Registration, 2)
 	results := make([]error, 2)
 	for i, setting := range []string{"K0", "K1"} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, results[i] = register(t, database, "c1", setting)
+			registrations[i], results[i] = register(t, database, "c1", setting)
 		}()
 	}
 	storetest.WaitForLockWaiters(t, gate, 2)
@@ -441,10 +443,11 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	}
 	wg.Wait()
 
-	refused := 0
-	for _, err := range results {
+	refused, accepted := 0, ""
+	for i, err := range results {
 		switch {
 		case err == nil:
+			accepted = registrations[i].ID
 		case errors.Is(err, ErrKeySetMismatch):
 			refused++
 		default:
@@ -452,11 +455,23 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 		}
 	}
 	if refused != 1 {
-		t.Errorf("%d of two registrations with keys of their own were refused, want exactly one: %v", refused, results)
+		t.Fatalf("%d of two registrations with keys of their own were refused, want exactly one: %v", refused, results)
 	}
-	if got := liveIDs(t, database); len(got) != 1 {
-		t.Errorf("live = %v, want the one registration accepted", got)
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from server_processes`).Scan(&rows); err != nil {
+		t.Fatalf("count the registry's rows: %v", err)
 	}
+	if rows != 1 {
+		t.Errorf("the registry holds %d rows after one of two registrations was refused, want the accepted one's alone", rows)
+	}
+	// The accepted row counts as live only within LiveWindow of its last heartbeat, so a runner
+	// stalled past that window before a read finds it lapsed until its next heartbeat lands: the
+	// wait is for the heartbeat that keeps it live. That the refusal recorded nothing is the row
+	// count above, which no stall moves.
+	testwait.Until(t, "the accepted registration "+accepted+" to read live alone (the live processes last read)", func() ([]string, bool) {
+		got := liveIDs(t, database)
+		return got, slices.Equal(got, []string{accepted})
+	})
 }
 
 // A process killed without deregistering leaves a row that counts as live until LiveWindow after
@@ -475,9 +490,18 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 	if err != nil {
 		t.Fatalf("a process beside a row that stopped heartbeating was refused: %v", err)
 	}
-	if got := liveIDs(t, database); !slices.Equal(got, []string{registration.ID}) {
-		t.Errorf("live = %v, want the admitted process %s alone, the dead row %s lapsed", got, registration.ID, dead)
-	}
+	// The admitted row counts as live only within LiveWindow of its last stamp, the admission's
+	// or a heartbeat's since, so a runner stalled past that window between the admission and a
+	// read finds it lapsed until its next heartbeat lands: the wait is for the heartbeat that
+	// keeps it live. The dead row never heartbeats again, so a read that finds it live at any
+	// moment after Register returned is an admission made before it lapsed.
+	testwait.Until(t, "the admitted process "+registration.ID+" to read live alone (the live processes last read)", func() ([]string, bool) {
+		got := liveIDs(t, database)
+		if slices.Contains(got, dead) {
+			t.Fatalf("live = %v once %s was admitted, want the dead row %s lapsed before the admission", got, registration.ID, dead)
+		}
+		return got, slices.Equal(got, []string{registration.ID})
+	})
 }
 
 // Beside a peer that keeps heartbeating, Register's wait ends in the refusal: the peer's row stays
@@ -498,9 +522,21 @@ func TestARefusalBesideAPeerThatKeepsHeartbeatingStandsAfterTheWait(t *testing.T
 	if bound := LiveWindow + HeartbeatInterval; waited < bound {
 		t.Errorf("refused %v after Register began, want once it waited %v for the peer to lapse", waited, bound)
 	}
-	if got := liveIDs(t, database); !slices.Equal(got, []string{peer.ID}) {
-		t.Errorf("live = %v after the refusal, want the peer %s alone", got, peer.ID)
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from server_processes`).Scan(&rows); err != nil {
+		t.Fatalf("count the registry's rows: %v", err)
 	}
+	if rows != 1 {
+		t.Errorf("the registry holds %d rows after the refusal, want the peer's alone", rows)
+	}
+	// The peer counts as live only within LiveWindow of its last heartbeat, so a runner stalled
+	// past that window after the refusal finds it lapsed until its next heartbeat lands: the wait
+	// is for the heartbeat that keeps it live. That the refusal recorded nothing is the row count
+	// above, which no stall moves.
+	testwait.Until(t, "the peer "+peer.ID+" to read live alone after the refusal (the live processes last read)", func() ([]string, bool) {
+		got := liveIDs(t, database)
+		return got, slices.Equal(got, []string{peer.ID})
+	})
 }
 
 // Register's wait ends with its context: a process stopped (SIGTERM) while it waits for a refusing
