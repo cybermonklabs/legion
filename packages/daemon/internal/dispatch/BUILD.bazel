@@ -61,3 +61,12 @@ filegroup(
         "//packages/daemon/internal/intake:__pkg__",
     ],
 )
+
+# The file packages/contracts/scripts/gen-go.ts writes here and its --check compares, read by
+# relative path by //packages/contracts's tests (its _GO_READS).
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["keyed_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

@@ -85,6 +85,18 @@ printf 'module example.com/replaced\n\ngo 1.21\n\nrequire github.com/nats-io/nat
 GOWORK=off refused replaced 'replaces github.com/nats-io/nats-server/v2 with ./fork' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-module" .
 
+# A workspace whose go.work replaces a module with a directory: the script's copy of go.work is in
+# another directory, where the relative path would name something else, so it refuses it. A
+# replace with a module version, as the root go.work's gorilla/websocket hold is, is copied: every
+# other case here runs under that go.work.
+mkdir -p "$out/replacing-workspace/fork"
+printf 'module example.com/fork\n\ngo 1.21\n' >"$out/replacing-workspace/fork/go.mod"
+printf 'module example.com/inworkspace\n\ngo 1.21\n' >"$out/replacing-workspace/go.mod"
+printf 'go 1.21\n\nuse .\n\nreplace example.com/fork => ./fork\n' >"$out/replacing-workspace/go.work"
+GOWORK="$out/replacing-workspace/go.work" refused workspace-directory-replace \
+  'replaces 1 module(s) with a directory, which the copy of it cannot carry' \
+  '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-workspace" .
+
 # The failing fixture prints a line shaped like a package's `ok` line.
 # The log must show it once, alongside Go's verdict lines and without an appended summary.
 fixture="$out/summary-module"
