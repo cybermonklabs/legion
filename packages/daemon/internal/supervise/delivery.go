@@ -1672,6 +1672,11 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 // the running turn's — confirmed by a turn of another cause, never prompted, and retired unsent by
 // that turn's end — and the worker would never receive that task at all.
 //
+// A drop whose retirement write the store owes is answered in retirePending instead, by a clear
+// with no ask (dispatch://INFRA-7662): memory has dropped the task there, every caller returns
+// the write's error before it would run this, and the repair that lands the retirement later
+// answers nothing, so the question would otherwise stay armed over nothing pending.
+//
 // It asks what a send would have asked, and confirms nothing: no delivery is left to confirm, so
 // an agent the ask finds in a turn only moves the claim to working, dated from the answer
 // (Claim.LastTurnStart), and the claim is written. The ask is worth making with nothing pending
@@ -1685,19 +1690,33 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 // the mark goes all the same, since it is the dropped delivery's, and one busy answer is what a
 // send into a turn this daemon could not read costs, since that answer records the turn.
 //
+// A claim working for this daemon's compaction is answered by the clear alone, with no ask
+// (dispatch://INFRA-7662). Its question is the dropped task's, as a ready or idle claim's is: a
+// compaction is taken only from a ready or idle claim (compactStart), and neither a turn's start
+// nor its end under it clears the question (turnStartedWhileBusy, turnEnded), so nothing pending
+// is left to ask about. Nothing is asked because nothing of the answer is this drop's to record:
+// the claim is already recorded working for the compaction, and the compaction's end reads the
+// claim back (compactEnded).
+//
 // Two claims are answered nothing. One that still holds a delivery is one no drop left empty: the
-// question is that delivery's, and sendPending asks it against that delivery. A working claim's
-// question is its turn's rather than its task's — no daemon ever sent the task a drop takes from a
-// claim that is not ready or idle — and askTurnOver and turnEnded answer it there, where an agent
-// that is not streaming ends the turn rather than leaving a working claim nobody watches.
+// question is that delivery's, and sendPending asks it against that delivery. A claim working
+// outside a compaction is the other: its question is its turn's rather than its task's — no
+// daemon ever sent the task a drop takes from a claim that is neither ready, idle nor compacting
+// — and askTurnOver and turnEnded answer it there, where an agent that is not streaming ends the
+// turn rather than leaving a working claim nobody watches.
 func (m *Machine) answerAskFirstAfterDrop(ctx context.Context) error {
 	if !m.askFirst || m.claim.Pending != nil {
 		return nil
 	}
-	if state := m.claim.State; state != StateReady && state != StateIdle {
+	if !m.askFirstIsTasks() {
 		return nil
 	}
 	m.askFirst = false
+	if m.claim.State == StateWorking {
+		// Working for this daemon's compaction (askFirstIsTasks): the claim is already recorded
+		// working for it, and its end reads the claim back (compactEnded).
+		return nil
+	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
 		return nil
@@ -1712,6 +1731,23 @@ func (m *Machine) answerAskFirstAfterDrop(ctx context.Context) error {
 	// first word of it (startTurn, Claim.LastTurnStart), before the write, as the others are.
 	m.startTurn("")
 	return m.persist(ctx)
+}
+
+// askFirstIsTasks says whether the question a restart armed (askFirst) is the pending task's, so
+// that a drop of the task answers it (answerAskFirstAfterDrop, retirePending): the claim is ready
+// or idle, or working for this daemon's compaction, which takes only a ready or idle claim and
+// under which nothing clears the question (compactStart, turnStartedWhileBusy, turnEnded). A claim
+// working outside a compaction holds its turn's question instead, which askTurnOver and turnEnded
+// answer (dispatch://INFRA-7662).
+func (m *Machine) askFirstIsTasks() bool {
+	switch m.claim.State {
+	case StateReady, StateIdle:
+		return true
+	case StateWorking:
+		return m.compacting != nil
+	default:
+		return false
+	}
 }
 
 // dropPending retires the pending delivery (retirePending) and answers the question a restart
@@ -2053,7 +2089,10 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // so the repair at the claim's next decision makes Store.RetireDelivery, which deletes the delivery
 // the row still holds, rather than a write of the claim alone, which would leave it there for a
 // restart to send again. The decision still fails with the error, as every decision whose write is
-// owed does.
+// owed does. The question a restart armed for the task (askFirst) is cleared there, with no ask
+// after the failed write, where a drop answers it (askFirstIsTasks): every caller returns the
+// error before it would answer it (answerAskFirstAfterDrop), and the repair that lands the
+// retirement answers nothing (dispatch://INFRA-7662).
 //
 // A retirement that landed is the repair of any claim write the machine owed: the store wrote
 // the claim beside the delete, so the row is no longer behind memory (settleOwedWrite), and a
@@ -2121,6 +2160,12 @@ func (m *Machine) retirePending(ctx context.Context) error {
 		// Owed: the retirement stands in memory and on the mark, for the repair to make.
 		m.oweWrite("RetireDelivery", err)
 		m.owedWrite.retire = p.ID
+		// Memory has dropped the task, and every caller returns this error before it would answer
+		// the question a restart armed for it (answerAskFirstAfterDrop), so the drop answers it
+		// here, by a clear with no ask after the failed write.
+		if m.askFirstIsTasks() {
+			m.askFirst = false
+		}
 		m.recorded(ctx, err)
 		return err
 	}
