@@ -76,7 +76,11 @@ func TestAResumedCollectionLeavesTheDirectoryAnUninterruptedOneLeaves(t *testing
 // A collection's git phase merges each head with the base commits it meets and each pair of
 // pull requests whose stretches and paths meet, which is the longest part of a collection of a
 // busy repository. A resume whose directory holds a repository's git file and its pair verdicts
-// runs no git command of it at all: the readings and the verdicts it holds are git's own.
+// makes no merge of it and reads no head of it: the readings and the verdicts it holds are
+// git's own. The one command it runs of such a repository is the batch that asks the clone
+// which of the commits the file names as ones no clone held it holds now, since a commit an
+// operator has fetched since is one git can read rather than the model (gitread.go's
+// holdsUnreachable).
 func TestAResumeMergesARepositoryItHasAlreadyReadNoMore(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "raw")
@@ -101,8 +105,11 @@ func TestAResumeMergesARepositoryItHasAlreadyReadNoMore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the resumed collection: %v", err)
 	}
-	if ran := fixture.gitCommands()[mark:]; len(ran) > 0 {
-		t.Errorf("the resumed collection ran %d git commands of a repository whose git file it holds: %v", len(ran), ran)
+	for _, argv := range fixture.gitCommands()[mark:] {
+		if gitSubcommand(argv) != "cat-file" {
+			t.Errorf("the resumed collection ran `%s` of a repository whose git file it holds",
+				strings.Join(argv, " "))
+		}
 	}
 	if collected.Verdicts == 0 || collected.Pairs == 0 {
 		t.Errorf("the resumed collection counted %d verdicts and %d pairs merged, want the counts of the readings "+

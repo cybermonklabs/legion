@@ -147,25 +147,37 @@ git -C "git/<owner>__<repo>.git" fetch origin '+refs/pull/*/head:refs/pull/*/hea
 ```
 
 `git clone --bare` writes no fetch refspec, so the second command names the refspec itself.
-Fetch a commit the tool names on its own by the number of its pull request, and run the tool again until it names none:
+Most of the commits the tool then names are heads a force push replaced, which `refs/pull/<n>/head` no longer names and that fetch of the pull requests does not bring in; GitHub serves each of them by its sha all the same.
+Fetch every commit the tool names for one repository in one command, each into a ref of its own under `refs/sim-wants/`, and run the tool again until it names none:
 
 ```sh
-git -C "git/<owner>__<repo>.git" fetch origin "+refs/pull/<n>/head:refs/pull/<n>/head"
+awk '$1 ~ "/" && !seen[$1 " " $2]++ { refs[$1] = refs[$1] " +" $2 ":refs/sim-wants/" $2 }
+     END { for (repo in refs) print repo refs[repo] }' wants.txt |
+while read -r repo refspecs; do
+  dir="git/$(printf '%s' "$repo" | sed 's|/|__|').git"
+  git -C "$dir" fetch --quiet origin $refspecs
+done
 ```
 
+The `awk` reads the commit lines alone: a `clone` or a `merge` line begins with a word that is no repository.
+Each commit needs a ref of its own because git removes an object no ref reaches, and a head a force push replaced is reached by none.
+The fetch only reads from GitHub, as the clone does: it brings those commits into the clone and writes nothing anywhere.
 A commit no fetch brings in stays an input the window lacks, which the collection counts and names.
 It is no failure of the collection.
 
-A repository too large to clone whole is cloned without its file contents, with the same two commands and the filter on each:
+A repository too large to clone whole is cloned without its file contents, with the same three commands and the filter on each:
 
 ```sh
 git clone --bare --filter=blob:none "https://github.com/<owner>/<repo>.git" "git/<owner>__<repo>.git"
 git -C "git/<owner>__<repo>.git" fetch --filter=blob:none origin '+refs/pull/*/head:refs/pull/*/head'
+git -C "git/<owner>__<repo>.git" fetch --quiet --filter=blob:none origin $refspecs
 ```
 
+The third line is the fetch of the commits the tool names, in the loop above, with the filter added to it.
 Such a clone holds every commit and tree of the refs it fetched and no file contents, and it fetches a blob from GitHub as a command reads one.
 The collection reaches no remote, so each of its merges that reads a blob the clone lacks is an input the window lacks of the reason `git-error`, naming the object git could not read.
-Fetch those blobs with the merges the tool names, before the collection reads them: run each merge in the clone with git's fetch on demand allowed, so that git fetches the blobs that merge reads and nothing else.
+The tool names those merges only once the clone holds the commits they are made of, so fetch the commits first and run it again.
+Fetch the blobs of the merges it then names before the collection reads them: run each merge in the clone with git's fetch on demand allowed, so that git fetches the blobs that merge reads and nothing else.
 Each merge writes its own trees and blobs into an object directory of its own, whose packs — what the fetch brought in — go into the clone, and the rest is thrown away:
 
 ```sh
@@ -182,7 +194,7 @@ done
 ```
 
 `git merge-tree` ends with status 1 for a merge that conflicts, which is a verdict and no failure of the fetch.
-Both steps only read from GitHub: a clone, a fetch of refs and a fetch of blobs, and no write of any kind.
+Every one of these steps only reads from GitHub: a clone, a fetch of refs, a fetch of the commits the tool names and a fetch of blobs, and no write of any kind.
 The tool names the merges the collection will make, which the fetch does not change: it names the same merges after the fetch, and the loop run again over them reads the clone alone and brings nothing in.
 
 The merges the tool names rest on the window's own reading of the work the record holds, so it names them for a window whose reads of Dispatch and GitHub are done, with `--raw <the raw directory>` of that collection, which it reads and never writes:
@@ -314,7 +326,10 @@ A whole `git/<owner>__<repo>.jsonl` of such a collector, or written with no clon
 An input of the reason `git-error` is a failure of the collection that met it and no fact of the window: git's merge of two commits a clone holds answers the same way every time it is made, and a reading the window lacks is one a run's model decides where git could have answered it.
 So a resume reads again every block of `collect-git/` that holds one, every pair of `collect-git-pairs/` from the first that holds one, and a whole `git/<owner>__<repo>.jsonl` or `git-pairs/<owner>__<repo>.jsonl` holding one, which it says on its standard error.
 It keeps in its memo git's verdict of every merge those records and files hold, so only the merges git failed to give are made again, and writes the blocks it kept at their own place in the file.
-Every other reason stands: a head or a base commit the clone does not hold, the memory cap, the time limit and the bound of twenty thousand pairs are facts of the clone or bounds the collection states, and no resume reads them again.
+A head or a base commit the clone did not hold is a fact of that clone, and the fix for it is the fetch of the git step above: an operator fetches those commits by their shas and resumes.
+So a resume asks the clone of each repository, in one batch for the repository, which of the commits its blocks name as ones no clone held it holds now.
+It reads again every block of `collect-git/` naming one of those, and reads a whole `git/<owner>__<repo>.jsonl` naming one again whole, with the pair verdicts that rest on it, saying on its standard error which repository and why; git's verdict of every merge those blocks hold stands in its memo, so the reading again makes none of them.
+A commit the clone still lacks keeps its block as it stands, and so do the memory cap, the time limit and the bound of twenty thousand pairs, which are bounds the collection states.
 A merge that fails for the same reason each time — a blobless clone that lacks a blob among them — is read again by each resume and recorded as `git-error` again.
 
 A file of a repository that a collector before this one left under a part name is taken the same way, up to the last `done` line that ends, and then removed: such a file was written through a buffer of a megabyte, so the stop cut it wherever that buffer stood.
@@ -325,7 +340,7 @@ A resume whose own configuration differs is refused, naming each field that diff
 The collector's commit is the one field a resume may differ in: a collection of several days outlives the collector that started it, and the fix that lets it carry on is a commit of the collector's own repository.
 Such a resume says on its standard error which commits wrote the directory, and `collect.json` and `raw.json` name them all, in order, in `collectors`, which `build` carries into the window beside `collector`.
 A resume may be given a clone the run before it was not, since the clones are the operator's to give and what was read with none is read again; one given no clone of a repository the directory was collected with is refused, because the readings that clone gave are ones it cannot make again.
-A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give and each repository a clone is given for now, writing `raw.json` again as it ends.
+A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give, each repository a clone is given for now and each repository whose git file names a commit the clone holds now, writing `raw.json` again as it ends.
 Such a resume carries the inputs that collection could not read into the manifest it writes, since the answers of its walk, which name some of them, went with the collection as it finished.
 
 `collect-walk.jsonl` holds what the walk read, in the fields the collection places a commit by rather than GitHub's answers themselves: the commits of each branch listed, the pull requests listed of each commit, and each pull request read whole for a commit.

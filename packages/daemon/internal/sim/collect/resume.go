@@ -214,10 +214,10 @@ func collectorsOf(held marker) []string {
 // said on standard error, and its files are judged whole by their lines and their times
 // (scanEarlier). A directory whose collection finished, which holds the manifest, is carried on
 // too: every file of it is whole, so this collection sends no request for one of them, and it
-// reads again what git failed to give and the repositories a clone is given for now
-// (gitread.go). The answers of its walk of the base branches, which are no files of the
-// directory, are read with them (readWalk), and the collector commits that wrote it are carried
-// on with this collection's own.
+// reads again what git failed to give, the repositories a clone is given for now and the
+// commits a clone holds now that no clone held then (gitread.go). The answers of its walk of
+// the base branches, which are no files of the directory, are read with them (readWalk), and
+// the collector commits that wrote it are carried on with this collection's own.
 func (c *collection) readEarlier() error {
 	finished, err := c.readFinished()
 	if err != nil {
@@ -263,8 +263,8 @@ func (c *collection) readEarlier() error {
 	case finished:
 		fmt.Fprintf(c.stderr(), "collect: the collection in %s finished, and this one carries it on: each of its %d "+
 			"files is whole, and this collection sends no request for one of them; it reads again what git failed to "+
-			"give and each repository a clone is given for now, and writes %s again\n",
-			c.in(), len(left.takes), raw.RawManifestFile)
+			"give, each repository a clone is given for now and each commit a clone holds now that none held then, "+
+			"and writes %s again\n", c.in(), len(left.takes), raw.RawManifestFile)
 	case marked:
 		fmt.Fprintf(c.stderr(), "collect: %s the collection in %s: %d of its files are whole, and this command "+
 			"sends no request for one of them\n", doing, c.in(), len(left.takes))

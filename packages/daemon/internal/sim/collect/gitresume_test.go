@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
 
@@ -337,6 +338,11 @@ func TestAResumeTakesABlockWhoseHeadTheCloneLacks(t *testing.T) {
 
 	cfg := fixture.cfg
 	cfg.Resume = true
+	// The clone this resume is given holds every commit of the repository but the head of #20,
+	// which the record names as one no clone held: a resume whose clone holds that commit reads
+	// the block again instead (TestAResumeReadsAgainACommitTheCloneHoldsNow).
+	clone, _ := cloneOfBranches(t, fixture.clone, "main", "head-10")
+	cfg.GitDirs = map[string]string{"acme/repo-1": clone}
 	mark := len(fixture.gitCommands())
 	if _, err := Collect(context.Background(), cfg); err != nil {
 		t.Fatalf("the resumed collection: %v", err)
@@ -351,6 +357,132 @@ func TestAResumeTakesABlockWhoseHeadTheCloneLacks(t *testing.T) {
 		if pair[1] == fixture.head20 || pair[0] == fixture.head20 {
 			t.Errorf("the resumed collection merged %s with %s, and the record it took holds the head of #20 as one "+
 				"the clone does not hold", pair[0], pair[1])
+		}
+	}
+}
+
+// A head or a base commit no clone held is an input the window lacks until an operator fetches
+// that commit by its sha, which the simulator's page has them do before the collection that
+// follows: most of the commits the tool names are heads a force push replaced, which no refspec
+// of a pull request reaches. A resume given a clone that holds the commit now reads the block
+// naming it again, whether that block stands in the git record of a collection a stop ended or
+// in the whole git file of one that finished, so the readings that rest on it are git's own
+// rather than the model's. One whose clone still lacks it takes that block as it stands and
+// merges nothing at all.
+func TestAResumeReadsAgainACommitTheCloneHoldsNow(t *testing.T) {
+	t.Parallel()
+	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
+	for _, row := range []struct {
+		name string
+		// branches are the branches of the repository the clone of the collection before this
+		// one held, and fetched the ones the operator's fetch brings into it after that
+		// collection; pr and head are the pull request and the head whose reading it lacked,
+		// and reason what the git file gives for it.
+		branches, fetched []string
+		pr                int
+		head              func(f *fixture) string
+		reason            string
+	}{
+		{
+			name: "a head of a pull request", branches: []string{"main", "head-10"}, fetched: []string{"head-20"},
+			pr: 20, head: func(f *fixture) string { return f.head20 }, reason: raw.GitHeadUnreachable,
+		},
+		{
+			name: "the base commits the heads are read against", branches: []string{"head-10", "head-20"},
+			fetched: []string{"main"},
+			pr:      20, head: func(f *fixture) string { return f.head20 }, reason: raw.GitBaseUnreachable,
+		},
+	} {
+		for _, carrier := range []struct {
+			name  string
+			holds func(t *testing.T, dir string)
+		}{
+			{
+				name: "its git record",
+				holds: func(t *testing.T, dir string) {
+					t.Helper()
+					writeRecord(t, dir, rawPath(CollectGitDir, "acme__repo-1.jsonl"), readRaw(t, dir, gitFile))
+					removeRaw(t, dir, raw.RawManifestFile, gitFile)
+				},
+			},
+			{
+				name: "its whole git file",
+				holds: func(t *testing.T, dir string) {
+					t.Helper()
+					removeRaw(t, dir, raw.RawManifestFile)
+				},
+			},
+		} {
+			t.Run(row.name+", "+carrier.name, func(t *testing.T) {
+				t.Parallel()
+				dirs := t.TempDir()
+				whole, lacked := filepath.Join(dirs, "whole"), filepath.Join(dirs, "lacked")
+				fixture := newFixture(t, whole)
+				if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+					t.Fatalf("the collection whose clone holds every commit: %v", err)
+				}
+				// The same window collected against a clone the operator had not fetched that
+				// commit into: git could read nothing that rests on it.
+				clone, fetch := cloneOfBranches(t, fixture.clone, row.branches...)
+				cfg := fixture.cfg
+				cfg.Out = lacked
+				cfg.GitDirs = map[string]string{"acme/repo-1": clone}
+				if _, err := Collect(context.Background(), cfg); err != nil {
+					t.Fatalf("the collection whose clone lacks the commit: %v", err)
+				}
+				head := row.head(fixture)
+				if !slices.ContainsFunc(gitLines(t, filepath.Join(lacked, gitFile)), func(line raw.GitLine) bool {
+					return line.Kind == raw.GitMissingLine && line.Missing.PR == row.pr &&
+						line.Missing.Head == head && line.Missing.Reason == row.reason
+				}) {
+					t.Fatalf("the collection wrote no %s of the head %s of #%d, so this test proves nothing:\n%s",
+						row.reason, head, row.pr, readRaw(t, lacked, gitFile))
+				}
+
+				// A resume whose clone still lacks the commit: the fact is the clone's own, and
+				// the block stands as the collection before this one wrote it.
+				stands := filepath.Join(dirs, "stands")
+				copyRawDirectory(t, lacked, stands)
+				carrier.holds(t, stands)
+				cfg.Out = stands
+				cfg.Resume = true
+				var stood strings.Builder
+				cfg.Stderr = &stood
+				mark := len(fixture.gitCommands())
+				if _, err := Collect(context.Background(), cfg); err != nil {
+					t.Fatalf("the resume whose clone still lacks the commit: %v", err)
+				}
+				if merges := mergeCommands(fixture.gitCommands()[mark:]); len(merges) > 0 {
+					t.Errorf("the resume whose clone still lacks the commit made %d merges, the first `%s`; the "+
+						"blocks it took hold every reading it has", len(merges), strings.Join(merges[0], " "))
+				}
+				sameRawDirectories(t, lacked, stands)
+
+				// The operator's fetch of that commit, and the resume that reads it.
+				fetch(row.fetched...)
+				again := filepath.Join(dirs, "again")
+				copyRawDirectory(t, lacked, again)
+				carrier.holds(t, again)
+				cfg.Out = again
+				var said strings.Builder
+				cfg.Stderr = &said
+				if _, err := Collect(context.Background(), cfg); err != nil {
+					t.Fatalf("the resume whose clone holds the commit: %v", err)
+				}
+				read, held := headReading(gitLines(t, filepath.Join(again, gitFile)), row.pr, head)
+				switch {
+				case !held:
+					t.Errorf("the git file the resume wrote holds no reading of the head %s of #%d:\n%s",
+						head, row.pr, readRaw(t, again, gitFile))
+				case len(read.Verdicts) == 0:
+					t.Errorf("the resume read the head %s of #%d against no base commit of its chain, and the "+
+						"clone holds the commit the collection before it lacked", head, row.pr)
+				}
+				if !strings.Contains(said.String(), "acme/repo-1") {
+					t.Errorf("the resume said %q, and said nowhere which repository it reads again", said.String())
+				}
+				sameRawDirectories(t, whole, again)
+			})
 		}
 	}
 }
@@ -564,6 +696,40 @@ func removeRaw(t *testing.T, dir string, names ...string) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// cloneOfBranches is a bare clone of the repository in from holding the branches named and the
+// commits they reach, and no others: the clone an operator made before fetching the commits the
+// tool names, each of which the collection records as an input the window lacks. The fetch it
+// answers brings the commits of further branches in, as the operator's own fetch of a commit
+// the tool names brings that commit in; the page fetches by sha, which GitHub serves and a
+// repository of this machine's does not advertise.
+func cloneOfBranches(t *testing.T, from string, branches ...string) (string, func(...string)) {
+	t.Helper()
+	run := fixturegit.Isolated(t, t.TempDir())
+	dir := filepath.Join(t.TempDir(), "clone.git")
+	run.Run("", fixturegit.InitBare(dir, "main")...)
+	fetch := func(branches ...string) {
+		t.Helper()
+		argv := []string{"git", "-C", dir, "fetch", "--quiet", from}
+		for _, branch := range branches {
+			argv = append(argv, "+refs/heads/"+branch+":refs/sim-wants/"+branch)
+		}
+		run.Run("", argv...)
+	}
+	fetch(branches...)
+	return dir, fetch
+}
+
+// headReading is git's reading of the head of the pull request as the git lines hold it, and
+// whether they hold one at all.
+func headReading(lines []raw.GitLine, pr int, sha string) (raw.GitHead, bool) {
+	for _, line := range lines {
+		if line.Kind == raw.GitReadingLine && line.PR == pr && line.Head.SHA == sha {
+			return line.Head, true
+		}
+	}
+	return raw.GitHead{}, false
 }
 
 // gitLines is the collector's git lines of the file, read as the readers of a raw directory read

@@ -117,9 +117,9 @@ type Config struct {
 	Out string
 	// Resume carries on the collection the output directory holds: every file of it that is
 	// whole is reused, and no request is sent for what one of them holds (resume.go). A
-	// collection that finished is carried on too, and reads again what git failed to give and
-	// each repository a clone is given for now; a directory whose marker is another
-	// collection's is refused.
+	// collection that finished is carried on too, and reads again what git failed to give,
+	// each repository a clone is given for now and each commit a clone holds now that none
+	// held then; a directory whose marker is another collection's is refused.
 	Resume bool
 	// Raw is the raw directory of a collection of this window that GitWants reads and never
 	// writes: it takes from it every file that collection wrote whole, so it sends no request

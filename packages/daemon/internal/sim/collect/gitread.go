@@ -273,29 +273,24 @@ func (c *collection) readRepositoryGit(ctx context.Context, r *repoReads) error 
 	// The verdicts of this repository the collections beside this one have merged, which this
 	// one takes in place of merging them again, and the record it appends its own to.
 	c.shareVerdicts(r.name)
-	reused, err := c.reuseGit(ctx, r, pulls)
+	git := &cloneReads{holds: map[string]bool{}, asked: map[string]bool{}}
+	if dir, holdsClone := c.gitDir(r.name); holdsClone {
+		git.clone = c.clone(dir)
+	}
+	reused, err := c.reuseGit(ctx, r, git, pulls)
 	if err != nil || reused {
 		return err
 	}
-	kept, err := c.takeGit(r, pulls)
+	kept, err := c.takeGit(ctx, r, git, pulls)
 	if err != nil {
 		return err
 	}
-	dir, holdsClone := c.gitDir(r.name)
-	git := &cloneReads{holds: map[string]bool{}, asked: map[string]bool{}}
-	if holdsClone {
-		git.clone = c.clone(dir)
-		asked := askedCommits(commits, pulls)
-		git.holds = git.clone.present(ctx, asked)
-		for _, sha := range asked {
-			git.asked[sha] = true
-		}
-		// The collection that kept the blocks asked the clone about the tip each names, and
-		// those blocks hold what it answered.
-		for sha, holds := range kept.tips {
-			if !git.asked[sha] {
-				git.asked[sha], git.holds[sha] = true, holds
-			}
+	git.ask(ctx, askedCommits(commits, pulls))
+	// The collection that kept the blocks asked the clone about the tip each names, and those
+	// blocks hold what it answered.
+	for sha, holds := range kept.tips {
+		if !git.asked[sha] {
+			git.asked[sha], git.holds[sha] = true, holds
 		}
 	}
 	// The lines go into the file as they are made, so that no whole file of a repository's
@@ -322,6 +317,30 @@ type cloneReads struct {
 
 // given says whether the caller gave a clone of the repository at all.
 func (g *cloneReads) given() bool { return g.clone != nil }
+
+// ask has the clone answer which of shas it holds, in one batch of its own, and keeps the
+// answers; a commit it has answered for already is asked about no more, and with no clone given
+// it holds none of them. The resume asks it first for the commits the blocks of the collection
+// before this one name as ones no clone held, so the phase that follows asks for none of those
+// again (holdsUnreachable).
+func (g *cloneReads) ask(ctx context.Context, shas []string) {
+	if !g.given() {
+		return
+	}
+	var ask []string
+	for _, sha := range shas {
+		if !g.asked[sha] {
+			ask = append(ask, sha)
+		}
+	}
+	if len(ask) == 0 {
+		return
+	}
+	holds := g.clone.present(ctx, ask)
+	for _, sha := range ask {
+		g.asked[sha], g.holds[sha] = true, holds[sha]
+	}
+}
 
 // writeGit writes the repository's git file into out: the paths of each base commit, then each
 // pull request's heads with git's reading of them and what git did not give. It answers the
@@ -518,9 +537,11 @@ func (c *collection) writeCommits(ctx context.Context, r *repoReads, git *cloneR
 // so that reading costs no merge the file already holds. Such a file is one whose blocks name
 // another rule than this collection's, which a collector that merged every head wrote; one a
 // collection with no clone of the repository wrote where this collection was given one
-// (readsGitAgain); and one holding a reading git failed to give, which is a failure of the
-// collection that wrote it and no fact of the window.
-func (c *collection) reuseGit(ctx context.Context, r *repoReads, pulls []prGit) (bool, error) {
+// (readsGitAgain); one holding a reading git failed to give, which is a failure of the
+// collection that wrote it and no fact of the window; and one naming a commit as one no clone
+// held that the clone given holds now, which an operator fetched by its sha since
+// (holdsUnreachable).
+func (c *collection) reuseGit(ctx context.Context, r *repoReads, git *cloneReads, pulls []prGit) (bool, error) {
 	name := rawPath(raw.RawGitDir, raw.RepoDir(r.name)+".jsonl")
 	content, held, err := c.held(name)
 	if err != nil || !held {
@@ -531,11 +552,16 @@ func (c *collection) reuseGit(ctx context.Context, r *repoReads, pulls []prGit) 
 		return false, fmt.Errorf("collect: the git file of %s of the collection before this one holds no whole block "+
 			"past its byte %d: %s", r.name, whole, gitLineRefusal(content[whole:]))
 	}
-	dir, holdsClone := c.gitDir(r.name)
-	why := c.readsGitAgain(r, blocks, pulls, holdsClone)
+	why := c.readsGitAgain(r, blocks, pulls, git.given())
 	if failed := gitBlockErrors(blocks); why == "" && failed > 0 {
 		why = fmt.Sprintf("%d of its inputs are ones git failed to give (%s), which are failures of the collection "+
 			"that wrote it and no facts of the window", failed, raw.GitError)
+	}
+	if why == "" {
+		if now := c.holdsUnreachable(ctx, git, gitBlockUnreachable(blocks)); len(now) > 0 {
+			why = fmt.Sprintf("the clone holds %d of the commits it names as ones no clone held, %s among them, "+
+				"which git can read now", len(now), now[0])
+		}
 	}
 	if why != "" {
 		fmt.Fprintf(c.stderr(), "collect: the git file of %s is read again whole (%s); git's verdict of each merge it "+
@@ -555,7 +581,7 @@ func (c *collection) reuseGit(ctx context.Context, r *repoReads, pulls []prGit) 
 	for _, block := range blocks {
 		c.takeGitLines(block.lines, kept)
 	}
-	return true, c.reusePairs(ctx, r, pulls, kept, dir, holdsClone)
+	return true, c.reusePairs(ctx, r, git, pulls, kept)
 }
 
 // takePairVerdicts puts git's verdict of each pair of heads the repository's pair verdicts hold
@@ -603,8 +629,8 @@ func gitLineRefusal(rest []byte) string {
 // collection that wrote it and no fact of the window, and a pair the memo holds is merged no
 // more. With no clone of the repository given, the file is taken as it stands: this collection
 // can make no merge of it at all.
-func (c *collection) reusePairs(ctx context.Context, r *repoReads, pulls []prGit, kept *gitKept,
-	dir string, holdsClone bool,
+func (c *collection) reusePairs(ctx context.Context, r *repoReads, git *cloneReads, pulls []prGit,
+	kept *gitKept,
 ) error {
 	name := rawPath(raw.RawGitPairsDir, raw.RepoDir(r.name)+".jsonl")
 	content, held, err := c.held(name)
@@ -618,7 +644,7 @@ func (c *collection) reusePairs(ctx context.Context, r *repoReads, pulls []prGit
 				"verdict past their byte %d", r.name, len(whole))
 		}
 		failed := pairErrors(verdicts)
-		if failed == 0 || !holdsClone {
+		if failed == 0 || !git.given() {
 			for _, verdict := range verdicts {
 				if verdict.Kind != raw.GitPairKind {
 					continue
@@ -641,10 +667,10 @@ func (c *collection) reusePairs(ctx context.Context, r *repoReads, pulls []prGit
 			return err
 		}
 	}
-	if !holdsClone {
+	if !git.given() {
 		return nil
 	}
-	return c.readPairs(ctx, r, c.clone(dir), pulls, kept.headPaths)
+	return c.readPairs(ctx, r, git.clone, pulls, kept.headPaths)
 }
 
 // readsGitAgain says why this collection reads the blocks of a repository's git file, or of the
@@ -708,6 +734,63 @@ func gitBlockErrors(blocks []gitBlock) int {
 		failed += gitErrors(block.lines)
 	}
 	return failed
+}
+
+// gitUnreachable is each commit the lines name as one no clone held, sorted and each once: the
+// head of a head-unreachable line, the base commit of a base-unreachable one and, where such a
+// line names no base commit, the commit its pull request merged as, whose first parent is the
+// tip the head's verdicts would have run to (readTip). Most of the commits a recorded window
+// needs and the clones lacked are heads a force push replaced, which refs/pull/<n>/head no
+// longer names and an operator fetches by their sha, so the clone given a collection after that
+// fetch holds them and git can read what rests on them.
+func gitUnreachable(lines []raw.GitLine) []string {
+	var wanted []string
+	merge := ""
+	for _, line := range lines {
+		if line.Kind == raw.GitPullLine {
+			// The one pull line of a block, which every missing line of it is of.
+			merge = line.Pull.Merge
+		}
+		if line.Kind != raw.GitMissingLine {
+			continue
+		}
+		switch line.Missing.Reason {
+		case raw.GitHeadUnreachable:
+			wanted = append(wanted, line.Missing.Head)
+		case raw.GitBaseUnreachable:
+			wanted = append(wanted, cmp.Or(line.Missing.Base, merge))
+		}
+	}
+	slices.Sort(wanted)
+	// A line of a pull request that merged into no commit of the window names no commit at all,
+	// and no fetch answers it.
+	return slices.DeleteFunc(slices.Compact(wanted), func(sha string) bool { return sha == "" })
+}
+
+// gitBlockUnreachable is each commit the blocks name as one no clone held.
+func gitBlockUnreachable(blocks []gitBlock) []string {
+	var wanted []string
+	for _, block := range blocks {
+		wanted = append(wanted, gitUnreachable(block.lines)...)
+	}
+	slices.Sort(wanted)
+	return slices.Compact(wanted)
+}
+
+// holdsUnreachable is each commit of shas the clone given holds now, in order: a commit a
+// collection before this one could not read that an operator has fetched into the clone since,
+// which this collection reads rather than leaving to the model. The clone answers for them all
+// in one batch of its own, and the phase that follows asks it for none of them again
+// (cloneReads.ask).
+func (c *collection) holdsUnreachable(ctx context.Context, git *cloneReads, shas []string) []string {
+	git.ask(ctx, shas)
+	var held []string
+	for _, sha := range shas {
+		if git.holds[sha] {
+			held = append(held, sha)
+		}
+	}
+	return held
 }
 
 // gitKept is what the blocks of a repository's git file that a collection before this one
@@ -805,20 +888,22 @@ func (c *collection) takeGitLines(lines []raw.GitLine, kept *gitKept) {
 //
 // A block holding an input git failed to give is read again by itself: such a reading is a
 // failure of the collection that made it and no fact of the window, and the verdicts of the
-// block stand in the memo, so only the merges git failed to give are made again. The blocks the
-// record holds after it are kept all the same and written at their own place, and the record is
-// cut back to the blocks before the first of those read again, which this collection writes
-// into it as it writes each block into the file.
-func (c *collection) takeGit(r *repoReads, pulls []prGit) (*gitKept, error) {
+// block stand in the memo, so only the merges git failed to give are made again. So is one
+// naming a commit as one no clone held that the clone given holds now, which an operator
+// fetched by its sha since that collection ran (holdsUnreachable); a block whose commit the
+// clone still lacks stands as it is, that being a fact of the clone. The blocks the record
+// holds after a block read again are kept all the same and written at their own place, and the
+// record is cut back to the blocks before the first of those read again, which this collection
+// writes into it as it writes each block into the file.
+func (c *collection) takeGit(ctx context.Context, r *repoReads, git *cloneReads, pulls []prGit) (*gitKept, error) {
 	kept := newGitKept()
 	name := rawPath(CollectGitDir, raw.RepoDir(r.name)+".jsonl")
 	content, held, err := c.readRecord(name)
 	if err != nil || !held {
 		return kept, err
 	}
-	_, holdsClone := c.gitDir(r.name)
 	blocks, _ := gitBlocks(content)
-	if why := c.readsGitAgain(r, blocks, pulls, holdsClone); why != "" {
+	if why := c.readsGitAgain(r, blocks, pulls, git.given()); why != "" {
 		fmt.Fprintf(c.stderr(), "collect: the git record of %s holds blocks this collection does not take (%s), "+
 			"so it is left out whole and the repository is read again; git's verdict of each merge it records "+
 			"stands, so those merges are made no more.\n", r.name, why)
@@ -827,19 +912,24 @@ func (c *collection) takeGit(r *repoReads, pulls []prGit) (*gitKept, error) {
 		}
 		blocks = nil
 	}
-	failed, prefix := 0, 0
+	now := c.holdsUnreachable(ctx, git, gitBlockUnreachable(blocks))
+	failed, again, prefix := 0, 0, 0
 	for _, block := range blocks {
-		if errs := gitErrors(block.lines); errs > 0 {
-			failed += errs
-			c.takeVerdictLines(block.lines)
+		switch errs := gitErrors(block.lines); {
+		case errs > 0:
+			failed, again = failed+errs, again+1
+		case len(c.holdsUnreachable(ctx, git, gitUnreachable(block.lines))) > 0:
+			again++
+		default:
+			c.takeGitLines(block.lines, kept)
+			if again == 0 {
+				prefix += len(block.bytes)
+			} else {
+				kept.later[block.pr] = block.bytes
+			}
 			continue
 		}
-		c.takeGitLines(block.lines, kept)
-		if failed == 0 {
-			prefix += len(block.bytes)
-			continue
-		}
-		kept.later[block.pr] = block.bytes
+		c.takeVerdictLines(block.lines)
 	}
 	kept.bytes = content[:prefix]
 	if prefix < len(content) {
@@ -852,6 +942,11 @@ func (c *collection) takeGit(r *repoReads, pulls []prGit) (*gitKept, error) {
 			"are failures of the collection that wrote them and no facts of the window, so each block holding one is "+
 			"read again; git's verdict of every merge the record holds stands, so only the merges git failed to give "+
 			"are made again.\n", failed, r.name, raw.GitError)
+	}
+	if len(now) > 0 {
+		fmt.Fprintf(c.stderr(), "collect: the clone of %s holds %d of the commits its git record names as ones no "+
+			"clone held, %s among them, so each block naming one is read again; git's verdict of every merge the "+
+			"record holds stands, so only the readings the clone answers now are made.\n", r.name, len(now), now[0])
 	}
 	return kept, nil
 }
@@ -904,10 +999,7 @@ func (c *collection) readTip(ctx context.Context, git *cloneReads, pull *prGit) 
 	tip := strings.TrimSpace(string(run.stdout))
 	if run.ok() && raw.IsCommitSHA(tip) {
 		pull.tip = tip
-		if !git.asked[tip] {
-			git.asked[tip] = true
-			git.holds[tip] = git.clone.present(ctx, []string{tip})[tip]
-		}
+		git.ask(ctx, []string{tip})
 	}
 	return nil
 }

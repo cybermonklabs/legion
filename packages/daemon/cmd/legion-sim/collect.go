@@ -99,7 +99,8 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 		"carry on the collection --out holds, finished or not: every file of it that is whole is reused, and "+
 			"the answers of its walk of the base branches and the blocks of each repository's git readings and pair "+
 			"verdicts with them, and no request is sent and no merge made again for what one of them holds. What git "+
-			"failed to give, and each repository a clone is given for now, is read again. The --collector of the run "+
+			"failed to give, each commit the clone did not hold and holds now, and each repository a clone is given "+
+			"for now, is read again. The --collector of the run "+
 			"that stopped may differ, and a clone may be added; every other flag it was run with must be the same")
 }
 

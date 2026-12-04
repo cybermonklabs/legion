@@ -270,7 +270,7 @@ func TestAResumeLeavesOutAGitRecordThatMergedAHeadNoReadNames(t *testing.T) {
 				{SHA: head2, At: headMoment(t, "12:00"), From: raw.GitHeadCommit},
 			}}}
 
-			kept, err := c.takeGit(r, pulls)
+			kept, err := c.takeGit(context.Background(), r, &cloneReads{}, pulls)
 			if err != nil {
 				t.Fatalf("the record of the collection before this one: %v", err)
 			}
@@ -355,7 +355,7 @@ func TestAResumeReadsAgainAGitRecordThatNamesNoRule(t *testing.T) {
 			pulls := []prGit{{number: 10, base: "main", tip: bases[len(bases)-1],
 				heads: []raw.GitHead{{SHA: heads[1], At: headMoment(t, "12:00"), From: raw.GitHeadCommit}}}}
 
-			kept, err := c.takeGit(r, pulls)
+			kept, err := c.takeGit(context.Background(), r, &cloneReads{}, pulls)
 			if err != nil {
 				t.Fatalf("the record of the collection before this one: %v", err)
 			}
