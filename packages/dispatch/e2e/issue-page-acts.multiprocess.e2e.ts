@@ -28,8 +28,10 @@
  * **How many samples.** A round takes a sample of each build at each size that holds one of the
  * run's acts, the two builds in an order that alternates from round to round (`buildOrder`: base
  * then head, then head then base), so neither goes first every time, in one Chromium. At least 10
- * samples of each build are taken, and on, a round at a time, until every act's 95 % interval is
- * within 5 % of the base's mean on either side, up to 40 (`mayStop`, `e2e/acts-interval.ts`).
+ * rounds are taken, and on, a round at a time, until every act with no timeout has a 95 % interval
+ * within 5 % of the base's mean on either side, up to 40 (`mayStop`, `e2e/acts-interval.ts`). Cold
+ * loads wait up to `ACTS_LOAD_BOUND_MS` (300 s); a sample that reaches a wait's bound is kept with
+ * its round, set and build rather than dropped or throwing out the row.
  *
  * **Four parts, one Job each.** All 36 acts in one Job do not fit the 43,200 s that the cluster's
  * `build-jobs` policy allows the `build` class: 40 rounds and a second set take longer at the
@@ -46,20 +48,23 @@
  * **The interval and the verdict** (`e2e/acts-interval.ts`). An act's interval is the head's mean
  * change against the base's, from Welch's t-test on the two builds' means, as a share of the
  * base's mean. An act whose interval lies wholly above 0 % (its lower end above 0, with no margin)
- * is flagged. After the first set ends, each flagged act is sampled again, alone, taking only the
- * steps that act needs, with a fresh set of samples of each build under the same rule. An act
- * fails only where that second interval also lies wholly above 0 %. An act whose interval is
- * still wider than 5 % at 40 samples, in either set, has no pass.
+ * is flagged. After the first set ends, each flagged act with no timeout is sampled again, alone,
+ * taking only the steps that act needs, with a fresh set of samples of each build under the same
+ * rule. An act fails only where that second interval also lies wholly above 0 %. An act whose
+ * interval is still wider than 5 % at 40 samples, in either set, has no pass. An act with a
+ * timed-out sample has no pass whatever its interval and goes to the architect in the failure.
  *
  * At the end the row prints one line, `VIEWS-ACTS-V18 <json>`: `baseCommit`, the commit the base's
  * build was made from (`VIEWS_ACTS_BASE_COMMIT`), `part`, the part the run took (its name, or
  * `all`), and `acts`: for each act of the run at each size, each build's sample count, mean and
  * samples, the interval and its half-width, whether the first set flagged it, and a flagged act's
- * second set the same way. It passes where no act fails and every act has a pass; its failure
- * names each failed act and each act without a pass, with its interval and half-width. After each
+ * second set the same way, plus any timeouts its samples hit. It passes where no act fails, every
+ * act has a pass, and no sample timed out; its failure names each failed act, each act without a
+ * pass, and each act with a timeout, with its timeouts and its interval and half-width. After each
  * round it prints `VIEWS-ACTS-V18-ROUND <json>`: the part, the set, the round, and for each act
- * the round's sample of each build and the change and half-width so far, so a Job stopped at its
- * deadline before a set ends leaves every sample it took.
+ * this round's own reading of each build (its time in ms or `{ timedOut }`) and the change and
+ * half-width so far, so a Job stopped at its deadline before a set ends leaves every sample it
+ * took.
  *
  * **Where it runs.** Four Jobs (4 CPUs each) of the orchestrator's, one for each part, each make
  * the two builds; the row is no part of a run on one build. It skips, and a skip is no pass of
@@ -75,18 +80,21 @@ import { join } from "node:path";
 import { type Browser, expect, test } from "@playwright/test";
 
 import {
+  type ActReading,
   type ActResult,
   type Build,
   buildOrder,
-  type Comparison,
   compare,
   flagged,
+  isTimeout,
   MAX_SAMPLES,
   mayStop,
   narrow,
   problems,
   report,
   reportJson,
+  type SetOutcome,
+  type TimeoutRecord,
 } from "./acts-interval";
 import { actsOfRun } from "./acts-parts";
 import { baseUrl } from "./api";
@@ -166,9 +174,9 @@ async function sampleOf(
   size: ViewSize,
   build: Build,
   wanted: readonly string[]
-): Promise<Map<string, number>> {
+): Promise<Map<string, ActReading>> {
   const served = PROCESS_OF[build];
-  let readings = new Map<string, number>();
+  let readings = new Map<string, ActReading>();
   await withViews(browser, seed, size, async (page, context) => {
     await context.addCookies([{ name: processPinCookie, url: baseUrl, value: served }]);
     await recordActs(page);
@@ -187,7 +195,7 @@ async function sampleOf(
   });
   const unread = wanted.filter((key) => !readings.has(key));
   if (unread.length > 0) {
-    throw new Error(`a sample of the ${build}'s build read no time for: ${unread.join("; ")}`);
+    throw new Error(`a sample of the ${build}'s build read no reading for: ${unread.join("; ")}`);
   }
   return readings;
 }
@@ -197,7 +205,9 @@ async function sampleOf(
  * may: one round takes a sample of each build at each size that holds a wanted act, in the order
  * `buildOrder` gives it, and a sample takes only the steps its size's wanted acts need. `label`
  * names the set in a failure and in the round's progress line, and `part` names the part of the
- * acts the run takes (`acts-parts.ts`), which both carry too.
+ * acts the run takes (`acts-parts.ts`), which both carry too. A sample's timeout is kept on its act
+ * with the round, set and build rather than thrown, and `VIEWS-ACTS-V18-ROUND` carries each act's
+ * own reading for that round.
  */
 async function sampleSet(
   browser: Browser,
@@ -205,17 +215,24 @@ async function sampleSet(
   wanted: readonly string[],
   label: string,
   part: string
-): Promise<Map<string, Comparison>> {
+): Promise<Map<string, SetOutcome>> {
   const samples = new Map(
-    wanted.map((key) => [key, { base: [] as number[], head: [] as number[] }])
+    wanted.map((key) => [
+      key,
+      { base: [] as number[], head: [] as number[], timeouts: [] as TimeoutRecord[] },
+    ])
   );
   for (let round = 0; round < MAX_SAMPLES; round += 1) {
     const started = Date.now();
+    const roundReadings = new Map<string, Partial<Record<Build, ActReading>>>(
+      wanted.map((key) => [key, {}])
+    );
+    let roundTimeouts = 0;
     for (const size of ACTS_SIZES) {
       const wantedHere = actKeys(size).filter((key) => wanted.includes(key));
       if (wantedHere.length === 0) continue;
       for (const build of buildOrder(round)) {
-        let readings: Map<string, number>;
+        let readings: Map<string, ActReading>;
         try {
           readings = await sampleOf(browser, seed, size, build, wantedHere);
         } catch (error) {
@@ -224,15 +241,37 @@ async function sampleSet(
             { cause: error }
           );
         }
-        for (const [key, ms] of readings) samples.get(key)?.[build].push(ms);
+        for (const [key, reading] of readings) {
+          const current = roundReadings.get(key);
+          if (current !== undefined) current[build] = reading;
+          const entry = samples.get(key);
+          if (entry === undefined) continue;
+          if (isTimeout(reading)) {
+            roundTimeouts += 1;
+            entry.timeouts.push({
+              build,
+              round: round + 1,
+              set: label,
+              words: reading.timedOut,
+            });
+          } else {
+            entry[build].push(reading);
+          }
+        }
       }
     }
     const wider =
       round === 0
         ? "n/a"
-        : [...samples.values()].filter((one) => !narrow(compare(one.head, one.base))).length;
+        : [...samples.values()].filter(
+            (one) =>
+              one.timeouts.length === 0 &&
+              one.head.length >= 2 &&
+              one.base.length >= 2 &&
+              !narrow(compare(one.head, one.base))
+          ).length;
     console.log(
-      `A30 part ${part}, ${label}, round ${round + 1} of at most ${MAX_SAMPLES}: ${Math.round((Date.now() - started) / 1000)} s, acts wider than 5 %: ${wider}`
+      `A30 part ${part}, ${label}, round ${round + 1} of at most ${MAX_SAMPLES}: ${Math.round((Date.now() - started) / 1000)} s, acts wider than 5 %: ${wider}, timed out: ${roundTimeouts}`
     );
     // The round's own samples, and each act's change and half-width so far, on one line: a Job
     // stopped at its deadline before the set ends still leaves every sample it took in its log,
@@ -242,14 +281,18 @@ async function sampleSet(
       `VIEWS-ACTS-V18-ROUND ${reportJson({
         acts: Object.fromEntries(
           [...samples].map(([key, one]) => {
-            const interval = round === 0 ? undefined : compare(one.head, one.base).interval;
+            const current = roundReadings.get(key);
+            const interval =
+              one.head.length >= 2 && one.base.length >= 2
+                ? compare(one.head, one.base).interval
+                : undefined;
             return [
               key,
               {
-                base: one.base.at(-1),
+                base: current?.base,
                 change: interval?.change,
                 halfWidth: interval?.halfWidth,
-                head: one.head.at(-1),
+                head: current?.head,
               },
             ];
           })
@@ -261,7 +304,16 @@ async function sampleSet(
     );
     if (mayStop([...samples.values()])) break;
   }
-  return new Map([...samples].map(([key, one]) => [key, compare(one.head, one.base)]));
+  return new Map(
+    [...samples].map(([key, one]) => [
+      key,
+      {
+        comparison:
+          one.head.length >= 2 && one.base.length >= 2 ? compare(one.head, one.base) : undefined,
+        timeouts: one.timeouts,
+      },
+    ])
+  );
 }
 
 // SLOW(>=2s): the views seed, then rounds of two builds at two sizes, each a new context taking
@@ -283,19 +335,29 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
 
   const first = await sampleSet(browser, seed, run.acts, "first set", run.part);
   const flaggedActs = [...first]
-    .filter(([, comparison]) => flagged(comparison))
+    .filter(
+      ([, outcome]) =>
+        outcome.timeouts.length === 0 &&
+        outcome.comparison !== undefined &&
+        flagged(outcome.comparison)
+    )
     .map(([act]) => act);
   const second =
     flaggedActs.length === 0
-      ? new Map<string, Comparison>()
+      ? new Map<string, SetOutcome>()
       : await sampleSet(browser, seed, flaggedActs, "second set", run.part);
 
   const results = new Map<string, ActResult>(
-    [...first].map(([act, comparison]) => {
+    [...first].map(([act, outcome]) => {
       const again = second.get(act);
+      const timeouts = [...outcome.timeouts, ...(again?.timeouts ?? [])];
       return [
         act,
-        again === undefined ? { first: comparison } : { first: comparison, second: again },
+        {
+          ...(outcome.comparison === undefined ? {} : { first: outcome.comparison }),
+          ...(again?.comparison === undefined ? {} : { second: again.comparison }),
+          timeouts,
+        },
       ];
     })
   );
@@ -306,9 +368,13 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
       part: run.part,
     })}`
   );
-  const { failed, withoutPass } = problems(results);
+  const { failed, timedOut, withoutPass } = problems(results);
   expect(
-    [...failed.map((line) => `failed: ${line}`), ...withoutPass.map((line) => `no pass: ${line}`)],
-    "acts the head is measurably slower at than the base (failed: the interval of its mean change lies wholly above 0 % in each of two sets), and acts whose interval is still wider than 5 % of the base's mean at 40 samples (no pass), with the processor slowed four times"
+    [
+      ...failed.map((line) => `failed: ${line}`),
+      ...withoutPass.map((line) => `no pass: ${line}`),
+      ...timedOut.map((line) => `timed out: ${line}`),
+    ],
+    "acts the head is measurably slower at than the base (failed: the interval of its mean change lies wholly above 0 % in each of two sets), acts whose interval is still wider than 5 % of the base's mean at 40 samples (no pass), and acts with a sample that reached a wait's bound (timed out), with the processor slowed four times"
   ).toEqual([]);
 });

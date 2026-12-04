@@ -12,6 +12,11 @@
  * every act has at least `MIN_SAMPLES` of each build and either every act's half-width is at most
  * `NARROW` or the set holds `MAX_SAMPLES`.
  *
+ * A sample that reaches a wait's bound is kept with its round, set and build rather than dropped,
+ * since dropping one side of a pair biases the comparison. Intervals take the timed samples alone;
+ * an act with a timeout has no pass whatever its interval, so `mayStop` decides over the acts with
+ * no timeout once `MIN_SAMPLES` rounds have run, and `problems` lists every act with a timeout.
+ *
  * Times are never negative. A base that averages 0 ms has no share to divide by: a change of
  * 0 ms reads as 0, and any other as an infinite share, which is never within `NARROW`.
  */
@@ -36,6 +41,34 @@ export type Build = "base" | "head";
  *  base, so neither build always goes first. */
 export function buildOrder(round: number): readonly [Build, Build] {
   return round % 2 === 0 ? ["base", "head"] : ["head", "base"];
+}
+
+/** A sample of an act that reached a wait's bound instead of returning a time. */
+export interface ActTimeout {
+  readonly timedOut: string;
+}
+
+/** One sample's reading of an act: its time in ms, or the timeout it hit. */
+export type ActReading = number | ActTimeout;
+
+/** Whether a sample's reading is a timeout rather than a time in ms. */
+export function isTimeout(reading: ActReading): reading is ActTimeout {
+  return typeof reading !== "number";
+}
+
+/** One sample's timeout of an act, kept with the round, set and build it happened in. */
+export interface TimeoutRecord {
+  readonly build: Build;
+  readonly round: number;
+  readonly set: string;
+  readonly words: string;
+}
+
+/** One set's outcome for an act: its comparison (undefined where fewer than two timed samples of
+ *  either build remain after timeouts) and every timeout the act hit in the set. */
+export interface SetOutcome {
+  readonly comparison?: Comparison;
+  readonly timeouts: readonly TimeoutRecord[];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -260,38 +293,65 @@ export function narrow(comparison: Comparison): boolean {
 export interface ActSamples {
   readonly base: readonly number[];
   readonly head: readonly number[];
+  readonly timeouts?: readonly TimeoutRecord[];
 }
 
-/** Whether a set may stop: every act holds at least `MIN_SAMPLES` of each build, and either every
- *  act's interval is within `NARROW` or every act holds `MAX_SAMPLES` of each build. */
+/** How many rounds of `build` the act has completed: its timed samples plus its timeouts. */
+function buildRounds(act: ActSamples, build: Build): number {
+  const timedOut = (act.timeouts ?? []).filter((entry) => entry.build === build).length;
+  return act[build].length + timedOut;
+}
+
+/** Whether a set may stop: every act has completed at least `MIN_SAMPLES` rounds of each build,
+ *  and among the acts with no timeout either every act's interval is within `NARROW` or every act
+ *  has completed `MAX_SAMPLES` rounds of each build. An act with a timeout has no pass whatever its
+ *  interval, so it does not hold the set open past `MIN_SAMPLES`. */
 export function mayStop(acts: readonly ActSamples[]): boolean {
-  const counts = acts.map((act) => Math.min(act.head.length, act.base.length));
+  const counts = acts.map((act) => Math.min(buildRounds(act, "head"), buildRounds(act, "base")));
   if (counts.some((count) => count < MIN_SAMPLES)) return false;
-  if (counts.every((count) => count >= MAX_SAMPLES)) return true;
-  return acts.every((act) => narrow(compare(act.head, act.base)));
+  const clean = acts.filter((act) => (act.timeouts?.length ?? 0) === 0);
+  if (clean.length === 0) return true;
+  const cleanCounts = clean.map((act) => Math.min(act.head.length, act.base.length));
+  if (cleanCounts.every((count) => count >= MAX_SAMPLES)) return true;
+  return clean.every((act) => narrow(compare(act.head, act.base)));
 }
 
 // ---------------------------------------------------------------------------------------------
 // What the row decides.
 
-/** An act's first set, and its second where the first flagged it. */
+/** An act's first set, its second where the first flagged it with no timeout, and any timeouts its
+ *  samples hit. A set is undefined where fewer than two timed samples of either build remain after
+ *  timeouts. */
 export interface ActResult {
-  readonly first: Comparison;
+  readonly first?: Comparison;
   readonly second?: Comparison;
+  readonly timeouts?: readonly TimeoutRecord[];
 }
 
 /** Whether the act fails: its interval lies wholly above 0 % in the first set and again in the
  *  second. */
 export function failed(result: ActResult): boolean {
-  return flagged(result.first) && result.second !== undefined && flagged(result.second);
+  return (
+    result.first !== undefined &&
+    flagged(result.first) &&
+    result.second !== undefined &&
+    flagged(result.second)
+  );
+}
+
+/** Whether any sample of the act timed out in either set. */
+export function timedOut(result: ActResult): boolean {
+  return (result.timeouts?.length ?? 0) > 0;
 }
 
 /** Whether the act has no pass: an interval wider than `NARROW` in a set that the rule ran, at
  *  `MAX_SAMPLES` of each build, or a flagged first set with no second one. */
 export function withoutPass(result: ActResult): boolean {
+  if (result.first === undefined) return false;
   if (!narrow(result.first)) return true;
   if (!flagged(result.first)) return false;
-  return result.second === undefined || !narrow(result.second);
+  if (result.second === undefined) return !timedOut(result);
+  return !narrow(result.second);
 }
 
 /** A share of the base as a percentage with its sign, `+12.3%`. */
@@ -306,34 +366,58 @@ function describe(comparison: Comparison): string {
   return `head mean ${head.mean.toFixed(1)} ms of ${head.count} samples, base mean ${base.mean.toFixed(1)} ms of ${base.count}, change ${percent(interval.change)}, interval ${percent(interval.low)} to ${percent(interval.high)}, half-width ${percent(interval.halfWidth).replace("+", "")}`;
 }
 
-/** The failure's lines: each failed act, then each act with no pass, each with its interval and
- *  half-width in each set it was sampled in. An act may stand in both lists. */
+function describeSets(result: ActResult): string {
+  const parts: string[] = [];
+  if (result.first !== undefined) parts.push(`first set ${describe(result.first)}`);
+  if (result.second !== undefined) parts.push(`second set ${describe(result.second)}`);
+  return parts.join("; ");
+}
+
+function describeTimeouts(timeouts: readonly TimeoutRecord[]): string {
+  return timeouts
+    .map((entry) => `${entry.set} round ${entry.round} ${entry.build}: ${entry.words}`)
+    .join("; ");
+}
+
+/** The failure's lines: each failed act, each act with no pass, and each act with a timeout, each
+ *  with its timeouts (where any) and its interval and half-width in each set it was sampled in. An
+ *  act may stand in more than one list. */
 export function problems(results: ReadonlyMap<string, ActResult>): {
   readonly failed: string[];
+  readonly timedOut: string[];
   readonly withoutPass: string[];
 } {
   const lines = (which: (result: ActResult) => boolean) =>
     [...results]
       .filter(([, result]) => which(result))
-      .map(
-        ([act, result]) =>
-          `${act}: first set ${describe(result.first)}${result.second === undefined ? "" : `; second set ${describe(result.second)}`}`
-      );
-  return { failed: lines(failed), withoutPass: lines(withoutPass) };
+      .map(([act, result]) => `${act}: ${describeSets(result)}`);
+  const timedOutLines = [...results]
+    .filter(([, result]) => timedOut(result))
+    .map(([act, result]) => {
+      const sets = describeSets(result);
+      const entries = describeTimeouts(result.timeouts ?? []);
+      return sets === "" ? `${act}: ${entries}` : `${act}: ${entries}; ${sets}`;
+    });
+  return { failed: lines(failed), timedOut: timedOutLines, withoutPass: lines(withoutPass) };
 }
 
 /** An act as the row prints it: each build's samples, the interval and its half-width, whether
- *  the first set flagged it, and the second set where it did. */
-export interface ActReport extends Comparison {
+ *  the first set flagged it, the second set where it did, and any timeouts its samples hit. */
+export interface ActReport {
+  readonly base?: Summary;
   readonly flagged: boolean;
+  readonly head?: Summary;
+  readonly interval?: Interval;
   readonly second?: Comparison;
+  readonly timeouts: readonly TimeoutRecord[];
 }
 
 export function report(result: ActResult): ActReport {
   return {
-    ...result.first,
-    flagged: flagged(result.first),
+    ...(result.first ?? {}),
+    flagged: result.first !== undefined && flagged(result.first),
     ...(result.second === undefined ? {} : { second: result.second }),
+    timeouts: [...(result.timeouts ?? [])],
   };
 }
 

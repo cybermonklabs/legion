@@ -15,6 +15,7 @@
 import {
   type Browser,
   type BrowserContext,
+  errors,
   expect,
   type Locator,
   type Page,
@@ -34,6 +35,7 @@ import {
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
 import { ROWS_PENDING, ROWS_PENDING_ATTRIBUTE } from "../web/src/features/issue-page/row-chunks";
+import type { ActReading, ActTimeout } from "./acts-interval";
 import { contentsPane, expectRowsDrawn, gotoIssue, issuePage, outlineSheet } from "./issue-page";
 import { pickPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
@@ -178,9 +180,9 @@ export async function openView(
 
 /** Waits until the page's reads have gone quiet after an act, and the outline has drawn every
  *  row the act drew. `rowsWithin` is how long the rows may take to draw, in ms: `SEED_ROWS_MS`
- *  where it is not given, and `LOAD_BOUND_MS` in a round that slows the processor (A29 and A30),
- *  where the seed's rows take longer than `SEED_ROWS_MS`, which is sized for the processor's own
- *  speed. */
+ *  where it is not given, and `LOAD_BOUND_MS` in a round that slows the processor (A29, and A30's
+ *  presses; A30's cold loads use `ACTS_LOAD_BOUND_MS`), where the seed's rows take longer than
+ *  `SEED_ROWS_MS`, which is sized for the processor's own speed. */
 export async function settleAfter(
   page: Page,
   act: () => Promise<void>,
@@ -2879,6 +2881,21 @@ export const ROW_STILL_PX = 1;
  *  A29 holds the load to it: a load still changing at the bound fails, naming what kept changing. */
 export const LOAD_BOUND_MS = 120_000;
 
+/** A30's (check `c-acts`) load-end wait, in ms (INFRA-1196's architect, through this issue's
+ *  architect, 2026-12-04): slowed four times, Conversation's 24-row chunks still drew past
+ *  `LOAD_BOUND_MS` (A30 at cbe49f5b reached 2,244 rows at 123.3 s and ended around 125 s), so
+ *  `takeActs` passes this bound to `coldLoad` while A29 keeps `LOAD_BOUND_MS`. */
+export const ACTS_LOAD_BOUND_MS = 300_000;
+
+/** Thrown by `coldLoad` when the load does not end within its bound (`LOAD_BOUND_MS` or
+ *  `ACTS_LOAD_BOUND_MS`), so `takeActs` can tell a load-end timeout apart from any other error. */
+export class LoadTimeout extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "LoadTimeout";
+  }
+}
+
 /** A thing the page drew: the frame whose DOM first held it, as `performance.now()` read it (so
  *  in ms from the navigation's start), and the frame after that one, which had it on the screen,
  *  null until that frame has come. A frame's DOM is read at its animation frame's callback,
@@ -3555,13 +3572,19 @@ export async function expectPageQuiet(page: Page, ms = 1_000): Promise<void> {
  * One cold load of `path`, as A29 and A30 read it: the document before it is dropped
  * (`about:blank`), the navigation starts, and the record is read once the page's reads have gone
  * quiet and its first rows have been drawn and stood for a second (`ended`): the load's end, with
- * every row drawn, within `LOAD_BOUND_MS`. The row's own chunks, if the page draws them in chunks,
- * are inside that wait; the record says whether any outline still carries `ROWS_PENDING` once it
- * has ended (`pending`), which the base on `main` never does. A load that does not end within the
- * bound fails naming the path, the rows' count and the height, whether an outline still carries
- * `ROWS_PENDING`, and the last changes of the rows' count and the height (`trail`).
+ * every row drawn, within `boundMs` (`LOAD_BOUND_MS` where none is given; A30 passes
+ * `ACTS_LOAD_BOUND_MS`). The row's own chunks, if the page draws them in chunks, are inside that
+ * wait; the record says whether any outline still carries `ROWS_PENDING` once it has ended
+ * (`pending`), which the base on `main` never does. A load that does not end within the bound
+ * throws `LoadTimeout` naming the path, the bound, the rows' count and the height, whether an
+ * outline still carries `ROWS_PENDING`, and the last changes of the rows' count and the height
+ * (`trail`).
  */
-export async function coldLoad(page: Page, path: string): Promise<LoadRecord> {
+export async function coldLoad(
+  page: Page,
+  path: string,
+  boundMs = LOAD_BOUND_MS
+): Promise<LoadRecord> {
   await page.goto("about:blank");
   const traffic = watchApiRequests(page);
   await page.goto(path);
@@ -3577,7 +3600,7 @@ export async function coldLoad(page: Page, path: string): Promise<LoadRecord> {
         {
           intervals: [100, 250, 500],
           message: `${path} never ended its load: its rows kept changing, or none were drawn`,
-          timeout: LOAD_BOUND_MS,
+          timeout: boundMs,
         }
       )
       .toBe(true);
@@ -3591,8 +3614,8 @@ export async function coldLoad(page: Page, path: string): Promise<LoadRecord> {
     const changes = standing.changes
       .map((change) => `${change.rows} rows, ${change.height} px at ${change.at} ms`)
       .join("; ");
-    throw new Error(
-      `${path} never ended its load within ${LOAD_BOUND_MS} ms: its rows kept changing, or none were drawn. At ${standing.at} ms the view held ${standing.rows} rows and the document stood ${standing.height} px tall; ${standing.pending ? "an outline still carries" : "no outline carries"} ${ROWS_PENDING}. The last ${standing.changes.length} changes of the rows' count and the height: ${changes === "" ? "none" : changes}`,
+    throw new LoadTimeout(
+      `${path} never ended its load within ${boundMs} ms: its rows kept changing, or none were drawn. At ${standing.at} ms the view held ${standing.rows} rows and the document stood ${standing.height} px tall; ${standing.pending ? "an outline still carries" : "no outline carries"} ${ROWS_PENDING}. The last ${standing.changes.length} changes of the rows' count and the height: ${changes === "" ? "none" : changes}`,
       { cause: error }
     );
   }
@@ -3766,11 +3789,21 @@ export function actKeys(size: ViewSize): string[] {
   ].map((act) => actKey(act, size));
 }
 
+/** If `error` is a wait of a sample that reached its bound (`coldLoad`'s load-end wait or a
+ *  Playwright `TimeoutError`), returns its timeout value with the error's first line; otherwise
+ *  returns undefined so any other error fails the row. */
+function sampleTimeout(error: unknown): ActTimeout | undefined {
+  if (!(error instanceof LoadTimeout || error instanceof errors.TimeoutError)) return undefined;
+  const firstLine = error.message.split("\n", 1)[0]?.trim() ?? "";
+  return { timedOut: firstLine === "" ? error.name : firstLine };
+}
+
 /**
- * One sample of each act of `wanted` (keys from `actKeys`) in `page`, in ms, keyed as `actKeys`
- * keys them, taking only the steps those acts need. The page's processor is slowed and its
- * recorder is on (`withSlowedProcessor`, `recordActs`), and it stands where it was made: no
- * document of the seed loaded yet.
+ * One sample of each act of `wanted` (keys from `actKeys`) in `page`, keyed as `actKeys` keys
+ * them, returning each act's time in ms or the timeout it hit (`ActReading`), taking only the
+ * steps those acts need. The page's processor is slowed and its recorder is on
+ * (`withSlowedProcessor`, `recordActs`), and it stands where it was made: no document of the seed
+ * loaded yet.
  *
  * - A view's cold load and its longest task after the view row come from one cold load of the
  *   view (`coldLoad`).
@@ -3781,22 +3814,27 @@ export function actKeys(size: ViewSize): string[] {
  *   the view before it, as far as the last press `wanted` holds, and only the presses `wanted`
  *   holds are read.
  *
- * The waits of a slowed sample take A29's bound for a load, `LOAD_BOUND_MS`, and not
- * `SEED_ROWS_MS`, which is sized for the processor's own speed: slowed four times, the seed's
- * rows took longer (A30 at 29d2a97e: "an outline is still drawing the rest of its rows in chunks
- * ... Timeout: 60000ms"), and a press's click did not come within the 45 s of the action timeout
- * (58fcc420).
+ * Cold loads take `ACTS_LOAD_BOUND_MS` (300 s); every other wait of the slowed sample takes
+ * `LOAD_BOUND_MS`, and not `SEED_ROWS_MS`, which is sized for the processor's own speed: slowed
+ * four times, the seed's rows took longer (A30 at 29d2a97e: "an outline is still drawing the rest
+ * of its rows in chunks ... Timeout: 60000ms"), and a press's click did not come within the 45 s
+ * of the action timeout (58fcc420).
  *
- * An act that read no time fails the sample, naming the act: the page never had the view's first
- * rows and the view row's words on the screen, never drew the view row, or never answered the act.
+ * A wait that reaches its bound (`LoadTimeout` from `coldLoad` or Playwright's `TimeoutError`) is
+ * recorded on the affected act(s) rather than thrown: a view's cold load marks that view's wanted
+ * load acts, Enter marks that view's Enter, and a press in the chain marks that press and every
+ * later wanted press of the chain, and the sample goes on to its next step. Any other error (an
+ * assertion, a missing row, or an act that read no time: the page never had the view's first rows
+ * and the view row's words on the screen, never drew the view row, or never answered the act)
+ * fails the sample.
  */
 export async function takeActs(
   page: Page,
   seed: ViewsSeed,
   size: ViewSize,
   wanted: readonly string[]
-): Promise<Map<string, number>> {
-  const readings = new Map<string, number>();
+): Promise<Map<string, ActReading>> {
+  const readings = new Map<string, ActReading>();
   const wants = (act: string) => wanted.includes(actKey(act, size));
   const take = (act: string, ms: number | undefined) => {
     if (!wants(act)) return;
@@ -3807,28 +3845,48 @@ export async function takeActs(
     }
     readings.set(actKey(act, size), ms);
   };
+  const recordTimeout = (act: string, timeout: ActTimeout) => {
+    if (wants(act)) readings.set(actKey(act, size), timeout);
+  };
   for (const view of VIEWS) {
     if (!wants(ACT_NAMES.coldLoad(view)) && !wants(ACT_NAMES.longestTask(view))) continue;
-    const record = await coldLoad(page, presetPath(seed.key, view));
+    let record: LoadRecord;
+    try {
+      record = await coldLoad(page, presetPath(seed.key, view), ACTS_LOAD_BOUND_MS);
+    } catch (error) {
+      const timeout = sampleTimeout(error);
+      if (timeout === undefined) throw error;
+      recordTimeout(ACT_NAMES.coldLoad(view), timeout);
+      recordTimeout(ACT_NAMES.longestTask(view), timeout);
+      continue;
+    }
     take(ACT_NAMES.coldLoad(view), firstScreen(record));
     take(ACT_NAMES.longestTask(view), longestTaskAfterRow(record));
   }
   for (const view of ENTER_VIEWS) {
     if (!wants(ACT_NAMES.enter(view))) continue;
-    await coldLoad(page, presetPath(seed.key, view));
-    const statement = rowOf(page, seed.long).first();
-    await expect(
-      statement,
-      `${view} draws no row of the long statement at ${sizeName(size)}`
-    ).toHaveCount(1);
-    // The focus and the key take the slowed round's bound, `LOAD_BOUND_MS`, as the presses below
-    // do: at 58fcc420 the key did not land within the 45 s of the action timeout.
-    await statement.focus({ timeout: LOAD_BOUND_MS });
-    await expectPageQuiet(page);
-    await armAct(page, "enter", seed.long);
-    await statement.press("Enter", { timeout: LOAD_BOUND_MS });
-    // The act's record is frozen once the page answered it, which `actReading` waits for.
-    const act = await actReading(page, `Enter in ${PRESET_NAMES[view]} at ${sizeName(size)}`);
+    let act: ActRecord;
+    try {
+      await coldLoad(page, presetPath(seed.key, view), ACTS_LOAD_BOUND_MS);
+      const statement = rowOf(page, seed.long).first();
+      await expect(
+        statement,
+        `${view} draws no row of the long statement at ${sizeName(size)}`
+      ).toHaveCount(1);
+      // The focus and the key take the slowed round's bound, `LOAD_BOUND_MS`, as the presses below
+      // do: at 58fcc420 the key did not land within the 45 s of the action timeout.
+      await statement.focus({ timeout: LOAD_BOUND_MS });
+      await expectPageQuiet(page);
+      await armAct(page, "enter", seed.long);
+      await statement.press("Enter", { timeout: LOAD_BOUND_MS });
+      // The act's record is frozen once the page answered it, which `actReading` waits for.
+      act = await actReading(page, `Enter in ${PRESET_NAMES[view]} at ${sizeName(size)}`);
+    } catch (error) {
+      const timeout = sampleTimeout(error);
+      if (timeout === undefined) throw error;
+      recordTimeout(ACT_NAMES.enter(view), timeout);
+      continue;
+    }
     take(
       ACT_NAMES.enter(view),
       act.start === null || act.end === null
@@ -3841,30 +3899,54 @@ export async function takeActs(
     -1
   );
   if (lastPress >= 0) {
-    const traffic = watchApiRequests(page);
-    await page.goto("about:blank");
-    await gotoIssue(page, presetPath(seed.key, "dashboard"), LOAD_BOUND_MS);
-    await expectLoadSettled(traffic);
-    await expectPageQuiet(page);
-    for (const view of PRESSED_VIEWS.slice(0, lastPress + 1)) {
-      await settleAfter(
-        page,
-        async () => {
-          await armAct(page, "press", view);
-          await pickPreset(page, PRESET_NAMES[view], LOAD_BOUND_MS);
-          await actReading(page, `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`);
-        },
-        LOAD_BOUND_MS
-      );
+    const chain = PRESSED_VIEWS.slice(0, lastPress + 1);
+    const markChainTimedOut = (from: number, timeout: ActTimeout) => {
+      for (const view of chain.slice(from)) recordTimeout(ACT_NAMES.press(view), timeout);
+    };
+    let ready = true;
+    try {
+      const traffic = watchApiRequests(page);
+      await page.goto("about:blank");
+      await gotoIssue(page, presetPath(seed.key, "dashboard"), LOAD_BOUND_MS);
+      await expectLoadSettled(traffic);
       await expectPageQuiet(page);
-      // The act's record is frozen once the page answered it, which `actReading` waits for.
-      const act = await actReading(page, `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`);
-      take(
-        ACT_NAMES.press(view),
-        act.start === null || act.onScreen === null
-          ? undefined
-          : Math.round((act.onScreen - act.start) * 10) / 10
-      );
+    } catch (error) {
+      const timeout = sampleTimeout(error);
+      if (timeout === undefined) throw error;
+      markChainTimedOut(0, timeout);
+      ready = false;
+    }
+    if (ready) {
+      for (let at = 0; at < chain.length; at += 1) {
+        const view = chain[at];
+        if (view === undefined) continue;
+        let act: ActRecord;
+        try {
+          await settleAfter(
+            page,
+            async () => {
+              await armAct(page, "press", view);
+              await pickPreset(page, PRESET_NAMES[view], LOAD_BOUND_MS);
+              await actReading(page, `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`);
+            },
+            LOAD_BOUND_MS
+          );
+          await expectPageQuiet(page);
+          // The act's record is frozen once the page answered it, which `actReading` waits for.
+          act = await actReading(page, `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`);
+        } catch (error) {
+          const timeout = sampleTimeout(error);
+          if (timeout === undefined) throw error;
+          markChainTimedOut(at, timeout);
+          break;
+        }
+        take(
+          ACT_NAMES.press(view),
+          act.start === null || act.onScreen === null
+            ? undefined
+            : Math.round((act.onScreen - act.start) * 10) / 10
+        );
+      }
     }
   }
   return readings;

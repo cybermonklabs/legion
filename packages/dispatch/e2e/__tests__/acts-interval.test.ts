@@ -13,6 +13,8 @@ import {
   problems,
   report,
   reportJson,
+  type TimeoutRecord,
+  timedOut,
   tQuantile,
   welchInterval,
   withoutPass,
@@ -244,6 +246,54 @@ test("a set stops at 40 samples of each build whatever its intervals, and not at
   ).toBe(false);
 });
 
+test("mayStop ignores a wide act with a timeout, and still waits for MIN_SAMPLES rounds when every act has a timeout", () => {
+  const hit: TimeoutRecord = {
+    build: "base",
+    round: 10,
+    set: "first set",
+    words: "/issues/VIEWS-1/conversation never ended its load within 300000 ms",
+  };
+  // With no timeout, the wide act holds the set open at MIN_SAMPLES.
+  expect(
+    mayStop([
+      { base: tight(MIN_SAMPLES), head: tight(MIN_SAMPLES) },
+      { base: wide(MIN_SAMPLES), head: wide(MIN_SAMPLES) },
+    ])
+  ).toBe(false);
+  // Once the wide act has a timeout (9 base times + 1 base timeout = 10 rounds), it no longer holds
+  // the set open: mayStop decides over the clean acts alone.
+  expect(
+    mayStop([
+      { base: tight(MIN_SAMPLES), head: tight(MIN_SAMPLES) },
+      { base: wide(MIN_SAMPLES - 1), head: wide(MIN_SAMPLES), timeouts: [hit] },
+    ])
+  ).toBe(true);
+  // Even when every act has a timeout, the set does not stop before MIN_SAMPLES rounds.
+  const earlyHit: TimeoutRecord = { ...hit, round: 9 };
+  expect(
+    mayStop([{ base: tight(MIN_SAMPLES - 2), head: tight(MIN_SAMPLES - 1), timeouts: [earlyHit] }])
+  ).toBe(false);
+  // At MIN_SAMPLES rounds, when every act has a timeout, the set may stop.
+  expect(
+    mayStop([{ base: tight(MIN_SAMPLES - 1), head: tight(MIN_SAMPLES), timeouts: [hit] }])
+  ).toBe(true);
+  // Also when an act timed out on every single round (zero timed samples).
+  const nineEach = (build: "base" | "head"): TimeoutRecord[] =>
+    Array.from({ length: MIN_SAMPLES - 1 }, (_, at) => ({ ...hit, build, round: at + 1 }));
+  expect(
+    mayStop([{ base: [], head: [], timeouts: [...nineEach("base"), ...nineEach("head")] }])
+  ).toBe(false);
+  expect(
+    mayStop([
+      {
+        base: [],
+        head: [],
+        timeouts: [...nineEach("base"), hit, ...nineEach("head"), { ...hit, build: "head" }],
+      },
+    ])
+  ).toBe(true);
+});
+
 test("the builds are sampled base first and head first by turns", () => {
   expect([0, 1, 2, 3].map((round) => buildOrder(round).join(" then "))).toEqual([
     "base then head",
@@ -254,10 +304,15 @@ test("the builds are sampled base first and head first by turns", () => {
 });
 
 /** An act's result from the samples of its first set and, where it has one, its second. */
-function result(first: [number[], number[]], second?: [number[], number[]]): ActResult {
+function result(
+  first: [number[], number[]],
+  second?: [number[], number[]],
+  timeouts?: readonly TimeoutRecord[]
+): ActResult {
   return {
     first: compare(first[0], first[1]),
     ...(second === undefined ? {} : { second: compare(second[0], second[1]) }),
+    ...(timeouts === undefined ? {} : { timeouts }),
   };
 }
 
@@ -274,7 +329,7 @@ test("an act fails only where its interval lies wholly above 0 % in the second s
     ["slow once", result(slower(10), same(10))],
     ["not slow", result(same(10))],
   ]);
-  const { failed: failures, withoutPass: passless } = problems(results);
+  const { failed: failures, timedOut: timeouts, withoutPass: passless } = problems(results);
   expect(failures).toHaveLength(1);
   expect(failures[0]).toStartWith(
     "slow both times: first set head mean 130.5 ms of 10 samples, base mean 100.5 ms of 10"
@@ -282,6 +337,7 @@ test("an act fails only where its interval lies wholly above 0 % in the second s
   expect(failures[0]).toContain("second set");
   expect(failures[0]).toContain("half-width");
   expect(passless).toEqual([]);
+  expect(timeouts).toEqual([]);
   expect(failed(result(slower(10), slower(10)))).toBe(true);
   expect(failed(result(slower(10), same(10)))).toBe(false);
   expect(failed(result(same(10)))).toBe(false);
@@ -308,14 +364,64 @@ test("an act whose interval is wider than 5 % at the cap, in either set, has no 
   expect(withoutPass(result(same(10)))).toBe(false);
 });
 
-test("the report of an act holds each build's count, mean and samples, the interval, the flag and a flagged act's second set", () => {
+test("problems lists an act with a timeout even where its interval is narrow and unflagged, naming round, set, build and words", () => {
+  const hit: TimeoutRecord = {
+    build: "head",
+    round: 13,
+    set: "first set",
+    words: "/issues/VIEWS-1/conversation never ended its load within 300000 ms",
+  };
+  const noIntervalHit: TimeoutRecord = {
+    build: "base",
+    round: 1,
+    set: "first set",
+    words: "locator.focus: Timeout 120000ms exceeded.",
+  };
+  const narrowTimedOut = result(same(10), undefined, [hit]);
+  const results = new Map<string, ActResult>([
+    ["narrow with timeout", narrowTimedOut],
+    ["too few samples after timeouts", { timeouts: [noIntervalHit] }],
+    ["clean", result(same(10))],
+  ]);
+  const { failed: failures, timedOut: timeouts, withoutPass: passless } = problems(results);
+  expect(failures).toEqual([]);
+  expect(passless).toEqual([]);
+  expect(timeouts).toHaveLength(2);
+  expect(timeouts[0]).toContain("narrow with timeout:");
+  expect(timeouts[0]).toContain(
+    "first set round 13 head: /issues/VIEWS-1/conversation never ended its load within 300000 ms"
+  );
+  expect(timeouts[0]).toContain(
+    "first set head mean 100.5 ms of 10 samples, base mean 100.5 ms of 10"
+  );
+  expect(timeouts[1]).toBe(
+    "too few samples after timeouts: first set round 1 base: locator.focus: Timeout 120000ms exceeded."
+  );
+  expect(timedOut(narrowTimedOut)).toBe(true);
+  expect(timedOut(result(same(10)))).toBe(false);
+});
+
+test("the report of an act holds each build's count, mean and samples, the interval, the flag, a flagged act's second set and its timeouts", () => {
   const flaggedAct = report(result(slower(10), slower(10)));
   expect(flaggedAct.flagged).toBe(true);
   expect(flaggedAct.head).toEqual({ count: 10, mean: 130.5, samples: slower(10)[0] ?? [] });
-  expect(flaggedAct.base.count).toBe(10);
-  expect(typeof flaggedAct.interval.halfWidth).toBe("number");
+  expect(flaggedAct.base?.count).toBe(10);
+  expect(typeof flaggedAct.interval?.halfWidth).toBe("number");
   expect(flaggedAct.second?.head.count).toBe(10);
+  expect(flaggedAct.timeouts).toEqual([]);
   const quiet = report(result(same(10)));
   expect(quiet.flagged).toBe(false);
   expect("second" in quiet).toBe(false);
+  expect(quiet.timeouts).toEqual([]);
+  const hit: TimeoutRecord = {
+    build: "head",
+    round: 13,
+    set: "first set",
+    words: "/issues/VIEWS-1/conversation never ended its load within 300000 ms",
+  };
+  const withTimeout = report(result(same(10), undefined, [hit]));
+  expect(withTimeout.timeouts).toEqual([hit]);
+  const onlyTimeouts = report({ timeouts: [hit] });
+  expect(onlyTimeouts.flagged).toBe(false);
+  expect(onlyTimeouts.timeouts).toEqual([hit]);
 });
