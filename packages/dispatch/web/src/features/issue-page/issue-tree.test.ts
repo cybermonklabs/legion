@@ -751,10 +751,11 @@ test("a typed block's row and a chip naming it carry its words, not its directiv
 });
 
 // R1, R21: a chip names a block by the first line a row draws for it, read from the server's
-// reading of the block's words and never from its stored source, whose directive and markdown
-// are markup: where the read sent no reading, the chip draws no words of it, only the page's
-// word for its kind (R22). A chip naming a whole document names it by the page's word for it,
-// never by its file name.
+// reading of the block's words and never from its directive or its markdown, which are markup.
+// Where the read sent no reading, the stored-text reader reads the words from the excerpt the
+// read sent, its directive left out, once it has loaded (warmed above): the missing-tree fallback
+// draws the words the tree would have. A chip naming a whole document names it by the page's
+// word for it, never by its file name.
 test("a chip of a block draws the first line of its reading, and a document's chip its role word", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const plan = artifact("artifact-plan", "plan-md", "plan.md");
@@ -835,7 +836,7 @@ test("a chip of a block draws the first line of its reading, and a document's ch
   expect(line).not.toContain("**");
   expect(line).not.toContain(":::");
   expect(line).toBe("R2. The second statement.");
-  expect(otherPlacement(build(statement()))).toBe(NODE_TYPE_NAMES.requirement);
+  expect(otherPlacement(build(statement()))).toBe("R2. The second statement.");
   expect(
     nodeOf(root, blockNodeId("decisions-md", "d1"))?.chips.map((chip) => ({
       name: nameOf(chip),
@@ -845,11 +846,13 @@ test("a chip of a block draws the first line of its reading, and a document's ch
 });
 
 // R22: an id is no name a reader reads, and a chip that draws nothing names nothing. A block of
-// this issue the batched read answered for with no reading, or with one that holds no words, is
-// named by the page's word for its kind, which the blocks the tree read give. Another issue's
-// block is of no kind this page read, and a block the read has not answered for yet has no name
+// this issue the batched read answered for with a reading that holds no words is named by the
+// page's word for its kind, which the blocks the tree read give. A block the read sent words and
+// no reading for is named by those words, which the stored-text reader reads from its excerpt
+// once it has loaded (warmed above): the missing-tree fallback draws the words the tree would
+// have, another issue's block among them. A block the read has not answered for yet has no name
 // until it does (`answered: false`).
-test("a needs chip of a block the read sent no words for is named by its kind's word", () => {
+test("a needs chip of a block is named by its words, from the read's reading or its stored excerpt, and by its kind's word where they hold none", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const plan = artifact("artifact-plan", "plan-md", "plan.md");
   const bare = `dispatch://${KEY}/artifact/plan-md#b-t0`;
@@ -890,9 +893,9 @@ test("a needs chip of a block the read sent no words for is named by its kind's 
   });
 
   expect(nodeOf(root, blockNodeId("plan-md", "t1"))?.chips.map(drawnChip)).toEqual([
-    { answered: true, gone: false, label: "needs", name: NODE_TYPE_NAMES.plan_task, ref: bare },
+    { answered: true, gone: false, label: "needs", name: "Add the routes.", ref: bare },
     { answered: true, gone: false, label: "needs", name: NODE_TYPE_NAMES.plan_task, ref: ruled },
-    { answered: true, gone: false, label: "needs", name: "", ref: foreign },
+    { answered: true, gone: false, label: "needs", name: "Ship it.", ref: foreign },
     { answered: false, gone: false, label: "needs", name: "", ref: unread },
   ]);
 });
@@ -3747,7 +3750,9 @@ function planTasks(words: readonly string[], read: boolean): TreeNode {
 // once it is, an issue's address as its key alone, from the reading and, where the read sent none,
 // from the stored text; the punctuation that trails it stays where it stood. A chip naming the
 // block is a name, a title over one record, inside which an address reads as its short form, since
-// a name reads no other name; where the read sent no reading it draws the kind's word, as before.
+// a name reads no other name; where the read sent no reading, the stored-text reader reads the
+// task's words from its excerpt once it has loaded (warmed above), so the missing-tree fallback
+// draws the words the tree would have.
 test("a bare address in a node's line reads as written until it is named, from a reading and from stored text", async () => {
   const lines = [
     ["Do it as dispatch://CORE-2 says. Then more.", "Do it as dispatch://CORE-2 says."],
@@ -3771,7 +3776,7 @@ test("a bare address in a node's line reads as written until it is named, from a
       expect(task === undefined ? "" : nodeLineOf(task), sent).toBe(line);
     }
     expect(nodeOf(root, blockNodeId("plan-md", "t0"))?.chips.map(nameOf), sent).toEqual([
-      read ? "Do it as CORE-2 says." : NODE_TYPE_NAMES.plan_task,
+      "Do it as CORE-2 says.",
     ]);
   }
   // Named, the issue's address reads as its key alone, by the projection a row's line is drawn

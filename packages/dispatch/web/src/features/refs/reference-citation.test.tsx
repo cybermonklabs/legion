@@ -686,6 +686,37 @@ test("an ask target with no tree of its name is neither named nor unnamed until 
   }
 });
 
+// R3 and R8: a block whose words the batched read sent no tree of - a statement a decision shapes,
+// answered by a pod of a build that sends no trees - is named from the stored-text reader's
+// reading of the excerpt the read sent (`ReferenceTarget.name`), which loads lazily, as an ask's
+// question is. Until it has loaded the page publishes the block neither as named nor as one with
+// nothing to name it by, so no surface names it by its kind word meanwhile and keeps that word.
+test("a block target with no tree of its text is named from its stored excerpt once the stored-text reader has loaded, and neither named nor unnamed before it", async () => {
+  forgetStoredTextReader();
+  const statement = "dispatch://CORE-1/spec#b-r1";
+  const targets: ReferenceTarget[] = [
+    {
+      gone: false,
+      kind: "block",
+      name: "Every reading is **level** with the horizon.",
+      ref: statement,
+    },
+  ];
+  try {
+    const loading = targetNaming({ issue: issueDetails(), targets });
+    expect(loading.readings.has(statement), "named before its words were read").toBe(false);
+    expect(loading.unnamed.has(statement), "published as having no name").toBe(false);
+    await loadStoredTextReader();
+    const loaded = targetNaming({ issue: issueDetails(), targets });
+    expect(loaded.unnamed.has(statement)).toBe(false);
+    expect(namesOf({ issue: issueDetails(), targets }).get(statement)).toBe(
+      "Every reading is level with the horizon."
+    );
+  } finally {
+    await loadStoredTextReader();
+  }
+});
+
 /** A person whose login runs past a chip's room, so a citation naming them is cut where a row
  *  cuts a post's name as a chip, and whole where it draws the citation as it stands. */
 const LONG_LOGIN = "release-planner@example.test";

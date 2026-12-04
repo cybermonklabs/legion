@@ -74,14 +74,17 @@ export interface TreeContext {
  *   server's reading of its whole text (`ReferenceTarget.text_tree`), as a link to it titles it
  *   (R8); a chip names it by the first block of that reading that holds any words instead, so a
  *   decision's chip is its own heading (`refs/reference-names.tsx`'s `chipLineReading`). Where
- *   the read answered and sent no reading, or one that holds no words, a block of this issue
- *   whose document the tree read is named by the page's word for its kind (`NODE_TYPE_NAMES`),
- *   never by its id (R22), and so is one whose words project to none (`fallback`); another
- *   issue's block, whose kind no read of this page gives, by nothing, and a surface reads it
- *   itself. A block the read has not answered for yet has no name either, which the chip draws
- *   as not yet named (`NodeChip.answered`). The read's `name` for a block is its stored excerpt,
- *   which is the block's source: a typed block's directive and the markdown its words are
- *   written in are markup and no word of it (R21).
+ *   the read answered and sent no reading, the stored-text reader's reading of the block's stored
+ *   excerpt with its directive left out (`name`, `blockWords`) stands in its place
+ *   (`storedTextReading`), and until that reader has loaded the chip is not answered yet
+ *   (`NodeChip.answered`). Where the reading holds no words, a block
+ *   of this issue whose document the tree read is named by the page's word for its kind
+ *   (`NODE_TYPE_NAMES`), never by its id (R22), and so is one whose words project to none
+ *   (`fallback`); another issue's block, whose kind no read of this page gives, by nothing, and a
+ *   surface reads it itself. A block the read has not answered for yet has no name either, which
+ *   the chip draws as not yet named (`NodeChip.answered`). The read's `name` for a block is its
+ *   stored excerpt, which is the block's source: a typed block's directive and the markdown its
+ *   words are written in are markup and no word of it (R21).
  * - **A whole document** - a `spec` or an `artifact` reference naming no block - by the name a
  *   link to it reads (R8, `issueOrDocumentTitle`): an issue's spec by the issue's title, and any
  *   other document by its own name, which is its file name, each read as one text run
@@ -169,7 +172,7 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     return answered?.kind === "issue" && !answered.gone ? { title: answered.name } : undefined;
   };
   // How `reference` is named, `undefined` where nothing names it, and `null` where the stored-text
-  // reader has not read the name of a post the read sent no tree of yet.
+  // reader has not read the name of a post or the words of a block the read sent no tree of yet.
   const readingOf = (
     reference: string,
     target: ReferenceTarget | undefined,
@@ -181,8 +184,18 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       if (target === undefined) return undefined;
       const kind = kinds.get(nodeIdOfReference(reference) ?? "");
       const word = kind === undefined ? undefined : NODE_TYPE_NAMES[kind];
-      const whole = target.text_tree;
-      if (whole === undefined || firstWordedBlock(whole) === undefined) {
+      // The read's tree of the block's words, and where it sent none, the stored-text reader's
+      // reading of the excerpt it sent with its directive left out (`blockWords`), as a post's
+      // name is read below: `null` until that reader has loaded, so the chip is not answered
+      // rather than named by its kind word, and then the words the tree would have drawn.
+      const whole = storedTextReading(
+        blockWords(target.name),
+        target.text_tree,
+        "target-name",
+        target
+      );
+      if (whole === undefined) return null;
+      if (firstWordedBlock(whole) === undefined) {
         return word === undefined ? undefined : { words: word };
       }
       return word === undefined ? { tree: whole } : { fallback: word, tree: whole };
