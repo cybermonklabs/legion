@@ -113,20 +113,21 @@ func TestAReadThroughTheRowIndexAloneIsToldFromOneThatReadsAnother(t *testing.T)
 // TestAReadBeforeAMarkedCutsFirstPaintIsHeldToTheBudgetsOfAReadAfterIt: by the revised ruling
 // (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1), as
 // dispatch://INFRA-6238/comment/2ce75dbb-212c-4b4a-a238-3010911e9eb7 corrects it (INFRA-6238
-// Verification v15 k3), a read made before a marked cut's first paint is folded is held to the
-// budgets of a read after the fold. At the stated rate its database time is held to 150 ms for an
-// 84-day read with a compare range and to 60 ms for the 28-day read, and its server time to the
-// first paint's 400 ms; at ten times the stated rate its server time is held to the 400 ms, with
-// its database time counted inside it, so a database time over 150 ms or 60 ms prints a RECORD
-// line there and fails nothing. Each read over a bound is judged one FAIL line, or one RECORD line,
-// which names the read, that it was made before the fold, its time, its bound and the node; a read
-// within every bound is judged none, and one whose items differ from the read it is set beside
-// fails at either rate. k16's pg_sleep(0.2) control, 200 ms more database time on a read, fails
-// at the stated rate. Its RESULT line states the budgets.
+// Verification v15 k3), a read made before a marked cut's first paint is folded, as a held write's
+// read made before the merge of its cut's staged first paint is, is held to the budgets of a read
+// after the fold. At the stated rate its database time is held to 150 ms for an 84-day read with a
+// compare range and to 60 ms for the 28-day read, and its server time to the first paint's 400 ms;
+// at ten times the stated rate its server time is held to the 400 ms, with its database time
+// counted inside it, so a database time over 150 ms or 60 ms prints a RECORD line there and fails
+// nothing. Each read over a bound is judged one FAIL line, or one RECORD line, which names the
+// read, that it was made before the merge of its cut's staged first paint, its time, its bound and
+// the node; a read within every bound is judged none, and one whose items differ from the read it
+// is set beside fails at either rate. k16's pg_sleep(0.2) control, 200 ms more database time on a
+// read, fails at the stated rate. Its RESULT line states the budgets.
 func TestAReadBeforeAMarkedCutsFirstPaintIsHeldToTheBudgetsOfAReadAfterIt(t *testing.T) {
 	before := func(name string, ms, budget, serverMs float64, equal bool) staleRead {
 		return staleRead{check: "k16 held", name: name, line: "k16 held case=" + name, node: "node-7", against: name + "-ready",
-			dbMs: ms, budgetMs: budget, serverMs: serverMs, serverBudgetMs: budgetServerMs, equal: equal}
+			dbMs: ms, budgetMs: budget, serverMs: serverMs, serverBudgetMs: budgetServerMs, staged: true, equal: equal}
 	}
 	for _, row := range []struct {
 		name string
@@ -136,30 +137,30 @@ func TestAReadBeforeAMarkedCutsFirstPaintIsHeldToTheBudgetsOfAReadAfterIt(t *tes
 		fails, tenTimes, recorded []string
 	}{
 		{"an 84-day read at 151 ms of database time", before("list-84d-compare-held", 151, budget84Ms, 120, true),
-			[]string{"list-84d-compare-held", "before its cut's first paint was folded", "151.00 ms", "150 ms", "node-7"}, nil,
-			[]string{"list-84d-compare-held", "before its cut's first paint was folded", "151.00 ms", "150 ms", "node-7"}},
+			[]string{"list-84d-compare-held", "before the merge of its cut's staged first paint", "151.00 ms", "150 ms", "node-7"}, nil,
+			[]string{"list-84d-compare-held", "before the merge of its cut's staged first paint", "151.00 ms", "150 ms", "node-7"}},
 		{"an 84-day read one window back at 151 ms of database time", before("list-84d-compare-repo-past-held", 151, budget84Ms, 120, true),
-			[]string{"list-84d-compare-repo-past-held", "before its cut's first paint was folded", "151.00 ms", "150 ms", "node-7"}, nil,
+			[]string{"list-84d-compare-repo-past-held", "before the merge of its cut's staged first paint", "151.00 ms", "150 ms", "node-7"}, nil,
 			[]string{"list-84d-compare-repo-past-held", "151.00 ms", "150 ms"}},
 		{"a 28-day read at 61 ms of database time", before("list-28d-repo-held", 61, budget28Ms, 120, true),
-			[]string{"list-28d-repo-held", "before its cut's first paint was folded", "61.00 ms", "60 ms", "node-7"}, nil,
+			[]string{"list-28d-repo-held", "before the merge of its cut's staged first paint", "61.00 ms", "60 ms", "node-7"}, nil,
 			[]string{"list-28d-repo-held", "61.00 ms", "60 ms"}},
 		{"an 84-day read at 20 ms with 200 ms more database time, k16's pg_sleep(0.2) control", before("list-84d-compare-repo-held", 220, budget84Ms, 260, true),
-			[]string{"list-84d-compare-repo-held", "before its cut's first paint was folded", "220.00 ms", "150 ms", "node-7"}, nil,
+			[]string{"list-84d-compare-repo-held", "before the merge of its cut's staged first paint", "220.00 ms", "150 ms", "node-7"}, nil,
 			[]string{"list-84d-compare-repo-held", "220.00 ms", "150 ms"}},
 		{"a 28-day read at 15 ms with 200 ms more database time, k16's pg_sleep(0.2) control", before("list-28d-held", 215, budget28Ms, 250, true),
-			[]string{"list-28d-held", "before its cut's first paint was folded", "215.00 ms", "60 ms", "node-7"}, nil,
+			[]string{"list-28d-held", "before the merge of its cut's staged first paint", "215.00 ms", "60 ms", "node-7"}, nil,
 			[]string{"list-28d-held", "215.00 ms", "60 ms"}},
 		{"a read at 401 ms of server time", before("list-84d-compare-repo-held", 20, budget84Ms, 401, true),
-			[]string{"list-84d-compare-repo-held", "before its cut's first paint was folded", "401 ms", "400 ms", "node-7"},
-			[]string{"list-84d-compare-repo-held", "before its cut's first paint was folded", "401 ms", "400 ms", "node-7"}, nil},
+			[]string{"list-84d-compare-repo-held", "before the merge of its cut's staged first paint", "401 ms", "400 ms", "node-7"},
+			[]string{"list-84d-compare-repo-held", "before the merge of its cut's staged first paint", "401 ms", "400 ms", "node-7"}, nil},
 		{"a read whose server time the server did not log", before("list-28d-held", 20, budget28Ms, -1, true),
-			[]string{"list-28d-held", "before its cut's first paint was folded", "-1 ms", "400 ms", "node-7"},
-			[]string{"list-28d-held", "before its cut's first paint was folded", "-1 ms", "400 ms", "node-7"}, nil},
+			[]string{"list-28d-held", "before the merge of its cut's staged first paint", "-1 ms", "400 ms", "node-7"},
+			[]string{"list-28d-held", "before the merge of its cut's staged first paint", "-1 ms", "400 ms", "node-7"}, nil},
 		{"an 84-day read at 149 ms of database time and 399 ms of server time", before("list-84d-compare-held", 149, budget84Ms, 399, true), nil, nil, nil},
 		{"a read whose items differ", before("list-28d-held", 10, budget28Ms, 50, false),
-			[]string{"list-28d-held", "before its cut's first paint was folded", "other items", "list-28d-held-ready"},
-			[]string{"list-28d-held", "before its cut's first paint was folded", "other items", "list-28d-held-ready"}, nil},
+			[]string{"list-28d-held", "before the merge of its cut's staged first paint", "other items", "list-28d-held-ready"},
+			[]string{"list-28d-held", "before the merge of its cut's staged first paint", "other items", "list-28d-held-ready"}, nil},
 	} {
 		for _, tenTimes := range []bool{false, true} {
 			judged := &report{prefix: "RESULT", tenTimes: tenTimes}
@@ -322,9 +323,9 @@ func TestTheOpenP0ReadIsARecordAtThisSlice(t *testing.T) {
 }
 
 // TestAHeldWritesPhaseThatTimedTooFewReadsFails: the held-writes phase of k16 times the reads of
-// each cut a write marks while the fold of its first paints is held. A phase that timed fewer than
-// four such reads in all, or none of one of its writes, measured too little of that window to gate
-// it, and fails; one that timed four, one of each write at least, passes.
+// each cut a write marks while the merge of its staged first paints is held. A phase that timed
+// fewer than four such reads in all, or none of one of its writes, measured too little of that
+// window to gate it, and fails; one that timed four, one of each write at least, passes.
 func TestAHeldWritesPhaseThatTimedTooFewReadsFails(t *testing.T) {
 	t.Parallel()
 	writes := []string{"move-away", "move-back", "settings-save"}
@@ -333,7 +334,7 @@ func TestAHeldWritesPhaseThatTimedTooFewReadsFails(t *testing.T) {
 		timed map[string]int
 		fails []string
 	}{
-		{"no read made while a fold was held", map[string]int{}, []string{"0 reads", "fewer than 4", "move-away", "move-back", "settings-save"}},
+		{"no read made while a merge was held", map[string]int{}, []string{"0 reads", "fewer than 4", "move-away", "move-back", "settings-save"}},
 		{"three reads", map[string]int{"move-away": 1, "move-back": 1, "settings-save": 1}, []string{"3 reads", "fewer than 4"}},
 		{"four reads, none of the settings save", map[string]int{"move-away": 2, "move-back": 2}, []string{"settings-save"}},
 		{"four reads", map[string]int{"move-away": 2, "move-back": 1, "settings-save": 1}, nil},

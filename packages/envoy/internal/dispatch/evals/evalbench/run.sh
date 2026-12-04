@@ -22,9 +22,11 @@
 # record with its plan, k16's day rows and folds, the probe, k16's fallback, whose reads before and
 # after a stale cut's first paint is folded are held to the budgets of a read after it, k16's move
 # of the default repository away and back, timed to the end of each refold, and k16's held writes,
-# whose reads of each cut a write marks, made while the fold of its first paint is held, are held
-# to the same budgets (measure's own checks); after the runs this script greps the read path for a
-# read of events (k13) and judges the query keys of the list route at /api/v1 and /api/v2 (k16).
+# whose publishing commits fold the first paints of the cuts they mark into the staging tables and
+# whose reads of each such cut, made while the bench holds the merge of those staged first paints
+# into the stored figures, are held to the same budgets (measure's own checks); after the runs this
+# script greps the read path for a read of events (k13) and judges the query keys of the list route
+# at /api/v1 and /api/v2 (k16).
 # failure-day is this head over the fixture with a failure day added to it (evalbench's
 # -failure-day), whose paint is the Delivery timeline's alone; base is the base's paint, whose
 # bodies k8's size control

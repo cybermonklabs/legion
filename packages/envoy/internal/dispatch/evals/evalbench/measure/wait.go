@@ -137,8 +137,8 @@ func wait(ctx context.Context, r *report, o options) error {
 // of each poll, until they have caught up (consumerState.caughtUp) on two polls in a row, and
 // answers the state it read last and how long it waited; it fails once timeout has passed. polled,
 // where it is not nil, is handed each poll's state and the time since the wait began. It is the
-// wait the paint's runs follow (wait) and the one k16's held writes make before each read after a
-// fold (holdWrite).
+// wait the paint's runs follow (wait) and the one k16's held writes make before their reads after
+// the merge of a write's staged first paints (holdWrite).
 func awaitConsumers(ctx context.Context, pool *store.Pool, mode, build string, timeout time.Duration, polled func(consumerState, time.Duration)) (consumerState, time.Duration, error) {
 	started := time.Now()
 	var seen []heads

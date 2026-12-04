@@ -925,17 +925,25 @@ type evalValues struct {
 // of now's UTC day (evals.BuiltIn, one read of the serving records, made where an eval's rows are a
 // walk's), and for an offered range (evals.FiguresOffered: a window and a compare range each of a
 // length the Evals tab offers, of the projects' own rows or of the one repository named) the
-// stored figures of that cut (evals.ReadStoredFiguresIn: the read of how far each project is built
-// and which of its evals a stale mark of the cut names, then two primary-key reads of the evals
-// they serve), from which it states each eval they answer. An eval they cannot answer (an eval of
-// a project whose figures are not built yet, one whose rows in the cut a move of a default
-// repository moved and the refresher has not folded again, or one whose stored row was folded
-// under another fold key than the eval's) and every eval of any other read, one that names two or
-// more repositories among them, is stated from one read of the day rows of the window and the
-// compare range of those evals alone (evals.DayWindowIn, the rows of repos where it names any),
-// folded once the snapshot is committed (evalValues.items). Both answer the same bits
-// (evals.StoredFigures.SeriesValues). Each read reads every project the entries it reads are evals
-// of at once.
+// stored figures of that cut (evals.ReadStoredFiguresIn: the read of how far each project is
+// built, which of its evals a stale mark of the cut names, the end day the cut answers through and
+// which stagings the mark lays over the stored rows (evals' figuresThrough), then the staged rows
+// of each such staging (evals' readStagedPaints) and two primary-key reads of the evals they
+// serve), from which it states each eval they answer. A first paint of a marked cut is answered
+// from the stored figures with the staged figures its mark names laid over them: the first paint
+// the publishing commit of the write that marked it folded and staged (painted), and a batched
+// flip's staged figures of the cut where the mark lays them (staged_rebuild, evals' flipLaid). An
+// eval they do not answer (an eval of a project whose figures are not built yet; one the cut's mark
+// names, where the read is no first paint and the refold, newest end day first, has not come down
+// past its window and compare range; one whose stored row was folded under another fold key than
+// the eval's, where the read is no first paint; and every eval of a read that ends past the end day
+// the cut answers through, the end day the figures are built through or, while the cut's mark owes
+// its first paint, the one the mark holds it whole through, held_through) and every eval of any
+// other read, one of a length the Evals tab does not offer or that names two or more repositories
+// among them, is stated from one read of the day rows of the window and the compare range of those
+// evals alone (evals.DayWindowIn, the rows of repos where it names any), folded once the snapshot
+// is committed (evalValues.items). Both answer the same bits (evals.StoredFigures.SeriesValues).
+// Each read reads every project the entries it reads are evals of at once.
 func readEvalValues(ctx context.Context, tx pgx.Tx, entries []evals.Entry, deployRepo string, repos []string, ranges evalRanges, now time.Time) (evalValues, error) {
 	read := evalValues{entries: entries, ranges: ranges, values: make([][]evals.SeriesValues, len(entries))}
 	var err error
@@ -1271,7 +1279,7 @@ func (s *server) registerEval(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	change.Project, change.Caller = r.PathValue("key"), actor
+	change.Project, change.Caller, change.BuiltBy = r.PathValue("key"), actor, s.deps.Build
 	registered, err := s.registry().Register(r.Context(), change)
 	if err != nil {
 		s.writeEvalError(w, r, err)

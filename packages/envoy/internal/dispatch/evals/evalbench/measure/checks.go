@@ -643,22 +643,23 @@ const (
 // fallback measures, for k16, the read of a repository whose cut a default move has marked stale
 // and the refresher has not folded again yet (dispatch://INFRA-2916/artifact/decisions-md, "A
 // repository's cut is stored again"), and the same reads once the cut's first paint is folded: it
-// marks the project's cut of the deploy repository stale as a move's commit marks it
-// (eval_figure_cuts_stale), its first paint owed, and reads the paint's 84-day read with a compare
-// range and its 28-day read of that repository once more, as the paint measures each (measure),
-// and that 84-day read one window back (pastCase), which fold the day rows of the evals the mark
-// names while it owes its first paint and read every other eval's stored figures
-// (figuresThrough); then it folds the cut's first paint as the boot and a refresher pass fold it
-// before the rest of the refold (evals.FoldFirstPaint), timed, and makes the three reads again,
-// which all read the stored figures of the first paint: it holds the current window's ranges and
-// the ranges one window back (evals' firstPaintOf), where the rest of the cut's history, the
-// reads two windows back, is folded from the day rows until the refold comes down to it. It takes
-// the mark away again where it made it; then it does the same with the mark naming every eval, the
-// worst case (staleReads).
+// marks the project's cut of the deploy repository stale, its first paint owed, as a write marks a
+// cut no mark holds (eval_figure_cuts_stale; evals' markStaleCuts, staleMarkReads), and reads the
+// paint's 84-day read with a compare range and its 28-day read of that repository once more, as
+// the paint measures each (measure), and that 84-day read one window back (pastCase), which, while
+// the mark owes its first paint, read the stored figures as they stood, through the end day the
+// mark holds the cut whole through (held_through, figuresThrough); then it folds the cut's first
+// paint as the boot and a refresher pass fold it before the rest of the refold
+// (evals.FoldFirstPaint), timed, and makes the three reads again, which all read the stored
+// figures of the first paint: it holds the current window's ranges and the ranges one window back
+// (evals' firstPaintOf), where the rest of the cut's history, the reads two windows back, is folded
+// from the day rows until the refold comes down to it. It takes the mark away again where it made
+// it; then it does the same with the mark naming every eval, the worst case (staleReads).
 //
-// A reader meets a mark whose first paint is owed after every move of a default repository and
-// every rewrite of a settings change: the fold of each marked cut's first paint runs after the
-// commit that marks the cut and its drain, one transaction a cut (evals' foldMarkedFirstPaints).
+// A reader meets a mark whose first paint is owed wherever the write that made it leaves the first
+// paint to the refresher's first-paint batch of the mark (evals.FoldFirstPaint), which
+// evals.ReadStoredFiguresIn names, and none after a write whose publishing commit folded and staged
+// it (evals' commitPaints.record; heldWrites).
 // It meets one after a boot too: the boot folds the first paint of every marked cut, those of its
 // rename pass among them, but gives up after cmd/dispatch's firstPaintBootTimeout (30 s) and serves
 // anyway, leaving the rest to the refresher's next pass. The revised ruling
@@ -713,9 +714,9 @@ func (c *headChecks) fallback(measured []measuredCase, catalog map[int64]bool) {
 // with -stale-all; and one of the project's own rows (""), which the main Evals page reads and a
 // move marks for the evals of the owner keys it moves, naming every eval, its worst case, its reads
 // (list-84d-compare, list-28d and the first one window back) named with -stale-all. The reads made
-// after the first paint is folded, named with -ready, are what a reader meets once the fold after a
-// move's or a rewrite's commit, or a boot's fold, has committed; the reads made before it, what a
-// reader meets between that commit and that fold, and, under the mark naming every eval, what a
+// after the first paint is folded, named with -ready, are what a reader meets once the refresher's
+// first-paint batch of the mark, or a boot's fold, has committed; the reads made before it, what a
+// reader meets while a mark owes its first paint, and, under the mark naming every eval, what a
 // served read meets after a boot that gave up its fold (fallback). Each read
 // of the paint is compared with the paint's own read of the stored figures; each read one window
 // back (pastCase) with the same read made first, with no mark, from the stored figures, its line
@@ -839,10 +840,10 @@ func (s staleCase) names(tag string) (string, string) {
 // project's own rows, moved one window back, as a person who steps back a window reads it: its
 // window the 84 days ending 84 days before the live view's window end (through-1-84, through being
 // the last end day the figures are built through, FigureLead days after today), and its compare
-// range the 84 days before that. Under a mark a read of it folds the day rows of the evals the mark
-// names until the cut's first paint is folded, whose ranges include the ones one window back
-// (evals' firstPaintOf), and reads the stored figures of the first paint from then on, as the
-// reads of the current window do.
+// range the 84 days before that. Its ranges are of the cut's first paint (evals' firstPaintOf), so
+// under a mark a read of it reads the stored figures as they stood, through the end day the mark
+// holds (held_through), until the cut's first paint is folded, and the stored figures of the first
+// paint from then on, as the reads of the current window do.
 func (c *headChecks) pastCase(stored paintCase) (paintCase, error) {
 	at, err := url.Parse(stored.path)
 	if err != nil {
@@ -880,9 +881,17 @@ func (c *headChecks) pastCase(stored paintCase) (paintCase, error) {
 // why): opened once the flush of the mark's insert or of the fold before it has been waited out,
 // and closed flushWait after the group's last read that was made; each read prints its own
 // cache-read line beside the group's cache-window line.
+//
+// The mark holds the cut at the end day the project's figures are built through (held_through,
+// eval_figures_built.through), as evals' markStaleCuts and store's markRenamedCuts hold a cut no
+// mark held, since every mark writer sets it: a read of the cut answers through that end day while
+// the mark owes its first paint (evals' figuresThrough), so its first paints read the stored
+// figures as they stood, where a mark holding none would leave every read of its cut to fold the
+// day rows, which no mark a real write or the boot's rename pass leaves does.
 func (c *headChecks) staleMarkReads(ctx context.Context, catalog map[int64]bool, repo, build string, marked []string, tag string, cases []staleCase) {
 	inserted, err := c.pool.Exec(ctx, `
-		insert into eval_figure_cuts_stale (project_key, repo, generation, ready_through, next_day, evals) values ($1, $2, 1, null, null, $3)
+		insert into eval_figure_cuts_stale (project_key, repo, generation, ready_through, next_day, evals, held_through)
+		values ($1, $2, 1, null, null, $3, (select b.through from eval_figures_built b where b.project_key = $1))
 		on conflict (project_key, repo) do nothing
 	`, c.o.project, repo, marked)
 	if err != nil {
@@ -962,26 +971,29 @@ func (c *headChecks) staleMarkReads(ctx context.Context, catalog map[int64]bool,
 	judgeStaleReads(c.r, c.o.info, reads)
 }
 
-// staleRead is one read of a marked cut's first paint, made before the fold of that first paint or
-// after it: by the fallback under a mark it made (staleMarkReads) or by the held writes under a
-// write's own (holdWrite). check names the check its FAIL lines are of, name the read, line its
-// RESULT line and node the node it ran on; dbMs and serverMs are its database and server time
-// (serverMs below 0 where the server logged none); budgetMs is the paint's budget of the read it
-// repeats (budget84Ms for an 84-day read with a compare range, the current window's and the one a
-// window back, budget28Ms for the 28-day read) and serverBudgetMs the first paint's server budget
-// (budgetServerMs), none where zero; painted is whether the cut's first paint was folded before it,
-// and equal whether its items equal those of the read against names.
+// staleRead is one read of a marked cut's first paint: by the fallback under a mark it made
+// (staleMarkReads), made before the fold of that first paint or after it, or by the held writes
+// under a write's own (holdWrite), made before or after the merge of the first paint the write's
+// publishing commit folded and staged. check names the check its FAIL lines are of, name the read,
+// line its RESULT line and node the node it ran on; dbMs and serverMs are its database and server
+// time (serverMs below 0 where the server logged none); budgetMs is the paint's budget of the read
+// it repeats (budget84Ms for an 84-day read with a compare range, the current window's and the one
+// a window back, budget28Ms for the 28-day read) and serverBudgetMs the first paint's server budget
+// (budgetServerMs), none where zero; staged is whether it is a held write's read, painted whether
+// the cut's first paint was folded before it or, where staged, merged into the stored figures, and
+// equal whether its items equal those of the read against names.
 type staleRead struct {
 	check, name, line, node, against         string
 	dbMs, budgetMs, serverMs, serverBudgetMs float64
-	painted, equal                           bool
+	staged, painted, equal                   bool
 }
 
 // judgeStaleReads prints each read's line with its budgets and judges it by the revised ruling
 // (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1) as
 // dispatch://INFRA-6238/comment/2ce75dbb-212c-4b4a-a238-3010911e9eb7 corrects it (INFRA-6238
 // Verification v15 k3): a read of a marked cut's first paint, made before the fold of that first
-// paint or after it, is held to the budgets of a read after the fold, unless info. Its server time
+// paint or after it (a held write's: before or after the merge of its staged first paint), is held
+// to the budgets of a read after the fold, unless info. Its server time
 // is held to the first paint's 0.4 s at the stated rate and at ten times it. Its database time is
 // held to the paint's budget of the read it repeats (150 ms at 84 days with a compare range, 60 ms
 // at 28 days) at the stated rate; at ten times that rate it counts inside the 0.4 s, so a time over
@@ -991,11 +1003,17 @@ type staleRead struct {
 // the bench makes none. A read whose items differ from those of the read it is set beside fails at
 // either rate, made before the fold or after it, since the day rows and the stored figures answer
 // the same values (sameItems). Each FAIL or RECORD line names the read, whether it was made before
-// or after the fold, its time, its bound and the node.
+// or after the fold (a held write's: the merge of its cut's staged first paint), its time, its
+// bound and the node.
 func judgeStaleReads(r *report, info bool, reads []staleRead) {
 	for _, read := range reads {
 		when := "before its cut's first paint was folded"
-		if read.painted {
+		switch {
+		case read.staged && read.painted:
+			when = "after the merge of its cut's staged first paint"
+		case read.staged:
+			when = "before the merge of its cut's staged first paint"
+		case read.painted:
 			when = "after its cut's first paint was folded"
 		}
 		r.result("%s budget_ms=%.0f server_budget_ms=%.0f", read.line, read.budgetMs, read.serverBudgetMs)
@@ -1027,17 +1045,18 @@ const (
 // default repository to the end of its refold: it moves the default from the deploy repository
 // (legionbench.Repos[0]) to legionbench.Repos[1] as a person does (PUT
 // /api/v1/projects/{key}/default-repository), reads until the refresher has published it
-// (evals.PublishedDefaultIn), in the commit that marks the cuts it moves (evals.publishDefaults),
-// whose first paints are folded after it, and then until no cut stands marked
-// (eval_figure_cuts_stale), the end of the refold the refresher runs once that page has committed
-// (evals.refoldStaleCuts);
-// then it moves the default back the same way, so the runs after this one read the default they
-// read before. Each time runs from the write, and holds the refresher's wake; it is late by at
-// most movePoll. It first waits for any mark the fallback or the boot left to go, so the marks it
-// waits on are the move's own. A wait that ends past moveWait fails; once the move away has been
-// written, the move back is made whether or not its waits ended. Each move that comes to its end
-// prints a cache-window line after its own (moveDefault), its window from before its write to its
-// refold's end, which holds the refresher's publication and refold and the move's own polls.
+// (evals.PublishedDefaultIn), in the commit that marks the cuts it moves and folds their first
+// paints into the staging tables (evals.publishDefaults, evals' commitPaints), which the merge
+// after that commit writes into the stored figures (evals' mergeStagedPaints), and then until no
+// cut stands marked (eval_figure_cuts_stale), the end of the refold the refresher runs once that
+// page has committed (evals.refoldStaleCuts); then it moves the default back the same way, so the
+// runs after this one read the default they read before. Each time runs from the write, and holds
+// the refresher's wake; it is late by at most movePoll. It first waits for any mark the fallback or
+// the boot left to go, so the marks it waits on are the move's own. A wait that ends past moveWait
+// fails; once the move away has been written, the move back is made whether or not its waits
+// ended. Each move that comes to its end prints a cache-window line after its own (moveDefault),
+// its window from before its write to its refold's end, which holds the refresher's publication,
+// merge and refold and the move's own polls.
 func (c *headChecks) move() {
 	ctx := context.Background()
 	from, to := legionbench.Repos[0], legionbench.Repos[1]
@@ -1142,7 +1161,7 @@ func (c *headChecks) awaitNoMark(ctx context.Context) (int, error) {
 	}
 }
 
-// heldReadsLeast is the fewest reads the held writes must time while a fold is held, in all
+// heldReadsLeast is the fewest reads the held writes must time while a merge is held, in all
 // (judgeHeldWrites).
 const heldReadsLeast = 4
 
@@ -1172,16 +1191,19 @@ func compareHeldCuts(a, b heldCut) int {
 	return cmp.Or(strings.Compare(a.project, b.project), strings.Compare(a.repo, b.repo))
 }
 
-// heldMark is a write's mark of a cut (eval_figure_cuts_stale): its generation and the evals it
-// names, nil for every eval.
+// heldMark is a write's mark of a cut (eval_figure_cuts_stale): its generation, the evals it
+// names, nil for every eval, and the staging it points at (painted), whose staged rows hold the
+// cut's first paint the write's publishing commit folded.
 type heldMark struct {
 	generation int64
 	evals      []string
+	staging    int64
 }
 
 // heldWrites measures, for k16, the reads of the first paint of each cut a write marks made
-// between the write's publishing commit and the commit of the fold of that first paint, with the
-// fold held, as the revised ruling (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1)
+// between the write's publishing commit, which folds and stages that first paint, and the commit
+// of the merge of the staged first paint into the stored figures, with the merge held, as the
+// revised ruling (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1)
 // gates them, at the stated rate and at ten times it, by the bounds of each rate (judgeStaleReads):
 // three writes, one after the other
 // (holdWrite). The first moves the project's default repository from legionbench.Repos[0] to
@@ -1195,7 +1217,7 @@ type heldMark struct {
 // did not come to its end left it at another (restoreDefault), and saves the settings back as they
 // were, each not held, and waits for the refold of each, so the runs after this one read the
 // default and the settings they read before. The phase fails where it timed fewer than
-// heldReadsLeast reads made while a fold was held, or none of one write (judgeHeldWrites).
+// heldReadsLeast reads made while a merge was held, or none of one write (judgeHeldWrites).
 func (c *headChecks) heldWrites(catalog map[int64]bool) {
 	ctx := context.Background()
 	names := []string{"move-away", "move-back", "settings-save"}
@@ -1341,44 +1363,53 @@ func (c *headChecks) restoreSettings(ctx context.Context, settings delivery.Deli
 	c.r.result("k16 held settings-saved-back production_jobs=%q refold_done_ms=%d", settings.ProductionJobNames, time.Since(started).Milliseconds())
 }
 
-// holdWrite makes write with the fold of the first paints it owes held, and answers how many reads
-// it timed while the fold was held and whether it came to its end. It first waits for every mark
-// to go (awaitNoMark), so the marks that stand after the write are the write's own. Before the
-// write a connection of the bench's own takes eval_range_figures and eval_day_figures in share mode
-// in a transaction, as Slice 7's tests hold the fold (evals' holdMarkingWrites): that blocks every
-// write of a stored figure and no read, so the fold of each first paint the write owes (evals'
-// foldMarkedFirstPaints after the publishing commit and its drain, and the refold of the pass)
-// waits for it. It waits for the write's publishing commit (heldMarks), makes each read of the
-// first paint of each cut the write marked (cutCases), named -held, and reads the write's marks
-// back through the holding transaction: each still owes its first paint at the generation the
-// write made, so every read was made before its cut's fold. Then it ends the transaction, waits
-// until no mark of the write owes its first paint (awaitPainted), waits once as the paint's runs
-// wait before they measure (awaitConsumers, here bound by moveWait: the consumers caught up on two
-// polls in a row), and makes each read again, named -held-ready. Once a cut's first paint is
-// folded the refresher goes on to refold the rest of its history and runs the passes that wakes,
+// holdWrite makes write with the merge of the first paints its publishing commit stages held, and
+// answers how many reads it timed while the merge was held and whether it came to its end. It
+// first waits for every mark to go (awaitNoMark), so the marks that stand after the write are the
+// write's own. Before the write a connection of the bench's own takes eval_range_figures and
+// eval_day_figures in share mode in a transaction, as Slice 7's tests hold the merge (evals'
+// holdMarkingWrites): that blocks every write of a stored figure and no read. The publishing
+// commit writes none: it folds the first paint of each cut it marks into the staging tables and
+// points the cut's mark at that staging (painted; evals' commitPaints.record), so it commits under
+// the hold, while the merge after the commit and its drain, which writes the staged rows into the
+// stored figures and points the marks at nothing (evals' mergeStagedPaints), and the refold of the
+// pass wait for it. It waits for the publishing commit (heldMarks) and makes each read of the first
+// paint of each cut whose mark points at a staging (cutCases), named -held: just before each it
+// reads the cut's mark on the pool (markOf), and makes and counts the read only where the mark
+// still points at the staging heldMarks saw, which the read's RESULT line states (mark_staging and
+// mark_generation, as that read found them); a read whose mark points elsewhere is not made or
+// counted, and fails, naming it. Then it reads those marks back through the holding transaction:
+// each still points at its staging at the generation the write made, so every counted read was
+// made before its cut's merge. Then it ends the transaction, waits until no mark of those cuts
+// points at a staging (awaitMerged: the merge has committed), waits once as the paint's runs wait
+// before they measure (awaitConsumers, here bound by moveWait: the consumers caught up on two polls
+// in a row), and makes each read again, named -held-ready. Once a cut's staged first paint is
+// merged the refresher goes on to refold the rest of its history and runs the passes that wakes,
 // beside any read, and a -held-ready read made while they ran once counted 143 to 379 ms of
 // database time over 20 to 23 statements where its own server time was 33 to 90 ms over 12; after
-// the wait the reads measure their stored-figures reads as reads after the fold, with that refold
+// the wait the reads measure their stored-figures reads as reads after the merge, with that refold
 // done. The reads write nothing and wake no pass, so one wait serves them all; it takes at least
-// lagPolls+2 polls, a minute. One RESULT line names the write, how
-// long its publication took, the cuts it marked, the reads made while its fold was held and how
-// long the folds took once let go; each read is judged by judgeStaleReads, each -held read's items
-// set beside its -held-ready read's. A wait past moveWait fails, naming the write.
+// lagPolls+2 polls, a minute. One RESULT line names the write, how long its publication took, the
+// cuts whose marks it pointed at a staging (cuts_staged), the reads made while its merge was held
+// and how long the merge took once let go (merged_ms); each read is judged by judgeStaleReads,
+// each -held read's items set beside its -held-ready read's. A wait past moveWait fails, naming
+// the write.
 //
 // The -held reads and the -held-ready reads are each made back to back, with no wait between two of
 // them (dispatch://INFRA-6238/comment/96fc59e0-e5d7-4546-b971-ab5ea448fbc5), each read printing its
 // own cache-read line and each group under one cacheWindow: group=held under the hold, opened where
-// the publication's window closed, and group=held-ready after awaitConsumers, opened once the flush
-// of awaitConsumers' polls has been waited out. The write
-// itself prints two window=write lines (cacheWindowLine): its publication's, from before the hold
-// is taken, once the flush of the polls before it has been waited out, to flushWait after the
-// publishing commit, under the hold; and its folds', once let go, from the -held group's close (or
-// publication's where no -held read ran) to flushWait after awaitPainted's end, which counts the
-// start of the refold after the folds too. published_ms and folded_ms are taken before those waits,
-// so neither moves them. A backend that begins another transaction before it flushes keeps its
-// counts until that transaction ends, so where the refresher folds on the connection it committed
-// the publication on, the publication's blocks may be counted only once the fold the hold blocks
-// has committed, in the folds' window.
+// the publication's window closed, which counts the reads of the marks before the -held reads too,
+// and group=held-ready after awaitConsumers, opened once the flush of awaitConsumers' polls has been
+// waited out. The write itself prints two window=write lines (cacheWindowLine): its publication's
+// (phase=publication), from before the hold is taken, once the flush of the polls before it has
+// been waited out, to flushWait after the publishing commit, under the hold; and its merge's
+// (phase=merge), once let go, from the -held group's close (or the publication's where no -held
+// read ran) to flushWait after awaitMerged's end, which counts the start of the refold after the
+// merge too. published_ms and merged_ms are taken before those waits, so neither moves them. A
+// backend that begins another transaction before it flushes keeps its counts until that
+// transaction ends, so where the refresher merges on the connection it committed the publication
+// on, the publication's blocks may be counted only once the merge the hold blocks has committed,
+// in the merge's window.
 func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, write heldWrite) (int, bool) {
 	node := cmp.Or(c.o.node, "unnamed")
 	if _, err := c.awaitNoMark(ctx); err != nil {
@@ -1388,7 +1419,7 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 	publication := openCacheWindow(ctx, c.pool, nil)
 	conn, err := c.pool.Dedicated(ctx, "evalbench k16 held")
 	if err != nil {
-		c.r.fail("k16 held write=%s: open the connection that holds the fold: %v", write.name, err)
+		c.r.fail("k16 held write=%s: open the connection that holds the merge: %v", write.name, err)
 		return 0, false
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
@@ -1416,10 +1447,13 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 	publication.close(ctx, c.pool, started.Add(publishedAfter))
 	c.r.result("%s", cacheWindowLine(fmt.Sprintf("write=held-%s phase=publication", write.name), "write", publication))
 	heldGroup := openCacheWindow(ctx, c.pool, publication.after)
+	// heldRead is one -held read, with the cut's mark as the read of it just before the -held read
+	// found it, pointing at the write's staging.
 	type heldRead struct {
 		cut  heldCut
 		read paintCase
 		held measuredCase
+		mark markNow
 	}
 	var reads []heldRead
 	cuts := slices.SortedFunc(maps.Keys(marks), compareHeldCuts)
@@ -1432,12 +1466,22 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 		for _, one := range cases {
 			run := one
 			run.name = one.name + "-held"
+			mark, err := c.markOf(ctx, cut)
+			if err != nil {
+				c.r.fail("k16 held write=%s cut=%s/%q: %s: %v", write.name, cut.project, cut.repo, run.name, err)
+				continue
+			}
+			if !mark.pointsAt(marks[cut].staging) {
+				c.r.fail("k16 held write=%s cut=%s/%q: %s: at the read's start the cut's mark %s, where the write's publishing commit pointed it at the staging %d, so the read could follow the merge of its cut's staged first paint; it is not made or counted",
+					write.name, cut.project, cut.repo, run.name, mark, marks[cut].staging)
+				continue
+			}
 			got, err := measure(ctx, c.pool, c.client, c.o, run, catalog)
 			if err != nil {
 				c.r.fail("k16 held write=%s cut=%s/%q: %s: %v", write.name, cut.project, cut.repo, run.name, err)
 				continue
 			}
-			reads = append(reads, heldRead{cut: cut, read: one, held: got})
+			reads = append(reads, heldRead{cut: cut, read: one, held: got, mark: mark})
 		}
 	}
 	from := publication.after
@@ -1450,44 +1494,45 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 			one.held.name, write.name, one.cut.project, one.cut.repo), ownBlocks(one.held.own)))
 	}
 	c.r.result("%s", cacheWindowLine(fmt.Sprintf("group=held write=%s", write.name), "group", heldGroup))
-	projects, repos, generations := make([]string, len(cuts)), make([]string, len(cuts)), make([]int64, len(cuts))
+	projects, repos := make([]string, len(cuts)), make([]string, len(cuts))
+	generations, stagings := make([]int64, len(cuts)), make([]int64, len(cuts))
 	for index, cut := range cuts {
-		projects[index], repos[index], generations[index] = cut.project, cut.repo, marks[cut].generation
+		projects[index], repos[index], generations[index], stagings[index] = cut.project, cut.repo, marks[cut].generation, marks[cut].staging
 	}
-	var owed int
+	var pointed int
 	if err := holder.QueryRow(ctx, `
 		select count(*) from eval_figure_cuts_stale s
-		join unnest($1::text[], $2::text[], $3::bigint[]) as w(project_key, repo, generation) using (project_key, repo, generation)
-		where s.ready_through is null
-	`, projects, repos, generations).Scan(&owed); err != nil {
+		join unnest($1::text[], $2::text[], $3::bigint[], $4::bigint[]) as w(project_key, repo, generation, staging) using (project_key, repo, generation)
+		where s.painted = w.staging
+	`, projects, repos, generations, stagings).Scan(&pointed); err != nil {
 		c.r.fail("k16 held write=%s: read the write's marks back through the hold: %v", write.name, err)
 		return 0, false
 	}
-	if owed != len(cuts) {
-		c.r.fail("k16 held write=%s: %d of the %d cuts the write marked still owed their first paints at the write's generation once its reads were made, though the fold was held, so a read may have been made after its cut's fold; no read of it is counted",
-			write.name, owed, len(cuts))
+	if pointed != len(cuts) {
+		c.r.fail("k16 held write=%s: %d of the %d cuts whose marks the write pointed at its staging still pointed there at the write's generation once its reads were made, though the merge was held, so a read may have been made after its cut's merge; no read of it is counted",
+			write.name, pointed, len(cuts))
 		return 0, false
 	}
-	folds := openCacheWindow(ctx, c.pool, from)
+	merge := openCacheWindow(ctx, c.pool, from)
 	if err := holder.Rollback(ctx); err != nil {
 		c.r.fail("k16 held write=%s: let go of the stored figures: %v", write.name, err)
 		return 0, false
 	}
 	released := time.Now()
-	if err := c.awaitPainted(ctx, projects, repos); err != nil {
-		c.r.fail("k16 held write=%s: once the fold was let go: %v", write.name, err)
+	if err := c.awaitMerged(ctx, projects, repos); err != nil {
+		c.r.fail("k16 held write=%s: once the merge was let go: %v", write.name, err)
 		return 0, false
 	}
-	foldedAfter := time.Since(released)
-	folds.close(ctx, c.pool, released.Add(foldedAfter))
-	c.r.result("%s", cacheWindowLine(fmt.Sprintf("write=held-%s phase=fold", write.name), "write", folds))
+	mergedAfter := time.Since(released)
+	merge.close(ctx, c.pool, released.Add(mergedAfter))
+	c.r.result("%s", cacheWindowLine(fmt.Sprintf("write=held-%s phase=merge", write.name), "write", merge))
 	build, err := serverBuild(ctx, c.o.url)
 	if err != nil {
-		c.r.fail("k16 held write=%s: read the server's build, which the wait before the reads after the fold holds the consumers to: %v", write.name, err)
+		c.r.fail("k16 held write=%s: read the server's build, which the wait before the reads after the merge holds the consumers to: %v", write.name, err)
 		return 0, false
 	}
 	if _, _, err := awaitConsumers(ctx, c.pool, c.o.mode, build, moveWait, nil); err != nil {
-		c.r.fail("k16 held write=%s: before the reads after the fold: %v", write.name, err)
+		c.r.fail("k16 held write=%s: before the reads after the merge: %v", write.name, err)
 		return 0, false
 	}
 	var judged []staleRead
@@ -1500,26 +1545,28 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 			named = strconv.Itoa(len(marked))
 		}
 		// read is one -held or -held-ready read as judgeStaleReads judges it, equal naming whether
-		// the -held read's items are the -held-ready read's.
-		read := func(got measuredCase, painted, equal bool, against string) staleRead {
+		// the -held read's items are the -held-ready read's, and mark what its line states of the
+		// cut's mark at the read's start (held's, for a -held read; none for a -held-ready one).
+		read := func(got measuredCase, painted, equal bool, against, mark string) staleRead {
 			return staleRead{check: "k16 held", name: fmt.Sprintf("%s (write %s, cut %s %q)", got.name, write.name, one.cut.project, one.cut.repo),
 				node: node, against: against, dbMs: dbMs(got.own), budgetMs: got.budgetMs, serverMs: got.serverMs, serverBudgetMs: got.serverBudgetMs,
-				painted: painted, equal: equal,
-				line: fmt.Sprintf("k16 held write=%s cut_project=%s cut_repo=%q case=%s marked_evals=%s status=%d db_ms=%.2f statements=%d server_ms=%.0f body_bytes=%d gzip_bytes=%d items_equal=%t node=%s",
-					write.name, one.cut.project, one.cut.repo, got.name, named, got.status, dbMs(got.own), len(got.own), got.serverMs, len(got.body), gzipSize(got.body), equal, node)}
+				staged: true, painted: painted, equal: equal,
+				line: fmt.Sprintf("k16 held write=%s cut_project=%s cut_repo=%q case=%s marked_evals=%s%s status=%d db_ms=%.2f statements=%d server_ms=%.0f body_bytes=%d gzip_bytes=%d items_equal=%t node=%s",
+					write.name, one.cut.project, one.cut.repo, got.name, named, mark, got.status, dbMs(got.own), len(got.own), got.serverMs, len(got.body), gzipSize(got.body), equal, node)}
 		}
+		held := fmt.Sprintf(" mark_staging=%d mark_generation=%d", *one.mark.staging, one.mark.generation)
 		run := one.read
 		run.name = one.read.name + "-held-ready"
 		ready, err := measure(ctx, c.pool, c.client, c.o, run, catalog)
 		if err != nil {
 			c.r.fail("k16 held write=%s cut=%s/%q: %s: %v", write.name, one.cut.project, one.cut.repo, run.name, err)
-			judged = append(judged, read(one.held, false, false, run.name+", which was not made"))
+			judged = append(judged, read(one.held, false, false, run.name+", which was not made", held))
 			continue
 		}
 		readyEnd = ready.t1
 		readyLines = append(readyLines, cacheReadLine(fmt.Sprintf("case=%s write=%s cut_project=%s cut_repo=%q", run.name, write.name, one.cut.project, one.cut.repo), ownBlocks(ready.own)))
 		equal := sameItems(one.held.body, ready.body)
-		judged = append(judged, read(one.held, false, equal, run.name), read(ready, true, equal, one.held.name))
+		judged = append(judged, read(one.held, false, equal, run.name, held), read(ready, true, equal, one.held.name, ""))
 	}
 	if !readyEnd.IsZero() {
 		readyGroup.close(ctx, c.pool, readyEnd)
@@ -1528,26 +1575,27 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 		c.r.result("%s", line)
 	}
 	c.r.result("%s", cacheWindowLine(fmt.Sprintf("group=held-ready write=%s", write.name), "group", readyGroup))
-	c.r.result("k16 held write=%s published_ms=%d cuts_marked=%d held_reads=%d folded_ms=%d poll_ms=%d node=%s", write.name, publishedAfter.Milliseconds(),
-		len(cuts), len(reads), foldedAfter.Milliseconds(), movePoll.Milliseconds(), node)
+	c.r.result("k16 held write=%s published_ms=%d cuts_staged=%d held_reads=%d merged_ms=%d poll_ms=%d node=%s", write.name, publishedAfter.Milliseconds(),
+		len(cuts), len(reads), mergedAfter.Milliseconds(), movePoll.Milliseconds(), node)
 	judgeStaleReads(c.r, c.o.info, judged)
 	return len(reads), true
 }
 
-// heldMarks waits, every movePoll, for write's publishing commit, made while the fold of the first
-// paints it owes is held: the row it publishes stands at it (heldWrite.published) and the marks the
-// commit made stand, each owing its first paint (owedMarks), every mark that does being the
-// write's, since none stood before it (holdWrite). It answers them, by cut. It fails where the
-// publication stands with no mark owing a first paint, and once moveWait has passed, naming that
-// the publication did not commit while the fold was held: a head whose publishing transaction folds
-// the first paints waits for the hold.
+// heldMarks waits, every movePoll, for write's publishing commit, made while the merge of the first
+// paints it stages is held: the row it publishes stands at it (heldWrite.published) and the marks
+// the commit made stand, each pointing at the staging that holds its cut's first paint
+// (stagedMarks), every mark that does being the write's, since none stood before it (holdWrite).
+// It answers them, by cut, each with its generation, its evals and its staging. It fails where the
+// publication stands with no mark pointing at a staging, and once moveWait has passed, naming that
+// the publication did not commit while the merge was held: a head whose publishing transaction
+// writes a stored figure waits for the hold.
 func (c *headChecks) heldMarks(ctx context.Context, write heldWrite, started time.Time) (map[heldCut]heldMark, error) {
 	for {
 		published, err := write.published(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("read whether the write is published: %w", err)
 		}
-		marks, err := c.owedMarks(ctx)
+		marks, err := c.stagedMarks(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -1555,53 +1603,93 @@ func (c *headChecks) heldMarks(ctx context.Context, write heldWrite, started tim
 		case published && len(marks) > 0:
 			return marks, nil
 		case published:
-			return nil, errors.New("its publication committed with no cut marked owing its first paint, so no read of a marked cut is held")
+			return nil, errors.New("its publication committed with no mark of a cut pointing at a staging, so no read of a staged first paint is held")
 		case time.Since(started) > moveWait:
-			return nil, fmt.Errorf("its publication did not commit while the fold was held: %s after the write the row it publishes does not stand at it (%d cuts stand marked owing their first paints)",
+			return nil, fmt.Errorf("its publication did not commit while the merge was held: %s after the write the row it publishes does not stand at it (%d cuts stand marked pointing at a staging)",
 				moveWait, len(marks))
 		}
 		time.Sleep(movePoll)
 	}
 }
 
-// owedMarks reads the marks of the stored figures' cuts that owe their first paint
-// (eval_figure_cuts_stale, ready_through null), by cut.
-func (c *headChecks) owedMarks(ctx context.Context) (map[heldCut]heldMark, error) {
-	rows, err := c.pool.Query(ctx, `select project_key, repo, generation, evals from eval_figure_cuts_stale where ready_through is null`)
+// stagedMarks reads the marks of the stored figures' cuts that point at a staging
+// (eval_figure_cuts_stale, painted not null), by cut, each with its generation, its evals and its
+// staging.
+func (c *headChecks) stagedMarks(ctx context.Context) (map[heldCut]heldMark, error) {
+	rows, err := c.pool.Query(ctx, `select project_key, repo, generation, evals, painted from eval_figure_cuts_stale where painted is not null`)
 	if err != nil {
-		return nil, fmt.Errorf("read the marks that owe their first paints: %w", err)
+		return nil, fmt.Errorf("read the marks that point at a staging: %w", err)
 	}
 	marks := map[heldCut]heldMark{}
 	var cut heldCut
 	var mark heldMark
-	if _, err := pgx.ForEachRow(rows, []any{&cut.project, &cut.repo, &mark.generation, &mark.evals}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&cut.project, &cut.repo, &mark.generation, &mark.evals, &mark.staging}, func() error {
 		marks[cut] = mark
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("read the marks that owe their first paints: %w", err)
+		return nil, fmt.Errorf("read the marks that point at a staging: %w", err)
 	}
 	return marks, nil
 }
 
-// awaitPainted reads, every movePoll, how many of the cuts of projects and repos (one cut at each
-// index) stand marked owing their first paint, until none does: the fold of each has committed, or
-// the refold has ended and taken its mark away. It fails once moveWait has passed.
-func (c *headChecks) awaitPainted(ctx context.Context, projects, repos []string) error {
+// markNow is a cut's mark as a read of it on the pool found it (markOf): found false where no mark
+// held the cut, and else its generation and the staging it pointed at (painted, nil for none).
+type markNow struct {
+	found      bool
+	generation int64
+	staging    *int64
+}
+
+// pointsAt reports whether m was a mark pointing at staging.
+func (m markNow) pointsAt(staging int64) bool {
+	return m.found && m.staging != nil && *m.staging == staging
+}
+
+// String says how m stood, as a FAIL line names it.
+func (m markNow) String() string {
+	switch {
+	case !m.found:
+		return "stood no longer"
+	case m.staging == nil:
+		return fmt.Sprintf("pointed at no staging at generation %d", m.generation)
+	}
+	return fmt.Sprintf("pointed at the staging %d at generation %d", *m.staging, m.generation)
+}
+
+// markOf reads cut's mark on the pool (eval_figure_cuts_stale), as it stands when the read runs.
+func (c *headChecks) markOf(ctx context.Context, cut heldCut) (markNow, error) {
+	mark := markNow{found: true}
+	err := c.pool.QueryRow(ctx, `select generation, painted from eval_figure_cuts_stale where project_key = $1 and repo = $2`, cut.project, cut.repo).
+		Scan(&mark.generation, &mark.staging)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return markNow{}, nil
+	}
+	if err != nil {
+		return markNow{}, fmt.Errorf("read the cut's mark: %w", err)
+	}
+	return mark, nil
+}
+
+// awaitMerged reads, every movePoll, how many of the cuts of projects and repos (one cut at each
+// index) stand marked pointing at a staging (painted), until none does: the merge of the first
+// paints staged for them has committed (evals' mergeStagedPaint, which points the marks at
+// nothing), or the refold has ended and taken the mark away. It fails once moveWait has passed.
+func (c *headChecks) awaitMerged(ctx context.Context, projects, repos []string) error {
 	started := time.Now()
 	for {
-		var owed int
+		var staged int
 		if err := c.pool.QueryRow(ctx, `
 			select count(*) from eval_figure_cuts_stale s
 			join unnest($1::text[], $2::text[]) as w(project_key, repo) using (project_key, repo)
-			where s.ready_through is null
-		`, projects, repos).Scan(&owed); err != nil {
-			return fmt.Errorf("count the cuts that owe their first paints: %w", err)
+			where s.painted is not null
+		`, projects, repos).Scan(&staged); err != nil {
+			return fmt.Errorf("count the cuts whose marks point at a staging: %w", err)
 		}
-		if owed == 0 {
+		if staged == 0 {
 			return nil
 		}
 		if time.Since(started) > moveWait {
-			return fmt.Errorf("%d of the %d cuts the write marked still owe their first paints %s after the fold was let go", owed, len(projects), moveWait)
+			return fmt.Errorf("%d of the %d cuts whose marks the write pointed at its staging still point at a staging %s after the merge was let go", staged, len(projects), moveWait)
 		}
 		time.Sleep(movePoll)
 	}
@@ -1627,10 +1715,10 @@ func (c *headChecks) cutCases(cut heldCut) ([]paintCase, error) {
 	return []paintCase{list84, list28, past}, nil
 }
 
-// judgeHeldWrites prints how many reads the held writes timed while a fold was held, by write
+// judgeHeldWrites prints how many reads the held writes timed while a merge was held, by write
 // (writes, in order), and fails where they timed fewer than heldReadsLeast in all or none of one
 // write: a phase that timed so few measured too little of the window between a write's publishing
-// commit and the fold of its first paints to gate it.
+// commit and the merge of its staged first paints to gate it.
 func judgeHeldWrites(r *report, writes []string, timed map[string]int) {
 	total, counts := 0, make([]string, len(writes))
 	for index, write := range writes {
@@ -1639,11 +1727,11 @@ func judgeHeldWrites(r *report, writes []string, timed map[string]int) {
 	}
 	r.result("k16 held reads_timed=%d by_write=[%s] least=%d", total, strings.Join(counts, ","), heldReadsLeast)
 	if total < heldReadsLeast {
-		r.fail("k16 held: the held writes timed %d reads made while a fold was held, fewer than %d", total, heldReadsLeast)
+		r.fail("k16 held: the held writes timed %d reads made while a merge was held, fewer than %d", total, heldReadsLeast)
 	}
 	for _, write := range writes {
 		if timed[write] == 0 {
-			r.fail("k16 held: the held writes timed no read made while the fold of the write %s was held", write)
+			r.fail("k16 held: the held writes timed no read made while the merge of the write %s was held", write)
 		}
 	}
 }
