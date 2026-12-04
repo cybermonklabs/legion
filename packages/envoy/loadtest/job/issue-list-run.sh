@@ -156,8 +156,9 @@
 #                 QueryKey in cmd/dispatch at the head with DISPATCH_BASE_SERVER at that server,
 #                 DISPATCH_TEST_DATABASE_URL at the Job's own Postgres and ISSUE_LIST_V1_SCALE=1,
 #                 which turns on the Scale(7558) and Scale(75580) part, under go test -timeout of
-#                 3 h 20 min (ISSUE_LIST_TEST_TIMEOUT), inside the mode's 4-hour deadline less its
-#                 setup, so a test that hangs prints its panic and its log reaches the bucket.
+#                 3 h 20 min (ISSUE_LIST_TEST_TIMEOUT), which one pod's run fits under, inside the
+#                 mode's deadline, so a test that hangs prints its panic and its log reaches the
+#                 bucket.
 #   lint-counts   c-quality's counts. golangci-lint at the quality adapter's pin
 #                 (tools/quality/internal/tools/golangci.go, GolangciVersion), installed as the
 #                 adapter installs it, with the base's .golangci.yml, over ./internal/dispatch/... and
@@ -225,8 +226,8 @@
 #   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
 #   ISSUE_LIST_WORK         default /scratch, the build scratch claim
 #   ISSUE_LIST_TEST_TIMEOUT each test run's -test.timeout and v1-same's go test -timeout. Unset, it
-#                           is 2h, and 3h20m for v1-same, below its 4-hour deadline less its
-#                           setup; set, it is every mode's
+#                           is 2h, and 3h20m for v1-same, which one pod's run fits under, inside
+#                           its deadline; set, it is every mode's
 #   ISSUE_LIST_EVENTS, ISSUE_LIST_SESSIONS, ISSUE_LIST_WARMUP, ISSUE_LIST_DURATION
 #                           load's, heap-only's and v2-tenfold's writes a second, sessions, warm-up
 #                           and window: 20.6, 1000, 5m, and 30m for load and v2-tenfold and 10m for
@@ -411,35 +412,47 @@ render_mode() {
       class=default deadline=16200 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     check-stream)
-      # class: Spot: the run is cheap to rerun and ends well inside the time the Spot class's use
-      # rule gives a pod that cannot resume.
-      # deadline: [placeholder] about 1.5 h estimated with the base: one D/api test binary at the
-      # head and one at the base, each a few minutes, and the Scale(7558) and Scale(75580) corpora
+      # class: Spot: the run is cheap to rerun, and one pod of it ends inside the 4 h the Spot
+      # class's use rule gives a pod that cannot resume.
+      # deadline: [measured] 2 h 44 min (9,840 s) with the base in the run check-stream-3, from its
+      # pod's start to its end (03:33Z to 06:17Z on 2026-12-04): one D/api test binary at the head
+      # and one at the base, each a few minutes, and the Scale(7558) and Scale(75580) corpora
       # seeded by each scale test of each run, the two other B's runs among them (about ten of
-      # 75,580 issues); 4 h is more than twice that.
+      # 75,580 issues). A reclaim starts the pod again from the start, and the Job's
+      # activeDeadlineSeconds counts from the Job's start, so the deadline holds the first run, a
+      # reclaim at its end, the start of the new pod's node and one full rerun: twice the run plus
+      # 30 min, 2 x 9,840 s + 1,800 s = 21,480 s, rounded up to the next 1,800 s: 21,600 s (6 h),
+      # under the class's 43,200 s. At 4 h, a reclaim after the first 1 h 16 min (14,400 s less
+      # the run) left the rerun too little time: [measured] the run check-stream-5's first pod was
+      # reclaimed at 1 h 51 min (its node's shutdown), and the Job failed with DeadlineExceeded at
+      # 4 h.
       # cpu: [placeholder] 4 requested and 8 at most: the compile of the D/api package and its
       # dependencies, then one test at a time (the scale tests run alone) and the Job's Postgres.
       # memory: [placeholder] the D/api test binary's compile (about 2.5 GiB at -N -l in the issue
       # pod, more optimized and with parallel packages), the heap test's process with the 75,580
       # listing buffered by its control, and Postgres with gVisor's page cache of the corpora.
-      class=spot deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
+      class=spot deadline=21600 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
       ;;
     v1-same)
-      # class: Spot, as check-stream.
-      # deadline: [measured] in the run v1-same-1, on 8 CPUs: about 3 min from the container's
-      # start to the test binary's (the clone, the Job's Postgres, the base server's build and the
-      # cmd/dispatch test binary's); then each corpus with its own seed: Production about 19 min
-      # (1,159.82 s), Scale(7558) about 1 min (67.64 s) and Scale(75580) about 1 h 50 min: its seed
-      # about 18 min, 16 present reads of 6 to 12 s and 16 reads at a cut of about 4 to 6.5 min
-      # each (261 to 383 s on either build: such a read stays buffered on both, so its time is the
-      # base's), where the run's 2-hour go test timeout stopped it at 5,942.60 s, in the 16th. That
-      # is about 2 h 15 min in all; 4 h is the most the Spot class's use rule gives a pod that
-      # cannot resume, and go test has 3h20m of it (test_timeout), so Go's own timeout prints the
-      # goroutines before Kubernetes ends the pod.
+      # class: Spot, as check-stream: one pod of it ends inside the 4 h the Spot class's use rule
+      # gives a pod that cannot resume.
+      # deadline: [measured] 2 h 56 min (10,560 s) in the run v1-same-2, on 8 CPUs, from its pod's
+      # start to its end (03:23Z to 06:20Z on 2026-12-04): the clone, the Job's Postgres, the base
+      # server's build and the cmd/dispatch test binary's, then each corpus with its own seed,
+      # Production, Scale(7558) and Scale(75580), whose 16 reads at a cut take about 4 to 6.5 min
+      # each ([measured] 261 to 383 s on either build in the run v1-same-1: such a read stays
+      # buffered on both, so its time is the base's). As check-stream's, the deadline holds the
+      # first run, a reclaim at its end, the start of the new pod's node and one full rerun: twice
+      # the run plus 30 min, 2 x 10,560 s + 1,800 s = 22,920 s, rounded up to the next 1,800 s:
+      # 23,400 s (6 h 30 min), under the class's 43,200 s. At 4 h, a reclaim after the first
+      # 1 h 4 min (14,400 s less the run) leaves the rerun too little time, and a reclaim comes at
+      # any time: [measured] the run v1-same-4's first pod was reclaimed at 28 min. go test has
+      # 3h20m of one pod (test_timeout), which v1-same-2's run fits under, so Go's own timeout
+      # prints the goroutines before Kubernetes ends the pod.
       # cpu: [placeholder] 4 requested and 8 at most: the builds, then two servers and Postgres.
       # memory: [placeholder] the builds, two servers each answering the 75,580-issue listing (the
       # base buffers it whole), and Postgres with gVisor's page cache.
-      class=spot deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
+      class=spot deadline=23400 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
       ;;
     lint-counts)
       # class: Spot, as check-stream.
@@ -2409,8 +2422,8 @@ quality=${ISSUE_LIST_QUALITY_REPORT:-}
 cpus=${ISSUE_LIST_CPUS:-}
 work=${ISSUE_LIST_WORK:-/scratch}
 # v1-same's go test reads its whole matrix, which outlasts 2 h (render_mode's row has the run that
-# measured it), so its default is 3h20m, under its 4-hour deadline less its setup, and Go's own
-# timeout prints its goroutines before Kubernetes ends the pod.
+# measured it), so its default is 3h20m, which one pod's run fits under, inside its deadline, and
+# Go's own timeout prints its goroutines before Kubernetes ends the pod.
 case $mode in
   v1-same) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-3h20m} ;;
   *) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-2h} ;;

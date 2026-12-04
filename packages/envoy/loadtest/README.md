@@ -3830,7 +3830,7 @@ mode, which the script's header describes in full:
   `DISPATCH_BASE_SERVER` at that server and `ISSUE_LIST_V1_SCALE=1` (`cmd/dispatch/README.md`,
   "Tests"),
   under `go test -timeout` of 3 h 20 min where `ISSUE_LIST_TEST_TIMEOUT` is unset (2 h for the other modes' test runs),
-  inside the mode's 4-hour deadline less its setup,
+  which one pod's run fits under, inside the mode's deadline,
   so a test that hangs prints its panic and its log reaches the bucket.
 - `lint-counts`, c-quality's counts: golangci-lint at the quality adapter's pin, with the base's
   `.golangci.yml`, over `./internal/dispatch/...` and `./cmd/dispatch/...` at the base and at the
@@ -3896,7 +3896,8 @@ so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run o
 `heap-only` likewise with a 2-hour deadline, which holds two runs of about 38 minutes with the kinds phase among them (`render_mode`'s row),
 `v2-explain` likewise with a 4.5-hour deadline, about twice its run's estimate (`render_mode`'s row: the Tenfold seed's commit, priority_members' deferred triggers, about an hour of it),
 `v2-tenfold` likewise with a 4.5-hour deadline, which holds two runs of about 2 h 10 min: `v2-explain-1`'s measured seed, the step, the judge and the totals (`render_mode`'s row),
-and the other modes on Spot.
+and the other modes on Spot, `check-stream` with a 6-hour deadline and `v1-same` with a 6.5-hour one,
+each of which holds one full rerun after a reclaim at the first run's end: twice its measured run plus 30 minutes (`render_mode`'s row).
 The image and the bucket are the deployment's, named at render and never in the repository, which is public:
 
 ```bash
