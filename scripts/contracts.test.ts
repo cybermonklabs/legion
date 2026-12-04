@@ -915,6 +915,69 @@ describe("bun run contracts:check", () => {
       expect(done.stderr).toContain("gomod/consts/generated.go");
       expect(done.stderr).toContain("writes Go from TypeScript");
     }, 120_000);
+
+    // A pin names a module by its path, never by a pattern of it. The derive step writes no Go, so
+    // the Go-from-TypeScript rule says nothing here, and go reads no gomod/pin.mod.
+    const npmGenerator =
+      "generator: {kind: npm, package: openapi-typescript, pin: packages/contracts/package.json}";
+    const goLibrary =
+      'generator: {kind: go-library, module: "github.com/a+b/lib", pin: gomod/pin.mod}';
+
+    test("fails on a Go library whose module is required only as a pattern of it would read", () => {
+      const root = fixture();
+      edit(root, "contracts/register/fixture-doc.yaml", npmGenerator, goLibrary);
+      write(root, "gomod/pin.mod", "module fixturepin\n\nrequire github.com/aab/lib v1.0.0\n");
+      const done = run(root, ["--check"]);
+      expect(done.exitCode).not.toBe(0);
+      expect(done.stderr).toContain("github.com/a+b/lib is not required in gomod/pin.mod");
+    }, 120_000);
+
+    test("passes on a Go library its pin requires by its exact path", () => {
+      const root = fixture();
+      edit(root, "contracts/register/fixture-doc.yaml", npmGenerator, goLibrary);
+      write(root, "gomod/pin.mod", "module fixturepin\n\nrequire github.com/a+b/lib v1.0.0\n");
+      const done = run(root, ["--check"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+    }, 120_000);
+
+    // A Go tool is pinned by a tool directive of its whole path: the start of a longer tool's path
+    // is another tool.
+    test("fails on a Go tool whose path only starts the tool tools/go.mod names", () => {
+      const root = fixture();
+      edit(
+        root,
+        "contracts/register/fixture-doc.yaml",
+        npmGenerator,
+        "generator: {kind: go-tool, module: github.com/x/gen}"
+      );
+      write(
+        root,
+        "tools/go.mod",
+        "module fixturetools\n\ngo 1.22\n\ntool github.com/x/gen/v2/cmd/gen\n"
+      );
+      const done = run(root, ["--check"]);
+      expect(done.exitCode).not.toBe(0);
+      expect(done.stderr).toContain("github.com/x/gen has no tool directive in tools/go.mod");
+    }, 120_000);
+
+    test("passes on a Go tool tools/go.mod names by its whole path", () => {
+      const root = fixture();
+      edit(
+        root,
+        "contracts/register/fixture-doc.yaml",
+        npmGenerator,
+        "generator: {kind: go-tool, module: github.com/x/gen/v2/cmd/gen}"
+      );
+      write(
+        root,
+        "tools/go.mod",
+        "module fixturetools\n\ngo 1.22\n\ntool github.com/x/gen/v2/cmd/gen\n"
+      );
+      const done = run(root, ["--check"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+    }, 120_000);
   });
 
   test("writes nothing into the tree", () => {

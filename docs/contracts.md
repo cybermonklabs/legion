@@ -18,7 +18,7 @@ The program that writes a shape holds its one source, and every other copy is ge
 A shape goes from Go, to the document Go emits (OpenAPI or JSON Schema), to the TypeScript generated from that document.
 A zod schema is the source only where TypeScript alone reads and writes the shape.
 `bun run contracts:check` fails on a step that writes Go from TypeScript, except a `packages/contracts/scripts/gen-go.ts` step whose output names the child that ends it: `envelope`, `closed-sets` or `events` (`scripts/contracts.ts#checkRegister`).
-A TypeScript file a step's command names is its `ts_closure`, so its imports are read as its inputs, or one of the step's declared inputs or outputs (`scripts/contracts.ts#stepProblems`).
+A TypeScript file a step's command names is its `ts_closure`, so its relative imports are read as its inputs (`bun build --packages=external` follows no package specifier, a workspace package's included), or one of the step's declared inputs or outputs (`scripts/contracts.ts#stepProblems`).
 
 ## Generators and their versions
 
@@ -65,6 +65,8 @@ Until it also refuses a tracked output no entry marks and a split header, the re
 
 A package a client imports to read the wire imports the standard library and named leaf packages only: no `net/http` and no server package.
 `packages/envoy/listenerwire/deps_test.go` holds it for the listener's wire package.
+A wire package holds protocol declarations only, among them pure helpers that construct, parse or validate those declarations, and no transport or server implementation.
+Held by review.
 
 ## The export-map rule
 

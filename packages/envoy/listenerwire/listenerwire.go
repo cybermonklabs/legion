@@ -35,7 +35,6 @@ package listenerwire
 
 import (
 	"encoding/json"
-	"net/http"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
@@ -54,7 +53,7 @@ import (
 // other than a refill, which is their 503. Its bus failing, which asking again can clear, it
 // answers 503 with Retry-After: 1, never this. The listener writes it through this constant, and
 // Outage excepts it.
-const FaultStatus = http.StatusInternalServerError
+const FaultStatus = 500
 
 // Outage reports whether status, the answer of a route of the listener's API to a caller that
 // presents the listener's bearer token, is the listener not answering now, which asking again a

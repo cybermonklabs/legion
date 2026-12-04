@@ -54,6 +54,7 @@ readers:
   - {path: packages/daemon/internal/intake, releases: [legion-v]}
   - {path: packages/daemon/internal/dispatch, releases: [legion-v]}
   - {path: packages/envoy-client/src/delivery.ts, releases: [pi-envoy-v, pi-legion-v, claude-envoy-v]}
+  - {path: packages/envoy-client/src/stream-topics.ts, releases: [pi-envoy-v, claude-envoy-v]}
   - {path: packages/claude-envoy/src, releases: [claude-envoy-v]}
   - {path: packages/pi-envoy/extensions, releases: [pi-envoy-v]}
 compatibility: corpus
