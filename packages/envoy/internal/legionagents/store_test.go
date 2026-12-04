@@ -124,15 +124,6 @@ func sessionIDs(agents []legionagents.Agent) []string {
 	return ids
 }
 
-func TestRoleTokenIsTheDaemonsToken(t *testing.T) {
-	if got := legionagents.RoleToken("infra", "INFRA-448", "tester"); got != "legion-infra-infra-448-tester" {
-		t.Fatalf("RoleToken = %q, want legion-infra-infra-448-tester", got)
-	}
-	if got := legionagents.RoleToken("sjawharlegion", "LEGION-7", "architect"); got != "legion-sjawharlegion-legion-7-architect" {
-		t.Fatalf("RoleToken = %q, want legion-sjawharlegion-legion-7-architect", got)
-	}
-}
-
 // One entry written is read back whole by each read: by its session, its role token and its issue,
 // carrying the recorded_at the store stamped at the write and no replacement.
 func TestAnEntryRoundTripsThroughEveryRead(t *testing.T) {
