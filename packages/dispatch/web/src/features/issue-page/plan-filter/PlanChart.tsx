@@ -351,18 +351,20 @@ export function PlanChart({
         rows.find((place) => place.row.kind === "bar") ??
         rows[0]
       )?.key;
-  // The places drawn now (`useRowChunks`): at a cold open the first screens' worth of rows and
-  // every place up to the ones the page is taking the reader to of its own accord - the task the
-  // address names, the tab stop - so the landing, the focus and the reader's place find their row
-  // in the first frame; the rest come in chunks, each in a task of its own, below those. A key
-  // that goes to a step not drawn yet draws through it first (`chunks.drawThrough`).
+  // The places drawn now (`useRowChunks`): at a cold open the places that fill two screens, as
+  // the tree lays them out, and every place up to the ones the page is taking the reader to of
+  // its own accord - the task the address names, the tab stop - so the landing, the focus and
+  // the reader's place find their row in the first frame; the rest come in chunks, each in a task
+  // of its own, below those. A key that goes to a step not drawn yet draws through it first
+  // (`chunks.drawThrough`).
   const placeThrough = (match: (place: DrawnPlace) => boolean): number => rows.findIndex(match) + 1;
   const chunks = useRowChunks(
     rows.length,
     Math.max(
       placeThrough((place) => place.key === tabStop),
       land === undefined ? 0 : placeThrough((place) => place.task.id === land)
-    )
+    ),
+    tree
   );
   const drawn = useMemo(() => rows.slice(0, chunks.count), [chunks.count, rows]);
 

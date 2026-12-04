@@ -195,21 +195,21 @@ const STATEMENT_HEADS = "[data-spec-body] [data-spec-statement]";
  * of the outline does, and the focus on a decision's line puts that decision's. An address
  * naming a statement (`/spec#b-<block>`) puts the focus on it (R10, R19).
  *
- * A view of many statements draws the statements that fill two screens in its first drawing, and
- * the rest below them in chunks, each in a task of its own (`useRowChunks`), the tree carrying
- * `data-rows-pending` until every statement is drawn: drawn at once, the statements of the
- * largest issues held the main thread for seconds. The statement an address or the Contents list
- * names is drawn in the first drawing, with those before it, and a key that moves to a statement
- * not drawn yet draws through it first.
+ * A view of many statements draws the statements that fill two screens, as the tree lays them
+ * out, in its first drawing, and the rest below them in chunks, each in a task of its own
+ * (`useRowChunks`), the tree carrying `data-rows-pending` until every statement is drawn: drawn
+ * at once, the statements of the largest issues held the main thread for seconds. The statement
+ * an address or the Contents list names is drawn in the first drawing, with those before it, and
+ * a key that moves to a statement not drawn yet draws through it first.
  */
 export function SpecFilterBody({ reader, ...props }: SpecFilterBodyProps): ReactNode {
   const reads = useSpecReads(props.issue);
   const on = stateIn(SPEC_STATES, useStateOn());
   const list = useSpecList({ on, reader, reads, ...props });
-  // The body draws the first screens' statements and the rest in chunks (`useRowChunks`), which
-  // counts the statements the body holds when it is first drawn. A body first drawn with none -
-  // its reads not answered yet, or answered with no statement - would count none, be done at
-  // once, and draw the statements that arrive whole, in one task. So the body is drawn anew as
+  // The body draws the statements that fill two screens and the rest in chunks (`useRowChunks`),
+  // which counts the statements the body holds when it is first drawn. A body first drawn with
+  // none - its reads not answered yet, or answered with no statement - would count none, be done
+  // at once, and draw the statements that arrive whole, in one task. So the body is drawn anew as
   // its first statement comes, when it has no row to lose, and chunks what it holds then.
   const [listed, setListed] = useState(false);
   if (!listed && list.rows.length > 0) setListed(true);
@@ -655,13 +655,13 @@ function SpecBody({
     onOwnEdit: noteEdit,
     onReport: reportHere,
   });
-  // The statements drawn now (`useRowChunks`): at a cold open the first screens' worth and every
-  // statement up to the ones the page is taking the reader to of its own accord - the one the
-  // address names and the one the Contents list asked for - so the landing, the focus and the
-  // reader's place find their row in the first frame; the rest come in chunks, each in a task of
-  // its own, below those. A key that goes to a statement not drawn yet draws through it first
-  // (`chunks.drawThrough`).
-  const chunks = useRowChunks(rows.length, rowsThrough(rows, [reveal, request?.id]));
+  // The statements drawn now (`useRowChunks`): at a cold open the statements that fill two
+  // screens, as the tree lays them out, and every statement up to the ones the page is taking
+  // the reader to of its own accord - the one the address names and the one the Contents list
+  // asked for - so the landing, the focus and the reader's place find their row in the first
+  // frame; the rest come in chunks, each in a task of its own, below those. A key that goes to a
+  // statement not drawn yet draws through it first (`chunks.drawThrough`).
+  const chunks = useRowChunks(rows.length, rowsThrough(rows, [reveal, request?.id]), tree);
   const drawnRows = useMemo(() => rows.slice(0, chunks.count), [chunks.count, rows]);
   const drawnStatements = useMemo(
     () => firstStatements({ groups, others }, chunks.count),

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { CHUNK_ROWS, firstRowCount } from "./row-chunks";
+import { CHUNK_ROWS, fillsFirstScreens, firstRowCount } from "./row-chunks";
 
 /** How many of the outline's rows to draw (`useRowChunks`). */
 export interface RowChunks {
@@ -24,6 +24,16 @@ export interface RowChunks {
  * answers, so no row drawn earlier moves or is drawn again: the rows are a prefix of the list,
  * and a chunk adds the next rows to the end of it.
  *
+ * The first commit draws one chunk of rows (or the `needed`), and fills the two screens by
+ * measuring: before the first paint, in a layout effect, the hook reads where the rows drawn end -
+ * the bottom of `holder`, the element that holds them, in the viewport's coordinates - and while
+ * that is above the foot of the second screen it draws one chunk more in the same layout phase, so
+ * the first paint holds them. It never draws past `firstRowCount` rows: no row is shorter than the
+ * least height that count is taken from, so that many fill the screens whatever the rows are, and
+ * it is all the first commit draws where the document lays nothing out to measure. Rows that
+ * stand several times that height - a spec's statements - end the second screen after a few
+ * chunks' worth at most, and the rest wait for the chunks after the first paint.
+ *
  * Every row is drawn once every row has been, and the count follows the list from then on: a
  * live update, a fold, a filter or a zoom draws its new list whole, as it always did, and never
  * starts over from the first rows. The list a tree is opened on draws in chunks, so a view
@@ -33,8 +43,12 @@ export interface RowChunks {
  * the opening, a request or a key names - and raises the count in the render that asks, so the
  * commit that draws such a row holds it, and the count never goes back down.
  */
-export function useRowChunks(total: number, needed: number): RowChunks {
-  const [limit, setLimit] = useState(() => Math.max(firstRowCount(window.innerHeight), needed));
+export function useRowChunks(
+  total: number,
+  needed: number,
+  holder: RefObject<HTMLElement | null>
+): RowChunks {
+  const [limit, setLimit] = useState(() => Math.max(CHUNK_ROWS, needed));
   const [done, setDone] = useState(false);
   if (!done && needed > limit) setLimit(needed);
   const wanted = Math.min(Math.max(limit, needed), total);
@@ -43,6 +57,27 @@ export function useRowChunks(total: number, needed: number): RowChunks {
   // Where every row is drawn nothing is left to draw, whatever index asks.
   const drawn = useRef(Number.POSITIVE_INFINITY);
   drawn.current = done ? Number.POSITIVE_INFINITY : count;
+  // The first commit fills the first screens before it is painted: a commit that ends short of
+  // them, with rows to come and fewer than `firstRowCount` drawn, draws one chunk more, and a
+  // state set in a layout effect is rendered and committed before the browser paints. It ends at
+  // the first commit that fills them, that has no row to add or no element to measure, or that
+  // has drawn what the window can hold of the least rows. Every commit after is a chunk's.
+  const filling = useRef(true);
+  useLayoutEffect(() => {
+    if (!filling.current) return;
+    const element = holder.current;
+    const bound = firstRowCount(window.innerHeight);
+    if (
+      done ||
+      element === null ||
+      count >= bound ||
+      fillsFirstScreens(element.getBoundingClientRect().bottom, window.innerHeight)
+    ) {
+      filling.current = false;
+      return;
+    }
+    setLimit(Math.min(count + CHUNK_ROWS, bound));
+  }, [count, done, holder]);
   // The next chunk comes in a task of its own, once this count is on the page: the rows drawn
   // now and one chunk more.
   useEffect(() => {

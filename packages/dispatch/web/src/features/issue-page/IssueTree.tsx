@@ -427,12 +427,12 @@ export function IssueTree({
   // The rows that carry the conversation's current point (R12). `rows` is a new list at every
   // render, so there is nothing to memoise this on.
   const points = pointMarks(rows, point);
-  // The rows drawn now (`useRowChunks`): at a cold open the first screens' worth and every row up
-  // to the ones the page is taking the reader to of its own accord - the node an address names,
-  // the open question the page opens on where no address names one (`opening`, below), the node
-  // the Contents list asked for, the node a key is going to (`wanted`) - so the landing, the
-  // focus and the reader's place find their row in the first frame; the rest come in chunks, each
-  // in a task of its own, below those.
+  // The rows drawn now (`useRowChunks`): at a cold open the rows that fill two screens, as the
+  // tree's own element lays them out, and every row up to the ones the page is taking the reader
+  // to of its own accord - the node an address names, the open question the page opens on where
+  // no address names one (`opening`, below), the node the Contents list asked for, the node a key
+  // is going to (`wanted`) - so the landing, the focus and the reader's place find their row in
+  // the first frame; the rest come in chunks, each in a task of its own, below those.
   const opensOnQuestion = rootRow && target === undefined;
   const waitingQuestion = useMemo(
     () =>
@@ -443,7 +443,8 @@ export function IssueTree({
   );
   const chunks = useRowChunks(
     rows.length,
-    rowsThrough(rows, [target?.id, waitingQuestion, request?.id, wanted])
+    rowsThrough(rows, [target?.id, waitingQuestion, request?.id, wanted]),
+    body
   );
   const drawnRows = chunks.count < rows.length ? rows.slice(0, chunks.count) : rows;
 

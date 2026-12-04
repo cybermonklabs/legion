@@ -220,17 +220,17 @@ export function queryTyped(query: string): boolean {
  * the reader may move it on. A reader who acted since they followed the address keeps the focus
  * where they put it, and the tab stop where it was.
  *
- * A view of many checks draws the groups whose first row is among the rows that fill two screens
- * in its first drawing, each whole - its checks and its control for the rest - and the other
- * groups below them in chunks, each in a task of its own (`useRowChunks`), the tree carrying
- * `data-rows-pending` until every group is drawn: drawn at once, the checks of the largest
- * issues held the main thread for seconds. The row an address names, the group it names by its
- * fixed fragment and the tab stop are drawn in the first drawing, with the groups before them; a
- * key that moves to a row not drawn yet draws through it first, and a group drawn stays drawn
- * whatever a press of another group's control adds above it.
+ * A view of many checks draws the groups whose first row is among the rows that fill two screens,
+ * as the tree lays them out, in its first drawing, each whole - its checks and its control for
+ * the rest - and the other groups below them in chunks, each in a task of its own
+ * (`useRowChunks`), the tree carrying `data-rows-pending` until every group is drawn: drawn at
+ * once, the checks of the largest issues held the main thread for seconds. The row an address
+ * names, the group it names by its fixed fragment and the tab stop are drawn in the first
+ * drawing, with the groups before them; a key that moves to a row not drawn yet draws through it
+ * first, and a group drawn stays drawn whatever a press of another group's control adds above it.
  */
 export function VerificationFilterBody(props: VerificationFilterBodyProps): ReactNode {
-  // The body draws the first screens' groups and the rest in chunks (`useRowChunks`), which
+  // The body draws the groups that fill two screens and the rest in chunks (`useRowChunks`), which
   // counts the rows the body holds when it is first drawn, and it holds none until its three
   // reads have answered. A body first drawn before that would count none, be done at once, and
   // draw the groups that arrive whole, in one task. So the body is drawn anew once they answer,
@@ -452,13 +452,17 @@ function VerificationBody({
   // issue's row as above. With no address naming a row the stop is as it was.
   const [rovingId, setRovingId] = useState(view.id);
   if (rovingId !== view.id && !rows.includes(rovingId)) setRovingId(view.id);
+  // The tree's element, which the first drawing measures to see how far down the groups drawn
+  // reach (`useRowChunks`) and the landings read their rows from.
+  const tree = useRef<HTMLDivElement>(null);
   // The groups drawn now (`useRowChunks`): at a cold open the groups whose first row is among the
-  // first screens' worth of rows, each whole - its checks and the control for the rest - and every
-  // group up to the rows the page is taking the reader to of its own accord: the row the address
-  // names, the tab stop, and the group it names with a first commit's rows below its first row,
-  // since its landing brings it to the column's top once (`rowsForLanding`). The rest come in
-  // chunks, each in a task of its own, below those. A key that goes to a row not drawn yet draws
-  // through it first (`chunks.drawThrough`).
+  // rows that fill two screens, as the tree lays them out - each group whole, its checks and the
+  // control for the rest, so the tree's bottom is where the groups drawn end - and every group up
+  // to the rows the page is taking the reader to of its own accord: the row the address names,
+  // the tab stop, and the group it names with a first commit's rows below its first row, since
+  // its landing brings it to the column's top once (`rowsForLanding`). The rest come in chunks,
+  // each in a task of its own, below those. A key that goes to a row not drawn yet draws through
+  // it first (`chunks.drawThrough`).
   const rowThrough = (id: string | undefined): number =>
     id === undefined ? 0 : rows.indexOf(id) + 1;
   const landing = group === undefined ? undefined : groups.find((each) => each.id === group);
@@ -470,7 +474,8 @@ function VerificationBody({
       rowThrough(reveal),
       rowThrough(rovingId),
       landingPlace === -1 ? 0 : rowsForLanding(landingPlace, window.innerHeight)
-    )
+    ),
+    tree
   );
   // A group drawn stays drawn: a press of a group's control draws more of its checks, and each
   // group after it stands further down the rows, which would take it past the count.
@@ -511,7 +516,6 @@ function VerificationBody({
   const tabIndexFor = (id: string): 0 | -1 => (id === rovingId ? 0 : -1);
   // An address that names a row puts the focus on it once every read the page's tree is built
   // from has settled, as the Spec view's does (`useAddressLanding`).
-  const tree = useRef<HTMLDivElement>(null);
   useAddressLanding({ acts: addressActs, drawn: rows.join(" "), id: addressRow, tree });
   useGroupLanding({
     acts: addressActs,

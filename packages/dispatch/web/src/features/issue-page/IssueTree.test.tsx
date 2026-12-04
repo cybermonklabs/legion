@@ -13434,6 +13434,50 @@ test("the first commit draws the rows that fill two screens, and the rest arrive
   }
 });
 
+// A row is taller than the least height `firstRowCount` counts by, so two screens hold fewer rows
+// than that count, and the first commit draws no more rows than reach the second screen's foot
+// as they lay out: counted by the least height alone, a Spec view's first commit drew all 44
+// statements of the views seed, the 12,000-word one among them. happy-dom lays nothing out, so
+// the tree's box is given a height from the rows it holds.
+test("the first commit draws the rows that reach the second screen's foot, fewer than the least height of a row allows, and the rest arrive in chunks", async () => {
+  setViewport(1440);
+  const total = 300;
+  // The second screen takes a chunk and a half of rows, so the first commit draws two chunks; a
+  // row at this height is taller than the least one, so `firstRowCount` is not what stops it.
+  const rowHeight = Math.ceil((2 * window.innerHeight) / (CHUNK_ROWS + CHUNK_ROWS / 2));
+  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.getAttribute("role") === "tree"
+      ? new DOMRect(0, 0, 800, this.querySelectorAll("[data-node-row]").length * rowHeight)
+      : new DOMRect();
+  });
+  const view = renderTree(manyCommentsTree(total));
+  try {
+    const first = drawnRows(view.container).length;
+    expect(
+      first,
+      "the first commit drew as many rows as the least height of a row allows"
+    ).toBeLessThan(firstRowCount(window.innerHeight));
+    expect(
+      first * rowHeight,
+      "the first commit ended short of the second screen's foot"
+    ).toBeGreaterThanOrEqual(2 * window.innerHeight);
+    expect(
+      (first - CHUNK_ROWS) * rowHeight,
+      "the first commit drew a chunk of rows more than it needed to reach the second screen's foot"
+    ).toBeLessThan(2 * window.innerHeight);
+    expect(rowsPending(view.container), "the outline did not say rows were still to come").toBe(
+      true
+    );
+    await waitFor(() => expect(drawnRows(view.container)).toHaveLength(total));
+    await waitFor(() => expect(rowsPending(view.container)).toBe(false));
+  } finally {
+    view.unmount();
+    boxes.mockRestore();
+  }
+});
+
 // The row an address names is drawn with every row before it in the first commit, so the landing
 // finds its row, as it did when every row was drawn at once, and focuses it; the rows after it
 // still come in chunks.

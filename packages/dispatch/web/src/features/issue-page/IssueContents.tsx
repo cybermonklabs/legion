@@ -63,7 +63,9 @@ import {
   sentenceCase,
 } from "./page-words";
 import { abortOnReaderAct } from "./reader-acts";
+import { ROWS_PENDING_ATTRIBUTE } from "./row-chunks";
 import { indentOf, pathTo } from "./tree-fold";
+import { useRowChunks } from "./useRowChunks";
 
 /** One entry of the list: a question, or a thread the reader began, with the entries under it,
  *  and what its own branch holds that its marks count (`CONTENTS_MARK_WORDS`). */
@@ -146,6 +148,19 @@ const MARKS: readonly {
   { glyph: GLYPH_TOKENS.types.child_issue, mark: "children", tone: pageKindTag.child },
   { glyph: GLYPH_TOKENS.states.check.failed, mark: "failing", tone: pageFailedText },
 ];
+
+/** What a line of the list draws of its entry (`ContentsList`'s `lineOf`): its words as cut to
+ *  the line and whole, where it stands (`indent`, in px, and `level`), its marks, whether it is
+ *  the current line, and whether its node has no words of its own. */
+interface EntryLine {
+  readonly drawnWords: string;
+  readonly indent: number;
+  readonly isCurrent: boolean;
+  readonly level: number;
+  readonly marks: typeof MARKS;
+  readonly unnamed: boolean;
+  readonly whole: string;
+}
 
 /** The pixels a line of the list spends beside its words (design parts 3.2 and 4), each on the
  *  page's spacing scale: its 4 px side margins, which keep the line, a control, 4 px inside the
@@ -547,6 +562,14 @@ export function contentsEntryIds(entries: readonly ContentsEntry[]): ReadonlySet
  * of its own: the pane or the sheet it stands in is the one scroller, which it opens and keeps the
  * line of the reader's place in view in (`useScrollerPlace`).
  *
+ * A list of many entries draws the entries that fill two screens, as the list lays them out, in
+ * its first drawing - with every entry through the reader's place and the tab stop, which the
+ * scroller and the focus find by their lines - and the rest below them in chunks, each in a
+ * task of its own (`useRowChunks`), the list carrying `data-rows-pending` until every entry is
+ * drawn: each line is cut on a canvas, and a conversation of 200 threads drew and cut them all
+ * in the first frame, most of them below the pane's foot. A key that moves to an entry not drawn
+ * yet draws through it first.
+ *
  * It is one tab stop, as the outline is: the arrow keys move inside it, the right and left arrows
  * unfold and fold an entry, and Enter or a press goes to that node. The entry of the reader's
  * place (`current`, `slots/contents.tsx`'s `useReaderPlaceEntry`) is marked by a rule and a
@@ -628,7 +651,7 @@ export function ContentsList({
   // entry's words are bold, so its line is cut again in that weight, and a move of the mark cuts
   // the lines it leaves and reaches, not every line.
   const lineOf = useCallback(
-    ({ depth, entry }: { depth: number; entry: ContentsEntry }, isCurrent: boolean) => {
+    ({ depth, entry }: { depth: number; entry: ContentsEntry }, isCurrent: boolean): EntryLine => {
       const { node } = entry;
       // The line is cut with each reference it cites unnamed and measured with each named, so
       // no cut falls inside a word of a name (`referenceStandIns`).
@@ -677,20 +700,6 @@ export function ContentsList({
     },
     [box, lineNames]
   );
-  const regular = useMemo(() => rows.map((row) => lineOf(row, false)), [lineOf, rows]);
-  const bold = useMemo(
-    () =>
-      new Map(
-        rows.flatMap((row, at) =>
-          row.entry.node.id === marked ? [[at, lineOf(row, true)] as const] : []
-        )
-      ),
-    [lineOf, marked, rows]
-  );
-  const drawn = useMemo(
-    () => (bold.size === 0 ? regular : regular.map((line, at) => bold.get(at) ?? line)),
-    [bold, regular]
-  );
   // The list's one tab stop, always on a drawn line, so Tab never skips the list: the line the
   // reader last moved to, else the nearest drawn entry at or above the marked one - a fold above
   // it hides it - else the first.
@@ -698,8 +707,29 @@ export function ContentsList({
   const ids = rows.map((row) => row.entry.node.id);
   const drawnAtOrAbove = nearestAtOrAbove(root, marked, (id) => ids.includes(id));
   const tabStop = stop !== undefined && ids.includes(stop) ? stop : (drawnAtOrAbove ?? ids[0]);
+  // The entries drawn now (`useRowChunks`): at a cold open the entries that fill two screens, as
+  // the list lays them out, and every entry through the marked one, which the scroller opens at
+  // and keeps in view (`useScrollerPlace`), and through the tab stop, which the focus finds, so
+  // both find their line in the first frame; the rest come in chunks, each in a task of its own,
+  // below those. A key that goes to an entry not drawn yet draws through it first (`moveTo`).
+  const through = (id: string | undefined): number => (id === undefined ? 0 : ids.indexOf(id) + 1);
+  const chunks = useRowChunks(rows.length, Math.max(through(marked), through(tabStop)), list);
+  // The lines cut so far, each when the list first draws its entry, and kept until the entries or
+  // what they are cut from change: the first commit cuts the entries it draws and no more, and a
+  // chunk cuts its own entries alone.
+  const regular = useMemo(() => {
+    const cut: EntryLine[] = [];
+    return (at: number): EntryLine => (cut[at] ??= lineOf(rows[at], false));
+  }, [lineOf, rows]);
+  const markedAt = through(marked) - 1;
+  const bold = useMemo(
+    () => (markedAt === -1 ? undefined : lineOf(rows[markedAt], true)),
+    [lineOf, markedAt, rows]
+  );
   const moveTo = (id: string | undefined) => {
     if (id === undefined) return;
+    // An entry not drawn yet is drawn, with every entry before it, before the focus goes to it.
+    chunks.drawThrough(ids.indexOf(id));
     setStop(id);
     list.current?.querySelector<HTMLElement>(`[data-contents-entry="${CSS.escape(id)}"]`)?.focus();
   };
@@ -765,13 +795,17 @@ export function ContentsList({
         aria-label={CONTROL_LABELS.contents}
         className="min-w-0 overflow-x-hidden"
         hidden={!open}
+        // Marks the list while chunks of entries are still to come (`useRowChunks`), which a
+        // browser row that reads the entries waits out (`row-chunks.ts`'s `ROWS_PENDING`).
+        {...(chunks.pending ? { [ROWS_PENDING_ATTRIBUTE]: "" } : {})}
         ref={list}
         role="tree"
       >
-        {rows.map(({ depth, entry }, at) => {
+        {rows.slice(0, chunks.count).map(({ depth, entry }, at) => {
           const { node } = entry;
           const holds = entry.children.length > 0;
-          const { drawnWords, indent, isCurrent, level, marks, unnamed, whole } = drawn[at];
+          const { drawnWords, indent, isCurrent, level, marks, unnamed, whole } =
+            at === markedAt && bold !== undefined ? bold : regular(at);
           return (
             <div
               aria-expanded={holds ? !folded.has(node.id) : undefined}

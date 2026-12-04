@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createElement, Fragment, type ReactElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -24,12 +25,14 @@ import {
 } from "./IssueContents";
 import type { TreeNode } from "./issue-tree";
 import { NoTooltips } from "./NoTooltips";
+import * as oneLine from "./one-line";
 import { type LineNames, useIssueNames } from "./one-line";
 import { OutlineRequestProvider, useAskOutline } from "./outline-request";
 import { CONTROL_LABELS, type NodeType } from "./page-words";
 import { presetView } from "./presets";
 import { lineNamesOf, Publisher, publishedNames } from "./projection-fixture";
 import { RowText } from "./RowText";
+import { CHUNK_ROWS, firstRowCount, ROWS_PENDING } from "./row-chunks";
 import { SENTENCE_TABLE } from "./sentence-table";
 
 /**
@@ -372,12 +375,14 @@ const CHARACTER = 8;
  * `width` px wide. The two reads of the browser's layout that the list makes (`useOneLineBox`)
  * and happy-dom does not answer are answered as a browser would: the list's own width - the box
  * `measured` says is the list's, the Contents tree unless another is named - and its words
- * measured on a canvas, `CHARACTER` px a character.
+ * measured on a canvas, `CHARACTER` px a character. A box is as tall as `heightOf` says, none
+ * unless it is given.
  */
 function drawMeasured(
   width: number,
   element: ReactElement,
-  measured: (box: HTMLElement) => boolean = (box) => box.getAttribute("role") === "tree"
+  measured: (box: HTMLElement) => boolean = (box) => box.getAttribute("role") === "tree",
+  heightOf: (box: HTMLElement) => number = () => 0
 ): { container: HTMLElement; unmount: () => void } {
   const canvas = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ({
     font: "",
@@ -388,7 +393,7 @@ function drawMeasured(
   const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
-    return new DOMRect(0, 0, measured(this) ? width : 0, 0);
+    return new DOMRect(0, 0, measured(this) ? width : 0, heightOf(this));
   });
   const restore = () => {
     canvas.mockRestore();
@@ -411,11 +416,13 @@ function drawMeasured(
 }
 
 /** The list drawn over `root` in a box `width` px wide (`drawMeasured`), its entries' references
- *  named by `lineNames`, as the slot names them (`useIssueNames`). */
+ *  named by `lineNames`, as the slot names them (`useIssueNames`), the Contents tree as tall as
+ *  `heightOf` says. */
 function drawList(
   root: TreeNode,
   width: number,
-  lineNames: LineNames = NO_NAMES
+  lineNames: LineNames = NO_NAMES,
+  heightOf?: (box: HTMLElement) => number
 ): { container: HTMLElement; unmount: () => void } {
   return drawMeasured(
     width,
@@ -427,7 +434,9 @@ function drawList(
       onGo: () => {},
       producing: producingMessages(root),
       root,
-    })
+    }),
+    undefined,
+    heightOf
   );
 }
 
@@ -459,6 +468,232 @@ test("an entry whose row leaves its line no word end stays one line, its whole l
     expect(row?.textContent?.split(DEEP_QUESTION).length).toBe(2);
   } finally {
     wide.unmount();
+  }
+});
+
+/** The Contents tree's height at one mouse entry's 32 px a line. */
+const ENTRY_HEIGHT = 32;
+
+/** An issue whose conversation is `total` questions one after another, `ask-1` to
+ *  `ask-<total>`, each an entry of the list. */
+function manyQuestions(total: number): TreeNode {
+  return node(
+    "CORE-1",
+    "issue",
+    Array.from({ length: total }, (_unused, at) => node(`ask-${at + 1}`, "ask"))
+  );
+}
+
+/** The ids of the list's entries in `container`, in the order the document holds them. */
+function drawnEntries(container: HTMLElement): string[] {
+  return [...container.querySelectorAll<HTMLElement>("[data-contents-entry]")].map(
+    (entry) => entry.dataset.contentsEntry ?? ""
+  );
+}
+
+/** The ids of `ask-1` to `ask-<count>`. */
+function firstQuestions(count: number): string[] {
+  return Array.from({ length: count }, (_unused, at) => `ask-${at + 1}`);
+}
+
+/** The list's entry for `id` in `container`. */
+function entryOf(container: HTMLElement, id: string): HTMLElement {
+  const entry = container.querySelector<HTMLElement>(`[data-contents-entry="${id}"]`);
+  if (entry === null) throw new Error(`the list draws no entry for ${id}`);
+  return entry;
+}
+
+/** Whether the list in `container` still has chunks of entries to come (`ROWS_PENDING`). */
+function entriesPending(container: HTMLElement): boolean {
+  return container.querySelector(ROWS_PENDING) !== null;
+}
+
+/** The id of the entry that holds the focus, or "". */
+function focusedEntry(): string {
+  return document.activeElement instanceof HTMLElement
+    ? (document.activeElement.dataset.contentsEntry ?? "")
+    : "";
+}
+
+// Each entry of the list is cut to its line on a canvas, and a conversation of 200 threads drew
+// and cut every one in the page's first frame, most of them below the pane's foot. The list draws
+// the entries that fill two screens in the commit that opens the page, as the list lays them
+// out, and the rest after it in chunks, each in a task of its own, below the entries already
+// drawn (`useRowChunks`).
+test("the first drawing holds the entries that reach the second screen's foot, and the rest arrive in later tasks below them until every entry is drawn, none replaced", async () => {
+  const total = 300;
+  const view = drawList(
+    manyQuestions(total),
+    600,
+    NO_NAMES,
+    (box) => box.querySelectorAll("[data-contents-entry]").length * ENTRY_HEIGHT
+  );
+  const chunks: number[] = [];
+  const watch = new MutationObserver((records) => {
+    let added = 0;
+    for (const record of records) {
+      for (const inserted of record.addedNodes) {
+        if (inserted instanceof Element) {
+          added += inserted.querySelectorAll("[data-contents-entry]").length;
+          if (inserted.matches("[data-contents-entry]")) added += 1;
+        }
+      }
+    }
+    if (added > 0) chunks.push(added);
+  });
+  try {
+    const firstEntries = [...view.container.querySelectorAll<HTMLElement>("[data-contents-entry]")];
+    const first = firstEntries.length;
+    expect(
+      first,
+      "the first drawing drew as many entries as the least height of a row allows"
+    ).toBeLessThan(firstRowCount(window.innerHeight));
+    expect(
+      first * ENTRY_HEIGHT,
+      "the first drawing ended short of the second screen's foot"
+    ).toBeGreaterThanOrEqual(2 * window.innerHeight);
+    expect(
+      (first - CHUNK_ROWS) * ENTRY_HEIGHT,
+      "the first drawing drew a chunk of entries more than it needed to reach the second screen's foot"
+    ).toBeLessThan(2 * window.innerHeight);
+    expect(
+      drawnEntries(view.container),
+      "the first drawing drew other entries than the first"
+    ).toEqual(firstQuestions(first));
+    expect(entriesPending(view.container), "the list did not say entries were still to come").toBe(
+      true
+    );
+    watch.observe(view.container, { childList: true, subtree: true });
+    await waitFor(() => expect(drawnEntries(view.container)).toHaveLength(total));
+    await waitFor(() => expect(entriesPending(view.container)).toBe(false));
+    const all = [...view.container.querySelectorAll<HTMLElement>("[data-contents-entry]")];
+    expect(
+      all.map((entry) => entry.dataset.contentsEntry),
+      "the entries are not every question, in order"
+    ).toEqual(firstQuestions(total));
+    expect(
+      firstEntries.every((entry, at) => entry === all[at]),
+      "a chunk drew an element of an earlier entry anew"
+    ).toBe(true);
+    expect(chunks.length, "the rest of the entries arrived in the one task").toBeGreaterThanOrEqual(
+      2
+    );
+    expect(Math.max(...chunks), "a chunk drew more entries than a short task").toBeLessThanOrEqual(
+      CHUNK_ROWS
+    );
+    expect(
+      chunks.reduce((sum, size) => sum + size, 0),
+      "the chunks did not draw the rest of the entries"
+    ).toBe(total - first);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+  }
+});
+
+// A line is cut where its entry is first drawn and kept: a chunk cuts the lines of the entries it
+// adds, and not again those of the entries drawn before it.
+test("every entry's line is cut once while the chunks arrive", async () => {
+  const total = 300;
+  const cuts = spyOn(oneLine, "oneLineCut");
+  const view = drawList(manyQuestions(total), 600);
+  try {
+    await waitFor(() => expect(entriesPending(view.container)).toBe(false));
+    expect(drawnEntries(view.container)).toHaveLength(total);
+    expect(
+      cuts.mock.calls.length,
+      "the lines were cut a number of times other than once each"
+    ).toBe(total);
+  } finally {
+    view.unmount();
+    cuts.mockRestore();
+  }
+});
+
+// The entry of the reader's place is the one the scroller opens at and keeps in view, and the tab
+// stop is the one the focus goes to: both are drawn in the first drawing, with every entry before
+// them, so each finds its line there.
+test("the entry of the reader's place far down is drawn in the first drawing, with every entry before it, marked and holding the tab stop", async () => {
+  const total = 300;
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client: readerClient() },
+      listOf(manyQuestions(total), "ask-150")
+    )
+  );
+  try {
+    expect(
+      drawnEntries(view.container),
+      "the first drawing drew other entries than the ones up to the reader's place"
+    ).toEqual(firstQuestions(150));
+    expect(entryOf(view.container, "ask-150").getAttribute("aria-selected")).toBe("true");
+    expect(
+      entryOf(view.container, "ask-150").tabIndex,
+      "the place does not hold the tab stop"
+    ).toBe(0);
+    expect(entriesPending(view.container), "the entries after the place came at once").toBe(true);
+    await waitFor(() => expect(entriesPending(view.container)).toBe(false));
+    expect(drawnEntries(view.container)).toEqual(firstQuestions(total));
+  } finally {
+    view.unmount();
+  }
+});
+
+// A key that goes to the last entry draws every entry at once, in the key, and focuses that entry:
+// the last entry drawn so far is not the last of the list.
+test("End draws every entry at once and focuses the last", async () => {
+  const user = userEvent.setup();
+  const total = 300;
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client: readerClient() },
+      listOf(manyQuestions(total), undefined)
+    )
+  );
+  try {
+    act(() => entryOf(view.container, "ask-1").focus());
+    expect(
+      drawnEntries(view.container).length,
+      "every entry was drawn before the key: nothing came in chunks"
+    ).toBeLessThan(total);
+    await user.keyboard("{End}");
+    expect(drawnEntries(view.container), "End did not draw every entry before it moved").toEqual(
+      firstQuestions(total)
+    );
+    expect(focusedEntry(), "End did not focus the last entry").toBe(`ask-${total}`);
+    expect(
+      entriesPending(view.container),
+      "entries were still to come after End drew them all"
+    ).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A key that steps to the entry after the last one drawn draws that entry first.
+test("ArrowDown on the last entry drawn so far moves to the entry after it", async () => {
+  const user = userEvent.setup();
+  const total = 300;
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client: readerClient() },
+      listOf(manyQuestions(total), undefined)
+    )
+  );
+  try {
+    const drawn = drawnEntries(view.container).length;
+    expect(drawn, "every entry was drawn before the key").toBeLessThan(total);
+    act(() => entryOf(view.container, `ask-${drawn}`).focus());
+    await user.keyboard("{ArrowDown}");
+    expect(
+      focusedEntry(),
+      "ArrowDown from the last entry drawn did not go to the entry after it"
+    ).toBe(`ask-${drawn + 1}`);
+  } finally {
+    view.unmount();
   }
 });
 

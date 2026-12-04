@@ -176,14 +176,14 @@ const NOTHING = (): void => {};
  * draw are the page's batched read's, which the body hands every row in the render that draws it
  * (`published`), so no row reads a reference the page asks for.
  *
- * A list of many entries draws the rows that fill two screens in its first drawing, and the rest
- * below them in chunks, each in a task of its own (`useRowChunks`), the tree carrying
- * `data-rows-pending` until every row is drawn: drawn at once, the entries of the largest issues
- * held the main thread for seconds. A part is drawn once its first entry is, and the foot's
- * control once every entry above it is. The entry an address names, the part it names, and the
- * node the Contents list or a key asked for are drawn in the first drawing, with the rows before
- * them; a key or a press on a part's link in the header that goes to a row or a part not drawn
- * yet draws through it first.
+ * A list of many entries draws the rows that fill two screens, as the list lays them out, in its
+ * first drawing, and the rest below them in chunks, each in a task of its own (`useRowChunks`),
+ * the tree carrying `data-rows-pending` until every row is drawn: drawn at once, the entries of
+ * the largest issues held the main thread for seconds. A part is drawn once its first entry is,
+ * and the foot's control once every entry above it is. The entry an address names, the part it
+ * names, and the node the Contents list or a key asked for are drawn in the first drawing, with
+ * the rows before them; a key or a press on a part's link in the header that goes to a row or a
+ * part not drawn yet draws through it first.
  */
 export function DecisionsFilterBody(props: DecisionsFilterBodyProps): ReactNode {
   const entries = useDecisionsEntries({
@@ -192,11 +192,11 @@ export function DecisionsFilterBody(props: DecisionsFilterBodyProps): ReactNode 
     root: props.root,
     view: props.view,
   });
-  // The body draws the first screens' rows and the rest in chunks (`useRowChunks`), which counts
-  // the rows the body holds when it is first drawn. A body first drawn with none - its reads not
-  // answered yet, or answered with no entry - would count none, be done at once, and draw the
-  // entries that arrive whole, in one task. So the body is drawn anew as its first entry comes,
-  // when it has no row to lose, and chunks what it holds then.
+  // The body draws the rows that fill two screens and the rest in chunks (`useRowChunks`), which
+  // counts the rows the body holds when it is first drawn. A body first drawn with none - its
+  // reads not answered yet, or answered with no entry - would count none, be done at once, and
+  // draw the entries that arrive whole, in one task. So the body is drawn anew as its first entry
+  // comes, when it has no row to lose, and chunks what it holds then.
   const [listed, setListed] = useState(false);
   if (!listed && DECISIONS_PART_ORDER.some((part) => entries.parts[part].length > 0)) {
     setListed(true);
@@ -398,16 +398,17 @@ function DecisionsBody({
     const trail = [view.id];
     return drawn.map((entry) => ({ level: 1, node: entry.node, trail }));
   }, [drawn, view.id]);
-  // The rows drawn now (`useRowChunks`): at a cold open the first screens' worth and every row
-  // up to the ones the page is taking the reader to of its own accord - the entry the address
-  // names, the entry the Contents list or a key asked for (`wanted`), the tab stop (`stop`), and
-  // the first entry of the part it names with a first commit's rows below it, since that part's
-  // landing brings it to the column's top once (`rowsForLanding`) - so the landing, the focus and
-  // the reader's place find their row in the first frame; the rest come in chunks, each in a task
-  // of its own, below those. Each part draws the entries of its own that the count reaches, and
-  // the foot, which stands after every part above it, once every entry of those parts is drawn. A
-  // key that goes to a row not drawn yet draws through it first (`chunks.drawThrough`), and a
-  // press on a part's index line draws its landing's rows (`jumpToPart`).
+  // The rows drawn now (`useRowChunks`): at a cold open the rows that fill two screens, as the
+  // tree lays them out, and every row up to the ones the page is taking the reader to of its own
+  // accord - the entry the address names, the entry the Contents list or a key asked for
+  // (`wanted`), the tab stop (`stop`), and the first entry of the part it names with a first
+  // commit's rows below it, since that part's landing brings it to the column's top once
+  // (`rowsForLanding`) - so the landing, the focus and the reader's place find their row in the
+  // first frame; the rest come in chunks, each in a task of its own, below those. Each part draws
+  // the entries of its own that the count reaches, and the foot, which stands after every part
+  // above it, once every entry of those parts is drawn. A key that goes to a row not drawn yet
+  // draws through it first (`chunks.drawThrough`), and a press on a part's index line draws its
+  // landing's rows (`jumpToPart`).
   const headed = headedRows(parts);
   const restated = reveal === undefined ? undefined : writeUps?.get(reveal);
   const revealed =
@@ -417,7 +418,8 @@ function DecisionsBody({
     Math.max(
       rowsThrough(rows, [revealed, wanted, request?.id, stop]),
       group === undefined ? 0 : rowsForLanding(groupPlace(parts, group), window.innerHeight)
-    )
+    ),
+    tree
   );
   const shown = useMemo(
     () => (chunks.pending ? firstEntries(parts, chunks.count) : parts),
