@@ -390,6 +390,74 @@ test("a citing item's words name a reference whose post its author edited with i
   );
 });
 
+// Details' list holds no markup, so a citing node's words write an issue they cite by its key
+// alone, with no status mark and no title, where the outline's row draws the mark before the key:
+// one the page's batched read named, by its own address, a tab of its page or a bare key, and one
+// it named nothing for, since the list never writes an address. An item of the issue and a citing
+// block's line write it alike.
+test("a citing node's words write an issue by its key alone, named or not, with no title", () => {
+  const title = "The rail follows the statement";
+  const known = { ...NO_KNOWN, names: new Map([["dispatch://LAY-7", title]]) };
+  const text = "Compare dispatch://LAY-7, dispatch://LAY-7/plan, LAY-7 and dispatch://LAY-9 first.";
+  const [item] = referenceRows(
+    commentWords({ "c-1": reading(text) }),
+    [
+      edge({
+        excerpt: text,
+        id: "c-1",
+        kind: "mentions",
+        nodeKind: "comment",
+        ref: buildDispatchReference({ id: "c-1", key: "LAY-2", kind: "comment" }),
+      }),
+    ],
+    NO_TARGETS,
+    known,
+    "LAY-2"
+  );
+  const [block] = taskRows(
+    [servingTask("t1", "Answer dispatch://LAY-7 and dispatch://LAY-9 first. Then draw the panel.")],
+    known
+  );
+  expect(item?.words).toBe("Compare LAY-7, LAY-7, LAY-7 and LAY-9 first.");
+  expect(block?.words).toBe("Answer LAY-7 and LAY-9 first.");
+  for (const line of [item?.words ?? "", block?.words ?? ""]) {
+    expect(line, "the row writes the issue's title").not.toContain(title);
+    expect(line, "the row writes an address").not.toContain("dispatch://");
+  }
+});
+
+// The page's batched read names nothing for an issue that is gone or that the reader cannot see.
+// An address of its plan or verification tab reads as the issue itself, so a citing node's words
+// write it by the issue's key alone, as they write the issue's own address, never by the word for
+// a document. Its spec is the issue's document, which they still write by the word for a document.
+test("a citing node's words write an unnamed issue's plan and verification tabs by its key alone, and its spec by the word for a document", () => {
+  const text =
+    "Compare dispatch://LAY-9/plan, dispatch://LAY-9/verification and dispatch://LAY-9/spec first.";
+  const [item] = referenceRows(
+    commentWords({ "c-1": reading(text) }),
+    [
+      edge({
+        excerpt: text,
+        id: "c-1",
+        kind: "mentions",
+        nodeKind: "comment",
+        ref: buildDispatchReference({ id: "c-1", key: "LAY-2", kind: "comment" }),
+      }),
+    ],
+    NO_TARGETS,
+    NO_KNOWN,
+    "LAY-2"
+  );
+  const document = NODE_REFERENCES_WORDS.kinds.artifact;
+  const words = item?.words ?? "";
+  expect(words).toBe(`Compare LAY-9, LAY-9 and ${document} first.`);
+  expect(words, "the row writes an address").not.toContain("dispatch://");
+  expect(
+    words.split(document).length - 1,
+    "the row writes a plan or verification tab by the word for a document"
+  ).toBe(1);
+});
+
 // A citing comment's words cite a comment a session wrote, which the agent registry lists under a
 // title. The outline's row names a post by its citation, its author named by the page's rule for
 // an author (`rowReferenceNames`, `AgentText.author`), from what the page's read answered of the
