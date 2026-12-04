@@ -1223,7 +1223,7 @@ export function NodeEdges({
   return (
     <>
       {node.alsoUnder.map((chip) => (
-        <Chip
+        <NodeReference
           chip={chip}
           issue={issue}
           key={`also:${chip.ref}`}
@@ -1232,7 +1232,13 @@ export function NodeEdges({
         />
       ))}
       {node.chips.map((chip) => (
-        <Chip chip={chip} issue={issue} key={chip.ref} label={chip.label} tabStops={tabStops} />
+        <NodeReference
+          chip={chip}
+          issue={issue}
+          key={chip.ref}
+          label={chip.label}
+          tabStops={tabStops}
+        />
       ))}
       {node.gaps.map((gap) => (
         <span data-gap="" data-gap-kind={gap} key={gap} {...pageChrome}>
@@ -1283,7 +1289,7 @@ export function NodeEdges({
  * same deleted line alone, in place of the page's word for a document, so a link to it says who
  * deleted it.
  */
-function Chip({
+function NodeReference({
   chip,
   issue,
   label,

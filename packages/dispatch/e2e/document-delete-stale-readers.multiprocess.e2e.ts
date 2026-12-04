@@ -30,7 +30,12 @@ import {
   getAsk,
   listIssueAsks,
 } from "./api";
-import { pidOfDispatchA, pinnedUser, storedText } from "./document-delete-processes";
+import {
+  awaitOpeningWriteSettled,
+  pidOfDispatchA,
+  pinnedUser,
+  storedText,
+} from "./document-delete-processes";
 import { connectedDot, documentEditor } from "./editor";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
@@ -65,6 +70,8 @@ interface OpenDocument {
   readonly origin: string;
   readonly artifactUrl: string;
   readonly textUrl: string;
+  /** The token B answered before alice's editor opened the document. */
+  readonly created: string | undefined;
 }
 
 /** A room of the document on A that outlived its delete and restore and holds alice's keystrokes. */
@@ -79,8 +86,8 @@ interface StaleRoom {
 /** Creates an issue's document of `content` and opens it in alice's page on A, connected, once the
  *  update her editor makes on its own as it first opens the document - an id for each heading,
  *  which changes the document's token and none of its text (`openSpecAndAwaitHeadingIds`) - is
- *  stored and the stored text owes no settlement. Every read a row compares then comes after
- *  that update. */
+ *  stored and the stored text owes no settlement (`awaitOpeningWriteSettled`). Every read a row
+ *  compares then comes after that update. */
 async function openOnA(browser: Browser, content: string): Promise<OpenDocument> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: "# Launch\n", title: "Ship it" });
@@ -96,16 +103,11 @@ async function openOnA(browser: Browser, content: string): Promise<OpenDocument>
   const origin = new URL(page.url()).origin;
   const artifactUrl = `${origin}/api/v1/artifacts/${id}`;
   const textUrl = `${artifactUrl}/text`;
-  await expect
-    .poll(
-      async () => (await getArtifactText(id, { process: "b" })).token,
-      "the heading ids alice's editor gave"
-    )
-    .not.toBe(created);
-  await expect.poll(() => storedText(page, textUrl, "b")).not.toBeNull();
+  await awaitOpeningWriteSettled(page, id, textUrl, created);
   return {
     alice,
     artifactUrl,
+    created,
     id,
     issue: issue.key,
     origin,
@@ -141,6 +143,9 @@ async function staleRoomOnA(browser: Browser, open: OpenDocument): Promise<Stale
   const editor = documentEditor(page);
   await editor.getByText(TEXT).click();
   await page.keyboard.press("End");
+  // A stopped inside a settlement of the document would hold its lock, and the delete on B below
+  // would wait on it until A runs again.
+  await awaitOpeningWriteSettled(page, open.id, open.textUrl, open.created);
   const holding = Date.now();
   const held = await page.request.post(`${artifactUrl}/_test/hold-persistence`, {
     data: { duration: `${HOLD_MS}ms` },
