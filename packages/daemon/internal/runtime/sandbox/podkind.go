@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -38,9 +39,10 @@ type podKind interface {
 	// role Secret of its own, given issue, the runtime's issue roles (Runtime.issueRoles): issue
 	// itself for an issue pod, the controller alone for the controller's pod.
 	roles(issue []claim.Role) []claim.Role
-	// claimToken is the claim of a launcher of role, one of roles, on a pod of this kind of project,
-	// issue being the issue key its Secrets carry (secretAnnotations).
-	claimToken(project, issue string, role claim.Role) (claim.Token, error)
+	// claimToken is the claim of the launcher of slot, one of the pod's slots (a launcher serves the
+	// slot of its name), on a pod of this kind of project, issue being the issue key its Secrets
+	// carry (secretAnnotations).
+	claimToken(project, issue string, slot claim.Agent) (claim.Token, error)
 	// prepare resolves what the kind decides of a launch, its working directory above all,
 	// refusing a spec it cannot honour.
 	prepare(l *launch) error
@@ -227,8 +229,61 @@ func guaranteedReservation(resources corev1.ResourceRequirements) bool {
 // cache's while its bucket is on (cachePodAccount).
 func (issuePod) serviceAccount(r *Runtime) string { return r.pod.ServiceAccount }
 
-func (issuePod) claimToken(project, issue string, role claim.Role) (claim.Token, error) {
-	return claim.NewToken(project, issue, role)
+// claimToken is the claim of the agent slot is named for: an issue pod's slot runs the one agent
+// whose name it carries, a role's or a plan's (issueSlots).
+func (issuePod) claimToken(project, issue string, slot claim.Agent) (claim.Token, error) {
+	return claim.AgentToken(project, issue, slot)
+}
+
+// issueSlots adds to the slots of the pod l launches into (l.roles, the kind's roles) where that
+// pod is an issue's: a slot for each agent of its plan in force that gets one (agentSlots), then
+// l's own claim's slot (below). A slot is never shared: each agent runs in the slot of its own
+// name, so no start ends another agent's process. The controller's pod keeps its one slot, and
+// reads no plan.
+//
+// The plan read is bounded (call). A plan that cannot be read fails nothing, as the stored claims'
+// failed read fails nothing in gitHubBundles: the pod gets the slots of the kind's roles and of l's
+// own claim, the launch is not charged to the claim's launch budget for an outage of the store, and
+// nothing adds another slot until the pod is built again.
+func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
+	if _, issue := l.kind.(issuePod); !issue {
+		return
+	}
+	reading, cancel := call(ctx)
+	agents, err := r.store.PlanAgents(reading, r.project, l.spec.Issue)
+	cancel()
+	if err != nil {
+		r.log.Warn("sandbox runtime: a launch cannot read the agents of its issue's plan; its pod gets the slots of its roles and of its own claim, and nothing adds another slot until the pod is built again",
+			"claim", l.spec.Claim, "err", err)
+	}
+	// The kind's roles are the runtime's own slice (issuePod.roles), so the pod's slots are a copy.
+	l.roles = slices.Clone(l.roles)
+	l.agentRoles = map[claim.Agent]claim.Role{}
+	for _, agent := range r.agentSlots(l.roles, agents) {
+		l.roles = append(l.roles, launcherOf(agent))
+		l.agentRoles[agent] = agents[agent]
+	}
+	// l's own slot, only where its launch's role names an App: a claim of a role the deployment
+	// does not define builds no slot of its own, so its mint does not fail the pod its other roles
+	// keep, and its launch waits for a launcher the pod lacks.
+	if own := l.slot(); !slices.Contains(l.roles, launcherOf(own)) && r.namesApp(l.spec.Role) {
+		l.roles = append(l.roles, launcherOf(own))
+	}
+}
+
+// agentSlots are the agents of the plan in force that get a slot of an issue pod beyond roles: each
+// name that no role of roles has, in the order of names, whose first step's role names an App
+// (namesApp over Store.PlanAgents). An agent whose first step's role names no App gets no slot: no
+// App is there to write into it before a claim of the agent runs (gitHubBundles), and a build that
+// asked for one would fail the whole launch. A plan whose agents are all roles has none.
+func (r *Runtime) agentSlots(roles []claim.Role, agents map[claim.Agent]claim.Role) []claim.Agent {
+	var slots []claim.Agent
+	for _, agent := range slices.Sorted(maps.Keys(agents)) {
+		if !slices.Contains(roles, launcherOf(agent)) && r.namesApp(agents[agent]) {
+			slots = append(slots, agent)
+		}
+	}
+	return slots
 }
 
 // prepare refuses a spec with no repository, which the workspace is provisioned from, and resolves
@@ -531,11 +586,12 @@ func builtRoles(spec corev1.PodSpec) []claim.Role {
 
 // sandboxRoles are every role whose launcher token and role Secret the Sandbox read as s may hold:
 // the roles a pod of its kind is built with now (podKind.roles over the runtime's issue roles),
-// then each other role its stored template names (templateRoles), which is a role the deployment
-// dropped since the pod was built. A Sandbox of no kind this runtime knows holds its template's
-// roles alone. A launcher's hello is accepted for these roles (LauncherResolver), and the release
-// of a kept volume and the forget of a deleted Sandbox's credentials cover them
-// (deleteIssueSecrets, forgetLauncherCredentials).
+// then every other slot its stored template names (templateRoles), whatever added it: a role the
+// deployment dropped since the pod was built, an agent of the issue's plan whose name is no role of
+// the kind, or the launching claim's own slot where no plan named it.
+// A Sandbox of no kind this runtime knows holds its template's roles alone. A launcher's hello is
+// accepted for these roles (LauncherResolver), and the release of a kept volume and the forget of a
+// deleted Sandbox's credentials cover them (deleteIssueSecrets, forgetLauncherCredentials).
 func (r *Runtime) sandboxRoles(s *sandbox) []claim.Role {
 	var roles []claim.Role
 	if kind, err := podKindOf(s.Labels); err == nil {
@@ -735,7 +791,7 @@ func (controllerPod) serviceAccount(r *Runtime) string {
 	return cmp.Or(r.pod.ControllerServiceAccount, r.pod.ServiceAccount)
 }
 
-func (controllerPod) claimToken(project, _ string, _ claim.Role) (claim.Token, error) {
+func (controllerPod) claimToken(project, _ string, _ claim.Agent) (claim.Token, error) {
 	return claim.ControllerToken(project), nil
 }
 

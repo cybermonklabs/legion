@@ -1346,6 +1346,13 @@ func main() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
+	// `advances` membership projection kept by deferred constraint triggers. The fill populates
+	// rows written before the triggers existed, once, in the background on the shared pool with no
+	// lease: each short batch serializes on the triggers' advisory transaction lock and the
+	// singleton cursor row, so processes booting together share the work and exit as soon as
+	// `priority_members_fill.done` reads true (api.RunPriorityMembersFill).
+	go api.RunPriorityMembersFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
