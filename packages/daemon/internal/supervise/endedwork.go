@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -258,6 +257,11 @@ type EndedWork struct {
 // recorded something and no turn has confirmed a prompt that carried it.
 func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
 
+// standsFor reports whether this record still describes the end of the given launch.
+func (e EndedWork) standsFor(generation uint64) bool {
+	return e.Cause != "" && e.Generation == generation && !e.Outlived
+}
+
 // untell clears a telling by this delivery and reports whether it changed the record.
 func (e *EndedWork) untell(id string) bool {
 	if !e.Told || e.ToldBy != id {
@@ -387,30 +391,23 @@ func endDied(observation runtime.Observation) string {
 	return told + runtimeDetail + account
 }
 
-// deathCauseForRecord formats the cause a restored claim holds without the runtime observation.
-func deathCauseForRecord(cause string) string {
-	if cause == "" {
-		return "the process died"
-	}
-	if strings.Contains(cause, runtimeDetail) {
-		return cause
-	}
-	return "the process died: " + strconv.Quote(cause)
-}
-
 // recordDeathCut records the cut that letGo makes when it cannot recover the gone verdict's
 // view of an awaiting take. The give-back has already untold any record that the take carried.
 func (m *Machine) recordDeathCut() {
 	e := &m.claim.EndedWork
-	if e.Generation == m.claim.Generation && e.Cause != "" && !e.Outlived {
-		e.TaskTurn, e.Told, e.ToldBy = true, false, ""
-		if e.At.IsZero() {
-			e.At = m.deps.Clock.Now()
+	if e.standsFor(m.claim.Generation) {
+		if e.Death == "" && m.processGone && m.goneDeath.Cause.Kind != "" {
+			e.Cause, e.Death = endDied(m.goneDeath), m.goneDeath.Cause.Kind
 		}
+		e.TaskTurn, e.Told, e.ToldBy = true, false, ""
 		return
 	}
-	ended := EndedWork{At: m.deps.Clock.Now(), Cause: deathCauseForRecord(m.claim.LastDeathCause),
+	// died wrote LastDeathCause before it charged the death, so a replay has a cause to quote.
+	ended := EndedWork{At: m.deps.Clock.Now(), Cause: "the process died: " + strconv.Quote(m.claim.LastDeathCause),
 		Died: true, Generation: m.claim.Generation, TaskTurn: true}
+	if m.processGone {
+		ended.Cause, ended.Death = endDied(m.goneDeath), m.goneDeath.Cause.Kind
+	}
 	if e.Tells() {
 		ended = e.joined(ended)
 	}
@@ -549,9 +546,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	if m.claim.DeathCharged {
 		return
 	}
-	// A record of this launch stands for its end, but one a running verdict outlived
-	// (EndedWork.Outlived): the process ran on after it, so this end is recorded as its own.
-	if held := m.claim.EndedWork; held.Cause != "" && held.Generation == m.claim.Generation && !held.Outlived {
+	if m.claim.EndedWork.standsFor(m.claim.Generation) {
 		return
 	}
 	state := m.endState()

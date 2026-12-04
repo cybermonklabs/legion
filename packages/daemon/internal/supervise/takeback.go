@@ -58,7 +58,7 @@ func (m *Machine) takeBackInMemory(cause string) (claimMoved bool) {
 		return false
 	}
 	m.disarm(TimerFinish)
-	claimMoved, cut := m.clearTake(p, cause)
+	claimMoved, cut := m.clearTake(p, cause, ordinaryEnd)
 	if cut {
 		m.cutTurnOf = p.ID
 	}
@@ -157,7 +157,7 @@ func (m *Machine) untell(c *Claim, p *Delivery) bool {
 func (m *Machine) takeBackUnstarted(ctx context.Context, cause string) (bool, error) {
 	switch p := m.claim.Pending; {
 	case m.takeAwaitsTurn():
-		m.clearTake(p, cause)
+		m.clearTake(p, cause, ordinaryEnd)
 		return true, nil
 	case p != nil && p.awaitsStart():
 		_, err := m.makeOwedFinish(ctx)
@@ -171,12 +171,12 @@ func (m *Machine) takeBackUnstarted(ctx context.Context, cause string) (bool, er
 // and letGo return the take while letting the process go. A turn that may have run unseen goes
 // back cut. The write also ends the credit for the approved-design news this take carried.
 // The answers say whether the claim changed and whether the take went back cut.
-func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
+func (m *Machine) clearTake(p *Delivery, cause string, outOfMemory bool) (claimMoved, cut bool) {
 	if p == nil {
 		return false, false
 	}
 	claimMoved = m.giveBackTake(&m.claim, p)
-	cut = m.dropTake(p, false, ordinaryEnd)
+	cut = m.dropTake(p, false, outOfMemory)
 	m.log.Info(takenBackLine, "task", p.Number, "cause", cause)
 	return claimMoved, cut
 }

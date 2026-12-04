@@ -5545,7 +5545,8 @@ func (m *Machine) relaunchDeath(raise func() error) error {
 // when the relaunch lets the process go. A later report decides nothing while the relaunch waits
 // (judge, launchWaits), or is fenced off once it has run (fence). The replay runs only over the
 // decided end, which a running verdict clears along with the waiting relaunch (judge,
-// dropOutlivedRelaunch). The let-go therefore uses noEnd and records nothing.
+// dropOutlivedRelaunch). The let-go uses noEnd and records nothing, unless it gives back a take
+// the restored daemon can no longer judge uncut; it then records that cut (recordDeathCut).
 //
 // An end from outside the pod decides its process the same way and charges nothing
 // (endedFromOutside), and the claim's record of what that end ended says so: it is of the launch
@@ -6166,7 +6167,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.recordEnd(ctx, cause, "", false, false, false)
 	if m.deathKeptAwaitingTake() {
 		// Give back a take left with this process in the same write that lets it go.
-		if _, cut := m.clearTake(m.claim.Pending, "the process is let go after its death"); cut {
+		if _, cut := m.clearTake(m.claim.Pending, "the process is let go after its death", m.goneDeath.OutOfMemory); cut {
 			m.recordDeathCut()
 		}
 		m.carryTakeBack(true)

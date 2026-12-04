@@ -723,8 +723,9 @@ const (
 // this launch's record standing and records no suspension in its place. So the task is sent again
 // saying the process died, which is what the sentence in front of it reads from that record
 // (interruptedTask, relaunchSentence), rather than saying a suspension ended it. Where died judged
-// the death, its record stands and this adds none. A take-back that fails records nothing, as it
-// changes nothing else.
+// the death, its record stands. If the death kept a take awaiting its turn, letGo returns that
+// take and records any cut in the suspension write instead. A take-back that fails records
+// nothing, as it changes nothing else.
 //
 // Nothing is charged, as endHeld charges nothing. Where died judged the death it was charged
 // there, or found to have nothing to charge (Claim.DeathCharged). Where the read is the first to
@@ -735,13 +736,15 @@ const (
 func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSuspend) error {
 	cause, at := m.claim.LastDeathCause, m.claim.LastDeathAt
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(m.goneDeath), m.deps.Clock.Now()
-	if method, err := m.takeBackInterrupted(ctx, "the process the task's turn ran on is gone", m.goneDeath.OutOfMemory); err != nil {
-		if SortClaimWriteFailure(err) == WriteOwed {
-			m.oweWrite(method, err)
-		} else {
-			m.claim.LastDeathCause, m.claim.LastDeathAt = cause, at
+	if !m.deathKeptAwaitingTake() {
+		if method, err := m.takeBackInterrupted(ctx, "the process the task's turn ran on is gone", m.goneDeath.OutOfMemory); err != nil {
+			if SortClaimWriteFailure(err) == WriteOwed {
+				m.oweWrite(method, err)
+			} else {
+				m.claim.LastDeathCause, m.claim.LastDeathAt = cause, at
+			}
+			return err
 		}
-		return err
 	}
 	m.recordEnd(ctx, endDied(m.goneDeath), m.goneDeath.Cause.Kind, false, false, false)
 	m.awaitRecord(afterRecord{stops: []processStop{{loc: cloneLocator(m.claim.Locator), made: true,
