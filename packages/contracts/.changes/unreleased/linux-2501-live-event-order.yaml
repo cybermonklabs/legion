@@ -1,4 +1,8 @@
 kind: Added
 body: |-
-  Version 1 agent stream messages can include an optional position to order messages with equal
-  timestamps. The frame sequence still identifies the newest update to each message.
+  Version 1 agent stream messages can include `sortAt` to sort independently of the displayed
+  time, and `order` to break ties at the same sort time. The frame sequence still identifies the
+  newest update to each message. The new `conversation-cleared` frame replaces the conversation
+  without changing the session. Message and tool-result frames can include `conversationSeq` so
+  a viewer can apply the replacement before it receives the clear frame. Older viewers ignore
+  the unknown `conversation-cleared` frame and still display other version 1 frames.

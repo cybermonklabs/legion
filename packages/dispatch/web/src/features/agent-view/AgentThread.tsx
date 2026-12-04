@@ -12,7 +12,13 @@ import {
   useAui,
   useAuiState,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
+import {
+  type AgentStreamCommand,
+  isAgentStreamEventId,
+  isAgentStreamPiCardId,
+  type MessageDeliveryMode,
+  splitAgentStreamPiCardText,
+} from "@legion/contracts";
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
@@ -188,8 +194,6 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
   );
 }
 
-const PI_CARD_ID = /^c-?\d+(?:\.\d+)?(?:e[+-]?\d+)?:/;
-const PI_CARD_HEADING = /^Envoy message(?: from [\s\S]*?)?:\n\n/;
 const EVENT_PREVIEW_CHARS = 480;
 const EVENT_PREVIEW_LINES = 6;
 
@@ -228,9 +232,8 @@ function EventMessage({ turn, piCard }: { turn: string; piCard: boolean }): Reac
     let source = first || "Conversation event:";
     let code = false;
     if (piCard) {
-      const heading = PI_CARD_HEADING.exec(first)?.[0];
-      source = heading?.slice(0, -2) ?? "Envoy message:";
-      const text = heading === undefined ? first : first.slice(heading.length);
+      const { heading, body: text } = splitAgentStreamPiCardText(first);
+      source = heading;
       const fenced = fencedCardWords(text);
       code = fenced !== undefined;
       if (text !== "") words.push(fenced ?? text);
@@ -295,8 +298,8 @@ function EventMessage({ turn, piCard }: { turn: string; piCard: boolean }): Reac
  *  Dispatch turn already has its own canonical key, so its author and corrections stay intact. */
 function UserMessage(): ReactNode {
   const turn = useTurnKey();
-  const piCard = PI_CARD_ID.test(turn);
-  return turn.startsWith("e:") || piCard ? (
+  const piCard = isAgentStreamPiCardId(turn);
+  return isAgentStreamEventId(turn) || piCard ? (
     <EventMessage piCard={piCard} turn={turn} />
   ) : (
     <PersonMessage turn={turn} />

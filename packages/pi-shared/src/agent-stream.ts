@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import {
+  AGENT_STREAM_EVENT_ID_PREFIX,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamCommand,
@@ -11,8 +13,10 @@ import {
   type AgentStreamSettings,
   type AgentStreamSettingsReported,
   type AgentStreamSettingsUnreported,
+  agentStreamPiCardId,
   blockPlaceholder,
   capAgentStreamText,
+  formatAgentStreamPiCardText,
   isTypableCommandName,
 } from "@legion/contracts";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
@@ -304,7 +308,7 @@ function keyFor(message: ReadableMessage): string | null {
   if (message.role === "event") {
     const { id, origin } = message.host;
     return typeof id === "string" && id !== "" && typeof origin === "string" && origin !== ""
-      ? `m:e:${id}`
+      ? `m:${AGENT_STREAM_EVENT_ID_PREFIX}${id}`
       : null;
   }
   if (message.role === "custom") {
@@ -314,7 +318,7 @@ function keyFor(message: ReadableMessage): string | null {
       stringField(details, "envoyCard") ??
       stringField(details, "event_id") ??
       createHash("sha256").update(contentText(message.host.content)).digest("hex").slice(0, 16);
-    return `m:c${message.timestamp}:${card}`;
+    return `m:${agentStreamPiCardId(message.timestamp, card)}`;
   }
   if (message.role !== "user") return null;
   return message.tag === undefined
@@ -483,14 +487,14 @@ function fenced(text: string): string {
  */
 function cardText(text: string): string {
   const card = readInboundCard(text);
-  const head = card?.from === undefined ? "Envoy message:" : `Envoy message from ${card.from}:`;
+  const from = card?.from;
   const words = card === undefined || card.dispatch ? undefined : card.words?.text;
-  if (words === undefined) return `${head}\n\n${fenced(text)}`;
+  if (words === undefined) return formatAgentStreamPiCardText(from, fenced(text));
   const notes = [
     ...(card?.note === undefined ? [] : [`note: ${card.note}`]),
     ...(card?.bodyNote === undefined ? [] : [`body_note: ${card.bodyNote}`]),
   ];
-  return [head, words, ...notes].join("\n\n");
+  return formatAgentStreamPiCardText(from, [words, ...notes].join("\n\n"));
 }
 
 /** A card's text (`cardText`), then one placeholder for each picture it carries. */
@@ -516,7 +520,7 @@ function* cardTexts(content: unknown): Iterable<string> {
 
 /** Unlike ordinary messages, an event may carry neither reasoning nor tool calls. */
 function* eventTexts(host: HostMessage): Iterable<string> {
-  yield `${host.origin}:`;
+  yield `${host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
   const { content } = host;
   if (typeof content === "string") {
     if (content !== "") yield content;

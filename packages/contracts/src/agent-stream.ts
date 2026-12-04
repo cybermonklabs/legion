@@ -70,7 +70,60 @@ export type AgentStreamPart =
       readonly argsText: string;
     };
 
+export const AGENT_STREAM_EVENT_ID_PREFIX = "e:";
+
+export function isAgentStreamEventId(id: string): boolean {
+  return id.startsWith(AGENT_STREAM_EVENT_ID_PREFIX);
+}
+
+const PI_CARD_ID_PREFIX = "c";
+const PI_CARD_ID_SEPARATOR = ":";
+const PI_CARD_ID = new RegExp(
+  String.raw`^${PI_CARD_ID_PREFIX}-?\d+(?:\.\d+)?(?:e[+-]?\d+)?${PI_CARD_ID_SEPARATOR}`
+);
+
+export function agentStreamPiCardId(timestamp: number, card: string): string {
+  return `${PI_CARD_ID_PREFIX}${timestamp}${PI_CARD_ID_SEPARATOR}${card}`;
+}
+
+/** Legacy cards use the host timestamp's JavaScript string form, including decimals and exponents. */
+export function isAgentStreamPiCardId(id: string): boolean {
+  return PI_CARD_ID.test(id);
+}
+
+export const AGENT_STREAM_SOURCE_HEADING_SUFFIX = ":";
+
+const PI_CARD_SOURCE = "Envoy message";
+const PI_CARD_FROM = `${PI_CARD_SOURCE} from `;
+const PI_CARD_HEADING_END = `${AGENT_STREAM_SOURCE_HEADING_SUFFIX}\n\n`;
+const PI_CARD_BARE_HEADING = `${PI_CARD_SOURCE}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+const PI_CARD_BARE_PREFIX = `${PI_CARD_SOURCE}${PI_CARD_HEADING_END}`;
+
+export function formatAgentStreamPiCardText(from: string | undefined, body: string): string {
+  return from === undefined
+    ? `${PI_CARD_BARE_PREFIX}${body}`
+    : `${PI_CARD_FROM}${from}${PI_CARD_HEADING_END}${body}`;
+}
+
+/** A card with no heading in its first text part uses the whole part as its body. */
+export function splitAgentStreamPiCardText(text: string): { heading: string; body: string } {
+  if (text.startsWith(PI_CARD_FROM)) {
+    const end = text.indexOf(PI_CARD_HEADING_END, PI_CARD_FROM.length);
+    if (end !== -1) {
+      return {
+        heading: text.slice(0, end + AGENT_STREAM_SOURCE_HEADING_SUFFIX.length),
+        body: text.slice(end + PI_CARD_HEADING_END.length),
+      };
+    }
+  }
+  return {
+    heading: PI_CARD_BARE_HEADING,
+    body: text.startsWith(PI_CARD_BARE_PREFIX) ? text.slice(PI_CARD_BARE_PREFIX.length) : text,
+  };
+}
+
 export interface AgentStreamMessage {
+  /** `e:` is reserved for runtime events. Legacy Pi Envoy cards use `c<timestamp>:<card>`. */
   readonly id: string;
   readonly role: "user" | "assistant";
   /** The host's own timestamp for the message, in epoch milliseconds. */
@@ -80,6 +133,9 @@ export interface AgentStreamMessage {
   /** The publisher's position for equal sort times. Older version-1 publishers omit it.
    *  Unlike `seq`, this is not a freshness counter. */
   readonly order?: number;
+  /** A runtime event's first text part is its source heading (`<origin>:`); later parts carry the
+   *  body. A Pi Envoy card puts `Envoy message:` or `Envoy message from <sender>:` at the start of
+   *  its first text part, then a blank line and the body. */
   readonly parts: readonly AgentStreamPart[];
   readonly streaming: boolean;
   /**
