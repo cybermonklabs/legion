@@ -3385,6 +3385,8 @@ type Store interface {
 	// moves it.
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
+	// PhasesOf reads the full phases rows of the given issues, keyed by issue, in one statement.
+	PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error)
 	// DeferredReviewRows lists, of this project's reviewing issues, each reviewer's row now
 	// (PhaseRowOf) that holds an outstanding notice and a completion no later than completedBy, by
 	// issue. A notice outstanding on another row of the reviewer is not read.

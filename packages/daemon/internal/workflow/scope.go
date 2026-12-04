@@ -800,9 +800,10 @@ func (s TaskScope) pullRequestTask() string {
 // startMidPhaseMembers): the scope of the task whose step role works among the steps that take
 // work (OpenStepsOf, the first in task id order, as the promotion takes each role once), else the
 // plan's task that merges. The promotion starts the role (StartPromotedWorker) on it, and
-// admission's repair of a slot whose worker has no task
-// sends that worker its owed entry on it (admit's resumeSlottedWorkers, SendOwedEntry). A run with
-// no plan rows is its issue.
+// admission's repair of a slot whose worker has no task sends that worker its owed entry on it
+// (admit's resumeSlottedWorkers, SendOwedEntry), for a plan of one task and a run with no plan rows;
+// where claims go by task, StepScope reads the step's own task. A run with no plan rows is its
+// issue.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -815,6 +816,18 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 	}
 	return mergingScopeOn(issue, stored)
+}
+
+// StepScope is the scope the worker of step, a running step of issue, is started on by admission
+// (admit's resumeSlottedWorkers and startMidPhaseMembers): where claims go by task
+// (record.RunningStep.ClaimsByTask, a plan of several tasks), the scope of step's own task
+// (scopeOf), so the start names that task and reaches the agent the plan names for its step;
+// otherwise PromotedScope of step's role, as a plan of one task and a run with no plan rows read it.
+func (e *Engine) StepScope(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {
+	if step.ClaimsByTask {
+		return e.scopeOf(ctx, tx, issue, step.Task)
+	}
+	return e.PromotedScope(ctx, tx, issue, step.Role)
 }
 
 // putScope is the one writer of the issue a step handler acts on: it writes the issue s's copy

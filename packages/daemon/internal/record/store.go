@@ -1234,6 +1234,32 @@ func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]Phase
 	return phases, nil
 }
 
+// PhasesOf is the batched form of Phases. Admission's entry repair reads it for holders on plans
+// of several tasks, so it can weigh and send the row of each holder's own step.
+func (s *Postgres) PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select `+phaseColumns+` from phases
+		where issue = any($1) order by issue, role, step_task, step_place`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("list the phases of %d issues: %w", len(issues), err)
+	}
+	defer rows.Close()
+	phases := make(map[string][]PhaseRow, len(issues))
+	for rows.Next() {
+		row, err := scanPhase(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list the phases of %d issues: %w", len(issues), err)
+		}
+		phases[row.Issue] = append(phases[row.Issue], row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the phases of %d issues: %w", len(issues), err)
+	}
+	return phases, nil
+}
+
 // listedPhaseColumns is the columns of a phases row that AllPhases reads, in scanListedPhase's
 // order: the columns the state route reads of a row (projection.Project, projection.Observe),
 // with the step the row runs, its task and its place, which with the entry pick a role's row now

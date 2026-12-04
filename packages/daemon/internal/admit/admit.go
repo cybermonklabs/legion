@@ -1088,14 +1088,17 @@ func (a *Admission) logUnclassified(rows []record.HeldIssue, issues []record.Iss
 }
 
 // phaseWorker is one candidate of a repair over phase workers: the issue, the root of its tree
-// as the live records hold it, the role that works the issue's phase and the claim of the agent
-// that works that role's step (record.WorkerClaimOf). The entry repair holds a root's own
-// architect in the same shape (rootArchitectOf).
+// as the live records hold it, the role that works the issue's phase, the claim of the agent
+// that works that role's step (record.StepAgentClaim, else record.WorkerClaimOf) and that step
+// (workflow.OpenStepsOf), whose own phases row and task the entry repair weighs and starts it on
+// (owedOf, resumeSlottedWorkers). The entry repair holds a root's own architect in the same shape
+// (rootArchitectOf), with no step.
 type phaseWorker struct {
 	issue record.Issue
 	root  record.Issue
 	role  claim.Role
 	token claim.Token
+	step  record.RunningStep
 }
 
 // phaseWorkersOf is issue as candidates of a repair over phase workers, one for each of its steps
@@ -1162,7 +1165,7 @@ func (a *Admission) phaseWorkersOf(project string, issue record.Issue, byKey map
 		if step.ClaimsByTask {
 			at.ViewTask = step.Task
 		}
-		workers = append(workers, phaseWorker{issue: at, root: root, role: step.Role, token: token})
+		workers = append(workers, phaseWorker{issue: at, root: root, role: step.Role, token: token, step: step})
 	}
 	return workers
 }
@@ -4214,6 +4217,9 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 type owedEntryRole struct {
 	Issue record.Issue
 	Role  claim.Role
+	// Step is the running step whose worker the role is (phaseWorker.step), whose task's scope it
+	// is sent its work on (workflow.Engine.StepScope); the zero step for a root's own architect.
+	Step  record.RunningStep
 	Row   record.PhaseRow
 	Send  entrySend
 	Given int64
@@ -4540,10 +4546,31 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 // owedOf is the roles of read that are owed their entry's work: owedEntryRoles' rule, applied to
 // the reading the pass has already made. It decides how each is sent (entrySend) once, here.
 func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]owedEntryRole, error) {
+	// Batch the full rows for issues whose workers need the entry and work of their own
+	// task's step instead of the role's row now. Each issue's holders are consecutive.
+	var issues []string
+	for _, held := range read.holders {
+		if held.step.ClaimsByTask && (len(issues) == 0 || issues[len(issues)-1] != held.issue.Key) {
+			issues = append(issues, held.issue.Key)
+		}
+	}
+	var stepRows map[string][]record.PhaseRow
+	if len(issues) != 0 {
+		var err error
+		if stepRows, err = a.store.PhasesOf(ctx, tx, issues); err != nil {
+			return nil, err
+		}
+	}
+
 	var owed []owedEntryRole
 	for _, held := range read.holders {
 		run := read.runs[held.token]
 		entry := read.entries[record.PhaseRole{Issue: held.issue.Key, Role: held.role}]
+		var row record.PhaseRow
+		if held.step.ClaimsByTask {
+			row, _ = record.StepRowOf(stepRows[held.issue.Key], held.role, held.step.Task, held.step.Place.Position)
+			entry.Entry = row.Entry
+		}
 		send := sendPhaseEntry
 		if held.role == claim.RoleArchitect {
 			send = resendArchitectStart
@@ -4619,16 +4646,16 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 				continue
 			}
 		}
-		// The role's phases row is read here, once the role is owed its entry's work, so a
-		// holder owed nothing costs no query of its own. The whole row is read and carried out
-		// of here, so the row whose work is sent is read once per owed role, in the transaction
-		// the entry above was read in.
-		rows, err := a.store.Phases(ctx, tx, held.issue.Key)
-		if err != nil {
-			return nil, fmt.Errorf("read the phase rows of %s: %w", held.issue.Key, err)
+		// For a role-level holder, read the full row only once the entry was found owed.
+		if !held.step.ClaimsByTask {
+			rows, err := a.store.Phases(ctx, tx, held.issue.Key)
+			if err != nil {
+				return nil, fmt.Errorf("read the phase rows of %s: %w", held.issue.Key, err)
+			}
+			row = record.PhaseRowOf(rows, held.role)
 		}
-		row := record.PhaseRowOf(rows, held.role)
-		owed = append(owed, owedEntryRole{Issue: held.issue, Role: held.role, Row: row, Send: send, Given: workflow.GivenEntry(run)})
+		owed = append(owed, owedEntryRole{Issue: held.issue, Role: held.role, Step: held.step, Row: row, Send: send,
+			Given: workflow.GivenEntry(run)})
 	}
 	return owed, nil
 }
@@ -4787,9 +4814,9 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			startedArchitect(role.Issue.Key)
 			store.OnCommit(ctx, behind)
 		case sendPhaseEntry:
-			// The worker is sent its entry's work on the scope of its role's step's task
-			// (workflow's PromotedScope), as the promotion's start is.
-			scope, err := a.engine.PromotedScope(ctx, tx, role.Issue, role.Role)
+			// The worker is sent its entry's work on the scope of its own step's task
+			// (workflow's StepScope): PromotedScope of its role for a plan of one task.
+			scope, err := a.engine.StepScope(ctx, tx, role.Issue, role.Step)
 			if err != nil {
 				return err
 			}
