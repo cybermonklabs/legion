@@ -842,7 +842,7 @@ func TestTryLockOwnersSkipsAnOwnerWhoseRowAWriterOfAnEarlierBuildHolds(t *testin
 // write phase's owner lock, which a test sends itself to hold an owner's lock as a writer does.
 var (
 	ownerLockStatement, _ = advisorystore.OwnerLocks(advisorystore.Exclusive, nil, 0, 0).SQL()
-	ownerWriteLock, _     = advisorystore.OwnerWrite("").SQL()
+	ownerWriteLock, _     = advisorystore.OwnerWrite(IssueOwner("").LockKey()).SQL()
 )
 
 // ownerLockArgs is the arguments of the read phase's owner lock statement (ownerLockStatement)
