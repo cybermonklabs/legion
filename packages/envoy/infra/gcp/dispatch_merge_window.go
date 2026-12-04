@@ -55,12 +55,16 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 // volume of 20 GiB, created and deleted with the pod, because Autopilot rejects a pod whose
 // ephemeral storage, an emptyDir's included, is over 10 GiB (autopilotPodMaxEphemeralStorage).
 //
-// Its size is set from dispatch://INFRA-7590's c-bound runs of the worker on the 14,960 questions
-// mergewindow.Needed asked of cybermonklabs/legion at 08:00Z on 2026-12-03, asked 64 to a request
-// and 4 requests at once, as the evaluator asks them, in a gVisor pod: at 2 CPU the base took 561 s
-// on a worker that held the base one merge before, past the evaluator's 5-minute askTimeout; at 6
-// CPU a new worker took 299 s, with no margin; at 8 CPU a worker took 257 s holding the base before
-// and 249 s holding nothing. Memory stays 2 GiB for each CPU.
+// Its size is set from dispatch://INFRA-7590's c-bound runs of the worker on the question sets
+// mergewindow.Needed asked at 08:00Z on 2026-12-03 (14,960 questions of cybermonklabs/legion,
+// 8,871 of theorem-labs/agent-infra), asked 64 to a request and 4 requests at once, as the
+// evaluator asks them, in gVisor pods whose CPU request equals the limit. A base on a worker that
+// held the base one merge before took, at 8 CPU, 122 s and 294 s for legion and 365 s for
+// agent-infra, past the evaluator's 5-minute askTimeout; at 12 CPU 115 s and 143 s for legion and
+// 262 s and 269 s for agent-infra, while a new worker took up to 552 s; at 16 CPU 85 s and 96 s for
+// legion and 232 s and 240 s for agent-infra, and a new worker at most 294 s. Two runs of one set
+// at one size differ by up to 2.4 times, so the size is the one whose slowest run of each
+// repository meets 300 s, new workers included. Memory stays 2 GiB for each CPU.
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
 	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)
@@ -72,7 +76,7 @@ func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 		EnableServiceLinks:           pulumi.Bool(false),
 		SecurityContext:              podSecurity,
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
-			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("8", "16Gi", "1Gi"),
+			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("16", "32Gi", "1Gi"),
 			Ports:         corev1.ContainerPortArray{corev1.ContainerPortArgs{ContainerPort: pulumi.Int(dispatchMergeWindowPort)}},
 			LivenessProbe: probe, ReadinessProbe: probe,
 			VolumeMounts:    corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("git"), MountPath: pulumi.String(dispatchMergeWindowGitDir)}},
