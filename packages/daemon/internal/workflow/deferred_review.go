@@ -117,16 +117,56 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	for i := range issues {
 		byKey[issues[i].Key] = &issues[i]
 	}
+	plans := make(map[string]*record.StoredPlan)
 	for _, row := range due {
 		issue := byKey[row.Issue]
-		pr := pulls[row.Issue]
-		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(row, &pr) == nil {
+		if issue == nil || !record.InWorkflow(*issue) {
 			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := e.finishDeferredReview(ctx, tx, *issue, row, &pr, "the wait for a merge-state answer expired"); err != nil {
+		view := *issue
+		pr := pulls[row.Issue]
+		if row.StepTask != "" {
+			stored, seen := plans[row.Issue]
+			if !seen {
+				var err error
+				if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+					return err
+				}
+				plans[row.Issue] = stored
+			}
+			s, ok, err := scopeOrNoPlan(*issue, stored, row.StepTask)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				if err := e.clearDeferredReview(ctx, tx, row); err != nil {
+					return err
+				}
+				continue
+			}
+			view = s.issue
+			if stored != nil {
+				taskPR, err := e.scopePullRequestRow(ctx, tx, s)
+				if err != nil {
+					return err
+				}
+				if taskPR != nil {
+					pr = *taskPR
+				} else {
+					pr = record.PullRequest{}
+				}
+			}
+		}
+		if !record.InWorkflow(view) || deferredReviewOf(row, &pr) == nil {
+			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := e.finishDeferredReview(ctx, tx, view, row, &pr, "the wait for a merge-state answer expired"); err != nil {
 			return err
 		}
 	}
