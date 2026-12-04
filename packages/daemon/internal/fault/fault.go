@@ -118,7 +118,7 @@ type Operation struct {
 }
 
 // A rule uses input as its recorded code unless code or codeFrom overrides it.
-// A nil predicate matches any input. Class zero handles a result without reporting a failure.
+// Only the last rule of a row may match every input. Class zero reports no failure.
 type rule[T any] struct {
 	input    string
 	class    Class
@@ -151,18 +151,33 @@ func matchRule[T any](op Op, rows []ruleRow[T], input T) *rule[T] {
 }
 
 func classifyRules[T any](boundary Boundary, op Op, err error, rows []ruleRow[T], input T) *Error {
-	r := matchRule(op, rows, input)
+	failure := classifyRuleValue(boundary, op, err, matchRule(op, rows, input), input)
+	if failure.Class == 0 {
+		return nil
+	}
+	return &failure
+}
+
+func classifyErrorValue[T any](boundary Boundary, op Op, err error, rows []ruleRow[T], input T) Error {
+	if err == nil {
+		return Error{Boundary: boundary, Op: op}
+	}
+	return classifyRuleValue(boundary, op, err, matchRule(op, rows, input), input)
+}
+
+// An answer can be a failure even when there is no underlying Go error.
+func classifyRuleValue[T any](boundary Boundary, op Op, err error, r *rule[T], input T) Error {
 	if r == nil {
-		return Unknown(boundary, op, err)
+		return *Unknown(boundary, op, err)
 	}
 	if r.class == 0 {
-		return nil
+		return Error{Boundary: boundary, Op: op}
 	}
 	code := cmp.Or(r.code, r.input)
 	if r.codeFrom != nil {
 		code = cmp.Or(r.codeFrom(input), UnknownCode)
 	}
-	return &Error{boundary, op, r.class, code, err}
+	return Error{boundary, op, r.class, code, err}
 }
 
 func ruleOperations[T any](boundary Boundary, rows []ruleRow[T]) []Operation {

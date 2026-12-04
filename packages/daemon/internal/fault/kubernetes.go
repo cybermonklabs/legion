@@ -166,20 +166,13 @@ func kubeResendReason(reason metav1.StatusReason, class Class, fallback int32) r
 // Kubernetes sorts an API error for op. A nil error has no class. The caller
 // keeps the API's original error and acts only on classes its operation uses.
 func Kubernetes(op Op, err error) Error {
-	if err == nil {
-		return Error{Boundary: KubernetesBoundary, Op: op}
-	}
 	if op == KubeResend {
 		var status apierrors.APIStatus
 		if errors.As(err, &status) {
-			return *classifyRules(KubernetesBoundary, op, err, kubeResendOperations[:], status.Status())
+			return classifyErrorValue(KubernetesBoundary, op, err, kubeResendOperations[:], status.Status())
 		}
-		return *Unknown(KubernetesBoundary, op, err)
 	}
-	if failure := classifyRules(KubernetesBoundary, op, err, kubeOperations[:], err); failure != nil {
-		return *failure
-	}
-	return Error{Boundary: KubernetesBoundary, Op: op}
+	return classifyErrorValue(KubernetesBoundary, op, err, kubeOperations[:], err)
 }
 
 func kubernetesOperations() []Operation {

@@ -17,8 +17,9 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 	// This listener returns each status unchanged to the client, including a
 	// redirect without a Location. The policy gets the status and body the
 	// HTTP client actually receives.
-	const denied = `{"error":"envoy: the message bus denied the publish under this listener's own permissions: test topic"}`
-	const holder = `{"reason":"holder_lapsed","holder_state":"unresponsive"}`
+	const deniedMessage = "envoy: the message bus denied the publish under this listener's own permissions: test topic"
+	const denied = `{"error":"` + deniedMessage + `"}`
+	const holder = `{"reason":"holder_lapsed","holder_state":"unresponsive","holder":"ses_a"}`
 	type envoyCase struct {
 		name   string
 		op     fault.Op
@@ -43,6 +44,8 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 		{"proxy timed out", fault.EnvoyPublish, 504, `{"error":"timeout"}`, 0, fault.Transient, "unknown"},
 		{"holder refused", fault.EnvoyPublish, 403, `{"reason":"capability","holder":"ses_a","error":"envoy: the message bus denied the publish under this listener's own permissions"}`, 0, fault.CallerFault, "holder_capability"},
 		{"NATS denied publish", fault.EnvoyPublish, 403, denied, 0, fault.Permanent, "publish_denied"},
+		{"bad capability shape does not hide grant denial", fault.EnvoyPublishKept, 403, `{"reason":"capability","holder":42,"error":"` + deniedMessage + `"}`, 0, fault.Permanent, "publish_denied"},
+		{"bad grant shape does not hide capability refusal", fault.EnvoyPublish, 403, `{"reason":"capability","holder":"ses_a","expected":42,"error":"` + deniedMessage + `"}`, 0, fault.CallerFault, "holder_capability"},
 		{"bearer refused", fault.EnvoyPublish, 403, `{"error":"forbidden"}`, 0, fault.Transient, "unknown"},
 		{"bad message", fault.EnvoyPublish, 400, `{"error":"bad topic"}`, 0, fault.Permanent, "message_refused"},
 		{"oversize message", fault.EnvoyPublish, 413, `{"error":"too large"}`, 0, fault.Permanent, "message_refused"},
@@ -100,14 +103,30 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 				cause = errors.New("publish failed")
 				delivery := fault.EnvoyPublishFailure(row.op, response.StatusCode, body, cause)
 				got = delivery.Error
-				if row.code == "receipt_timeout" || row.code == "delivery_failed" {
-					if delivery.Holder != "ses_a" || delivery.EventID != "evt_1" {
-						t.Errorf("lost delivery fields: %+v", delivery)
+				var holder, eventID, message string
+				switch row.code {
+				case "receipt_timeout", "delivery_failed":
+					holder, eventID = "ses_a", "evt_1"
+				case "holder_capability":
+					holder = "ses_a"
+				case "publish_denied":
+					message = deniedMessage
+				case "message_refused":
+					if row.status == http.StatusBadRequest {
+						message = "bad topic"
+					} else {
+						message = "too large"
 					}
+				}
+				if delivery.Holder != holder || delivery.EventID != eventID || delivery.Message != message {
+					t.Errorf("delivery fields = (%q, %q, %q), want (%q, %q, %q)", delivery.Holder, delivery.EventID, delivery.Message, holder, eventID, message)
 				}
 			}
 			checkFault(t, &got, fault.EnvoyBoundary, row.op, row.class, row.code, cause)
 		})
+	}
+	if got, want := fault.EnvoyStatePublishFailure(nil), (fault.Error{Boundary: fault.EnvoyBoundary, Op: fault.EnvoyStatePublish}); got != want {
+		t.Errorf("nil state publish error = %+v, want %+v", got, want)
 	}
 	for _, row := range []struct {
 		err   error

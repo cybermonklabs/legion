@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -41,47 +42,27 @@ const (
 // its body. In a role lookup a 404 selects the role-refusal body, which
 // EnvoyRoleRefusalBody reads. EnvoyPublishFailure reads a publish's refusal.
 func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
-	f := Error{Boundary: EnvoyBoundary, Op: op}
+	// A 200 needs a body for every operation; only a kept publish accepts 202.
 	if status == http.StatusOK {
-		return EnvoyWithBody, f
+		return EnvoyWithBody, Error{Boundary: EnvoyBoundary, Op: op}
 	}
-	switch op {
-	case EnvoyPublishKept:
-		if status == http.StatusAccepted {
-			return EnvoyKept, f
-		}
-	case EnvoyRegistrationGet, EnvoyRegistrationDelete:
-		if op == EnvoyRegistrationDelete && status == http.StatusNoContent {
-			return EnvoyNoContent, f
-		}
-		if status == http.StatusNotFound {
-			f.Class, f.Code = Gone, strconv.Itoa(status)
-			return 0, f
-		}
-	case EnvoyRoleLookup, EnvoyControllerProbe:
-		if status == http.StatusNotFound {
-			// The caller must still check its body. In particular a lapsed
-			// holder may be stalled rather than gone.
-			f.Class, f.Code = Transient, strconv.Itoa(status)
-			return EnvoyRoleRefusal, f
-		}
-		if op == EnvoyRoleLookup {
-			// FaultStatus is the listener's lasting answer (a claim record it
-			// cannot decode), not an outage. Outage excludes it.
-			f.Class, f.Code = Permanent, strconv.Itoa(status)
-			if listenerwire.Outage(status) {
-				f.Class = Transient
-			}
-			return 0, f
-		}
-		if status >= 300 && status < 400 {
-			// The liveness client follows no redirects. It reports this
-			// separately from a refusal, but neither is a death verdict.
-			f.Class, f.Code = Transient, strconv.Itoa(status)
-			return EnvoyRedirect, f
+	if op == EnvoyPublishKept && status == http.StatusAccepted {
+		return EnvoyKept, Error{Boundary: EnvoyBoundary, Op: op}
+	}
+
+	r := matchRule(op, envoyStatusRows[:], status)
+	var answer EnvoyAnswer
+	if r != nil {
+		switch r.input {
+		case envoyNoContentRule:
+			answer = EnvoyNoContent
+		case envoyRoleRefusalRule:
+			answer = EnvoyRoleRefusal
+		case envoyRedirectRule:
+			answer = EnvoyRedirect
 		}
 	}
-	return 0, *Unknown(EnvoyBoundary, op, nil)
+	return answer, classifyRuleValue(EnvoyBoundary, op, nil, r, status)
 }
 
 // EnvoyRoleRefusalBody reads a role lookup's 404. A complete JSON object with
@@ -105,6 +86,7 @@ const (
 	EnvoyHolderUnresponsive = "holder_unresponsive"
 	EnvoyPublishDeniedCode  = "publish_denied"
 	EnvoyMessageRefusedCode = "message_refused"
+	envoyHolderCapability   = "holder_capability"
 )
 
 // EnvoyDelivery carries the fields the listener returned about a failed role
@@ -118,40 +100,63 @@ type EnvoyDelivery struct {
 // 400, 413 or 504 without the listener's expected body is a plain failure.
 // Capability takes precedence over a grant denial on the same 403.
 func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDelivery {
-	result := EnvoyDelivery{Error: *Unknown(EnvoyBoundary, op, err)}
-	switch status {
-	case http.StatusNotFound:
-		var answer listenerwire.RoleRefusal
-		if json.Unmarshal(body, &answer) == nil {
-			switch {
-			case answer.Reason == roleholder.HolderLapsed && answer.HolderState == EnvoyUnresponsive:
-				result.Code = EnvoyHolderUnresponsive
-			case roleholder.IsNoHolderReason(string(answer.Reason)):
-				result.Class, result.Code = Gone, "no_holder"
-			}
-		}
-	case http.StatusGatewayTimeout:
-		var answer listenerwire.RoleSendFailure
-		if json.Unmarshal(body, &answer) == nil && (answer.Reason == EnvoyReceiptTimeout || answer.Reason == EnvoyDeliveryFailed) {
-			result.Code, result.Holder, result.EventID = answer.Reason, answer.Holder, answer.EventID
-		}
-	case http.StatusForbidden:
-		var capability listenerwire.CapabilityRefusal
-		if json.Unmarshal(body, &capability) == nil && capability.Reason == "capability" {
-			result.Class, result.Code, result.Holder = CallerFault, "holder_capability", capability.Holder
-			break
-		}
-		var denied listenerwire.APIError
-		if json.Unmarshal(body, &denied) == nil && strings.HasPrefix(denied.Error, listenerwire.PublishDeniedPrefix) {
-			result.Class, result.Code, result.Message = Permanent, EnvoyPublishDeniedCode, denied.Error
-		}
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
-		var refused listenerwire.APIError
-		if json.Unmarshal(body, &refused) == nil && refused.Error != "" {
-			result.Class, result.Code, result.Message = Permanent, EnvoyMessageRefusedCode, refused.Error
-		}
+	input := parseEnvoyPublishInput(status, body)
+	// Without a specific publish row, the operation still labels the ordinary publish verdict.
+	rowOp := EnvoyPublish
+	if op == EnvoyPublishKept {
+		rowOp = op
+	}
+	r := matchRule(rowOp, envoyPublishRows[:], input)
+	result := EnvoyDelivery{Error: classifyRuleValue(EnvoyBoundary, op, err, r, input)}
+	switch result.Code {
+	case EnvoyReceiptTimeout, EnvoyDeliveryFailed:
+		result.Holder, result.EventID = input.sendFailure.Holder, input.sendFailure.EventID
+	case envoyHolderCapability:
+		result.Holder = input.capability.Holder
+	case EnvoyPublishDeniedCode, EnvoyMessageRefusedCode:
+		result.Message = input.apiError.Error
 	}
 	return result
+}
+
+type envoyPublishInput struct {
+	status      int
+	roleRefusal *listenerwire.RoleRefusal
+	sendFailure *listenerwire.RoleSendFailure
+	capability  *listenerwire.CapabilityRefusal
+	apiError    *listenerwire.APIError
+}
+
+func parseEnvoyPublishInput(status int, body []byte) envoyPublishInput {
+	input := envoyPublishInput{status: status}
+	switch status {
+	case http.StatusNotFound:
+		input.roleRefusal = decodeEnvoyPublishAnswer[listenerwire.RoleRefusal](body)
+	case http.StatusGatewayTimeout:
+		input.sendFailure = decodeEnvoyPublishAnswer[listenerwire.RoleSendFailure](body)
+	case http.StatusForbidden:
+		input.capability = decodeEnvoyPublishAnswer[listenerwire.CapabilityRefusal](body)
+		// The decodes are independent: a malformed capability field need not
+		// invalidate an APIError, and a valid capability refusal wins.
+		if !envoyCapabilityRefused(input) {
+			input.apiError = decodeEnvoyPublishAnswer[listenerwire.APIError](body)
+		}
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+		input.apiError = decodeEnvoyPublishAnswer[listenerwire.APIError](body)
+	}
+	return input
+}
+
+func decodeEnvoyPublishAnswer[T any](body []byte) *T {
+	var answer T
+	if json.Unmarshal(body, &answer) != nil {
+		return nil
+	}
+	return &answer
+}
+
+func envoyCapabilityRefused(input envoyPublishInput) bool {
+	return input.capability != nil && input.capability.Reason == "capability"
 }
 
 // EnvoyPublishDenied is the listener's own NATS grant denial, not a refusal
@@ -177,30 +182,34 @@ func (e EnvoyMessageRefused) Error() string {
 // hold the rest of that project's events. Retry everything else, including
 // a bad bearer and a listener, bus or stream that is down or full.
 func EnvoyStatePublishFailure(err error) Error {
-	if err != nil {
-		if failure := classifyRules(EnvoyBoundary, EnvoyStatePublish, err, envoyRows[:], err); failure != nil {
-			return *failure
-		}
-	}
-	return Error{Boundary: EnvoyBoundary, Op: EnvoyStatePublish}
+	return classifyErrorValue(EnvoyBoundary, EnvoyStatePublish, err, envoyStateRows[:], err)
 }
 
-var envoyPublishRefusals = []rule[error]{
-	{input: "404 holder unresponsive", class: Transient},
-	{input: "404 no holder", class: Gone},
-	{input: "504 receipt_timeout or delivery_failed", class: Transient},
-	{input: "403 holder capability", class: CallerFault},
-	{input: "403 listener publish denied", class: Permanent},
-	{input: "400 or 413 listener message refused", class: Permanent},
+var envoyPublishRefusals = []rule[envoyPublishInput]{
+	{input: "404 holder unresponsive", class: Transient, code: EnvoyHolderUnresponsive, matches: func(in envoyPublishInput) bool {
+		return in.roleRefusal != nil && in.roleRefusal.Reason == roleholder.HolderLapsed && in.roleRefusal.HolderState == EnvoyUnresponsive
+	}},
+	{input: "404 no holder", class: Gone, code: "no_holder", matches: func(in envoyPublishInput) bool {
+		return in.roleRefusal != nil && roleholder.IsNoHolderReason(string(in.roleRefusal.Reason))
+	}},
+	{input: "504 receipt_timeout or delivery_failed", class: Transient, matches: func(in envoyPublishInput) bool {
+		return in.sendFailure != nil && (in.sendFailure.Reason == EnvoyReceiptTimeout || in.sendFailure.Reason == EnvoyDeliveryFailed)
+	}, codeFrom: func(in envoyPublishInput) string { return in.sendFailure.Reason }},
+	{input: "403 holder capability", class: CallerFault, code: envoyHolderCapability, matches: envoyCapabilityRefused},
+	{input: "403 listener publish denied", class: Permanent, code: EnvoyPublishDeniedCode, matches: func(in envoyPublishInput) bool {
+		return in.status == http.StatusForbidden && in.apiError != nil && strings.HasPrefix(in.apiError.Error, listenerwire.PublishDeniedPrefix)
+	}},
+	{input: "400 or 413 listener message refused", class: Permanent, code: EnvoyMessageRefusedCode, matches: func(in envoyPublishInput) bool {
+		return (in.status == http.StatusBadRequest || in.status == http.StatusRequestEntityTooLarge) && in.apiError != nil && in.apiError.Error != ""
+	}},
 }
 
-var envoyRegistrationRefusals = []rule[error]{{input: "404", class: Gone}}
-
-// Only state publishes classify an error alone. The other rows document
-// decisions that need the HTTP status or response body.
-var envoyRows = [...]ruleRow[error]{
+var envoyPublishRows = [...]ruleRow[envoyPublishInput]{
 	{EnvoyPublish, Architect, envoyPublishRefusals},
 	{EnvoyPublishKept, Architect, envoyPublishRefusals},
+}
+
+var envoyStateRows = [...]ruleRow[error]{
 	{EnvoyStatePublish, Controller, []rule[error]{
 		{input: EnvoyPublishDeniedCode, class: Permanent, matches: func(err error) bool {
 			var denied EnvoyPublishDenied
@@ -211,19 +220,50 @@ var envoyRows = [...]ruleRow[error]{
 			return errors.As(err, &refused)
 		}},
 	}},
-	{EnvoyRegistrationGet, Architect, envoyRegistrationRefusals},
-	{EnvoyRegistrationDelete, Architect, envoyRegistrationRefusals},
-	{EnvoyRoleLookup, Architect, []rule[error]{
-		{input: "404 still needs its body", class: Transient},
-		{input: "listener outage", class: Transient},
-		{input: "other refusal", class: Permanent},
+}
+
+const (
+	envoyNoContentRule   = "204"
+	envoyRoleRefusalRule = "404 still needs its body"
+	envoyRedirectRule    = "3xx not followed"
+)
+
+var envoyRegistrationGone = rule[int]{input: "404", class: Gone, matches: envoyStatusIs(http.StatusNotFound)}
+
+// The caller must read the body: a lapsed holder may be stalled rather than gone.
+var envoyRoleRefusalStatus = rule[int]{
+	input: envoyRoleRefusalRule, class: Transient, code: "404", matches: envoyStatusIs(http.StatusNotFound),
+}
+
+var envoyStatusRows = [...]ruleRow[int]{
+	{EnvoyRegistrationGet, Architect, []rule[int]{envoyRegistrationGone}},
+	{EnvoyRegistrationDelete, Architect, []rule[int]{
+		{input: envoyNoContentRule, matches: envoyStatusIs(http.StatusNoContent)},
+		envoyRegistrationGone,
 	}},
-	{EnvoyControllerProbe, Controller, []rule[error]{
-		{input: "404 still needs its body", class: Transient},
-		{input: "3xx not followed", class: Transient},
+	{EnvoyRoleLookup, Architect, []rule[int]{
+		envoyRoleRefusalStatus,
+		// A claim record the listener cannot decode is a lasting refusal, not an outage.
+		{input: "listener outage", class: Transient, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
+		{input: "other refusal", class: Permanent, codeFrom: strconv.Itoa},
+	}},
+	{EnvoyControllerProbe, Controller, []rule[int]{
+		envoyRoleRefusalStatus,
+		// The liveness client follows no redirects and does not treat them as a death verdict.
+		{input: envoyRedirectRule, class: Transient, matches: func(status int) bool {
+			return status >= 300 && status < 400
+		}, codeFrom: strconv.Itoa},
 	}},
 }
 
+func envoyStatusIs(want int) func(int) bool {
+	return func(status int) bool { return status == want }
+}
+
 func envoyOperations() []Operation {
-	return ruleOperations(EnvoyBoundary, envoyRows[:])
+	return slices.Concat(
+		ruleOperations(EnvoyBoundary, envoyPublishRows[:]),
+		ruleOperations(EnvoyBoundary, envoyStateRows[:]),
+		ruleOperations(EnvoyBoundary, envoyStatusRows[:]),
+	)
 }
