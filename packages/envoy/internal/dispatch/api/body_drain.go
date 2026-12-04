@@ -92,8 +92,9 @@ var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 // (its handler's 413), is left as it is, and so is the body of a client that asked to be told to
 // continue before sending it (Expect: 100-continue) and was never told: it sends nothing, and the
 // first read would tell it to send all of it. The drain refuses from inside the answer's writer,
-// where no request is in reach, so the mount builds it with the version its route serves
-// (writeVersionedError) and the route's own body bound (apiRoute.BodyLimit).
+// which keeps the request it serves for the refusal's writer (drainingWriter.req), and the mount
+// builds it with the version its route serves (writeVersionedError) and the route's own body
+// bound (apiRoute.BodyLimit).
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +106,7 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 		r.Body = body
 		handler(&drainingWriter{
 			ResponseWriter: w,
+			req:            r,
 			version:        version,
 			body:           body,
 			limit:          limit,
@@ -137,6 +139,7 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 // (drainBeforeAnswer).
 type drainingWriter struct {
 	http.ResponseWriter
+	req           *http.Request
 	version       apiVersion
 	body          *drainedBody
 	limit         int64
@@ -187,7 +190,7 @@ func (w *drainingWriter) begin(status int) {
 			header[name] = kept[index]
 		}
 	}
-	writeVersionedError(w.ResponseWriter, w.version, w.tooLarge.code, 0, w.tooLarge.message)
+	writeVersionedError(w.ResponseWriter, w.req, w.version, w.tooLarge.code, 0, w.tooLarge.message)
 	w.replaced = true
 }
 

@@ -44,17 +44,18 @@ const (
 // cannot take from the route table because it is one socket serving every view — and the view
 // names its kind and a session uuid alone; a deployment with no relay (no NATS) has nothing to
 // watch. The refusal is the route gate's code (apicode.OAuthScopeRequired), by the name /api/v1
-// gives it, as a frame names every code apicode declares (liveRefusal, which names the socket's own
-// INVALID_FRAME and TOO_MANY_SUBSCRIPTIONS, codes apicode does not declare, by their own names); a
-// frame carries no HTTP header, so it carries no WWW-Authenticate challenge beside it.
+// gives it, as a frame names every code apicode declares for HTTP by that name (liveRefusal, which
+// names the socket's own frame codes, apicode.InvalidFrame and apicode.TooManySubscriptions, by
+// their frame names); a frame carries no HTTP header, so it carries no WWW-Authenticate challenge
+// beside it.
 func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub string, view LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
 	if !stream.Holds(model.ScopePerson) {
-		refusal := liveRefusal(sub, apicode.OAuthScopeRequired.V1Name(), "this socket's credential does not hold the "+
+		refusal := liveRefusal(sub, apicode.OAuthScopeRequired, "this socket's credential does not hold the "+
 			model.ScopePerson+" scope, which watching an agent's conversation requires")
 		return nil, &refusal
 	}
 	if view.Window != nil || view.Query != nil || view.At != nil {
-		refusal := liveRefusal(sub, "INVALID_FRAME", "an agent view names its kind and its session_id and nothing else")
+		refusal := liveRefusal(sub, apicode.InvalidFrame, "an agent view names its kind and its session_id and nothing else")
 		return nil, &refusal
 	}
 	raw := ""
@@ -63,11 +64,11 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 	}
 	sessionID, problem := agentStreamSessionID(raw)
 	if problem != "" {
-		refusal := liveRefusal(sub, apicode.SessionIDInput.V1Name(), problem)
+		refusal := liveRefusal(sub, apicode.SessionIDInput, problem)
 		return nil, &refusal
 	}
 	if s.deps.AgentStream == nil {
-		refusal := liveRefusal(sub, apicode.StreamUnavailable.V1Name(), "this deployment has no agent conversation relay (it needs NATS)")
+		refusal := liveRefusal(sub, apicode.StreamUnavailable, "this deployment has no agent conversation relay (it needs NATS)")
 		return nil, &refusal
 	}
 	return s.startAgentSubscription(ctx, stream, sub, sessionID), nil

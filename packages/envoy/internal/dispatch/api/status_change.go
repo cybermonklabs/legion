@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -961,9 +962,10 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	}
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
-		code, status := refusalPair(r, apicode.ParentStatusConflict)
-		body := conflict.body(code)
-		WriteJSON(w, status, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
+		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.ParentStatusConflict, 0, func(name string) any {
+			body := conflict.body(name)
+			return statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed}
+		})
 		return
 	}
 	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
@@ -975,7 +977,11 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	maps.Copy(w.Header(), refused.header)
-	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
+	// The refusal's code and call status are the ones the writer rendered into refused, not read
+	// back from its body, so ANSWER_NOT_KEPT keeps the status of the answer it could not keep.
+	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), refused.code, refused.callStatus, func(name string) any {
+		return statusChangeRefusal{Code: name, Error: body.Error, Changed: changed}
+	})
 }
 
 // refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides

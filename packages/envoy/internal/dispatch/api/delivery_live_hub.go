@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,7 +69,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	if frame.Resume != nil {
 		seq, err := strconv.ParseInt(frame.Resume.Seq, 10, 64)
 		if err != nil || seq < 0 {
-			conn.Send(liveRefusal(frame.Sub, "INVALID_FRAME", "resume.seq must be a decimal change position"))
+			conn.Send(liveRefusal(frame.Sub, apicode.InvalidFrame, "resume.seq must be a decimal change position"))
 			return false
 		}
 		// Read before the hub's lock, which no database read is made under.
@@ -631,11 +632,15 @@ func (h *deliveryHub) catchUpNow() {
 }
 
 // liveRefusal is the error frame refusing sub with code. The live socket is no /api route, so a
-// frame names a code apicode declares by the name /api/v1 gives it (Code.V1Name), and a refusal
-// of the socket's own, which no /api route answers and apicode declares no constant for, by its
-// own name: INVALID_FRAME and TOO_MANY_SUBSCRIPTIONS.
-func liveRefusal(sub, code, message string) LiveError {
-	return LiveError{Type: "error", Sub: sub, Code: code, Message: message}
+// frame names a code apicode declares for HTTP by the name /api/v1 gives it (Code.V1Name), and a
+// refusal of the socket's own, a frame code (apicode.InvalidFrame, apicode.TooManySubscriptions),
+// by its frame name.
+func liveRefusal(sub string, code apicode.Code, message string) LiveError {
+	name := code.V1Name()
+	if code.IsFrame() {
+		name = code.FrameName()
+	}
+	return LiveError{Type: "error", Sub: sub, Code: name, Message: message}
 }
 
 func timeOrZero(t *time.Time) time.Time {

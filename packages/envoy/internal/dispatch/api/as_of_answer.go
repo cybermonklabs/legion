@@ -39,6 +39,8 @@ type pastAnswer struct {
 	http.ResponseWriter
 	route string
 	cut   asof.Cut
+	// req is the request the answer serves (serve), which refuse hands to the refusal's writer.
+	req *http.Request
 	// misnamed reports an answer that names a member it may not leave out. It is misnamedAbsent,
 	// which panics in a test. TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed
 	// replaces it, so that it sees the answer the writer gives in a server.
@@ -75,6 +77,7 @@ func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.C
 // serve runs next under the answer's cut, behind the answer, and ends the answer once next
 // returns (finish).
 func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
+	a.req = r
 	ctx := context.WithValue(asof.WithCut(r.Context(), a.cut), pastAnswerKey{}, a)
 	next(a, r.WithContext(ctx))
 	a.finish()
@@ -149,7 +152,7 @@ func (a *pastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	writeVersionedError(a.ResponseWriter, apiV1, apicode.InternalError, 0, "internal server error")
+	writeVersionedError(a.ResponseWriter, a.req, apiV1, apicode.InternalError, 0, "internal server error")
 }
 
 // isRefused reports whether the answer is refused, so that the writer drops what the handler

@@ -154,14 +154,14 @@ func (stream *liveSubscriptionStream) Holds(scope string) bool { return stream.s
 func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	sub := frame.Sub
 	if sub == "" {
-		socket.Send(liveRefusal("", "INVALID_FRAME", "a subscribe frame names its sub"))
+		socket.Send(liveRefusal("", apicode.InvalidFrame, "a subscribe frame names its sub"))
 		return
 	}
 	kind := frame.View.Kind
 	_, delivery := deliveryLiveKinds[kind]
 	other, served := s.liveKinds[kind]
 	if !delivery && !served {
-		socket.Send(liveRefusal(sub, "INVALID_FRAME", "view.kind "+strconv.Quote(kind)+" is not a view this socket serves"))
+		socket.Send(liveRefusal(sub, apicode.InvalidFrame, "view.kind "+strconv.Quote(kind)+" is not a view this socket serves"))
 		return
 	}
 	var deliveryResume *DeliveryLiveResume
@@ -170,7 +170,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	switch {
 	case delivery:
 		if frame.View.SessionID != nil {
-			socket.Send(liveRefusal(sub, "INVALID_FRAME", "a "+kind+" view names no session_id"))
+			socket.Send(liveRefusal(sub, apicode.InvalidFrame, "a "+kind+" view names no session_id"))
 			return
 		}
 		deliveryResume, err = decodeLiveResume[DeliveryLiveResume](frame.Resume)
@@ -180,12 +180,12 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		err = errors.New("view.kind " + strconv.Quote(kind) + " takes no resume")
 	}
 	if err != nil {
-		socket.Send(liveRefusal(sub, "INVALID_FRAME", "a subscribe frame's resume: "+err.Error()))
+		socket.Send(liveRefusal(sub, apicode.InvalidFrame, "a subscribe frame's resume: "+err.Error()))
 		return
 	}
 	held := socket.subs[sub]
 	if held == nil && len(socket.subs) >= contracts.LiveSocketMaxSubscriptions {
-		socket.Send(liveRefusal(sub, "TOO_MANY_SUBSCRIPTIONS", fmt.Sprintf(
+		socket.Send(liveRefusal(sub, apicode.TooManySubscriptions, fmt.Sprintf(
 			"a socket holds at most %d subscriptions; unsubscribe one before subscribing another", contracts.LiveSocketMaxSubscriptions)))
 		return
 	}
@@ -206,7 +206,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	if err != nil {
 		// The read loop holds no pooled connection, so this is a bug, not the page's frame.
 		slog.Error("dispatch: live socket could not mark a subscription's context for the pool", "error", err)
-		socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not start"))
+		socket.Send(liveRefusal(sub, apicode.InternalError, "the subscription could not start"))
 		return
 	}
 	stream := &liveSubscriptionStream{socket: socket}
@@ -220,7 +220,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		// A kind must start the subscription or refuse it; one that did neither is a bug, and the
 		// socket holds nothing it could never stop.
 		slog.Error("dispatch: a live view kind neither started nor refused a subscription", "kind", kind)
-		socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not start"))
+		socket.Send(liveRefusal(sub, apicode.InternalError, "the subscription could not start"))
 		return
 	}
 	socket.subs[sub] = &liveSub{streamed: &streamedLiveSub{running: running, stream: stream}}

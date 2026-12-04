@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -134,13 +135,11 @@ type brokerCall struct {
 	Missing  apicode.Refusal
 }
 
-// brokerNotFoundCode is the code the broker answers, at 404, an id it holds no record of.
-const brokerNotFoundCode = "NOT_FOUND"
-
 // code is the code /api/v2 answers a refusal of call with that the broker answered at status
-// under name, and whether call declares one.
+// under name, and whether call declares one. The broker answers, at 404, an id it holds no record
+// of under the name of apicode.NotFound.
 func (call brokerCall) code(status int, name string) (code apicode.Code, declared bool) {
-	if status == http.StatusNotFound && name == brokerNotFoundCode && !call.Missing.Code.IsZero() {
+	if status == http.StatusNotFound && name == apicode.NotFound.Name() && !call.Missing.Code.IsZero() {
 		return call.Missing.Code, true
 	}
 	for _, refusal := range call.Refusals {
@@ -364,10 +363,11 @@ type brokerRefusalV2 struct {
 // relayBrokerRefusalV2 answers a call of the secrets broker that failed, call the call it made
 // (dispatch://INFRA-4071/spec R7). A refusal the broker answered is answered brokerRefusalV2,
 // under the code call declares for its status and code (brokerCall.code), named as writeError
-// names it (refusalPair), with the broker's message and the members its refusal carries beside
-// it: its 404 NOT_FOUND of the id the path names, a sign-in of anyone else's among them, as that
-// object's code, and every other under the broker's own code. A refusal call does not declare is
-// 502 AGENT_SECRETS_REFUSAL_UNDECLARED, its message naming the broker's status, code and message.
+// names it (apirefusal.WriteBody), with the broker's message and the members its refusal carries
+// beside it: its 404 NOT_FOUND of the id the path names, a sign-in of anyone else's among them, as
+// that object's code, and every other under the broker's own code. A refusal call does not
+// declare is 502 AGENT_SECRETS_REFUSAL_UNDECLARED, its message naming the broker's status, code
+// and message.
 // A refusal answered at 503 carries the broker's Retry-After where the broker sent one, as its
 // RATE_LIMITED does. A call the broker never answered is answered as /api/v1 answers it
 // (writeBrokerUnanswered); /api/v1 relays a refusal's bytes (relayBrokerResponse).
@@ -390,12 +390,13 @@ func relayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, err error, cal
 		}
 		refusal.Error = message
 	}
-	name, status := refusalPair(r, code)
-	refusal.Code = name
-	if status == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
+	if code.Status() == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
 		w.Header().Set("Retry-After", brokerErr.RetryAfter)
 	}
-	WriteJSON(w, status, refusal)
+	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), code, 0, func(name string) any {
+		refusal.Code = name
+		return refusal
+	})
 }
 
 // writeBrokerPage answers one page of a broker list: the items of the broker's answer, body, that

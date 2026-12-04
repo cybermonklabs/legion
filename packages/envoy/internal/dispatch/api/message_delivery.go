@@ -1352,7 +1352,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	s.publish(r.Context(), events...)
-	WriteJSON(w, status, response)
+	writeJSONCreatedOrOK(w, status == http.StatusCreated, response)
 }
 
 // replyAfterAnswer is the reply route on an attempt the session already answered with answer.

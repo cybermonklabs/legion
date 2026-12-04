@@ -410,11 +410,11 @@ func (r *specFormRefusal) Error() string {
 }
 
 // body is the refusal's 409 SPEC_FORM body, its code the name the request's version answers
-// apicode.SpecForm with (refusalPair, writeHandlerError).
-func (r *specFormRefusal) body(code string) specFormError {
+// apicode.SpecForm with (writeHandlerError, through apirefusal.WriteBody).
+func (r *specFormRefusal) body(name string) specFormError {
 	words := r.words()
 	body := specFormError{
-		Code:          code,
+		Code:          name,
 		Error:         words.String(),
 		Refusal:       words.Refusal,
 		NextStep:      words.NextStep,

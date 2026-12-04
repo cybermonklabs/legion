@@ -276,17 +276,17 @@ const (
 // Legion board of a project that does not exist is loadProject's 404 PROJECT_NOT_FOUND, and a
 // legion_issue view of a key Dispatch holds no issue of is readLegionIssue's 404 NOT_FOUND. The
 // socket is no /api route, so each code is named as /api/v1 names it (liveRefusal).
-func (r viewReads) refusal(err error) (code, message string, refused bool) {
+func (r viewReads) refusal(err error) (code apicode.Code, message string, refused bool) {
 	var answered *apiError
 	switch {
 	case r == viewReadsDelivery && errors.Is(err, delivery.ErrNoSettings):
-		return apicode.DeliveryNotConfigured.V1Name(), deliveryNotConfigured(apiV2), true
+		return apicode.DeliveryNotConfigured, deliveryNotConfigured(apiV2), true
 	case r == viewReadsLegion && errors.Is(err, legion.ErrNoSettings):
-		return apicode.LegionNotConfigured.V1Name(), legionNotConfigured(apiV2), true
+		return apicode.LegionNotConfigured, legionNotConfigured(apiV2), true
 	case errors.As(err, &answered):
-		return answered.code.V1Name(), answered.message, true
+		return answered.code, answered.message, true
 	}
-	return "", "", false
+	return code, "", false
 }
 
 // deliveryLiveClasses is everything the hub knows of one view kind: how a delta sends its body's

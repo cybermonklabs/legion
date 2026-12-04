@@ -578,10 +578,11 @@ func (conflict *parentStatusConflict) Error() string {
 	return text.String()
 }
 
-// body is the conflict as writeHandlerError answers it.
-func (conflict *parentStatusConflict) body(code string) parentStatusConflictBody {
+// body is the conflict as writeHandlerError answers it, its code the name apirefusal.WriteBody
+// rendered.
+func (conflict *parentStatusConflict) body(name string) parentStatusConflictBody {
 	return parentStatusConflictBody{
-		Code:   code,
+		Code:   name,
 		Error:  conflict.Error(),
 		Issues: conflict.issues,
 	}

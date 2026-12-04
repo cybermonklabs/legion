@@ -28,10 +28,10 @@ import (
 func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError) {
 	classes, known := deliveryLiveKinds[view.Kind]
 	if !known {
-		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "view.kind must be timeline, measures, pipeline, legion or legion_issue")
+		return deliveryLiveSpec{}, invalidLiveView(apicode.InvalidFrame, "view.kind must be timeline, measures, pipeline, legion or legion_issue")
 	}
 	if view.Project != nil && classes.reads != viewReadsLegion {
-		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "only a legion view names a project")
+		return deliveryLiveSpec{}, invalidLiveView(apicode.InvalidFrame, "only a legion view names a project")
 	}
 	spec := deliveryLiveSpec{kind: view.Kind}
 	if refusal := classes.parse(&spec, view); refusal != nil {
@@ -41,7 +41,7 @@ func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError)
 }
 
 // invalidLiveView is the error frame refusing a subscribed view.
-func invalidLiveView(code, message string) *LiveError {
+func invalidLiveView(code apicode.Code, message string) *LiveError {
 	refusal := liveRefusal("", code, message)
 	return &refusal
 }
@@ -50,16 +50,16 @@ func invalidLiveView(code, message string) *LiveError {
 // matching GET route reads everything but the window from.
 func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
 	if view.At != nil {
-		return invalidLiveView("INVALID_FRAME", "a "+view.Kind+" view names a window, not an at")
+		return invalidLiveView(apicode.InvalidFrame, "a "+view.Kind+" view names a window, not an at")
 	}
 	if view.Window == nil {
-		return invalidLiveView("INVALID_FRAME", "a "+view.Kind+" view names its window")
+		return invalidLiveView(apicode.InvalidFrame, "a "+view.Kind+" view names its window")
 	}
 	spec.query = url.Values{}
 	if view.Query != nil {
 		query, err := url.ParseQuery(*view.Query)
 		if err != nil {
-			return invalidLiveView(apicode.InvalidQuery.V1Name(), "query does not parse: "+err.Error())
+			return invalidLiveView(apicode.InvalidQuery, "query does not parse: "+err.Error())
 		}
 		spec.query = query
 	}
@@ -79,13 +79,13 @@ func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *Liv
 // and no query, since the Pipeline page follows neither the timeline's window nor its facets.
 func parsePipelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
 	if view.Window != nil || view.Query != nil {
-		return invalidLiveView("INVALID_FRAME", "a pipeline view names at most an at")
+		return invalidLiveView(apicode.InvalidFrame, "a pipeline view names at most an at")
 	}
 	spec.key = "pipeline|now|"
 	if view.At != nil {
 		at, err := parseOptionalRFC3339(url.Values{"at": {*view.At}}, "at", time.Time{})
 		if err != nil {
-			return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
+			return invalidLiveView(apicode.InvalidQuery, err.Error())
 		}
 		at = at.UTC()
 		spec.at = &at
@@ -99,10 +99,10 @@ func parsePipelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveE
 // /api/v1/projects/{key}/legion/board and GET /api/v2/projects/{key}/legion/board read.
 func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
 	if view.Window != nil || view.At != nil || view.Query != nil {
-		return invalidLiveView("INVALID_FRAME", "a legion view names a project, not a window, an at or a query")
+		return invalidLiveView(apicode.InvalidFrame, "a legion view names a project, not a window, an at or a query")
 	}
 	if view.Project == nil {
-		return invalidLiveView("INVALID_FRAME", "a legion view names its project")
+		return invalidLiveView(apicode.InvalidFrame, "a legion view names its project")
 	}
 	project := strings.TrimSpace(*view.Project)
 	// A badly spelled key is refused with the code and the words the board route answers it with
@@ -110,7 +110,7 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 	// person who meets the mistake at either door learns one name for it. A project that does not
 	// exist is the read's to refuse, as the route's is (readLegionBoardView, loadProject).
 	if !projectKeyPattern.MatchString(project) {
-		return invalidLiveView(apicode.InvalidProject.V1Name(), projectKeyProblem("project", project))
+		return invalidLiveView(apicode.InvalidProject, projectKeyProblem("project", project))
 	}
 	spec.project = project
 	spec.key = legionBoardView + "|" + project + "|"
@@ -134,12 +134,12 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 // route's words (readLegionIssueView).
 func parseLegionIssueLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
 	if view.Project != nil || view.Window != nil || view.At != nil || view.Query != nil {
-		return invalidLiveView("INVALID_FRAME", "a legion_issue view names an issue, not a project, a window, an at or a query")
+		return invalidLiveView(apicode.InvalidFrame, "a legion_issue view names an issue, not a project, a window, an at or a query")
 	}
 	// A null member decodes as no string, and so as the empty key, which is refused with the rest.
 	var issue string
 	if len(view.Issue) == 0 || json.Unmarshal(view.Issue, &issue) != nil || issue == "" {
-		return invalidLiveView("INVALID_FRAME", "a legion_issue view names its issue, a non-empty string")
+		return invalidLiveView(apicode.InvalidFrame, "a legion_issue view names its issue, a non-empty string")
 	}
 	spec.issue = issue
 	spec.project = legionProjectOf(spec.issue)
@@ -151,25 +151,25 @@ func parseLegionIssueLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *Li
 // the key names it: a preset by its days, whose end stays at the present, or a custom range by its
 // exact ends.
 func (spec *deliveryLiveSpec) readWindow(window *DeliveryLiveWindow) (string, *LiveError) {
-	refuse := func(code, message string) (string, *LiveError) {
+	refuse := func(code apicode.Code, message string) (string, *LiveError) {
 		refusal := liveRefusal("", code, message)
 		return "", &refusal
 	}
 	switch {
 	case window.Preset != nil && window.From == nil && window.To == nil:
 		if !slices.Contains(deliveryLivePresets, *window.Preset) {
-			return refuse("INVALID_FRAME", "window.preset must be 7, 14, 28 or 84")
+			return refuse(apicode.InvalidFrame, "window.preset must be 7, 14, 28 or 84")
 		}
 		spec.preset = *window.Preset
 		return "preset:" + strconv.Itoa(spec.preset), nil
 	case window.Preset == nil && window.From != nil && window.To != nil:
 		from, to, err := parseDeliveryWindow(url.Values{"from": {*window.From}, "to": {*window.To}})
 		if err != nil {
-			return refuse(apicode.InvalidQuery.V1Name(), err.Error())
+			return refuse(apicode.InvalidQuery, err.Error())
 		}
 		spec.from, spec.to = from.UTC(), to.UTC()
 		return spec.from.Format(time.RFC3339Nano) + "," + spec.to.Format(time.RFC3339Nano), nil
 	default:
-		return refuse("INVALID_FRAME", "a window is a preset or a from and to")
+		return refuse(apicode.InvalidFrame, "a window is a preset or a from and to")
 	}
 }

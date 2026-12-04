@@ -294,7 +294,8 @@ var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"
 // writeRefreshed answers a keyed replay with fresh, the resource as it stands now, in the first
 // answer's shape: the replayKeptMembers stored holds and fresh does not kept, and nothing else of
 // stored, so a member the fresh read leaves out is never answered stale. With no stored answer it
-// answers fresh alone. Its status is the write's own, status.
+// answers fresh alone. Its status is the write's own, status: 201 or 200, the two statuses the
+// rows that reread a kept post answer a success with.
 func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
 	encoded, err := json.Marshal(fresh)
 	if err != nil {
@@ -316,7 +317,7 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 			}
 		}
 	}
-	WriteJSON(w, status, current)
+	writeJSONCreatedOrOK(w, status == http.StatusCreated, current)
 }
 
 // keyedMethod reports whether register keys route: every write method of a route the rules of

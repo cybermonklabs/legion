@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -74,18 +75,18 @@ type editPreconditionError struct {
 	Mismatches []model.EditPreconditionMismatch `json:"mismatches"`
 }
 
-// editPreconditionBody reads that body off the refusal, with the name and status r's version
-// answers PRECONDITION_FAILED with: the live document token, the block tokens the write found,
-// and the mismatches that named them. The version is the caller's to fill in, since the write
-// reads no version rows: an edit's refusal names none, and an upload's names the number it read
-// beside its write and adds the sentence saying where a current token is printed
-// (writeUploadDocumentError).
-func editPreconditionBody(r *http.Request, failed *docs.ErrPreconditionFailed) (editPreconditionError, int) {
-	return preconditionBody(r, failed.CurrentDocument, failed.Mismatches, failed.Error())
+// editPreconditionBody reads that body off the refusal: the live document token, the block
+// tokens the write found, and the mismatches that named them. Its code is the writer's to name
+// (writeEditPrecondition), under the version the request is answered in. The version is the
+// caller's to fill in, since the write reads no version rows: an edit's refusal names none, and an
+// upload's names the number it read beside its write and adds the sentence saying where a current
+// token is printed (writeUploadDocumentError).
+func editPreconditionBody(failed *docs.ErrPreconditionFailed) editPreconditionError {
+	return preconditionBody(failed.CurrentDocument, failed.Mismatches, failed.Error())
 }
 
-// preconditionBody is the versioned answer shared by document edits and file uploads.
-func preconditionBody(r *http.Request, currentDocument string, mismatches []model.EditPreconditionMismatch, message string) (editPreconditionError, int) {
+// preconditionBody is the answer shared by document edits and file uploads, with no code yet.
+func preconditionBody(currentDocument string, mismatches []model.EditPreconditionMismatch, message string) editPreconditionError {
 	currentBlocks := make([]model.EditBlockPrecondition, 0)
 	for _, mismatch := range mismatches {
 		if mismatch.Scope == "block" && mismatch.Current != nil {
@@ -94,13 +95,20 @@ func preconditionBody(r *http.Request, currentDocument string, mismatches []mode
 			})
 		}
 	}
-	code, status := refusalPair(r, apicode.PreconditionFailed)
 	return editPreconditionError{
-		Code:       code,
 		Current:    editPreconditionCurrent{Blocks: currentBlocks, Document: currentDocument},
 		Error:      message,
 		Mismatches: mismatches,
-	}, status
+	}
+}
+
+// writeEditPrecondition answers r with the 409 PRECONDITION_FAILED body, named and given its
+// status as r's version answers PRECONDITION_FAILED.
+func writeEditPrecondition(w http.ResponseWriter, r *http.Request, body editPreconditionError) {
+	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.PreconditionFailed, 0, func(name string) any {
+		body.Code = name
+		return body
+	})
 }
 
 // editLostError is the 409 EDIT_LOST_TO_CONCURRENT_CHANGE body a document write answers when a
@@ -135,8 +143,9 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// with.
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
-		code, status := refusalPair(r, apicode.SpecForm)
-		WriteJSON(w, status, formRefusal.body(code))
+		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.SpecForm, 0, func(name string) any {
+			return formRefusal.body(name)
+		})
 		return
 	}
 	var apiErr *apiError
@@ -162,16 +171,18 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// A write that R24 refuses names each issue that holds the rule (parent_status_rule.go).
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
-		code, status := refusalPair(r, apicode.ParentStatusConflict)
-		WriteJSON(w, status, conflict.body(code))
+		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.ParentStatusConflict, 0, func(name string) any {
+			return conflict.body(name)
+		})
 		return
 	}
 	// An acceptance write refused for an open child of another project names each such child
 	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
-		code, status := refusalPair(r, apicode.ForeignChildOpen)
-		WriteJSON(w, status, open.body(code))
+		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.ForeignChildOpen, 0, func(name string) any {
+			return open.body(name)
+		})
 		return
 	}
 	documentCode, documentError := documentErrorCode(err)
@@ -214,8 +225,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 
 	var preconditionFailed *docs.ErrPreconditionFailed
 	if errors.As(err, &preconditionFailed) {
-		body, status := editPreconditionBody(r, preconditionFailed)
-		WriteJSON(w, status, body)
+		writeEditPrecondition(w, r, editPreconditionBody(preconditionFailed))
 		return
 	}
 	// A write whose text a concurrent browser change removed before the write could be versioned
@@ -223,18 +233,19 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// document and decide again.
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
-		code, status := refusalPair(r, apicode.EditLostToConcurrentChange)
-		body := editLostError{
-			Code:         code,
-			Error:        lostEdit.Error(),
-			Participants: participantsOrEmpty(lostEdit.Participants),
-		}
-		if lostEdit.Suggestion != "" {
-			body.Suggestion = &lostEdit.Suggestion
-		} else {
-			body.LostOps = &lostEdit.Ops
-		}
-		WriteJSON(w, status, body)
+		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.EditLostToConcurrentChange, 0, func(name string) any {
+			body := editLostError{
+				Code:         name,
+				Error:        lostEdit.Error(),
+				Participants: participantsOrEmpty(lostEdit.Participants),
+			}
+			if lostEdit.Suggestion != "" {
+				body.Suggestion = &lostEdit.Suggestion
+			} else {
+				body.LostOps = &lostEdit.Ops
+			}
+			return body
+		})
 		return
 	}
 	var invalidPrecondition *docs.ErrInvalidPrecondition
@@ -337,11 +348,21 @@ type errorAnswer struct {
 	header http.Header
 	status int
 	body   bytes.Buffer
+	// code and callStatus are the refusal the writer rendered into this answer
+	// (RecordRefusalCode), which a caller that answers it again writes as it was.
+	code       apicode.Code
+	callStatus int
 }
 
 func (a *errorAnswer) Header() http.Header         { return a.header }
 func (a *errorAnswer) Write(p []byte) (int, error) { return a.body.Write(p) }
 func (a *errorAnswer) WriteHeader(status int)      { a.status = status }
+
+// RecordRefusalCode keeps the code and the call status apirefusal rendered into the answer, so
+// that it implements apirefusal.CodeRecorder.
+func (a *errorAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
+	a.code, a.callStatus = code, callStatus
+}
 
 // Unwrap is the request's writer (outer), nil where errorAnswer answers for no request.
 func (a *errorAnswer) Unwrap() http.ResponseWriter { return a.outer }
@@ -357,10 +378,11 @@ type ambiguousTargetError struct {
 // writeAmbiguousTarget serves a quote that resolved in several places: the caller picks one by
 // the candidates' positions, or narrows the quote.
 func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string, candidates []pmdoc.Candidate) {
-	code, status := refusalPair(r, apicode.TargetAmbiguous)
-	WriteJSON(w, status, ambiguousTargetError{
-		Candidates: candidates,
-		Code:       code,
-		Error:      message,
+	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.TargetAmbiguous, 0, func(name string) any {
+		return ambiguousTargetError{
+			Candidates: candidates,
+			Code:       name,
+			Error:      message,
+		}
 	})
 }

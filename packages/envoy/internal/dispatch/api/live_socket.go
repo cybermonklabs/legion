@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -491,7 +492,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if kind != gws.TextMessage {
-			socket.Send(liveRefusal("", "INVALID_FRAME", "a frame is one JSON object in a text message"))
+			socket.Send(liveRefusal("", apicode.InvalidFrame, "a frame is one JSON object in a text message"))
 			continue
 		}
 		s.liveSocketFrame(socket, data)
@@ -517,7 +518,7 @@ func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 		Sub  string `json:"sub"`
 	}
 	if err := json.Unmarshal(data, &head); err != nil {
-		socket.Send(liveRefusal("", "INVALID_FRAME", "a frame is one JSON object with a string type and sub: "+err.Error()))
+		socket.Send(liveRefusal("", apicode.InvalidFrame, "a frame is one JSON object with a string type and sub: "+err.Error()))
 		return
 	}
 	sub := head.Sub
@@ -525,19 +526,19 @@ func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 		if !text.Storable(sub) {
 			sub = ""
 		}
-		socket.Send(liveRefusal(sub, refusal.code.V1Name(), refusal.message))
+		socket.Send(liveRefusal(sub, refusal.code, refusal.message))
 		return
 	}
 	switch head.Type {
 	case "subscribe":
 		var frame LiveSubscribe
 		if err := decodeSocketClientFrame(data, &frame); err != nil {
-			socket.Send(liveRefusal(sub, "INVALID_FRAME", "a subscribe frame: "+err.Error()))
+			socket.Send(liveRefusal(sub, apicode.InvalidFrame, "a subscribe frame: "+err.Error()))
 			return
 		}
 		if frame.View.Query != nil {
 			if refusal := unstorableQuery(*frame.View.Query); refusal != nil {
-				socket.Send(liveRefusal(sub, refusal.code.V1Name(), refusal.message))
+				socket.Send(liveRefusal(sub, refusal.code, refusal.message))
 				return
 			}
 		}
@@ -545,16 +546,16 @@ func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 	case "unsubscribe":
 		var frame LiveUnsubscribe
 		if err := decodeSocketClientFrame(data, &frame); err != nil {
-			socket.Send(liveRefusal(sub, "INVALID_FRAME", "an unsubscribe frame: "+err.Error()))
+			socket.Send(liveRefusal(sub, apicode.InvalidFrame, "an unsubscribe frame: "+err.Error()))
 			return
 		}
 		if frame.Sub == "" {
-			socket.Send(liveRefusal("", "INVALID_FRAME", "an unsubscribe frame names its sub"))
+			socket.Send(liveRefusal("", apicode.InvalidFrame, "an unsubscribe frame names its sub"))
 			return
 		}
 		s.unsubscribeLive(socket, frame.Sub)
 	default:
-		socket.Send(liveRefusal(sub, "INVALID_FRAME", "type must be subscribe or unsubscribe"))
+		socket.Send(liveRefusal(sub, apicode.InvalidFrame, "type must be subscribe or unsubscribe"))
 	}
 }
 

@@ -146,7 +146,7 @@ func brokerCallMismatches(answered map[string]map[string]bool, calls []brokerCal
 			declared[fmt.Sprintf("%d %s", account.BrokerStatus, account.Refusal.Code.Name())] = true
 		}
 		if !call.Missing.Code.IsZero() {
-			declared[fmt.Sprintf("%d %s", http.StatusNotFound, brokerNotFoundCode)] = true
+			declared[fmt.Sprintf("%d %s", http.StatusNotFound, apicode.NotFound.Name())] = true
 		}
 		for _, route := range call.Routes {
 			refusals, served := answered[route]

@@ -85,7 +85,7 @@ func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, deployStatus(created), deployResponse{Deploy: deploy})
+	writeJSONCreatedOrOK(w, created, deployResponse{Deploy: deploy})
 }
 
 // createDeployV2 is POST /api/v2/deploys: the record POST /api/v1/deploys makes (recordDeploy) of
@@ -101,16 +101,7 @@ func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, deployStatus(created), deploy)
-}
-
-// deployStatus is the status a deploy's record answers: 201 for a new deploy, 200 for the
-// program's current build named again.
-func deployStatus(created bool) int {
-	if created {
-		return http.StatusCreated
-	}
-	return http.StatusOK
+	writeJSONCreatedOrOK(w, created, deploy)
 }
 
 // recordDeploy records input as a program's deployed build, writer the credential's own identity
