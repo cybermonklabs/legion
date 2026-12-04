@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/dispatch-marks.ts
 +++ b/src/dispatch-marks.ts
-@@ -16,17 +16,20 @@
+@@ -16,17 +16,19 @@
   * direct transaction and rendered via its own toDOM/CSS.
   */
  
@@ -15,8 +15,8 @@
    Node as ProseMirrorNode,
  } from "@milkdown/kit/prose/model";
  import type { EditorView } from "@milkdown/kit/prose/view";
-+import type { ParserState, Root } from "@milkdown/kit/transformer";
-+import { $markAttr, $markSchema, $remark } from "@milkdown/kit/utils";
++import type { ParserState } from "@milkdown/kit/transformer";
++import { $markAttr, $markSchema } from "@milkdown/kit/utils";
 +import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
  
 -import { generateMarkId } from "./formats/marks.js";
@@ -24,11 +24,10 @@
 -import type { MarkRange } from "./editor/plugins/marks";
 +import { generateMarkId } from "proof-sdk-upstream/src/formats/marks.js";
 +import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
-+import type { Transformer } from "unified";
  
  // ============================================================================
  // Public action-hook types (the CreateProofEditorOptions.onMarkAction contract)
-@@ -35,8 +38,41 @@ import type { MarkRange } from "./editor/plugins/marks";
+@@ -35,8 +37,41 @@ import type { MarkRange } from "./editor/plugins/marks";
  export type SelectionBarActionKind = "comment" | "ask" | "suggest";
  export type PopoverActionKind = "reply" | "resolve" | "unresolve" | "accept" | "reject" | "delete";
  
@@ -71,7 +70,7 @@
    | { kind: "reply"; markId: string; text: string }
    | { kind: Exclude<PopoverActionKind, "reply">; markId: string };
  
-@@ -60,12 +96,67 @@ type DispatchMarkNode = {
+@@ -60,12 +95,67 @@ type DispatchMarkNode = {
  
  export const dispatchAskAttr = $markAttr("dispatchAsk", () => ({}));
  
@@ -139,7 +138,7 @@
    spanning: true,
    parseDOM: [
      {
-@@ -90,12 +181,50 @@ export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
+@@ -90,12 +180,50 @@ export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
      runner: (state, node, markType) => {
        const n = node as DispatchMarkNode;
        const attrs = n.attrs || {};
@@ -196,7 +195,7 @@
      },
    },
    toMarkdown: {
-@@ -271,13 +400,26 @@ function parseDispatchSpanToken(value: string): DispatchSpanToken | null {
+@@ -271,13 +399,26 @@ function parseDispatchSpanToken(value: string): DispatchSpanToken | null {
    };
  }
  
@@ -226,7 +225,7 @@
      if (child.type === "html" && typeof child.value === "string") {
        const token = parseDispatchSpanToken(child.value);
        if (token?.type === "open") {
-@@ -287,53 +429,48 @@ function normalizeSplitDispatchSpans(parent: MdastParent): void {
+@@ -287,53 +428,48 @@ function normalizeSplitDispatchSpans(parent: MdastParent): void {
            attrs: token.attrs,
            children: [],
          };
@@ -293,7 +292,7 @@
          continue;
        }
      }
-@@ -341,7 +478,9 @@ function visit(node: MdastNode): void {
+@@ -341,7 +477,9 @@ function visit(node: MdastNode): void {
      if (child.children) {
        visit(child);
      }
@@ -303,16 +302,20 @@
  }
  
  /** Raw remark transformer factory — use directly in a `unified()` pipeline (headless). */
-@@ -354,7 +493,7 @@ export function remarkDispatchMarks() {
- /** Milkdown-wrapped remark plugin — use in `.use()` alongside `remarkProofMarksPlugin` (browser). */
- export const remarkDispatchMarksPlugin = $remark(
-   "remarkDispatchMarks",
--  () => () => remarkDispatchMarks()
-+  () => () => remarkDispatchMarks() as unknown as Transformer<Root, Root>
- );
+@@ -351,12 +489,6 @@ export function remarkDispatchMarks() {
+   };
+ }
  
+-/** Milkdown-wrapped remark plugin — use in `.use()` alongside `remarkProofMarksPlugin` (browser). */
+-export const remarkDispatchMarksPlugin = $remark(
+-  "remarkDispatchMarks",
+-  () => () => remarkDispatchMarks()
+-);
+-
  function escapeAttr(value: string): string {
-@@ -474,13 +613,17 @@ export function createAskMark(
+   return value
+     .replace(/&/g, "&amp;")
+@@ -474,13 +606,17 @@ export function createAskMark(
    return { id, from: range.from, to: range.to };
  }
  
@@ -333,7 +336,7 @@
        }
      }
      return true;
-@@ -495,18 +638,16 @@ export function findAskMarkRange(doc: ProseMirrorNode, markId: string): MarkRang
+@@ -495,18 +631,16 @@ export function findAskMarkRange(doc: ProseMirrorNode, markId: string): MarkRang
    return { from: ranges[0].from, to: ranges[ranges.length - 1].to };
  }
  

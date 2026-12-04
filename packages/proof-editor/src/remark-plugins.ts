@@ -80,7 +80,7 @@ type SoftBreakPolicy = SoftBreaks | "inline";
  *   (`remarkLiveTypedBlocks`).
  * - `'none'`: no typed-block step, for a parse with no block schema.
  * `getSchema` answers the ProseMirror schema the parse builds with, which the content-rule check
- * reads; `milkdownRemarkPlugins` reads it from the editor when the policy gives none.
+ * reads; `milkdownRemarkPlugins` takes the policy without it and always sets the editor's schema.
  */
 type TypedBlocksPolicy =
   | { readonly mode: "none" }
@@ -95,30 +95,14 @@ type TypedBlocksPolicy =
       readonly getSchema: () => Schema;
     };
 
-type MilkdownTypedBlocksPolicy =
-  | { readonly mode: "none" }
-  | {
-      readonly mode: "readOnly";
-      readonly blockSchema?: BlockSchema;
-      readonly getSchema?: () => Schema;
-    }
-  | {
-      readonly mode: "strict" | "live";
-      readonly blockSchema: BlockSchema;
-      readonly getSchema?: () => Schema;
-    };
+/** Each member of the union `T` without its `getSchema`. */
+type WithoutSchema<T> = T extends unknown ? Omit<T, "getSchema"> : never;
 
 /** The policy of one parse: the option of each plugin of the list that takes a mode. */
 interface ParseRemarkOptions {
   readonly rawHtml: RawHtmlPolicy;
   readonly softBreaks: SoftBreakPolicy;
   readonly typedBlocks: TypedBlocksPolicy;
-}
-
-interface MilkdownParseRemarkOptions {
-  readonly rawHtml: RawHtmlPolicy;
-  readonly softBreaks: SoftBreakPolicy;
-  readonly typedBlocks: MilkdownTypedBlocksPolicy;
 }
 
 /** remark plugin: the raw-HTML step of the list (`RawHtmlPolicy`). */
@@ -137,7 +121,7 @@ type InlineBreakNode = {
 /** A line ending alone. `remarkLineBreak` matches the spaces or tabs before it with it
  *  (`/[\t ]*(?:\r?\n|\r)/g`), which reads a run of them that no line ending follows again from
  *  each of its places: through that regex the live parser read 100,000 spaces, a word and a soft
- *  break in 14.4 s of CPU time (tests/parse-order.test.ts, 2026-12-04). `pushWithInlineBreaks`
+ *  break in 14.4 s of CPU time (tests/parse-order.test.ts). `pushWithInlineBreaks`
  *  steps back over them by hand, in time linear in the text. */
 const LINE_ENDING = /\r?\n|\r/g;
 
@@ -293,11 +277,15 @@ export function applySerializerRemarkPlugins<P extends RemarkProcessor>(processo
 /**
  * The list as Milkdown plugins, in order, for an editor's `remarkCtx`: Milkdown's schema plugin
  * registers each `$remark`'s plugin on that processor, with its options, in the order the plugins
- * were used, so the processor holds the list's own functions. A typed-block policy that gives no
- * `getSchema` reads the editor's schema, which Milkdown builds after the remark processor; the
- * step reads it at its first parse.
+ * were used, so the processor holds the list's own functions. The typed-block policy it takes
+ * gives no `getSchema`: the step always reads the editor's schema, which Milkdown builds after the
+ * remark processor, at its first parse.
  */
-export function milkdownRemarkPlugins(options: MilkdownParseRemarkOptions): MilkdownPlugin[] {
+export function milkdownRemarkPlugins(
+  options: Omit<ParseRemarkOptions, "typedBlocks"> & {
+    readonly typedBlocks: WithoutSchema<TypedBlocksPolicy>;
+  }
+): MilkdownPlugin[] {
   let editor: Ctx | undefined;
   const editorSchema = (): Schema => {
     if (editor === undefined) throw new Error("milkdownRemarkPlugins: no editor has loaded them");
@@ -306,7 +294,7 @@ export function milkdownRemarkPlugins(options: MilkdownParseRemarkOptions): Milk
   const typedBlocks: TypedBlocksPolicy =
     options.typedBlocks.mode === "none"
       ? options.typedBlocks
-      : { ...options.typedBlocks, getSchema: options.typedBlocks.getSchema ?? editorSchema };
+      : { ...options.typedBlocks, getSchema: editorSchema };
   const policy: ParseRemarkOptions = { ...options, typedBlocks };
   return STEPS.flatMap((step) =>
     $remark(

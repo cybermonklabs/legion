@@ -137,10 +137,6 @@ test("biome.json leaves no tracked file under packages/proof-editor/src out of f
   ).toEqual([]);
 });
 
-// The guard is explicit because the row runs Biome over the whole directory, which first scans the
-// repository: in a gVisor pod of 2 CPUs that other agents share, one run at 6fe28d84 took 16 s to
-// check 34 files, and a run over a single file took 14 s, nearly all of it that scan (2026-12-04),
-// so the default 5 s would read as a failure of the check rather than of the clock.
 test("biome check packages/proof-editor/src exits 0 and checks every tracked file", () => {
   const files = trackedSourceFiles();
   const biome = spawnSync(
@@ -163,4 +159,4 @@ test("biome check packages/proof-editor/src exits 0 and checks every tracked fil
         `biome.json leaves out ${excluded.length}:\n${excluded.join("\n")}\n${output}`
     ).toBe(files.length);
   }
-}, 120_000);
+});

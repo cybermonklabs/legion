@@ -52,7 +52,7 @@ export const linearSlack = 4;
  * margin is the room the budget's size rests on. Every reading was taken with `cpuTimeOf` below,
  * the port of `packages/envoy/internal/cputest`.
  */
-export const parseCpuBudgetMs = 12_000;
+const parseCpuBudgetMs = 12_000;
 
 // The figures behind the slack and the budget (INFRA-1629). The growth check reads two
 // measurements, each wrong by up to 4 per cent from the clock (see `windowSteps`) before the
@@ -225,7 +225,7 @@ function cpuTimeOf(work: () => unknown): CostReading {
  * failure. Every reading under the budget, which is every healthy row, is read as many times as
  * before, so the symmetry above is untouched.
  */
-export function fastestCpuTimeOf(work: () => unknown): CostReading {
+function fastestCpuTimeOf(work: () => unknown): CostReading {
   let best = Number.POSITIVE_INFINITY;
   let threw = false;
   let thrown: unknown;
@@ -277,12 +277,14 @@ export function expectCostGrowsLinearly(name: string, small: number, full: numbe
 /**
  * A shape a row measures, at the two sizes of a growth step.
  *
- * `grow` builds the shape at a size of the dimension whose growth costs. The helpers below build
- * the shape at `full` and at an eighth of that size themselves, so the growth check's bound of
- * `linearSlack * growthStep` is the bound of the step the two sizes actually make, which a caller
- * doing its own arithmetic could not promise. `growsLinearly` in `linear_test.go` takes its sizes
- * the same way. tests/heavy-bodies.test.ts's `HeavyShape` and tests/nested-directive.test.ts's
- * `DirectiveBody` both extend this.
+ * `grow` builds the shape at a size of the dimension whose growth costs. `parsedWithinCostBounds`
+ * and `refusalWithinCostBounds` build the shape at `full` and at an eighth of that size themselves,
+ * so the growth check's bound of `linearSlack * growthStep` is the bound of the step the two sizes
+ * actually make, which a caller doing its own arithmetic could not promise. For the same reason
+ * `parsedWithinCostBoundsAtThreeSizes`, given three sizes, builds the shape at each itself and
+ * bounds each step by the step those sizes make. `growsLinearly` in `linear_test.go` takes its
+ * sizes the same way. tests/heavy-bodies.test.ts's `HeavyShape` and
+ * tests/nested-directive.test.ts's `DirectiveBody` both extend this.
  */
 export type CostShape = {
   /** What the shape is, as a row's name says it. */
@@ -295,7 +297,7 @@ export type CostShape = {
 
 /**
  * Reads `shape` at both sizes and holds the full size to `parseCpuBudgetMs` and to the growth
- * check: the two assertions both helpers below share.
+ * check: the two assertions `parsedWithinCostBounds` and `refusalWithinCostBounds` share.
  *
  * `parse` is given the body to read, so the two sizes go through one closure and differ by their
  * input and by nothing else; `what` is what the growth check calls the parse in its message. Both
@@ -345,6 +347,57 @@ export function parsedWithinCostBounds<T>(
   // small side that threw is reported after it, rather than left to pass on the full size alone.
   if (full.threw) throw full.thrown;
   if (small.threw) throw small.thrown;
+  if (parsed === undefined) throw new Error("the measured parse produced no document");
+  return parsed;
+}
+
+/**
+ * What a parse produced at the largest of `sizes`, once the shape `build` makes has been read at
+ * each of them, smallest first, and each larger size found to cost less than `parseCpuBudgetMs`
+ * and to grow no more than `linearSlack` times faster than the size did from the smallest. It
+ * prints the three readings, and checks the largest size first, since its step tells a cost that
+ * grows with the square of the size from a linear one.
+ *
+ * Every body is built before any is measured, as `costsWithinBounds` builds its two: building a
+ * body is not the work under test. A parse that threw is reported once every cost assertion has
+ * passed, the largest size's throw first, as `parsedWithinCostBounds` reports it.
+ */
+export function parsedWithinCostBoundsAtThreeSizes<T>(
+  name: string,
+  sizes: readonly [number, number, number],
+  build: (size: number) => string,
+  parse: (body: string) => T
+): T {
+  const bodies = sizes.map(build);
+  let parsed: T | undefined;
+  // The largest size is measured last, so `parsed` is what its measured parse produced.
+  const readings = bodies.map((body) =>
+    fastestCpuTimeOf(() => {
+      parsed = parse(body);
+    })
+  );
+  const [small, , large] = sizes;
+  const smallMs = readings[0]?.cpuMs ?? Number.NaN;
+  const largeMs = readings[2]?.cpuMs ?? Number.NaN;
+  const times = sizes
+    .map((size, index) => `n=${size} -> ${(readings[index]?.cpuMs ?? Number.NaN).toFixed(1)}ms`)
+    .join(", ");
+  console.log(
+    `[cpu-time] ${name}: ${times} (ratio ${large / small}x -> ${(largeMs / smallMs).toFixed(1)}x, bound <= ${linearSlack * (large / small)}x)`
+  );
+  for (const [index, size] of [...sizes.entries()].slice(1).reverse()) {
+    const ms = readings[index]?.cpuMs ?? Number.NaN;
+    const step = size / small;
+    expect(ms, `${name} cost ${Math.round(ms)} ms of CPU time at n=${size}`).toBeLessThan(
+      parseCpuBudgetMs
+    );
+    expect(
+      costGrewTooFast(smallMs, ms, step),
+      `${name} cost ${(ms / smallMs).toFixed(1)} times as much at n=${size} as at n=${small}, for a size ${step} times larger (at most ${linearSlack * step} times)`
+    ).toBe(false);
+  }
+  // The largest size's throw first: it is the side the row reads its document from.
+  for (const reading of [...readings].reverse()) if (reading.threw) throw reading.thrown;
   if (parsed === undefined) throw new Error("the measured parse produced no document");
   return parsed;
 }

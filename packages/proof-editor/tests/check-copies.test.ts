@@ -136,10 +136,6 @@ function failureOf(copy: string): RegExp {
   return new RegExp(`^${copy.replaceAll(".", "\\.")}: `, "m");
 }
 
-// The guard is explicit because the row runs `bun run check:copies`, which formats both sides of
-// all 23 copies with Biome: 46 runs of `biome format --stdin-file-path`, each 0.2 s in a gVisor pod
-// of 2 CPUs that other agents share at 6fe28d84 (2026-12-04), about 10 s unloaded, past the
-// default 5 s.
 test("copies/manifest.json records the 23 copied files with their pinned sources, and check:copies matches each one", () => {
   const manifestPath = join(copiesDir, "manifest.json");
   const { scripts = {} } = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
@@ -184,7 +180,7 @@ test("copies/manifest.json records the 23 copied files with their pinned sources
     check.output,
     `bun run check:copies did not report all 23 copies:\n${check.output}`
   ).toMatch(/^Checked 23 copies\b/m);
-}, 120_000);
+});
 
 /** The commands of the paragraph of `page` that says `phrase`, each as its words. */
 function commandsOf(page: string, phrase: string): string[][] {
@@ -205,9 +201,6 @@ function runEach(pkg: string, commands: readonly string[][]): void {
   }
 }
 
-// The guard is explicit because the row runs the check seven times over `src/lib.ts`: 2.43 s in
-// all, unloaded, in a gVisor pod of 2 CPUs that other agents share (2026-12-04), half the default
-// 5 s.
 test("docs/copied-files.md names where the sources and records are, and its update commands work", () => {
   const page = readFileSync(join(packageDir, "docs", "copied-files.md"), "utf8");
   for (const place of ["copies/manifest.json", "copies/sources/", "copies/diffs/"]) {
@@ -243,7 +236,7 @@ test("docs/copied-files.md names where the sources and records are, and its upda
   const unknown = checkCopies(pkg, "--refresh");
   expect(unknown.status, unknown.output).toBe(2);
   expect(unknown.output).toContain("--refresh");
-}, 60_000);
+});
 
 test("the captured raw git diff of src/html-flow.ts normalizes into its per-copy record", () => {
   const raw = readFileSync(
@@ -270,16 +263,13 @@ test("the captured raw git diff of src/html-flow.ts normalizes into its per-copy
   expect(hunks(record)).toEqual(hunks(raw));
 });
 
-// Each row below runs the check over one or two copies, at most 0.58 s a row unloaded in the same
-// pod (2026-12-04); a guard of 30 s each keeps a loaded machine's run from Bun's default 5 s.
-
 test("deleting one comment line in src/html-flow.ts exits non-zero and names src/html-flow.ts", () => {
   const pkg = stage(["src/html-flow.ts"]);
   edit(join(pkg, "src", "html-flow.ts"), "    // ASCII alphabetical.\n", "");
   const run = checkCopies(pkg);
   expect(run.status, run.output).toBe(1);
   expect(run.output).toMatch(failureOf("src/html-flow.ts"));
-}, 30_000);
+});
 
 test("a formatter-only edit (changing quotes/whitespace in a copy without changing tokens/comments) exits 0", () => {
   const pkg = stage(["src/html-flow.ts"]);
@@ -292,7 +282,7 @@ test("a formatter-only edit (changing quotes/whitespace in a copy without changi
   const run = checkCopies(pkg);
   expect(run.status, run.output).toBe(0);
   expect(run.output).toContain("Checked 1 copy: all matched.");
-}, 30_000);
+});
 
 test("changing one line in copies/diffs/src/lib.ts.patch exits non-zero and names src/lib.ts", () => {
   const pkg = stage(["src/lib.ts"]);
@@ -304,7 +294,7 @@ test("changing one line in copies/diffs/src/lib.ts.patch exits non-zero and name
   const run = checkCopies(pkg);
   expect(run.status, run.output).toBe(1);
   expect(run.output).toMatch(failureOf("src/lib.ts"));
-}, 30_000);
+});
 
 test("changing the # revision: header in copies/diffs/src/lib.ts.patch exits non-zero and names src/lib.ts", () => {
   const pkg = stage(["src/lib.ts"]);
@@ -316,7 +306,7 @@ test("changing the # revision: header in copies/diffs/src/lib.ts.patch exits non
   const run = checkCopies(pkg);
   expect(run.status, run.output).toBe(1);
   expect(run.output).toMatch(failureOf("src/lib.ts"));
-}, 30_000);
+});
 
 test("changing revision in copies/manifest.json for src/lib.ts exits non-zero and names src/lib.ts", () => {
   const pkg = stage(["src/lib.ts"]);
@@ -328,7 +318,7 @@ test("changing revision in copies/manifest.json for src/lib.ts exits non-zero an
   const run = checkCopies(pkg);
   expect(run.status, run.output).toBe(1);
   expect(run.output).toMatch(failureOf("src/lib.ts"));
-}, 30_000);
+});
 
 test("deleting a destination copy file exits non-zero and names that copy", () => {
   const pkg = stage(["src/lib.css", "src/dispatch-links.ts"]);
@@ -339,7 +329,7 @@ test("deleting a destination copy file exits non-zero and names that copy", () =
   expect(run.output, "the copy still there failed too").not.toMatch(
     failureOf("src/dispatch-links.ts")
   );
-}, 30_000);
+});
 
 test("deleting a source snapshot file (including 1 of the 3 directive-factories members) exits non-zero and names src/directive-factories.ts", () => {
   const entry = packageManifest().copies.find((copy) => copy.copy === "src/directive-factories.ts");
@@ -352,7 +342,7 @@ test("deleting a source snapshot file (including 1 of the 3 directive-factories 
     expect(run.output).toMatch(failureOf("src/directive-factories.ts"));
     expect(run.output).toContain(`copies/${snapshotPath}`);
   }
-}, 30_000);
+});
 
 test("altering raw source snapshot bytes exits non-zero (sha256 + diff mismatch)", () => {
   const pkg = stage(["src/lib.ts"]);
@@ -372,7 +362,7 @@ test("altering raw source snapshot bytes exits non-zero (sha256 + diff mismatch)
   expect(recorded.status, recorded.output).toBe(1);
   expect(recorded.output).toMatch(failureOf("src/lib.ts"));
   expect(recorded.output).toContain("copies/diffs/src/lib.ts.patch");
-}, 30_000);
+});
 
 test("an empty copies: [] manifest prints UNKNOWN and exits non-zero", () => {
   const pkg = stage(["src/lib.ts"]);
@@ -380,7 +370,7 @@ test("an empty copies: [] manifest prints UNKNOWN and exits non-zero", () => {
   const run = checkCopies(pkg);
   expect(run.status, run.output).toBe(1);
   expect(run.output).toContain("UNKNOWN: checked 0 copies");
-}, 30_000);
+});
 
 test("it runs completely offline (no network, no node_modules/.bun source reads)", () => {
   const pkg = stage(["src/html-flow.ts"]);
@@ -409,4 +399,4 @@ test("it runs completely offline (no network, no node_modules/.bun source reads)
   const run = bun(pkg, ["--preload", offline, "scripts/check-copies.ts"]);
   expect(run.status, run.output).toBe(0);
   expect(run.output).toContain("Checked 1 copy: all matched.");
-}, 30_000);
+});

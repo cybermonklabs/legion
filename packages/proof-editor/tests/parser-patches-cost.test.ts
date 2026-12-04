@@ -4,16 +4,17 @@
  * `patches/mdast-util-from-markdown@2.0.3.patch`.
  *
  * Each patch has rows of two kinds. A cost row reads a shape the unpatched package parses in time
- * that grows with the square of its size, at three sizes, in CPU time (tests/cpu-time.ts): it
- * prints the three readings, and holds each of the two larger sizes to `parseCpuBudgetMs` and to
- * the growth check of `costGrewTooFast` across the step from the smallest size to it, and then
- * holds the largest size's parse to its exact output. The largest step is 16, so its bound is 64
- * times, against about 256 times for a cost that grows with the square of the size; the middle
- * step is 4, whose bound of 16 such a cost only equals, so it is the largest step that tells the
- * two apart. The flat list's row also counts the array elements its parse's splices move, and
- * holds that count to the same growth checks (`splicedElementsOf`). A correctness row parses a
- * small body whose output the patch's rewrite must keep exactly as the unpatched package gives it:
- * the patch is a cache, or a deferred write, and a fault in either is a wrong tree, not a slow one.
+ * that grows with the square of its size, at three sizes, in CPU time
+ * (`parsedWithinCostBoundsAtThreeSizes` in tests/cpu-time.ts): it prints the three readings, and
+ * holds each of the two larger sizes to `parseCpuBudgetMs` and to the growth check of
+ * `costGrewTooFast` across the step from the smallest size to it, and then holds the largest size's
+ * parse to its exact output. The largest step is 16, so its bound is 64 times, against about 256
+ * times for a cost that grows with the square of the size; the middle step is 4, whose bound of 16
+ * such a cost only equals, so it is the largest step that tells the two apart. The flat list's row
+ * also counts the array elements its parse's splices move, and holds that count to the same growth
+ * checks (`splicedElementsOf`). A correctness row parses a small body whose output the patch's
+ * rewrite must keep exactly as the unpatched package gives it: the patch is a cache, or a deferred
+ * write, and a fault in either is a wrong tree, not a slow one.
  */
 
 import { expect, test } from "bun:test";
@@ -23,66 +24,13 @@ import { unified } from "unified";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
 import {
   costGrewTooFast,
-  fastestCpuTimeOf,
   linearSlack,
   measuredRowCeilingMs,
-  parseCpuBudgetMs,
+  parsedWithinCostBoundsAtThreeSizes,
 } from "./cpu-time";
 
 /** The three sizes a cost row reads its shape at: the largest is 16 times the smallest. */
 const SIZES = [1_000, 4_000, 16_000] as const;
-
-/**
- * Reads `run` over the shape `build` makes at each of `sizes`, smallest first, prints the three
- * readings, and holds each larger size to `parseCpuBudgetMs` and to growing no more than
- * `linearSlack` times faster than the size did from the smallest, the largest first, since its
- * step tells a cost that grows with the square of the size from a linear one; then answers what
- * the largest size's parse produced, for the row to hold to its exact output.
- *
- * Every body is built before any is measured, as `parsedWithinCostBounds` in tests/cpu-time.ts
- * builds its two: building a body is not the work under test. A parse that threw is reported once
- * every cost assertion has passed, because a break can make a parse both dearer and throwing, and
- * the cost is what the row is for.
- */
-function measureThreeSizes<T>(
-  name: string,
-  sizes: readonly [number, number, number],
-  build: (size: number) => string,
-  run: (body: string) => T
-): T {
-  const bodies = sizes.map(build);
-  let parsed: T | undefined;
-  // The largest size is measured last, so `parsed` is what its measured parse produced.
-  const readings = bodies.map((body) =>
-    fastestCpuTimeOf(() => {
-      parsed = run(body);
-    })
-  );
-  const [small, , large] = sizes;
-  const smallMs = readings[0]?.cpuMs ?? Number.NaN;
-  const largeMs = readings[2]?.cpuMs ?? Number.NaN;
-  const times = sizes
-    .map((size, index) => `n=${size} -> ${(readings[index]?.cpuMs ?? Number.NaN).toFixed(1)}ms`)
-    .join(", ");
-  console.log(
-    `[cpu-time] ${name}: ${times} (ratio ${large / small}x -> ${(largeMs / smallMs).toFixed(1)}x, bound <= ${linearSlack * (large / small)}x)`
-  );
-  for (const [index, size] of [...sizes.entries()].slice(1).reverse()) {
-    const ms = readings[index]?.cpuMs ?? Number.NaN;
-    const step = size / small;
-    expect(ms, `${name} cost ${Math.round(ms)} ms of CPU time at n=${size}`).toBeLessThan(
-      parseCpuBudgetMs
-    );
-    expect(
-      costGrewTooFast(smallMs, ms, step),
-      `${name} cost ${(ms / smallMs).toFixed(1)} times as much at n=${size} as at n=${small}, for a size ${step} times larger (at most ${linearSlack * step} times)`
-    ).toBe(false);
-  }
-  // The largest size's throw first: it is the side the row reads its document from.
-  for (const reading of [...readings].reverse()) if (reading.threw) throw reading.thrown;
-  if (parsed === undefined) throw new Error("the measured parse produced no document");
-  return parsed;
-}
 
 /** The headless engine, built once: building one costs about as much as a small parse. */
 let engine: Promise<HeadlessProofEditor> | undefined;
@@ -114,8 +62,11 @@ test(
     // With no footnote defined, no `]` can end a footnote call, so none needs the scan back over
     // the events before it that each `]` made unpatched.
     const proof = await headlessProof();
-    const doc = measureThreeSizes("brackets with no footnote definition", SIZES, brackets, (body) =>
-      proof.parseMarkdown(body)
+    const doc = parsedWithinCostBoundsAtThreeSizes(
+      "brackets with no footnote definition",
+      SIZES,
+      brackets,
+      (body) => proof.parseMarkdown(body)
     );
     const n = SIZES[2];
     expect(doc.textContent.length).toBe(2 * n);
@@ -130,7 +81,7 @@ test(
     // With a footnote defined, each `]` scans back, and starts where the scan of the `]` before it
     // stopped (`_gfmFootnoteCallStop`).
     const proof = await headlessProof();
-    const doc = measureThreeSizes(
+    const doc = parsedWithinCostBoundsAtThreeSizes(
       "brackets with a footnote definition",
       SIZES,
       (size) => `[^1]: note\n\n${brackets(size)}`,
@@ -201,7 +152,7 @@ test(
     // every event after them each time.
     const processor = unified().use(remarkParse);
     const body = (size: number) => "- x\n".repeat(size);
-    const root = measureThreeSizes(
+    const root = parsedWithinCostBoundsAtThreeSizes(
       "a flat list",
       SIZES,
       body,
@@ -219,7 +170,8 @@ test(
     console.log(
       `[splice-moves] a flat list: ${counts} (ratio ${large / small}x -> ${ratio.toFixed(1)}x, bound <= ${linearSlack * (large / small)}x)`
     );
-    // Each larger size against the smallest, the largest first, as `measureThreeSizes` holds them.
+    // Each larger size against the smallest, the largest first, as
+    // `parsedWithinCostBoundsAtThreeSizes` holds them.
     for (const [index, size] of [...SIZES.entries()].slice(1).reverse()) {
       const count = moved[index] ?? Number.NaN;
       const step = size / small;

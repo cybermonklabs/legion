@@ -55,9 +55,6 @@ function firstDifference(live: DocumentReading, fixture: DocumentReading): strin
   return "a difference outside its tables and paragraphs";
 }
 
-// The guard is explicit because the row loads all 209 fixtures into one editor, each load redrawing
-// the whole document in happy-dom: one run at 6fe28d84 took 1.98 s in a gVisor pod of 2 CPUs that
-// other agents share (2026-12-04), within 3 s of the default 5 s a run of this file alone takes.
 test("live editor setMarkdown matches every pmdoc fixture table reading", async () => {
   if (fixtures.length === 0) {
     throw new Error("UNKNOWN: fixtures.json holds no fixture, so no reading is compared");
@@ -102,7 +99,7 @@ test("live editor setMarkdown matches every pmdoc fixture table reading", async 
     `the live editor reads ${mismatches.length} of ${fixtures.length} fixtures otherwise than the engine:\n` +
       mismatches.map(({ name, difference }) => `${name}: ${difference}`).join("\n")
   ).toEqual([]);
-}, 60_000);
+});
 
 /** A table with a header row alone, which reads as that row and one empty body row. */
 const HEADER_ONLY_TABLE = "| h1 | h2 |\n| :--- | ---: |\n";

@@ -1,4 +1,3 @@
-import { $remark } from "@milkdown/kit/utils";
 import { directiveFromMarkdown, directiveToMarkdown } from "mdast-util-directive";
 import type { Processor } from "unified";
 import { boundBlockNesting } from "./block-nesting.js";
@@ -45,8 +44,3 @@ export function remarkContainerDirectives(this: Processor): void {
   if (!data.toMarkdownExtensions) data.toMarkdownExtensions = [];
   data.toMarkdownExtensions.push(directiveToMarkdown());
 }
-
-export const libraryRemarkDirectivePlugin = $remark(
-  "remarkDirective",
-  () => remarkContainerDirectives
-);

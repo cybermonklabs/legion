@@ -26,7 +26,9 @@ import { Plugin, type Transaction } from "@milkdown/prose/state";
 import { tableEditing } from "@milkdown/prose/tables";
 
 /** The meta `setMarkdown` and `setDocumentJSON` (./lib.ts) set on the transaction that loads
- *  their document. */
+ *  their document. It is not the `"document-load"` meta that ./editor/schema/block-ids.ts reads
+ *  (`tr.getMeta("document-load")`), on which the block-id plugin stamps nothing, so the blocks
+ *  these two load still get their ids. */
 export const DOCUMENT_LOAD_META = "proof-editor:document-load";
 
 /** Whether `transaction`, or the transaction it was appended to, is a document load. */

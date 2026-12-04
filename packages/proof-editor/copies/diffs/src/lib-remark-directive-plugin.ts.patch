@@ -3,8 +3,8 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-remark-directive-plugin.ts
 +++ b/src/lib-remark-directive-plugin.ts
-@@ -1,49 +1,52 @@
- import { $remark } from "@milkdown/kit/utils";
+@@ -1,49 +1,46 @@
+-import { $remark } from "@milkdown/kit/utils";
  import { directiveFromMarkdown, directiveToMarkdown } from "mdast-util-directive";
 -import { directive } from "micromark-extension-directive";
 -import type { Construct, Extension } from "micromark-util-types";
@@ -66,6 +66,15 @@
 -  (data.micromarkExtensions ??= []).push(containerDirectiveSyntax());
 -  (data.fromMarkdownExtensions ??= []).push(directiveFromMarkdown());
 -  (data.toMarkdownExtensions ??= []).push(directiveToMarkdown());
+-}
+-
+-export const libraryRemarkDirectivePlugin = $remark(
+-  "remarkDirective",
+-  () => remarkContainerDirectives
+-);
+-
+-export function typedBlockRemarkPlugin(schema: BlockSchema) {
+-  return $remark("remarkTypedBlocks", () => () => remarkTypedBlocks(schema));
 +  if (!data.micromarkExtensions) data.micromarkExtensions = [];
 +  data.micromarkExtensions.push(directiveContainerSyntax);
 +  if (!data.fromMarkdownExtensions) data.fromMarkdownExtensions = [];
@@ -73,12 +82,3 @@
 +  if (!data.toMarkdownExtensions) data.toMarkdownExtensions = [];
 +  data.toMarkdownExtensions.push(directiveToMarkdown());
  }
- 
- export const libraryRemarkDirectivePlugin = $remark(
-   "remarkDirective",
-   () => remarkContainerDirectives
- );
--
--export function typedBlockRemarkPlugin(schema: BlockSchema) {
--  return $remark("remarkTypedBlocks", () => () => remarkTypedBlocks(schema));
--}

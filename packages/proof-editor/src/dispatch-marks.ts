@@ -23,13 +23,12 @@ import type {
   Node as ProseMirrorNode,
 } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import type { ParserState, Root } from "@milkdown/kit/transformer";
-import { $markAttr, $markSchema, $remark } from "@milkdown/kit/utils";
+import type { ParserState } from "@milkdown/kit/transformer";
+import { $markAttr, $markSchema } from "@milkdown/kit/utils";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
 import { generateMarkId } from "proof-sdk-upstream/src/formats/marks.js";
 import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
-import type { Transformer } from "unified";
 
 // ============================================================================
 // Public action-hook types (the CreateProofEditorOptions.onMarkAction contract)
@@ -489,12 +488,6 @@ export function remarkDispatchMarks() {
     visit(tree);
   };
 }
-
-/** Milkdown-wrapped remark plugin — use in `.use()` alongside `remarkProofMarksPlugin` (browser). */
-export const remarkDispatchMarksPlugin = $remark(
-  "remarkDispatchMarks",
-  () => () => remarkDispatchMarks() as unknown as Transformer<Root, Root>
-);
 
 function escapeAttr(value: string): string {
   return value
