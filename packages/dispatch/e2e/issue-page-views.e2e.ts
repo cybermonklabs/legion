@@ -272,6 +272,7 @@ import {
   rowStood,
   rowsWithoutFold,
   SECTIONS,
+  SEED_ROWS_MS,
   STATE_WORDS,
   type StandaloneLink,
   type StatedLineReading,
@@ -1681,7 +1682,7 @@ test("A11 at 390 px a row three levels down is in the page after the view menu a
   test.setTimeout(300_000);
   const seed = seeded();
   await withViews(browser, seed, PHONE, async (page) => {
-    await gotoIssue(page, `/issues/${seed.key}`);
+    await gotoIssue(page, `/issues/${seed.key}`, SEED_ROWS_MS);
     await pickPreset(page, "Conversation");
     const deep = rowOf(page, seed.comments.deep[2] ?? "");
     await expect(
@@ -4381,7 +4382,7 @@ test("A28 a cold load of Conversation or a filter, its reads still out, draws th
         const release = await holdReads(page, [treeReads(seed.key)]);
         const traffic = watchApiRequests(page);
         try {
-          await gotoIssue(page, presetPath(seed.key, view));
+          await gotoIssue(page, presetPath(seed.key, view), SEED_ROWS_MS);
           await expect
             .poll(() => rowStood(page), {
               message: `${where}: the row's line never stood, with the typeface arrived, while the comments read was held`,
@@ -4505,7 +4506,7 @@ test("A28 a cold load of Dashboard or Threads draws the controls with their name
         const release = await holdReads(page, [treeReads(seed.key), WAITING_READ]);
         const traffic = watchApiRequests(page);
         try {
-          await gotoIssue(page, presetPath(seed.key, preset));
+          await gotoIssue(page, presetPath(seed.key, preset), SEED_ROWS_MS);
           await expect
             .poll(() => rowStood(page), {
               message: `${where}: the row's line never stood, with the typeface arrived, while the reads were held`,
@@ -4566,7 +4567,7 @@ test("A28 the names alone under Dashboard or Threads get every count in one fram
         const release = await holdReads(page, [treeReads(seed.key), WAITING_READ]);
         const traffic = watchApiRequests(page);
         try {
-          await gotoIssue(page, presetPath(seed.key, preset));
+          await gotoIssue(page, presetPath(seed.key, preset), SEED_ROWS_MS);
           await expect
             .poll(() => rowStood(page), {
               message: `${where}: the row's line never stood, with the typeface arrived, while the reads were held`,
@@ -5001,7 +5002,7 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
         for (let round = 0; round < ACT_LOADS; round += 1) {
           const traffic = watchApiRequests(page);
           await page.goto("about:blank");
-          await gotoIssue(page, presetPath(seed.key, "dashboard"));
+          await gotoIssue(page, presetPath(seed.key, "dashboard"), SEED_ROWS_MS);
           await expectLoadSettled(traffic);
           await expectPageQuiet(page);
           for (const view of PRESSED_VIEWS) {

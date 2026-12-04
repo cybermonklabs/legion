@@ -137,6 +137,15 @@ export async function withViews(
   }
 }
 
+/** How long the seed's outline may take to draw every row, in ms, where a row waits for it
+ *  (`expectRowsDrawn`). The seed's Conversation holds 2,244 rows, about twice INFRA-1196's, and
+ *  the rows after the first screens come in chunks: in a builds Job of 4 CPUs at efb55fbf the last
+ *  row was drawn 18.7 s after the navigation at 1440 px and 13.9 s at 390 px (Job e2e-rows-899mv),
+ *  past the expect timeout of 15 s. A press of a view draws its rows in chunks again. This is the
+ *  rows' wait, not a bound on the page's speed: A29 holds the load's end, and A30 its times
+ *  against the base. */
+export const SEED_ROWS_MS = 60_000;
+
 /** Opens `view` of issue `key` (the seed's parent where none is named) and waits until the
  *  page's reads have gone quiet and the outline has drawn every row, so what the row reads next
  *  is the whole seed drawn. `search` is what follows the view's path: the address's query,
@@ -148,10 +157,14 @@ export async function openView(
   options: { readonly key?: string; readonly search?: string } = {}
 ): Promise<void> {
   const traffic = watchApiRequests(page);
-  await gotoIssue(page, `${presetPath(options.key ?? seed.key, view)}${options.search ?? ""}`);
+  await gotoIssue(
+    page,
+    `${presetPath(options.key ?? seed.key, view)}${options.search ?? ""}`,
+    SEED_ROWS_MS
+  );
   await expectLoadSettled(traffic);
   // The outline's rows come after the reads, in chunks (`useRowChunks.ts`).
-  await expectRowsDrawn(page);
+  await expectRowsDrawn(page, SEED_ROWS_MS);
 }
 
 /** Waits until the page's reads have gone quiet after an act, and the outline has drawn every
@@ -160,7 +173,7 @@ export async function settleAfter(page: Page, act: () => Promise<void>): Promise
   const traffic = watchApiRequests(page);
   await act();
   await expectLoadSettled(traffic);
-  await expectRowsDrawn(page);
+  await expectRowsDrawn(page, SEED_ROWS_MS);
 }
 
 /** Presses the chord `keys` (letters) as a reader's keyboard does: every key's down and up is

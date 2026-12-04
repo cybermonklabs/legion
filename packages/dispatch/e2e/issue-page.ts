@@ -92,23 +92,27 @@ export async function phase<T>(
  *  answered: for the loaded issue's column, or the refused address's heading. A check of absence
  *  made next reads the page, not its loading state. An outline that already draws its rows in
  *  chunks has drawn them all before this returns (`expectRowsDrawn`); one the page has not drawn
- *  yet is waited for where a row waits for the page's reads to go quiet (`openView`). */
-export async function gotoIssue(page: Page, path: string): Promise<void> {
+ *  yet is waited for where a row waits for the page's reads to go quiet (`openView`).
+ *  `rowsWithin` is how long the rows may take to draw, for an issue too large for the expect
+ *  timeout (`expectRowsDrawn`). */
+export async function gotoIssue(page: Page, path: string, rowsWithin?: number): Promise<void> {
   await page.goto(path);
   await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
   await issueRead(page, path);
-  await expectRowsDrawn(page);
+  await expectRowsDrawn(page, rowsWithin);
 }
 
 /** Waits until no outline on the page carries `ROWS_PENDING`: the outline draws the first rows of
  *  a view in the frame that opens the page and the rest in chunks after it, each in a task of its
  *  own (`useRowChunks.ts`), and a row that reads the rows reads the whole list once the mark is
- *  gone, with every row in the document. */
-export async function expectRowsDrawn(page: Page): Promise<void> {
+ *  gone, with every row in the document. `within` is the wait's bound in ms, the expect timeout
+ *  where it is not given: a row on an issue of thousands of rows gives a bound of its own, which
+ *  says why. */
+export async function expectRowsDrawn(page: Page, within?: number): Promise<void> {
   await expect(
     page.locator(ROWS_PENDING),
     "an outline is still drawing the rest of its rows in chunks"
-  ).toHaveCount(0);
+  ).toHaveCount(0, within === undefined ? undefined : { timeout: within });
 }
 
 /** Waits until the page's read of its issue has answered, as `gotoIssue` does after `goto`: for
