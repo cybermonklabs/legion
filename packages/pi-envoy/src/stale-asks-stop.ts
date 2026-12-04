@@ -23,11 +23,11 @@ import { customEntries } from "./custom-entries";
  * The ledger is stamped only once the continuation runs. The pass leaves a pending commit; the
  * `agent_end` after it marks the commit taken where it says the host goes on (`willContinue`); and
  * the continuation run's `agent_start` writes it. On a route where the host must stop after a
- * normal reply (blocked compaction, failed maintenance) it runs every handler and drops every
- * answer, so a stamp made in the pass would silence asks the agent never saw, for a whole span. (A
- * successful yield and any other reply ending on a tool call never reach the read.) Even an
- * end that goes on is no proof: where the hidden turn's prompt starts no run, the host drops the
- * continuation and publishes the same end again without `willContinue`, so a stamp made at the
+ * normal reply (a trailing reply after a successful yield, blocked compaction, failed maintenance)
+ * it runs every handler and drops every answer, so a stamp made in the pass would silence asks the
+ * agent never saw, for a whole span. (A reply ending on a tool call never reaches the read.) Even
+ * an end that goes on is no proof: where the hidden turn's prompt starts no run, the host drops
+ * the continuation and publishes the same end again without `willContinue`, so a stamp made at the
  * first end would silence them too. An end that does not go on therefore drops the commit, taken
  * or not, and a run's start drops one no end took. Nor is a taken commit proof: the host can still
  * cancel the continuation before its run starts, and then publishes no further end, so the next
