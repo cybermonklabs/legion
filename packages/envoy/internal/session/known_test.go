@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -608,24 +609,29 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 		t.Fatalf("open the known-session bucket: %v", err)
 	}
 
-	// The store's own watcher, over a handle whose first watch stalls after one entry, with a
-	// scan idle timeout short enough that the test meets the timed-out scan rather than waiting
-	// out the production one.
+	// The first watch stalls after one entry. Its 200 ms scan idle wait runs on the wall clock;
+	// the re-read it schedules runs only when the test advances the fake.
+	fake := clocktest.New(time.Now())
+	rereadAt := fake.Now().Add(5 * time.Second)
 	known := newKnownSessions(client.Conn, knownSessionsOpts{
-		now:   time.Now,
-		watch: []kvwatch.Option{kvwatch.WithScanIdleTimeout(200 * time.Millisecond)},
+		now: time.Now,
+		watch: []kvwatch.Option{
+			kvwatch.WithScanIdleTimeout(200 * time.Millisecond),
+			kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer {
+				return fake.AfterFunc(d, f)
+			}),
+			kvwatch.WithScanIdleAfterFunc(func(d time.Duration, f func()) kvwatch.Timer {
+				return time.AfterFunc(d, f)
+			}),
+		},
 	})
 	t.Cleanup(known.StopWatch)
 	known.startWatch(bus.NewKeyValue(raw.Legacy(), &stallingFirstWatch{KeyValue: raw.WatchHandle(), after: 1}, raw.Streams()))
 	watcher := known.watch()
 
-	deadline := time.Now().Add(30 * time.Second)
-	for !watcher.Ready() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !watcher.Ready() {
-		t.Fatal("the cache never became ready, so this test says nothing about a scan the idle timer ended")
-	}
+	testwait.Until(t, "the watcher to become ready after the scan times out", func() (string, bool) {
+		return "the cache never became ready, so this test says nothing about a scan the idle timer ended", watcher.Ready()
+	})
 	if known.Opened() {
 		t.Fatal("the store reports its bucket open over a first scan the idle timer ended: a publish would count its recipients against the one record that scan delivered")
 	}
@@ -633,12 +639,11 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 		t.Fatalf("the store answered %v over a first scan the idle timer ended, want nothing until a read completes", got)
 	}
 
-	for !known.Opened() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !known.Opened() {
-		t.Fatal("the store never reported its bucket open: nothing completed a read after the idle timer ended the first")
-	}
+	fake.AwaitArmedAt(t, "the re-read after the first scan timed out", rereadAt)
+	fake.Advance(5 * time.Second)
+	testwait.Until(t, "the store to open after the re-read completes", func() (string, bool) {
+		return "the store never reported its bucket open: nothing completed a read after the idle timer ended the first", known.Opened()
+	})
 	if got := matchedIDs(known, topic); !slices.Equal(got, ids) {
 		t.Fatalf("the store answered %v at the moment it reported its bucket open, want every record the bucket holds, %v", got, ids)
 	}
@@ -760,12 +765,12 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 
 // The move the next connection event makes ends the retry, and the retry moves nothing after it:
 // the connection event's move is the newer one, and a retry that moved the watcher again would
-// put it on the handle of a connection the store has already left. The waits here are long
-// enough that the connection event lands between the retry being armed and its first attempt,
-// which is the window this guards. The connection event's move is the repair, so it is the one
+// put it on the handle of a connection the store has already left. The test fires the retry's
+// timer only after the move succeeds. The connection event's move is the repair, so it is the one
 // that says the store is back, and the retry that ends after it says nothing more.
 func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second)
+	fake := clocktest.New(time.Now())
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, withKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -775,6 +780,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
+	fake.AwaitArmed(t, "the retry after a move that failed", 1)
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(context.Background(), conn); err != nil {
@@ -784,6 +790,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if moved == before {
 		t.Fatal("the move that succeeded left the watcher on the handle it had")
 	}
+	fake.Advance(5 * time.Second)
 	awaitKnown(t, 60*time.Second, "the retry did not end after a move that succeeded", func() bool {
 		return !repairRunning(known)
 	})
@@ -801,7 +808,8 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 // move says nothing of the kind, and neither does the move of a connection event with no failure
 // before it, which is the ordinary path.
 func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second)
+	fake := clocktest.New(time.Now())
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, withKnownSessionTimers(fake))
 
 	if err := known.Rewatch(context.Background(), conn); err != nil {
 		t.Fatalf("the move of an ordinary connection event: %v", err)
@@ -817,11 +825,13 @@ func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 	if strings.Contains(logged(), knownBackLine) {
 		t.Fatalf("a move that failed said the store is back:\n%s", logged())
 	}
+	fake.AwaitArmed(t, "the retry after a move that failed", 1)
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(context.Background(), conn); err != nil {
 		t.Fatalf("the move of the next connection event, once the cluster took this listener back: %v", err)
 	}
+	moved := watchHandle(known)
 	var back []string
 	for line := range strings.Lines(logged()) {
 		if strings.Contains(line, knownBackLine) {
@@ -834,9 +844,13 @@ func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 	if !strings.Contains(back[0], "level=INFO") || !strings.Contains(back[0], "bucket="+bus.KnownSessionBucket) {
 		t.Errorf("the line saying the store is back is %q, want an INFO line naming the bucket", back[0])
 	}
+	fake.Advance(5 * time.Second)
 	awaitKnown(t, 60*time.Second, "the retry did not end after the connection event's repair", func() bool {
 		return !repairRunning(known)
 	})
+	if watchHandle(known) != moved {
+		t.Error("the retry moved the watcher again: the move the connection event made is the newer one")
+	}
 	if lines := strings.Count(logged(), knownBackLine); lines != 1 {
 		t.Errorf("the store logged %d lines saying it is back, want the connection event's one:\n%s", lines, logged())
 	}
@@ -929,7 +943,8 @@ func (c *heldClock) advance(d time.Duration) {
 // A stop ends the retry wherever it is, and a store that stopped repairs nothing afterwards: its
 // watcher is retired for the drain, and a move it made would arm a watcher nothing ends.
 func TestAStopEndsTheStoresRetry(t *testing.T) {
-	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second)
+	fake := clocktest.New(time.Now())
+	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, withKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -942,6 +957,7 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
+	fake.AwaitArmed(t, "the retry after a move that failed", 1)
 
 	known.StopWatch()
 	awaitKnown(t, 60*time.Second, "the retry did not end at the stop", func() bool {
@@ -954,7 +970,12 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	// The cluster takes the listener back, past several of the retry's waits: a store that
 	// stopped arms nothing, and moves nothing.
 	grant.Grant(t, knownBucketGrant()...)
-	time.Sleep(2 * time.Second)
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("armed retry deadlines after stop: %v, want none", armed)
+	}
+	for range 3 {
+		fake.Advance(known.retryMax + time.Second)
+	}
 	if repairRunning(known) {
 		t.Error("a repair was armed after the stop")
 	}

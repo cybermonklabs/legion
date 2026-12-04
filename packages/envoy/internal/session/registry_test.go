@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -212,7 +213,8 @@ func TestSessionRegistry_GetNotFound(t *testing.T) {
 
 func TestSessionRegistry_TTLExpiry(t *testing.T) {
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second))
+	fake := clocktest.Held()
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second), withSessionFakeClock(fake))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -226,19 +228,16 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 		t.Fatalf("expected entry to exist immediately: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		time.Sleep(500 * time.Millisecond)
-		if _, err := reg.Get("ses_expiry"); err != nil {
-			return
-		}
+	fake.Advance(3 * time.Second)
+	if _, err := reg.Get("ses_expiry"); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("session entry did not expire 3s after its put (TTL was 2s): Get answered %v", err)
 	}
-	t.Fatal("session entry did not expire within 5s (TTL was 2s)")
 }
 
 func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second))
+	fake := clocktest.Held()
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second), withSessionFakeClock(fake))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -248,12 +247,14 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 		t.Fatalf("put failed: %v", err)
 	}
 
+	// A wait for an outside server: nats-server stamps the refresh's Created on its own clock, and
+	// Created plus the TTL is the entry's deadline, so only that clock's move renews it.
 	time.Sleep(1500 * time.Millisecond)
 	if err := reg.Put("ses_refresh", entry); err != nil {
 		t.Fatalf("refresh put failed: %v", err)
 	}
 
-	time.Sleep(1500 * time.Millisecond)
+	fake.Advance(1500 * time.Millisecond)
 
 	if _, err := reg.Get("ses_refresh"); err != nil {
 		t.Fatalf("expected entry to still exist after TTL refresh, got: %v", err)

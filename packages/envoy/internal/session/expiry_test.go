@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -188,31 +190,41 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 }
 
 // TestExpiryKeepsAnEntryRewrittenBetweenItsDeadlineAndItsCallback holds the registry's write lock
-// across an entry's deadline, so the expiry callback waits, and writes the session's next heartbeat
-// as the watcher would. When the callback runs it must find the newer entry and keep it.
+// while a fake clock fires the expiry timer, so the callback waits. The test then writes the
+// session's next heartbeat as the watcher would. The callback must find the newer entry and keep it.
 func TestExpiryKeepsAnEntryRewrittenBetweenItsDeadlineAndItsCallback(t *testing.T) {
 	const ttl = time.Minute
+	fake := clocktest.New(time.Now())
 	r := newTestRegistry(ttl)
+	r.now, r.clock = fake.Now, fake
 	const id = "ses_rewritten"
-	deadline := time.Now().Add(100 * time.Millisecond)
+	deadline := fake.Now().Add(100 * time.Millisecond)
 	r.applyWatched(watchedPut(t, id, 1, deadline.Add(-ttl), SessionEntry{Port: 1, UpdatedAt: deadline.Add(-ttl).UnixMilli()}))
 
+	if armed := fake.Armed(); !slices.ContainsFunc(armed, deadline.Equal) {
+		t.Fatalf("old expiry deadline %s was not armed; got %v", deadline, armed)
+	}
 	r.mu.Lock()
-	time.Sleep(time.Until(deadline) + 50*time.Millisecond)
-	now := time.Now()
-	fresh := SessionEntry{Port: 2, UpdatedAt: now.UnixMilli()}
-	// What applyWatched does with the watcher's next put; it takes the lock this test holds.
-	value, err := json.Marshal(fresh)
-	if err != nil {
-		t.Fatalf("marshal %s: %v", id, err)
-	}
-	if err := r.cache.Delivered(kvwatch.Entry{Key: id, Value: value, Revision: 2, Created: now}); err != nil {
-		t.Fatalf("deliver %s: %v", id, err)
-	}
-	r.mu.Unlock()
-	// The timer's callback runs once the lock is free; run it here too, so it has certainly run
-	// after the write.
-	r.expireDue()
+	join := fake.StartMove("fire the old expiry timer", deadline.Add(50*time.Millisecond))
+	t.Cleanup(func() { join(t) })
+	func() {
+		defer r.mu.Unlock()
+		testwait.Until(t, "the old expiry deadline to fire", func() ([]time.Time, bool) {
+			armed := fake.Armed()
+			return armed, !slices.ContainsFunc(armed, deadline.Equal)
+		})
+		now := fake.Now()
+		fresh := SessionEntry{Port: 2, UpdatedAt: now.UnixMilli()}
+		// What applyWatched does with the watcher's next put; it takes the lock this test holds.
+		value, err := json.Marshal(fresh)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", id, err)
+		}
+		if err := r.cache.Delivered(kvwatch.Entry{Key: id, Value: value, Revision: 2, Created: now}); err != nil {
+			t.Fatalf("deliver %s: %v", id, err)
+		}
+	}()
+	join(t)
 
 	got, err := r.Get(id)
 	if err != nil {
@@ -317,12 +329,17 @@ func TestRevisionFencesStayBoundedAsSessionsComeAndGo(t *testing.T) {
 func TestNonPositiveTTLNeverRemovesOrSchedules(t *testing.T) {
 	for _, ttl := range []time.Duration{0, -time.Second} {
 		t.Run(ttl.String(), func(t *testing.T) {
+			fake := clocktest.New(time.Now())
 			r := newTestRegistry(ttl)
-			old := time.Now().Add(-time.Hour)
+			r.now, r.clock = fake.Now, fake
+			old := fake.Now().Add(-time.Hour)
 			r.applyWatched(watchedPut(t, "ses_kept", 1, old, SessionEntry{Port: 1, UpdatedAt: old.UnixMilli()}))
 			r.applyWatched(watchedPut(t, "ses_deleted", 2, old, SessionEntry{Port: 2, UpdatedAt: old.UnixMilli()}))
 			r.applyWatched(watchedDelete("ses_deleted", 3))
-			time.Sleep(20 * time.Millisecond)
+			if armed := fake.Armed(); len(armed) != 0 {
+				t.Fatalf("armed expiry deadlines %v, want none", armed)
+			}
+			fake.Advance(time.Hour)
 
 			if _, err := r.Get("ses_kept"); err != nil {
 				t.Fatalf("Get(ses_kept): %v", err)
