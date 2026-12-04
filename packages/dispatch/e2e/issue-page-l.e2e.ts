@@ -253,15 +253,23 @@ async function expectFormInset(page: Page, when: string): Promise<void> {
 }
 
 /** The id of the one row whose words are `words`, once the outline draws it: a write from the
- *  box is one new row, and no other element of the page holds its words. */
+ *  box is one new row, and once the send has landed no other element of the page holds its words.
+ *
+ *  The outline draws the row from the event Dispatch publishes when it has stored the write, and
+ *  that event can reach the page before the answer to the write does. Until the answer lands the
+ *  box holds the draft, read-only, as the send's own (a refusal hands it back), so for that while
+ *  the words are in the field beside the row, which is no fault. So the places that hold the words
+ *  are read until no place but the row does, and a field that never lets them go fails at the
+ *  expect timeout with the places it last read. */
 async function oneRowHolding(page: Page, words: string, what: string): Promise<string> {
   const rows = nodeRows(page).filter({ hasText: words });
   await expect(rows, `${what} is not drawn as one row`).toHaveCount(1);
   const id = (await rows.getAttribute("data-node-id")) ?? "";
-  expect(
-    (await placesHolding(page, words)).filter((place) => place !== id),
-    `${what}'s words are held outside its row`
-  ).toEqual([]);
+  await expect
+    .poll(async () => (await placesHolding(page, words)).filter((place) => place !== id), {
+      message: `${what}'s words are held outside its row`,
+    })
+    .toEqual([]);
   return id;
 }
 
