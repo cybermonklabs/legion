@@ -210,13 +210,10 @@ var ErrSessionStore = errors.New("the session store could not be asked")
 
 // ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot run its role
 // until the pod's update round replaces it, and a launch never replaces a pod a round covers (the
-// sandbox runtime's relaunch). There are two such pods. Under dispatch_token_broker a launch
-// carries no Dispatch token, and its role trades its pod's exchange identity for one of its own,
-// but this pod was built before that identity and dispatch_token_transition_file, the shared token
-// such a pod's launch carries instead, is not set. Or the pod was built before the deployment
-// defined the launch's role (AwaitsPodUpdate, ErrAwaitsPodUpdate). It is not the claim's own
-// failure: the caller charges nothing and starts again every minute until the pod it finds can run
-// the role (supervise's startWaitsForPodRound). Nothing of the pod was touched and nothing was
+// sandbox runtime's relaunch). For example, the pod may lack the required exchange identity,
+// a newly defined role (AwaitsPodUpdate), or the configured session store. The caller charges
+// nothing and tries again every minute until the pod it finds can run the role
+// (supervise's startWaitsForPodRound). Nothing of the pod was touched and nothing was
 // started. The Sandbox runtime refuses with an AwaitingPodRound, which names the pod the launch
 // waits on.
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
