@@ -37,3 +37,50 @@ func TestScanSpecifiersDecodesEscapes(t *testing.T) {
 		t.Errorf("specs[4] = %+v, want backtick require", specs[4])
 	}
 }
+
+// TestScanSpecifiersImportTypeInGenericAndAssertion pins the specifier form ("import-type") that
+// TypeScript 5.9.3's parser reports for import(...) inside a generic arrow's type parameters and
+// inside an angle-bracket type assertion, so specifier-corpus agrees with TypeScript.
+func TestScanSpecifiersImportTypeInGenericAndAssertion(t *testing.T) {
+	rows := []struct {
+		name string
+		path string
+		src  string
+	}{
+		{
+			name: "generic_arrow_extends_ts",
+			path: "src/a.ts",
+			src:  `const f = <T extends import("./real").T>(x: T) => x;` + "\n",
+		},
+		{
+			name: "generic_arrow_extends_tsx",
+			path: "src/a.tsx",
+			src:  `const f = <T extends import("./real").T,>(x: T) => x;` + "\n",
+		},
+		{
+			name: "generic_arrow_default_tsx",
+			path: "src/a.tsx",
+			src:  `const f = <T = import("./real").T,>(x: T) => x;` + "\n",
+		},
+		{
+			name: "angle_bracket_assertion_ts",
+			path: "src/a.ts",
+			src:  "declare const y: unknown;\nconst x = <import(\"./real\").T>y;\n",
+		},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			specs, err := transform.ScanSpecifiers(tc.path, []byte(tc.src))
+			if err != nil {
+				t.Fatalf("ScanSpecifiers(%s) error: %v", tc.path, err)
+			}
+			if len(specs) != 1 {
+				t.Fatalf("got %d specs, want 1: %+v", len(specs), specs)
+			}
+			if specs[0].Value != "./real" || specs[0].Form != "import-type" {
+				t.Errorf("specs[0] = {Value:%q Form:%q}, want {Value:\"./real\" Form:\"import-type\"}",
+					specs[0].Value, specs[0].Form)
+			}
+		})
+	}
+}
