@@ -46,7 +46,7 @@ func (j *jjCheckout) one(ctx context.Context, revset, template string) (string, 
 	return lines[0], nil
 }
 
-func (j *jjCheckout) quotedRoot() string { return shellQuoted(j.root) }
+func (j *jjCheckout) quotedRoot() string { return ShellQuoted(j.root) }
 
 func nulPaths(listed string) []string {
 	var paths []string
@@ -462,6 +462,8 @@ func (j *jjCheckout) Next(o Outcome, m Merge) string {
 			refuse.Paths(paths), targetLabel(m), branchLabel, mergeTitle(m), root, root, root, root, root, gitx.Short(m.Head))
 	case Applied:
 		return fmt.Sprintf("review the moved files in @, then `jj -R %s describe -m <message>` and `jj -R %s new`", root, root)
+	case ByHand:
+		return fmt.Sprintf("merge %s by hand (`jj -R %s new %s %s`) and resolve the conflicts", m.Target, root, gitx.Short(m.Head), ShellQuoted(m.Target))
 	}
 	return ""
 }
