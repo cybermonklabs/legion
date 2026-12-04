@@ -95,7 +95,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	makeCIStateBucket(t, natsURL)
 	natsClient := startDispatchStream(t, []string{natsURL}, nil)
 
-	fake := &serverRateGitHub{t: t, graphQLReset: time.Now().Add(time.Hour).Unix()}
+	// A core reset set from the start keeps every caller from waiting for the rate reading's first
+	// read (serverRateGitHub.serve), and that read closes coreResetReady once.
+	fake := &serverRateGitHub{
+		graphQLReset:   time.Now().Add(time.Hour).Unix(),
+		coreReset:      time.Now().Add(time.Hour).Unix(),
+		coreResetReady: make(chan struct{}),
+	}
 	var answered atomic.Int64
 	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve, Record: func(r *http.Request) {
 		// GET /rate_limit costs nothing, and the Counter records no call to it.

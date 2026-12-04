@@ -720,34 +720,37 @@ const nextLinkMaxBytes = 2048
 // nextLinkMaxBytes. Each refusal names the link as ShownBody shows it, and the error of a link
 // that url.Parse cannot parse as ShownErr shows it, since that error quotes the link again.
 func nextLink(header, base string) (string, error) {
-	for _, part := range strings.Split(header, ",") {
-		segments := strings.Split(part, ";")
-		if len(segments) < 2 {
-			continue
-		}
-		isNext := false
-		for _, param := range segments[1:] {
-			if strings.TrimSpace(param) == `rel="next"` {
-				isNext = true
+	return pageLink(header, base, "next")
+}
+
+func pageLink(header, base, relation string) (string, error) {
+	rel := `rel="` + relation + `"`
+	for part := range strings.SplitSeq(header, ",") {
+		link, params, _ := strings.Cut(part, ";")
+		matches := false
+		for param := range strings.SplitSeq(params, ";") {
+			if strings.TrimSpace(param) == rel {
+				matches = true
+				break
 			}
 		}
-		if !isNext {
+		if !matches {
 			continue
 		}
-		target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(segments[0]), "<"), ">")
+		target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(link), "<"), ">")
 		if len(target) > nextLinkMaxBytes {
-			return "", fmt.Errorf("next page link %q is longer than %d bytes", ShownBody(target), nextLinkMaxBytes)
+			return "", fmt.Errorf("%s page link %q is longer than %d bytes", relation, ShownBody(target), nextLinkMaxBytes)
 		}
 		parsed, err := url.Parse(target)
 		if err != nil {
-			return "", fmt.Errorf("parse next page link %q: %w", ShownBody(target), ShownErr(err))
+			return "", fmt.Errorf("parse %s page link %q: %w", relation, ShownBody(target), ShownErr(err))
 		}
 		origin, err := url.Parse(base)
 		if err != nil {
 			return "", fmt.Errorf("parse API base %q: %w", base, err)
 		}
 		if parsed.Scheme != origin.Scheme || parsed.Host != origin.Host {
-			return "", fmt.Errorf("next page link %q leaves the API origin %s", ShownBody(target), base)
+			return "", fmt.Errorf("%s page link %q leaves the API origin %s", relation, ShownBody(target), base)
 		}
 		return target, nil
 	}
