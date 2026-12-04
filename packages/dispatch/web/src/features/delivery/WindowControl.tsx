@@ -1,12 +1,13 @@
 import { type ReactNode, useId, useState } from "react";
 
+import { Button } from "../../components/Button";
 import type { ControlSize } from "../../components/control-names";
+import { Input } from "../../components/Field";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderStrong,
   dangerText,
-  secondaryButtonCompact,
   surfaceMutedBg,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -20,10 +21,9 @@ import {
   type WindowChoice,
 } from "./lib/window";
 
-/** The look the Window list's trigger and the custom range's fields share. The trigger takes its
- *  room from the page's size (`MultiSelect`'s `size`); each field writes its own. */
+/** The look of the Window list's trigger. It takes its room from the page's size (`MultiSelect`'s
+ *  `size`). */
 const fieldLook = `rounded border text-sm ${surfaceMutedBg} ${borderStrong} ${textPrimaryOnCanvas}`;
-const fieldClass = `${fieldLook} px-2 py-1`;
 
 /** The option of the Window list that opens the custom range's fields. */
 const CUSTOM = "custom";
@@ -124,30 +124,33 @@ export function WindowControl({
       />
       {custom ? (
         <>
-          <label className="flex items-center gap-1" htmlFor={`${id}-from`}>
-            From
-          </label>
-          <input
-            className={fieldClass}
-            id={`${id}-from`}
-            onChange={(event) => setDates({ ...dates, from: event.target.value })}
-            type="date"
-            value={dates.from}
-          />
-          <label className="flex items-center gap-1" htmlFor={`${id}-to`}>
-            To
-          </label>
-          <input
-            className={fieldClass}
-            id={`${id}-to`}
-            onChange={(event) => setDates({ ...dates, to: event.target.value })}
-            type="date"
-            value={dates.to}
-          />
-          <span className="text-xs">(UTC)</span>
-          <button className={secondaryButtonCompact} onClick={apply} type="button">
+          {/* Each label stays on its field's line when the row wraps. */}
+          <span className="flex items-center gap-2">
+            <label htmlFor={`${id}-from`}>From</label>
+            <Input
+              className="w-36"
+              id={`${id}-from`}
+              onChange={(event) => setDates({ ...dates, from: event.target.value })}
+              size={size}
+              type="date"
+              value={dates.from}
+            />
+          </span>
+          <span className="flex items-center gap-2">
+            <label htmlFor={`${id}-to`}>To</label>
+            <Input
+              className="w-36"
+              id={`${id}-to`}
+              onChange={(event) => setDates({ ...dates, to: event.target.value })}
+              size={size}
+              type="date"
+              value={dates.to}
+            />
+            <span className="text-xs">(UTC)</span>
+          </span>
+          <Button onClick={apply} size={size}>
             Apply
-          </button>
+          </Button>
           {refused === null ? null : (
             <p className={`basis-full text-xs ${dangerText}`} role="alert">
               {refused}

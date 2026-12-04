@@ -3,6 +3,7 @@ import { type ReactNode, useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { inboxQuery, userAgentStateQuery, whoAmIQuery } from "../../api/queries";
+import { PageHeader } from "../../components/Layout";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam } from "../../lib/page-address";
@@ -130,24 +131,24 @@ function MachineView({ host }: { host: string }): ReactNode {
 
   return (
     <section aria-label={`Machine ${host}`} data-machine={host} data-testid="machine-page">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/machines">
-          ← Machines
-        </Link>
-        <h1
-          className={`mt-1 min-w-0 break-words text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
-        >
-          {host}
-        </h1>
-        <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
-          <span>{sessionCountSentence(model.summary)}</span>
-          {agentsLink === null ? null : (
-            <Link className={`${linkText} ${linkHoverText}`} to={agentsLink}>
+      <PageHeader
+        // The machine's agents are this page's one way on, so the link sits at the right of
+        // the title, as a page's actions do.
+        actions={
+          agentsLink === null ? undefined : (
+            <Link className={`text-sm ${linkText} ${linkHoverText}`} to={agentsLink}>
               Agents on this machine
             </Link>
-          )}
-        </p>
-      </header>
+          )
+        }
+        description={<span className="tabular-nums">{sessionCountSentence(model.summary)}</span>}
+        eyebrow={
+          <Link className={`${linkText} ${linkHoverText}`} to="/machines">
+            ← Machines
+          </Link>
+        }
+        title={<span className="break-words">{host}</span>}
+      />
       {model.sharedName ? (
         <p className={`mb-3 text-sm ${textSecondaryOnCanvas}`} data-testid="machine-shared-name">
           {SHARED_NAME}
