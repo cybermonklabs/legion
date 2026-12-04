@@ -3717,11 +3717,14 @@ step rather than have each of them run twice. The -run lists are derived in
 and raceEnabled, so a test added to either and missing from the step fails the ci-filters job naming
 it.
 
-The step starts its four Go test commands at the same time through .github/scripts/harness-pool.sh,
-since none of their tests holds a bound on the wall clock. At head 7d92c428 they ran one after
-another and took 531 s of the job's 610 s. Each command keeps its own events file, `-run`, 10-minute
-`-timeout`, GODEBUG and database URL. The pool's wait prints each command's log in its own group,
-names each command that failed and fails the step if any did.
+The step starts its four Go test commands at the same time through .github/scripts/harness-pool.sh.
+That is safe because none of their tests holds a bound on the wall clock, and the rows that a load
+on the runner can fail stay in envoy-go-alone, as above. Each moved row is still a serial test in
+its own test process, so no other test runs in that process while the row reads its heap or its
+thread's CPU time. At head 7d92c428 the four ran one after another and took 531 s of the job's
+610 s. Each command keeps its own events file, `-run`, 10-minute `-timeout`, GODEBUG and database
+URL. The pool's wait prints each command's log in its own group, names each command that failed
+and fails the step if any did.
 
 ## Why envoy-go-race-impossible starts a second Postgres
 
