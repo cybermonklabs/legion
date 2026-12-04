@@ -45,6 +45,84 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 	}
 }
 
+func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
+	// Not parallel: each size diagnostic must answer within 1 s on the wall clock when its wait is over.
+	testnats.RequireSocketQueues(t)
+	start := time.Now()
+	fake := clocktest.New(start)
+	client, hold := heldHandshakeClient(t, WithClock(fake))
+	conn := client.Connection()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	const bucket, key, valueBound = "kv_stalled_size", "large", 4096
+	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, MaxValueSize: valueBound})
+	if err != nil {
+		t.Fatalf("create bucket: %v", err)
+	}
+	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+
+	// Get both real refusals before an independent write takes the lock. Then run only
+	// the formatter, so the write's own wait for the lock cannot mask a diagnostic wait.
+	limit := conn.MaxPayload()
+	payloadSize := int(limit) + 1
+	_, payloadRefusal := kv.Legacy().Put(key, make([]byte, payloadSize))
+	if !errors.Is(payloadRefusal, nats.ErrMaxPayload) {
+		t.Fatalf("oversized KV write returned %v, want ErrMaxPayload", payloadRefusal)
+	}
+	const valueSize = valueBound + 1
+	_, bucketRefusal := kv.Legacy().Put(key, make([]byte, valueSize))
+	var apiErr *nats.APIError
+	if !errors.As(bucketRefusal, &apiErr) || apiErr.ErrorCode != jsStreamMessageExceedsMaximum {
+		t.Fatalf("KV write past the bucket limit returned %v, want the stream's size refusal", bucketRefusal)
+	}
+	hold.HoldStalledWrite(t, conn)
+	if t.Failed() {
+		return
+	}
+
+	t.Run("server max payload", func(t *testing.T) {
+		got := testnats.AnswersWithin(t, time.Second, "the oversized-KV diagnostic", func() error {
+			return kv.tooLarge(key, payloadSize, payloadRefusal)
+		})[0]
+		testnats.RequireLockHeld(t, conn)
+		want := fmt.Sprintf("%v: a value of %d bytes for key %q against the server's max payload of %d bytes: %v",
+			ErrTooLarge, payloadSize, key, limit, payloadRefusal)
+		if !errors.Is(got, ErrTooLarge) || !errors.Is(got, nats.ErrMaxPayload) || got.Error() != want {
+			t.Fatalf("diagnostic returned %v, want %q wrapping ErrTooLarge and ErrMaxPayload", got, want)
+		}
+	})
+
+	t.Run("bucket max value", func(t *testing.T) {
+		formatted := make(chan error, 1)
+		go func() { formatted <- kv.tooLarge(key, valueSize, bucketRefusal) }()
+		// Wait for the real STREAM.INFO send to reach nats.go's lock, after it checked
+		// its context. Moving the clock earlier could make the send return on its own.
+		testwait.Until(t, "the bucket-size read to reach the connection lock", func() (string, bool) {
+			for _, trace := range goroutinetest.Traces() {
+				if strings.Contains(trace, "KeyValue.tooLarge") && strings.Contains(trace, "(*Conn).useOldRequestStyle(") {
+					return trace, true
+				}
+			}
+			return "no bucket-size read at nats.go's request lock", false
+		})
+		end := start.Add(RequestTimeout)
+		standJustBefore(t, fake, end, "the bucket-size read's RequestTimeout")
+		requireNothingYet(t, formatted, "the bucket-size diagnostic")
+		fake.Set(end)
+		got := testnats.AnswersWithin(t, time.Second, "the bucket-size diagnostic at RequestTimeout", func() error {
+			return <-formatted
+		})[0]
+		testnats.RequireLockHeld(t, conn)
+		want := fmt.Sprintf("%v: a value of %d bytes for key %q past the largest value of bucket %s: %v",
+			ErrTooLarge, valueSize, key, bucket, bucketRefusal)
+		if !errors.Is(got, ErrTooLarge) || !errors.Is(got, bucketRefusal) || got.Error() != want {
+			t.Fatalf("diagnostic returned %v, want %q wrapping ErrTooLarge and the stream's refusal", got, want)
+		}
+	})
+}
+
 func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
 	// Not parallel: the connected flag must be set within 1 s on the wall clock while the payload read is held.
 	// Dial without the bus callbacks, so only the event below can set the flag.

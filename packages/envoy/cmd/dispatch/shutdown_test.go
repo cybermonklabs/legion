@@ -600,7 +600,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 			close(entered)
 			<-release
 			background.Wait()
-		}, func() {}, func() {}, nil, httpDrainBeforeDocuments)
+		}, func() {}, func() {}, nil, httpDrainBeforeDocuments, time.Time{})
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -652,7 +652,7 @@ func (p *stallingPublisher) Probe(time.Duration) error { return nil }
 // closes the pool: the outbox, still inside a send when the process context ends, records its
 // batch and releases the hold through that pool, so the hold's row is gone when Dispatch exits and
 // a standby takes the hold at once rather than when it lapses. The shutdown runs on a fake clock
-// the row never moves, so its wait for the outbox, armed for outboxStopBudget after it began,
+// the row never moves, so its wait for the outbox, armed for the exit deadline,
 // ends only when the outbox stops.
 func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	t.Parallel()
@@ -716,15 +716,16 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	// A fixed moment: nothing the shutdown arms on the fake is compared with the wall clock.
 	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(began)
+	exitDeadline := began.Add(outboxStopBudget)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments)
+		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline)
 	}()
 	// The fake stands at the shutdown's start, so the wait for the outbox, once armed for its
 	// budget (waitForOutbox), is where the shutdown stands: no other timer on the fake is due then,
 	// and only the outbox's stop ends that wait while the fake is not moved.
-	fake.AwaitArmedAt(t, "shutdown's wait for the outbox, outboxStopBudget after it began", began.Add(outboxStopBudget))
+	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the exit deadline", exitDeadline)
 	select {
 	case <-done:
 		t.Fatal("shutdown returned with the outbox still inside its batch")
@@ -747,12 +748,11 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	}
 }
 
-// A graceful stop waits for the events outbox until outboxStopBudget after it began and no longer:
-// an outbox that never stops, its database having stopped answering inside its batch, would
-// otherwise hold the pool open and Dispatch running until the runtime's kill. Shutdown reads the
-// outbox only through outboxStopped, so one that never closes is an outbox that never stops. The
-// shutdown runs on a fake clock the row moves to the budget's end once the wait is armed for it:
-// the shutdown then warns that it closes the pool with the outbox still stopping (waitForOutbox),
+// A graceful stop waits for the events outbox until the serving exit deadline and no longer,
+// even if waiting from a new shutdown start would give it more time. Shutdown reads the
+// outbox only through outboxStopped, so one that never closes is an outbox that never stops.
+// The fake clock reaches the supplied deadline once the wait is armed: shutdown then warns
+// that it closes the pool with the outbox still stopping (waitForOutbox),
 // closes the pool and returns.
 func TestShutdownGivesUpOnAnOutboxThatNeverStopsAtItsBudget(t *testing.T) {
 	// Not parallel: capturedLog replaces the process's default logger (logtest.SetDefault).
@@ -764,21 +764,21 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsAtItsBudget(t *testing.T) {
 	// A fixed moment: nothing the shutdown arms on the fake is compared with the wall clock.
 	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(began)
-	budget := began.Add(outboxStopBudget)
+	exitDeadline := began.Add(outboxStopBudget - time.Second)
 	outboxStopped := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments)
+		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline)
 	}()
-	fake.AwaitArmedAt(t, "shutdown's wait for the outbox, outboxStopBudget after it began", budget)
+	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
 	case <-done:
-		t.Fatal("shutdown returned before its wait for the outbox reached its budget, with the outbox not stopped")
+		t.Fatal("shutdown returned before its wait for the outbox reached the exit deadline, with the outbox not stopped")
 	default:
 	}
-	fake.Set(budget)
-	testwait.Receive(t, "shutdown to return once its wait for the outbox reached outboxStopBudget", done)
+	fake.Set(exitDeadline)
+	testwait.Receive(t, "shutdown to return once its wait for the outbox reached the exit deadline", done)
 	if !strings.Contains(logged.String(), `msg="dispatch: close the pool with the events outbox still stopping"`) {
 		t.Errorf("the shutdown did not warn that it closes the pool with the outbox still stopping:\n%s", logged)
 	}
