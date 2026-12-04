@@ -1745,18 +1745,14 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		case <-waiting:
 		case res := <-done:
 			t.Fatalf("renewal finished without waiting for clock to pass copied floor %d: %+v, %v", boundE, res.res, res.err)
-		case <-time.After(2 * time.Second):
+		case <-testwait.Context(t).Done():
 			t.Fatalf("timed out waiting for renewal to poll clock behind copied floor %d", boundE)
 		}
 		afterE := t1.Add(time.Microsecond)
 		clk2.Set(afterE)
-		select {
-		case res := <-done:
-			if res.err != nil || len(res.res.Renewed) != 1 {
-				t.Fatalf("renewal after clock passed copied floor: %+v, %v", res.res, res.err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for renewal after clock moved past %d", boundE)
+		res := testwait.Receive(t, "renewal after clock moved past copied floor", done)
+		if res.err != nil || len(res.res.Renewed) != 1 {
+			t.Fatalf("renewal after clock passed copied floor: %+v, %v", res.res, res.err)
 		}
 		c5 := storedRoleClaim(t, reg, role)
 		if c5.GrantID != plainID2 || c5.BoundEpoch != uint64(afterE.UnixMicro()) || c5.BoundGrantID != plainID2 {
@@ -1813,18 +1809,14 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		case <-raiseWaiting:
 		case got := <-raiseDone:
 			t.Fatalf("RaiseHolderEpochs finished without waiting past copied floor %d: %+v, %v", boundE, got.res, got.err)
-		case <-time.After(2 * time.Second):
+		case <-testwait.Context(t).Done():
 			t.Fatalf("timed out waiting for RaiseHolderEpochs to poll clock behind %d", boundE)
 		}
 		raisedAt := t1.Add(time.Microsecond)
 		raiseClk.Set(raisedAt)
-		select {
-		case got := <-raiseDone:
-			if got.err != nil || got.res != (HolderEpochRaise{Raised: 1}) {
-				t.Fatalf("RaiseHolderEpochs = (%+v, %v), want {Raised: 1}", got.res, got.err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for RaiseHolderEpochs after clock passed %d", boundE)
+		raise := testwait.Receive(t, "RaiseHolderEpochs after clock passed copied floor", raiseDone)
+		if raise.err != nil || raise.res != (HolderEpochRaise{Raised: 1}) {
+			t.Fatalf("RaiseHolderEpochs = (%+v, %v), want {Raised: 1}", raise.res, raise.err)
 		}
 		raised := storedRoleClaim(t, reg, role)
 		raisedE := uint64(raisedAt.UnixMicro())
@@ -1870,21 +1862,17 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		case <-grantWaiting:
 		case got := <-grantDone:
 			t.Fatalf("SetRoleWithPrevious finished without waiting past copied floor %d: %+v, %v", raisedE, got.claim, got.err)
-		case <-time.After(2 * time.Second):
+		case <-testwait.Context(t).Done():
 			t.Fatalf("timed out waiting for SetRoleWithPrevious to poll clock behind %d", raisedE)
 		}
 		grantAt := raisedAt.Add(time.Microsecond)
 		grantClk.Set(grantAt)
-		select {
-		case got := <-grantDone:
-			if got.err != nil {
-				t.Fatalf("SetRoleWithPrevious: %v", got.err)
-			}
-			if got.claim.HolderEpoch() != uint64(grantAt.UnixMicro()) || got.claim.BoundEpoch != 0 || got.claim.BoundGrantID != "" {
-				t.Fatalf("SetRoleWithPrevious wrote %+v, want epoch %d in grant_id with BoundEpoch 0 and BoundGrantID empty", got.claim, grantAt.UnixMicro())
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for SetRoleWithPrevious after clock passed %d", raisedE)
+		grant := testwait.Receive(t, "SetRoleWithPrevious after clock passed raised floor", grantDone)
+		if grant.err != nil {
+			t.Fatalf("SetRoleWithPrevious: %v", grant.err)
+		}
+		if grant.claim.HolderEpoch() != uint64(grantAt.UnixMicro()) || grant.claim.BoundEpoch != 0 || grant.claim.BoundGrantID != "" {
+			t.Fatalf("SetRoleWithPrevious wrote %+v, want epoch %d in grant_id with BoundEpoch 0 and BoundGrantID empty", grant.claim, grantAt.UnixMicro())
 		}
 	})
 
@@ -1955,21 +1943,17 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		case <-waiting:
 		case got := <-done:
 			t.Fatalf("grant after release finished without waiting past marker floor %d: %+v, %v", boundE, got.claim, got.err)
-		case <-time.After(2 * time.Second):
+		case <-testwait.Context(t).Done():
 			t.Fatalf("timed out waiting for grant to poll clock behind marker floor %d", boundE)
 		}
 		afterE := t1.Add(time.Microsecond)
 		grantClk.Set(afterE)
-		select {
-		case got := <-done:
-			if got.err != nil {
-				t.Fatalf("grant after release: %v", got.err)
-			}
-			if got.claim.HolderEpoch() != uint64(afterE.UnixMicro()) {
-				t.Fatalf("grant after release wrote epoch %d, want %d (> %d)", got.claim.HolderEpoch(), afterE.UnixMicro(), boundE)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for grant after clock passed %d", boundE)
+		got := testwait.Receive(t, "grant after release past marker floor", done)
+		if got.err != nil {
+			t.Fatalf("grant after release: %v", got.err)
+		}
+		if got.claim.HolderEpoch() != uint64(afterE.UnixMicro()) {
+			t.Fatalf("grant after release wrote epoch %d, want %d (> %d)", got.claim.HolderEpoch(), afterE.UnixMicro(), boundE)
 		}
 
 		// Also verify the reaper's releaseReadExpiredRoleClaim preserves a copied holder_epoch on its marker.
