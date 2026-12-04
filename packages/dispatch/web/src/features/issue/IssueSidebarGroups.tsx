@@ -734,6 +734,24 @@ export function IssueSidebarGroups({
             saving={saving}
           />
           {routeMarkers}
+          {/* Where a person's answers, comments and messages go beside the route (the design's
+              11.2, People): the agent holding the claim gets its own copy, and with neither a
+              route nor a claim a person's comment goes to the agents that wrote the spec (step
+              9's review, fix 10). The row said the route alone, so a reader with no route read
+              nothing of where their words went. */}
+          {issue.claim === null ? (
+            (issue.route ?? "") === "" ? (
+              <p className={`w-full text-xs ${textMutedOnSurface}`} data-route-goes="none">
+                {page?.STATE_LINES.route_goes_to_spec ??
+                  "With no route and no claim, a comment goes to the agents that wrote the spec."}
+              </p>
+            ) : null
+          ) : (
+            <p className={`w-full text-xs ${textMutedOnSurface}`} data-route-goes="claim">
+              {page?.STATE_LINES.route_claim_copy ??
+                "The agent that holds the claim gets its own copy."}
+            </p>
+          )}
           {routeFailureShown ? (
             <DetailsErrorLine
               error={fieldFailure.error}
@@ -819,7 +837,7 @@ export function IssueSidebarGroups({
           ) : (
             <ProgressValue
               done={issue.progress.children.done}
-              marks={{ "data-testid": "issue-progress-children" }}
+              marks={{ "data-sidebar-children": "" }}
               total={issue.progress.children.total}
             />
           )}

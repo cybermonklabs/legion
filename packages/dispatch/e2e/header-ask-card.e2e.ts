@@ -639,16 +639,15 @@ async function controlsOf(page: Page, selector: string) {
  *    draws there, and on the middle of each of its four edges lands on the control or inside
  *    it. That covers every point the old probe pressed on a centred square - 21 px each way
  *    from its centre - and four more;
- *  - no two squares of controls that share their nearest scroller overlap by more than the one
- *    pixel two squares laid against each other round to: a press in a deeper overlap goes to
- *    whichever of the two is drawn over the other, and the one under it loses that part of the
- *    square a finger is owed. A pair in two scrollers is left to the presses, which say
- *    whether each control can still be pressed where it stands. The reading view's head and
- *    the strip over it stand in different layers and share one pixel by design (`styles.css`:
- *    the head's square starts one pixel above the strip's foot), which their own check holds
- *    them to. Two squares of one control - a field and the label around it - are one square,
- *    not two. The pass reads every control the window shows at the moment it runs, before any
- *    of them is scrolled into the middle of the window.
+ *  - no two squares of controls that share their nearest scroller overlap by a pixel or more:
+ *    a press in the overlap goes to whichever of the two is drawn over the other, and the one
+ *    under it loses that part of the square a finger is owed. A pair in two scrollers is left
+ *    to the presses, which say whether each control can still be pressed where it stands. The
+ *    reading view's head and the strip over it stand in different layers and share one pixel
+ *    by design (`styles.css`: the head's square starts one pixel above the strip's foot),
+ *    which their own check holds them to. Two squares of one control - a field and the label
+ *    around it - are one square, not two. The pass reads every control the window shows at the
+ *    moment it runs, before any of them is scrolled into the middle of the window.
  *
  *  Each control is brought to the middle of the window before its presses: a press can only
  *  land on a point the window shows, and on a phone the sidebar stands after the body. A
@@ -760,17 +759,15 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       (other.closest("[data-inbox-reading-bar]") !== null &&
         one.closest("[data-ask-card-head]") !== null);
     // Every other pair that shares its nearest scroller stands in one layout, and its squares
-    // may share only the pixel where they meet: a press in a deeper overlap goes to whichever
-    // of the two is drawn over the other, and the one under it loses the part of its square a
-    // finger is owed (Part 5, 22.3; INFRA-6758's architect,
-    // dispatch://INFRA-6758/comment/d5408844-c2b5-4c5c-8b1a-de1db22242f5). The one pixel is the
-    // seam two squares laid against each other round to, which the page draws in five places
-    // of its own, and it is the slack the strip and the head's own check above takes. A pair
-    // in two scrollers moves with whichever the reader scrolls - a control scrolled under a
-    // strip is covered by it, not clashing with it - and the presses below are what say
-    // whether each control can still be pressed where it is owed. Two squares of one control -
-    // a field and the label around it, a clear control inside the box that carries its
-    // square - are one square, not two.
+    // may not overlap at all: a press in the overlap goes to whichever of the two is drawn
+    // over the other, and the one under it loses the part of its square a finger is owed
+    // (Part 5, 22.3; INFRA-6758's architect,
+    // dispatch://INFRA-6758/comment/d5408844-c2b5-4c5c-8b1a-de1db22242f5). A pair in two
+    // scrollers moves with whichever the reader scrolls - a control scrolled under a strip is
+    // covered by it, not clashing with it - and the presses below are what say whether each
+    // control can still be pressed where it is owed. Two squares of one control - a field and
+    // the label around it, a clear control inside the box that carries its square - are one
+    // square, not two.
     for (const [at, one] of squares.entries()) {
       for (const other of squares.slice(at + 1)) {
         const across =
@@ -792,7 +789,7 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
         ) {
           continue;
         }
-        if (across > 1 && down > 1) findings.push(overlap);
+        if (across >= 1 && down >= 1) findings.push(overlap);
       }
     }
     for (const element of read) {
@@ -8841,4 +8838,73 @@ test("row 35: on the new page Shift+M is the sidebar's key, and the list of keys
       `${named}: Shift+M moved the focus`
     ).toBe(true);
   }
+});
+
+// Step 9's review, fix 15: a closed issue's status is a value and no control. The page drew it
+// as a select with a chevron, disabled, which says a menu opens where none does - a regression
+// against `main` (the design's 11.1 row 3, and 22.9's fault 9). The word is the status's own,
+// for a screen reader, since the mark alone carries it on the screen.
+test("row 37: a closed issue's status draws no chevron and no menu, and says its word @phone", async ({
+  page,
+}) => {
+  const seeded = await seedEachStatus();
+  const closed = seeded.find((made) => made.status === "done");
+  expect(closed, "no closed issue was seeded").toBeDefined();
+  for (const width of widths()) {
+    const named = `the new page at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${closed?.issueKey ?? ""}?issue_page=new`);
+    const status = page.locator("[data-header-status]").first();
+    await expect(status, `${named}: the closed issue's status`).toBeVisible();
+    expect(
+      await status.locator("select").count(),
+      `${named}: the closed status draws a menu of its own`
+    ).toBe(0);
+    // Its mark and nothing else: a second shape there is the chevron this fix takes away.
+    expect(
+      await status.locator("svg").count(),
+      `${named}: the shapes the closed status draws`
+    ).toBe(1);
+    // The box draws the mark's own glyph beside the word, so the word is read inside it.
+    await expect(status, `${named}: the closed status says its word`).toContainText(
+      `${PROPERTY_LABELS.status} ${statusLabel("done")}`
+    );
+  }
+});
+
+// Step 9's review, fix 8: the header's "⋯" menu opens inside the window. Its control stands at
+// the right end of the header, and a panel hung from that control's left ran past the window's
+// right edge from 761 px up, where the panel is placed against the control rather than spanning
+// the screen.
+test("row 38: the header's ⋯ menu opens inside the window @phone", async ({ page }) => {
+  const key = await seedRootIssue();
+  for (const width of widths()) {
+    const named = `the new page at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${key}?issue_page=new`);
+    const more = page
+      .getByTestId("issue-header")
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions });
+    await more.click();
+    const panel = page.locator(`[id="${await more.getAttribute("aria-controls")}"]`);
+    await expect(panel, `${named}: the menu is open`).toBeVisible();
+    const box = await panel.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { left: rect.left, right: rect.right };
+    });
+    expect(Math.round(box.right), `${named}: the menu's right edge`).toBeLessThanOrEqual(width);
+    expect(Math.round(box.left), `${named}: the menu's left edge`).toBeGreaterThanOrEqual(0);
+  }
+});
+
+// Step 9's review, fix 19: the sidebar's About says who opened the issue and when, where it said
+// who alone and the reader had to read the history for the day (the design's 11.2, About).
+test("row 39: the sidebar's About names who opened the issue and when", async ({ page }) => {
+  const key = await seedRootIssue();
+  await at(page, 1440);
+  await page.goto(`/issues/${key}?issue_page=new`);
+  const opened = page.locator('[data-sidebar-row="Opened by"]');
+  await expect(opened, "the About group's Opened by row").toBeVisible();
+  await expect(opened, "Opened by names nobody").not.toHaveText(/^Opened by\s*$/u);
+  await expect(opened.locator("time"), "Opened by says no day").toHaveCount(1);
 });

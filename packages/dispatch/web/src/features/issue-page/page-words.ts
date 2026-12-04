@@ -660,6 +660,13 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
 export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
+  /** What the People group's "Messages go to" row says of where a person's answers, comments
+   *  and messages are delivered beside the route (the design's 11.2, People): the agent that
+   *  holds the claim gets its own copy, and with neither a route nor a claim a comment goes to
+   *  the agents that wrote the spec. */
+  route_claim_copy: "The agent that holds the claim gets its own copy.",
+  route_goes_to_spec:
+    "With no route and no claim, a comment goes to the agents that wrote the spec.",
   /** The header's two refusals, each a write Dispatch refused (INFRA-6758, root R22): the
    *  reader's pin of the issue, and a change to the issue's own fields. */
   header_pin_failed: "Could not save pin status.",

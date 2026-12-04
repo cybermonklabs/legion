@@ -999,7 +999,11 @@ export function AskBody({
   // form, as it always stood.
   const answerControls = (
     <>
-      <div className="flex flex-wrap items-center gap-2" data-ask-box-controls="">
+      {/* 12 px between the lines, not 8: a control is 36 px under a finger and its press square
+          44 px, so two lines 8 px apart have their squares share a pixel, and a press at that
+          pixel goes to whichever is drawn over the other (the audit's pairwise check in
+          `e2e/header-ask-card.e2e.ts`; step 9's review). The gap along the line stays 8 px. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-3" data-ask-box-controls="">
         {recipients}
         {/* The person's way out of a question they will not answer. An approval request draws
             none: it is answered with Approve or Request changes. */}

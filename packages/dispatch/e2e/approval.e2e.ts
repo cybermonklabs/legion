@@ -471,7 +471,7 @@ test("an approval request stays in one Inbox card while its document version mov
       `Approve spec.md (version ${movedVersion})? Caps retries at three attempts.`
     );
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on agents (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on agents · 1");
 
     const handedBack = withOpenedAsk(
       await requestApproval(artifactID, { summary: "Adds the rollback budget." }, session)
@@ -530,7 +530,7 @@ test("a human comment, revision, and hand-back return an approval card to Waitin
     // card in the Inbox is the reading column's document (INFRA-575), not a card in the list.
     await expect(inboxRow(page, requested.ask.id)).toHaveAttribute("data-inbox-section", "human");
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
   } finally {
     await alice.close();
   }
@@ -588,7 +588,7 @@ test("an unchanged hand-back after a human comment and a progress note returns t
       .map((event) => event.type);
     expect(askEvents).toEqual(["ask.opened", "ask.handed_back"]);
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
   } finally {
     await alice.close();
   }

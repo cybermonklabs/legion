@@ -318,10 +318,11 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         ["the assignee", sidebarRow(page, PROPERTY_LABELS.assignee), /alice/],
         [
           "the children's progress",
-          issueSidebar(page).getByTestId("issue-progress-children"),
-          // The chip draws its count and then, for a screen reader alone, the sentence its
-          // tooltip said on `main` (`ProgressChips.tsx`), so the count is read at its start.
-          /^1\/3 children\b/,
+          issueSidebar(page).locator("[data-sidebar-children]"),
+          // Both rows of "Where it sits" read one form now, the bar and "N of M done" (the
+          // design's 11.2 and Part 5's 21.2 rules 4 and 6; step 9's review, fix 12), where this
+          // row read "1/3 children" and the row under it the words with no bar.
+          "1 of 3 done",
         ],
         [
           "what is done under the issue",
@@ -341,18 +342,17 @@ test("the header holds its list and its limits at every width @phone", async ({ 
           await expect(at, `${name} does not read "${words}" at ${width} px`).toHaveText(words);
         }
       }
-      // Each count of the children's progress says the whole sentence, which its tooltip said
-      // on `main`: no element of this page carries a tooltip (root R6, Verification v60's row
-      // 33), so it is drawn for a screen reader alone beside the count (`ProgressChips.tsx`).
-      const childrenProgress = issueSidebar(page).getByTestId("issue-progress-children");
+      // The children's progress carries no tooltip: no element of this page does (root R6,
+      // Verification v60's row 33), and the row's own label says what the count counts.
+      const childrenProgress = issueSidebar(page).locator("[data-sidebar-children]");
       await expect(
         childrenProgress,
         `the children's progress carries a tooltip at ${width} px`
       ).not.toHaveAttribute("title", /./);
       await expect(
         childrenProgress,
-        `the children's progress does not say what it counts at ${width} px`
-      ).toContainText("1 of 3 child issues are done.");
+        `the children's progress does not say what is done at ${width} px`
+      ).toHaveText("1 of 3 done");
       // The labels stand in their own group, 10 of the twenty and then "+N" on a desktop and 3
       // and "+N" on a phone (the design's 11.2: "Up to 10, then '+N'"; "On a phone each list in
       // it shows 3 entries, then '+N'").
@@ -540,7 +540,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     await gotoIssue(page, `/issues/${seeded.childKeys[0]}/conversation`);
     await expectHeaderDrawn(page);
     await expect(
-      issueSidebar(page).getByTestId("issue-progress-children"),
+      issueSidebar(page).locator("[data-sidebar-children]"),
       "an issue with no children draws its progress"
     ).toHaveCount(0);
 

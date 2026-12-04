@@ -319,7 +319,7 @@ async function focusOn(key: string, what: string): Promise<void> {
 /** The header's count and, once Dashboard draws it, the list's own are `length`. */
 async function expectCounts(length: number, { list = true }: { list?: boolean } = {}) {
   await waitFor(() => {
-    expect(screen.getByTestId("issue-whose-turn").textContent).toBe(`Waiting on you (${length})`);
+    expect(screen.getByTestId("issue-whose-turn").textContent).toBe(`Waiting on you · ${length}`);
     if (list) {
       expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe(String(length));
     }

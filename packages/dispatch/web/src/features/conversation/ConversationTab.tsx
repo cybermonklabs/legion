@@ -1504,15 +1504,25 @@ export function ConversationTab({
           full-screen covers the Conversation the pill acts on, and its own composer sits at the
           foot, so the pill waits for Back. */}
       {jumpShown ? (
-        <button
-          className={`fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
-          data-testid="jump-to-latest"
-          onClick={follow.jumpToLatest}
-          ref={jumpRef}
-          type="button"
+        // The pill rides the Conversation's own column, not the window: `fixed right-6` put it
+        // over the sidebar's Review group at 1440 px, where Request changes stands, and over
+        // the words of a card below that width (step 9's review, fix 9). The box it sticks in
+        // takes no room in the flow and no press of its own; the pill hangs from its foot, at
+        // the height over the composer it stood at, and at the column's right edge.
+        <div
+          className="pointer-events-none sticky bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 flex h-0 justify-end [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem]"
+          data-testid="jump-to-latest-float"
         >
-          Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
-        </button>
+          <button
+            className={`pointer-events-auto min-h-11 -translate-y-full rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
+            data-testid="jump-to-latest"
+            onClick={follow.jumpToLatest}
+            ref={jumpRef}
+            type="button"
+          >
+            Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
+          </button>
+        </div>
       ) : null}
       <ol
         // The hook watches this list's newest card for the pill (`use-follow-latest.ts`).

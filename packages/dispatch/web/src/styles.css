@@ -688,6 +688,19 @@ html:has([data-issue-page]) {
   }
 }
 
+/* The new issue page's title row holds one control of its own, the box that opens the title's
+   editor, at the row's start corner (`issue-page/IssueTitleRow.tsx`). It stands directly under
+   the header's state line, and its 44 px square reached one pixel into the square of the status
+   above it, where a press would go to whichever of the two the page draws over the other (the
+   pairwise check of `e2e/header-ask-card.e2e.ts`'s audit; step 9's review). The square keeps its
+   44 px and starts one pixel lower, which moves no line: the square hangs off a box that takes
+   no room in the row. */
+@media (any-pointer: coarse) {
+  button.ds-control[data-edit-title]::after {
+    top: calc(50% + 1px);
+  }
+}
+
 /* A design control that holds a checkbox or a radio, the Inbox row's mark (`MarkCheckbox`), is the
    16 px mark's own box, and the press square around it is its `::after` at every pointer: the
    short row it stands in opens on a press anywhere else, so a pointer that misses the box by a

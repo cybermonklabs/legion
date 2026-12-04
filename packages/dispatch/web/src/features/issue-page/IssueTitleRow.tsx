@@ -218,6 +218,7 @@ export function IssueTitleRow({
           aria-describedby={headingId}
           aria-label={CONTROL_LABELS.edit_title}
           className={`ds-control absolute! top-0 left-0 h-7 w-7 cursor-text rounded-md border opacity-0 outline-none focus-visible:opacity-100 focus-visible:ring-2 max-md:h-9 max-md:w-9 ${borderTransparent} ${focusVisibleRing}`}
+          data-edit-title=""
           onClick={openEdit}
           ref={editButton}
           type="button"

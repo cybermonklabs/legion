@@ -326,7 +326,7 @@ test("the header updates whose turn when a human clarification is latest", async
   try {
     // The marker's words are the page's and the count beside them is the issue's, each marked
     // as what it is, so the marker is read whole.
-    expect((await screen.findByTestId("issue-whose-turn")).textContent).toBe("Waiting on you (1)");
+    expect((await screen.findByTestId("issue-whose-turn")).textContent).toBe("Waiting on you · 1");
     act(() => {
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
         ...waitingIssue,
@@ -348,7 +348,7 @@ test("the header updates whose turn when a human clarification is latest", async
       );
     });
     await waitFor(() =>
-      expect(screen.getByTestId("issue-whose-turn").textContent).toBe("Waiting on agents (1)")
+      expect(screen.getByTestId("issue-whose-turn").textContent).toBe("Waiting on agents · 1")
     );
   } finally {
     view.unmount();

@@ -61,7 +61,13 @@ export interface PageWords {
   readonly PROPERTY_LABELS: Words<
     "advances" | "claim" | "components" | "priority" | "repository" | "route"
   >;
-  readonly STATE_LINES: Words<"advances_at_cap" | "github_unreadable" | "subscription_wider">;
+  readonly STATE_LINES: Words<
+    | "advances_at_cap"
+    | "github_unreadable"
+    | "route_claim_copy"
+    | "route_goes_to_spec"
+    | "subscription_wider"
+  >;
   /** The mark of an element whose text is the page's own words (`data-page-chrome`). */
   readonly pageChrome: Readonly<Record<string, string>>;
   /** The mark of an element whose text a person or an agent wrote (`data-author-text`). */

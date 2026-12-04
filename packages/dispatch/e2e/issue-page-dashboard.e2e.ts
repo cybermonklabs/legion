@@ -23,7 +23,7 @@
 // - Dashboard draws no outline (no `tree` "Issue tree" and no Contents pane), none of the labels
 //   of the issue's three sentences, and no children's section (`issue-children`).
 // - The header's count of what waits is `issue-whose-turn` (`waitingCount` of
-//   `e2e/issue-page-p.ts`), which reads "Waiting on you (N)".
+//   `e2e/issue-page-p.ts`), which reads "Waiting on you · N".
 // - An ask item takes the page's focus when the focus goes inside it. Details then holds
 //   `[data-testid="focused-node-facts"]`, whose `data-focused-node` is the ask's id, and inside it
 //   `section[data-node-references]` with the `button` that opens what references the ask. These
@@ -533,7 +533,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
   await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;
     const waiting = waitingOf(issuePage(page));
-    const counted = (items: number) => `Waiting on you (${items})`;
+    const counted = (items: number) => `Waiting on you · ${items}`;
 
     // On Dashboard the header reads Dashboard's own count.
     await gotoIssue(page, presetPath(key, "dashboard"));
