@@ -596,8 +596,17 @@ func pendingID(p *Delivery) string {
 // retirement of a taken task keeps the same rule.
 //
 // An untaken pending delivery still refuses a second one, as it always has: that task has reached
-// nobody, so accepting over it would lose a task rather than save one. Four untaken deliveries are
-// not refused. Two of them are replaceable. One is the task a provider error took back, while the
+// nobody, so accepting over it would lose a task rather than save one. Two dead untaken deliveries
+// are retired before those refusal rules run, as long as no send of the task is in flight
+// (Machine.send): a production check look task whose look no longer holds (lookHolds), and a phase
+// task whose phase or run the issue has already left (phaseHolds, including a confirmation in doubt
+// that a stop took back under D7 of dispatch://INFRA-7658 and left unconfirmed on a retired claim
+// after the issue moved on). Each is retired with its waits cleared (retireEndedTask) so the newer
+// task takes its place instead of refusing ErrDeliveryPending; while a send is in flight, the newer
+// task is refused and retried once the send settles.
+//
+// Four live untaken deliveries are also not refused. Two of them are replaceable. One is the task
+// a provider error took back, while the
 // ladder's wait stands for it and nothing works it. The next step of the ladder can be ten minutes
 // away and a run of errors has no end of its own, so a refusal would keep every newer task of the
 // claim behind a task the claim owes for as long as the provider keeps failing
@@ -706,21 +715,34 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
 			return nil
 		}
-		ended := false
+		endedLook, leftPhase := false, false
 		if pending.ConfirmedAt.IsZero() {
 			holds, err := m.lookHolds(ctx, *pending)
 			if err != nil {
 				return err
 			}
-			ended = !holds
+			endedLook = !holds
+			if !endedLook {
+				holds, err := m.phaseHolds(ctx, *pending)
+				if err != nil {
+					return err
+				}
+				leftPhase = !holds
+			}
 		}
-		if ended && m.send != nil {
+		if (endedLook || leftPhase) && m.send != nil {
 			return m.refuseBehindPending(ctx)
 		}
-		if ended {
+		if endedLook {
 			m.log.Info("supervise: the pending production check look no longer holds; the newer task takes its place",
 				"replaced", pending.ID, "look", pending.CheckLook.Look, "delivery", id)
-			if _, err := m.retireEndedLook(ctx); err != nil {
+			if _, err := m.retireEndedTask(ctx); err != nil {
+				return err
+			}
+		} else if leftPhase {
+			m.log.Info("supervise: the issue has left the phase the pending task was queued for; the newer task takes its place",
+				"replaced", pending.ID, "queuedFor", pending.Phase, "delivery", id)
+			if _, err := m.retireEndedTask(ctx); err != nil {
 				return err
 			}
 		}
@@ -1853,7 +1875,7 @@ func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported b
 	d := m.claim.Pending
 	m.log.Info("supervise: the production check look this task was queued for ended; it is retired rather than kept",
 		"delivery", d.ID, "issue", m.claim.Issue, "look", look.Look, "reported", reported, "outstanding", m.outstanding)
-	retired, err := m.retireEndedLook(ctx)
+	retired, err := m.retireEndedTask(ctx)
 	if err != nil {
 		if !retired && claimChanged {
 			m.oweWrite("RetireDelivery", err)
@@ -1863,13 +1885,14 @@ func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported b
 	return true, m.relaunchAfterDrop(ctx)
 }
 
-// retireEndedLook retires the pending task of a look that no longer holds, and the claim's waits on
-// it: the retirement (retirePending), then the turn timer, the busy answer the task met
-// (answeredBusy) and the question a restart armed for it (answerAskFirstAfterDrop), in that
-// order. retired says whether the retirement landed, so a failure after it is told from a failure
-// of the retirement itself. queue runs it for an unconfirmed look task a newer task replaces, and
-// RetireLookTask for the task of a look the workflow ended.
-func (m *Machine) retireEndedLook(ctx context.Context) (retired bool, err error) {
+// retireEndedTask retires an unconfirmed pending task whose look or phase no longer holds, and the
+// claim's waits on it: the retirement (retirePending), then the turn timer, the busy answer the
+// task met (answeredBusy) and the question a restart armed for it (answerAskFirstAfterDrop), in
+// that order. retired says whether the retirement landed, so a failure after it is told from a
+// failure of the retirement itself. queue runs it for an unconfirmed task whose look or phase no
+// longer holds when a newer task arrives, and RetireLookTask for the task of a look the workflow
+// ended.
+func (m *Machine) retireEndedTask(ctx context.Context) (retired bool, err error) {
 	if err := m.retirePending(ctx); err != nil {
 		return false, err
 	}
@@ -1898,11 +1921,12 @@ func (m *Machine) retireEndedLook(ctx context.Context) (retired bool, err error)
 // that does not tell queues nothing, and the send then finds nothing to send.
 //
 // One order costs a turn and loses nothing. A newer task that queue refuses because the claim
-// holds an untaken task runs sendPending first (queue), and when that send drops the held task
-// the delivery queued here takes the slot and goes at once. The newer task, retried by its row,
-// then waits for that delivery's turn, as it would behind any prompt still outstanding, rather than
-// carrying the sentence in front of itself. The agent reads the sentence alone in that turn and
-// the newer task in the next one.
+// holds an untaken task whose look and phase still hold runs sendPending first (queue), and when
+// that send drops the held task (for another cause, such as an older update-round ask or a task of
+// news alone with nothing left to say) the delivery queued here takes the slot and goes at once.
+// The newer task, retried by its row, then waits for that delivery's turn, as it would behind any
+// prompt still outstanding, rather than carrying the sentence in front of itself. The agent reads
+// the sentence alone in that turn and the newer task in the next one.
 func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
 	if err := m.queueRelaunch(ctx); err != nil {
 		return err

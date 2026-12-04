@@ -2535,3 +2535,113 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 		}
 	})
 }
+
+// A confirmation in doubt that a stop took back at RequestStop (D7 of dispatch://INFRA-7658) stays
+// pending unconfirmed on the retired claim. Once the issue leaves the phase that task was queued
+// for, a newer task arriving on the claim — a production check look or a newer phase's start —
+// drops that left-phase task in queue and takes its place rather than refusing ErrDeliveryPending.
+// While the phase still holds, or while a send of the left-phase task is in flight, queue still
+// refuses ErrDeliveryPending and keeps the pending task.
+func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
+	phaseTask := RequestDeliver{Claim: testToken, Task: "test the change", Phase: phase.Testing, Generation: 1}
+	opened := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	lookTask := RequestDeliver{
+		Claim: testToken, ID: "outbox:look-1", Row: 9,
+		Task:       "Production check of LEGION-209 (look 1).",
+		Generation: 1, CheckLook: CheckLook{Look: 1, OpenedAt: opened}, LookID: "LOOKID00000000000000000001",
+	}
+
+	stopInDoubt := func(t *testing.T, holds *atomic.Bool) (*harness, string) {
+		t.Helper()
+		h := newBareHarness(t)
+		h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
+		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		h.reach(StateReady)
+		doubt := workingInDoubt(h, phaseTask)
+		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		h.wantState(StateRetired)
+		stored, ok := h.store.delivery(h.token)
+		if p := h.claim().Pending; !ok || p == nil || p.ID != doubt || !stored.ConfirmedAt.IsZero() {
+			t.Fatalf("after RequestStop the claim holds %+v and store %+v (held %t), want %s kept unconfirmed (D7)", p, stored, ok, doubt)
+		}
+		h.must(RequestRetry{Claim: h.token})
+		h.wantState(StateLaunching)
+		return h, doubt
+	}
+
+	t.Run("issue left the phase", func(t *testing.T) {
+		var holds atomic.Bool
+		holds.Store(true)
+		h, doubt := stopInDoubt(t, &holds)
+		holds.Store(false)
+
+		h.must(lookTask)
+
+		if !deliveryRetired(h, doubt) {
+			t.Fatalf("the store has not retired %s (delivery writes %v), want the left-phase task dropped for the newer task",
+				doubt, h.store.deliveryLog())
+		}
+		p := h.pending()
+		if p.ID != lookTask.ID || p.CheckLook.Look != 1 {
+			t.Fatalf("pending = %+v, want %s queued in place of the left-phase task", p, lookTask.ID)
+		}
+		if stored, ok := h.store.delivery(h.token); !ok || stored.ID != lookTask.ID {
+			t.Fatalf("stored delivery = %+v (held %t), want %s", stored, ok, lookTask.ID)
+		}
+		if lines := h.logs.lines("the issue has left the phase the pending task was queued for; the newer task takes its place"); len(lines) != 1 {
+			t.Errorf("drop log lines = %q, want one", lines)
+		}
+	})
+
+	t.Run("phase still holds", func(t *testing.T) {
+		var holds atomic.Bool
+		holds.Store(true)
+		h, doubt := stopInDoubt(t, &holds)
+
+		if err := h.handle(lookTask); !errors.Is(err, ErrDeliveryPending) {
+			t.Fatalf("delivering behind a task whose phase still holds = %v, want ErrDeliveryPending", err)
+		}
+		if p := h.pending(); p.ID != doubt || deliveryRetired(h, doubt) {
+			t.Fatalf("pending = %+v (delivery writes %v), want %s kept while its phase still holds", p, h.store.deliveryLog(), doubt)
+		}
+	})
+
+	t.Run("send in flight", func(t *testing.T) {
+		var holds atomic.Bool
+		holds.Store(true)
+		h := newBareHarness(t)
+		h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
+		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		h.reach(StateReady)
+		gated := gateConn(h)
+		first := RequestDeliver{Claim: testToken, ID: "outbox:phase", Task: "test the change", Phase: phase.Testing, Generation: 1}
+		if err := h.m.Handle(h.ctx, first); err != nil {
+			t.Fatalf("start phase task send: %v", err)
+		}
+		waitFor(t, "phase task send", gated.entered)
+		holds.Store(false)
+
+		if err := h.m.Handle(h.ctx, lookTask); !errors.Is(err, ErrDeliveryPending) {
+			t.Fatalf("delivering while left-phase send is in flight = %v, want ErrDeliveryPending", err)
+		}
+		if p := h.pending(); p.ID != first.ID || deliveryRetired(h, first.ID) {
+			t.Fatalf("pending while send is in flight = %+v (delivery writes %v), want %s kept", p, h.store.deliveryLog(), first.ID)
+		}
+
+		gated.release <- struct{}{}
+		h.m.Wait()
+		h.conns.Register(h.token, h.conn)
+
+		h.must(lookTask)
+		if !deliveryRetired(h, first.ID) || h.pending().ID != lookTask.ID {
+			t.Fatalf("after retry pending = %+v (delivery writes %v), want %s dropped and %s queued",
+				h.pending(), h.store.deliveryLog(), first.ID, lookTask.ID)
+		}
+	})
+}
