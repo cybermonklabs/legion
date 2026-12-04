@@ -691,15 +691,7 @@ Each item below names a script, then what it proves.
   To restart only Claude Code, run the printed `kill -USR1 <pid>` command, including when you run `--serve --plugins-from <rev>`.
   The script resumes Claude Code with the same session ID and transcript, without publishing test events or restarting Oh My Pi or Dispatch.
   Wait for `Claude Code restart complete:` before reopening its live view.
-  Each run creates a short, private directory at `/tmp/envoy-cc.XXXXXXXX` and reuses it across Claude Code restarts.
-  Claude Code puts its mod socket in that directory (`XDG_RUNTIME_DIR`).
-  The bridge uses the same directory as its `TMPDIR` for `legion-claude-*/inbox.sock`.
-  Claude Code and its children still use `sessions/cc/tmp` under the evidence directory as their `TMPDIR`.
-  The script stops its processes and removes the private directory and both sockets, leaving the evidence in place.
-  Dispatch runs with `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, so the header alone signs a browser in:
-  every request it makes must carry `X-Dispatch-User: live-delivery`, which Playwright sends as `extraHTTPHeaders`.
-  `--log-model-requests`, which only `--serve` takes, puts a logging proxy in front of the model gateway `ANTHROPIC_BASE_URL` names and gives both sessions that proxy, so what a turn asks the model is evidence:
-  one JSON line per request in `logs/model-requests.jsonl` under the evidence directory, holding the request's header names, its model and its thinking configuration, and never a header value or a message.
+  See the [full guide](#envoy-session-deliverysh) for browser sign-in, request logs, and socket paths.
 
   The browser those checks drive is Playwright's own, kept on the issue's own volume rather than on the container's disk, which is small enough that filling it evicts the pod.
   From `packages/dispatch`, once per pod:
@@ -4553,6 +4545,15 @@ The script reads it into a shell variable it never exports and hands it to the t
 it never prints it, and refuses (exit 2) a file it cannot read or one that is empty.
 A caller's own `ANTHROPIC_API_KEY` reaches nothing the run starts.
 
+For browser requests under `--serve`, send `X-Dispatch-User: live-delivery`.
+In Playwright, set it in `extraHTTPHeaders`.
+The local stack trusts this header through `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`.
+
+Only `--serve` accepts `--log-model-requests`.
+This option gives both sessions a logging proxy in front of the model gateway that `ANTHROPIC_BASE_URL` specifies.
+The proxy writes one JSON line per request to `logs/model-requests.jsonl` in the evidence directory.
+It records header names, the model, and the thinking configuration, but no header values or messages.
+
 It runs in an issue pod: no Docker, tmux or root.
 It needs `go`, `bun`, `jq`, `curl`, `socat` 1.8.0 or later (its `ACCEPT-FD` address), `setsid`, `psql`, `git`, `tar`, `pgrep`, `mkfifo` and `python3` (for [`lib/held-port.py`](#libheld-portpy)), and the checkout's `node_modules` (`bun install`).
 Everything is built from the checkout:
@@ -4604,6 +4605,12 @@ A kept port with no server still listens: the kernel queues a connection and not
 A client of a server a window has stopped therefore waits rather than being refused, and the script polls every kept port with a timeout (`curl --max-time`, and for a proxy a read of natsd's `INFO` line within 2 s).
 Only a listener of a `--build-from` revision that takes no `ENVOY_LISTEN_FD` (`c3d09eec` and `926040d9` take none) binds a number:
 it can bind only the `PORT` it is given, so it gets a port picked free below the kernel's ephemeral range, and its restart binds the same number again.
+
+The script creates a separate, short, private directory at `/tmp/envoy-cc.XXXXXXXX` and reuses it across Claude Code restarts.
+Claude Code uses this directory as `XDG_RUNTIME_DIR` for its mod socket.
+The bridge uses the same directory as its `TMPDIR` for `legion-claude-*/inbox.sock`.
+Claude Code and its children still use `sessions/cc/tmp` under the evidence directory as their `TMPDIR`.
+The script stops its processes and removes the private directory and both sockets, leaving the evidence in place.
 
 Windows a to g publish these events.
 Each event carries a marker of its own in its text:
