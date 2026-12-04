@@ -66,7 +66,11 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 		return err
 	}
-	return e.tellStuckReview(ctx, tx, issue, e.reviewRound(issue, row, pr), by)
+	pulls, err := e.roundPullsAt(ctx, tx, issue, pr)
+	if err != nil {
+		return err
+	}
+	return e.tellStuckReview(ctx, tx, issue, e.reviewRound(issue, row, pulls), by)
 }
 
 // tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
@@ -105,24 +109,31 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	pulls, err := e.store.PullRequestsOf(ctx, tx, keys)
-	if err != nil {
-		return err
-	}
 	byKey := make(map[string]*record.Issue, len(issues))
 	for i := range issues {
 		byKey[issues[i].Key] = &issues[i]
 	}
 	for _, row := range due {
 		issue := byKey[row.Issue]
-		pr := pulls[row.Issue]
-		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(row, &pr) == nil {
+		var pr *record.PullRequest
+		if issue != nil && row.Decision != nil && row.Decision.DeferredStuck != nil {
+			waiting := row.Decision.DeferredStuck
+			var readErr error
+			pr, readErr = e.store.PullRequestRowByNumber(ctx, tx, waiting.Repo, waiting.Number)
+			if readErr != nil {
+				return readErr
+			}
+			if pr != nil && pr.Issue != issue.Key {
+				pr = nil
+			}
+		}
+		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(row, pr) == nil {
 			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := e.finishDeferredReview(ctx, tx, *issue, row, &pr, "the wait for a merge-state answer expired"); err != nil {
+		if err := e.finishDeferredReview(ctx, tx, *issue, row, pr, "the wait for a merge-state answer expired"); err != nil {
 			return err
 		}
 	}

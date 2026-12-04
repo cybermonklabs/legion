@@ -2,12 +2,12 @@ package daemon
 
 import (
 	"context"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubrate"
 	"maps"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -92,10 +92,16 @@ func (w *workflowRuntime) queueBaseMergeStates(repo, base string, reads []workfl
 			"repo", repo, "base", base, "reads", reads, "error", err)
 		return
 	}
-	requests := make([]baseRequest, len(reads))
-	for i, read := range reads {
-		requests[i] = baseRequest{issue: read.Issue, once: read.Once}
-	}
+	requests := make([]baseRequest, 0, len(reads))
+	_ = store.TransactWith(context.Background(), w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		for _, read := range reads {
+			row, err := w.records.PullRequestRowByNumber(ctx, tx, read.Repo, read.Number)
+			if err == nil && row != nil {
+				requests = append(requests, baseRequest{issue: row.Issue, once: read.Once})
+			}
+		}
+		return nil
+	})
 	w.queueBaseReads(w.repositories.serving(repository), base, requests, true)
 }
 

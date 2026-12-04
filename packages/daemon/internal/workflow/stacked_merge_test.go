@@ -104,11 +104,20 @@ func TestAMergeIntoAnotherBaseClosesTheIssue(t *testing.T) {
 				t.Fatalf("%s phase before the merge = %s, want %s", child, got, phase.Merging)
 			}
 			if tc.name == "own_branch_closes" {
-				// The store keeps one pull request per issue and head branch, not per issue.
+				// Under the (repo, number) key, an issue's plan names the branch its own pull
+				// request sits on so another unlinked row on a different branch of the same issue
+				// is neither the issue's own pull request nor another issue's base.
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					v := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+						Source: record.PlanSourceOwner, GivenBy: stackedArchitect(t, root), GivenAt: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}
+					task := record.PlanTask{Issue: child, Generation: 1, Task: "default", PlanVersion: 1, Branch: "legion/ACME-1",
+						BlockText: "Build it.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}}
+					step := record.PlanStep{Issue: child, Generation: 1, Task: "default", Position: 1, Role: "implementer", Type: "implementing"}
+					return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, []record.PlanStep{step})
+				})
 				seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 44, Branch: tc.base,
 					Base: "main", HeadSHA: "base-head", State: record.PullRequestOpen})
 			}
-
 			merge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: tc.base,
 				MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
 			if result, err := intake.ApplyFact(t.Context(), pool, "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
@@ -359,7 +368,11 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				if earlier == nil || !earlier.Open() || earlier.MergeSHA != "merge-41" || earlier.OpenedGeneration != issue.Generation {
 					t.Fatalf("earlier production check = %+v, want open on merge-41 at generation %d", earlier, issue.Generation)
 				}
-				// Set up the next run at merging without ending the earlier check.
+				// Set up the next run at merging without ending the earlier check; ClearGeneration
+				// deletes generation 1's merged pull request #41 as a real rerun does.
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return engine.ClearGeneration(t.Context(), tx, issue, childAt)
+				})
 				issue.Generation++
 				seedIssue(t, pool, issue)
 			}

@@ -4344,14 +4344,15 @@ func designReview(decision DecisionKind) bool {
 // 20261204192929 deletes their unsent rows.
 //
 // `pr-closed-others-open` is a pull request of the issue closed without a merge while another of
-// its set that holds the close is still open (D5).
+// its set that holds the close is still open (D5, workflow's tellOthersOpen).
 //
 // `pr-holds-close` is a pull request of the issue's set that holds the issue's close: a linked one
 // still open, one whose read is still owed, or one whose repository the daemon does not serve or
-// cannot read.
+// cannot read (workflow's tellHolds, refuseLink).
 //
 // `pr-link-refused` is a link of the issue that the daemon took into no set (LinkRefusal): a pull
-// request whose head is in a fork, or that the record holds for another issue.
+// request whose head is in a fork, or that the record holds for another issue (workflow's
+// refuseLink).
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",

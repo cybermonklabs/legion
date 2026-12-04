@@ -140,7 +140,7 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 
 	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
 	if want := continued + "reviewing. Task: a. Step 2 of 2: reviewer." + steps +
-		" Step 1 (implementer) reported: implement version 1. Resume the existing phase work."; resumed != want {
+		" Step 1 (implementer) reported: implement version 1. Pull request: sjawhar/legion#42. Resume the existing phase work."; resumed != want {
 		t.Fatalf("the resumed reviewer's task before the owner's text = %q,\nwant %q", resumed, want)
 	}
 
@@ -409,7 +409,7 @@ func TestATaskOfAnIssueWithNoPlanRowsIsTodaysTextWithItsWorkingCopy(t *testing.T
 			tester := lastStart(t, pool, root.Key, claim.RoleTester)
 			if want := tc.working + "\nContinue root. Issue: LEGION-208. Phase: testing." +
 				handoffPartOf(t, "LEGION-208", "implement", 1) +
-				" Handoff commit: head. Where a later version names another head, the head this task names is still head. Pull request: #42."; tester != want {
+				" Handoff commit: head. Where a later version names another head, the head this task names is still head. Pull request: sjawhar/legion#42."; tester != want {
 				t.Fatalf("the tester's task = %q,\nwant %q", tester, want)
 			}
 			applyInTx(t, pool, tc.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -422,7 +422,7 @@ func TestATaskOfAnIssueWithNoPlanRowsIsTodaysTextWithItsWorkingCopy(t *testing.T
 			})
 
 			if resumed, want := lastStart(t, pool, root.Key, claim.RoleTester), tc.working+"\nContinue root. Issue: LEGION-208. Phase: testing."+
-				" Resume the existing phase work."; resumed != want {
+				" Pull request: sjawhar/legion#42. Resume the existing phase work."; resumed != want {
 				t.Fatalf("the resumed tester's task = %q,\nwant %q", resumed, want)
 			}
 		})
@@ -441,7 +441,7 @@ func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
 	w := Walk{Stored: true, Task: "a", Text: "Build the widget.", Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}}
 	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
-	at, err := standingText(issue, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows)
+	at, err := standingText(issue, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +475,7 @@ func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 	for p, owners := range map[phase.Phase]string{phase.Retro: ownersText(w.Text), phase.Merging: ""} {
 		after := issue
 		after.Phase = p
-		at, err := standingText(after, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows)
+		at, err := standingText(after, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -506,7 +506,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
 	w := Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}}
 	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
-	at, err := standingText(issue, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows)
+	at, err := standingText(issue, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -579,7 +579,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	composed := func(p phase.Phase, text string, compose func(record.Issue, Standing) string) string {
 		t.Helper()
 		issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: p}
-		at, err := standingText(issue, dir, walk(text), rows)
+		at, err := standingText(issue, dir, walk(text), rows, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -705,7 +705,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"
 	const oldText, newText = "\n" + one + "\n", "\n" + two + "\n"
-	const merged = " These Dispatch children of " + cwParent + " merged during the wait: " + cwChild + " (pull request #43)."
+	const merged = " These Dispatch children of " + cwParent + " merged during the wait: " + cwChild + " (pull request sjawhar/legion#43)."
 
 	for _, tc := range []struct {
 		name      string

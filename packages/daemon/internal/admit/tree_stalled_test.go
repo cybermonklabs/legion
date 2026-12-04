@@ -367,9 +367,9 @@ func TestAQuietTreeIsToldToTheControllerOncePerStall(t *testing.T) {
 	}
 	want := []stalledNotice{
 		toldOf(stalledRootA, 7,
-			stalledRootA+" is in implementing. The implementer has the turn. Pull request 41 is open.",
-			stalledChildA+" is in merging. The merger has the turn. Pull request 42 is merged."),
-		toldOf(stalledRootB, 7, stalledRootB+" is in retro. The implementer has the turn. Pull request 43 is merged."),
+			stalledRootA+" is in implementing. The implementer has the turn. Pull request acme/widgets#41 is open.",
+			stalledChildA+" is in merging. The merger has the turn. Pull request acme/widgets#42 is merged."),
+		toldOf(stalledRootB, 7, stalledRootB+" is in retro. The implementer has the turn. Pull request acme/widgets#43 is merged."),
 	}
 	if got := stalledNotices(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the controller was told %#v, want %#v", got, want)

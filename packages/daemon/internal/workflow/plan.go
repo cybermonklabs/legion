@@ -414,15 +414,12 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, r
 // of either reason on such a run, which the roll-forward of a way back that left its reason finds,
 // is a plain hold that a retry releases.
 func planHold(issue record.Issue, stored bool) bool {
-	return stored && (record.HeldFor(issue, record.HoldTaskStopped) || record.HeldForChildren(issue))
+	return stored && (record.HeldFor(issue, record.HoldTaskStopped) || record.HeldForChildren(issue) || record.HeldFor(issue, record.HoldForPullRequests))
 }
 
 // planHoldRefusal is the answer to a release of issue's hold — the architect's retry or
 // escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it
-// (planHold), and nil for any other hold. A retry would start the role of the phase the hold is
-// from and an escalation would overwrite the reason, so each is refused with what starts the work
-// again: for a stopped task a later version of its plan (RetryOfStoppedTask), for a parent held
-// for its children why it still waits (heldParentWait's refusal).
+// (planHold), and nil for any other hold.
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue) (*intake.Refusal, error) {
 	if issue.Phase != phase.Held || issue.Hold == nil {
 		return nil, nil
@@ -431,12 +428,17 @@ func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || !planHold(issue, w.Stored) {
 		return nil, err
 	}
-	if record.HeldForChildren(issue) {
+	switch {
+	case record.HeldForChildren(issue):
 		wait, err := e.heldParentWaitOf(ctx, tx, issue)
 		if err != nil {
 			return nil, err
 		}
 		return wait.refusal(), nil
+	case record.HeldFor(issue, record.HoldForPullRequests):
+		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the tasks of %s are all done, and its close waits for the pull requests of its set that hold it, "+
+			"so no phase of it is restarted: the merge or the close of each of them, or the removal of its link, ends the hold. This retry changed nothing.",
+			issue.Key)).Refusal, nil
 	}
 	return intake.RetryOfStoppedTask(issue.Key, w.Task, w.StoppedReason), nil
 }

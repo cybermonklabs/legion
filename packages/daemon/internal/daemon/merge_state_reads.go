@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
-
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // mergeStateLadderReads is how many times one climb of the ladder reads GitHub's merge state for a
@@ -85,6 +86,23 @@ const (
 // nothing.
 func (w *workflowRuntime) queueMergeState(issue string) {
 	w.queueMergeStateFollow(issue, nil)
+}
+
+// queueMergeStateOf bridges workflow.Config.ReadMergeState's PullRequestKey to queueMergeState
+// until Slice 4 keys merge-state ladders by repository and number.
+func (w *workflowRuntime) queueMergeStateOf(pr workflow.PullRequestKey) {
+	if w.mergeStates == nil || pr.Repo == "" || pr.Number < 1 {
+		return
+	}
+	var row *record.PullRequest
+	_ = store.TransactWith(context.Background(), w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		row, err = w.records.PullRequestRowByNumber(ctx, tx, pr.Repo, pr.Number)
+		return err
+	})
+	if row != nil {
+		w.queueMergeStateFollow(row.Issue, nil)
+	}
 }
 
 // queueMergeStateFollow records that issue is owed a ladder (mergeStateQueued) and wakes the

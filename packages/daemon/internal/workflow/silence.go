@@ -127,7 +127,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	root := issue
 	standing := IssueAtStep(*issue, step)
 	issue = &standing
-	row, owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, role)
+	row, owed, err := PhaseWorkerOwedTurn(ctx, e.store, e.cfg.RepositoryRenames, tx, *issue, role)
 	if err != nil || !owed {
 		return nil, err
 	}

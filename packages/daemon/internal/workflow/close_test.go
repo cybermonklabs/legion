@@ -291,22 +291,26 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 		name   string
 		status string
 		// pr is the state of the child's pull request #43, "" for none.
-		pr    record.PullRequestState
-		under []record.Issue
-		kind  record.NoticeKind
-		want  string
+		pr record.PullRequestState
+		// linked says the child links acme/deploy#6990, open.
+		linked bool
+		under  []record.Issue
+		kind   record.NoticeKind
+		want   string
 	}{
 		{name: "an open pull request", status: "done", pr: record.PullRequestOpen, kind: "child-closed",
-			want: "LEGION-209 is done. Its pull request #43 is open"},
+			want: "LEGION-209 is done. Its pull request sjawhar/legion#43 is open"},
 		{name: "issues under it", status: "done", under: under, kind: "child-closed",
 			want: "LEGION-209 is done. Under it, not done: LEGION-210 (in_progress), LEGION-211 (backlog), LEGION-213 (todo)"},
 		{name: "an open pull request and an issue under it", status: "triage", pr: record.PullRequestOpen, under: under[:1], kind: "child-status",
-			want: "LEGION-209 is triage. Its pull request #43 is open. Under it, not done: LEGION-210 (in_progress)"},
+			want: "LEGION-209 is triage. Its pull request sjawhar/legion#43 is open. Under it, not done: LEGION-210 (in_progress)"},
 		{name: "nothing to name beside a closed pull request", status: "backlog", pr: record.PullRequestClosed, under: under[2:3], kind: "child-status",
 			want: "LEGION-209 is backlog"},
 		{name: "nothing to name beside a merged pull request", status: "done", pr: record.PullRequestMerged, under: under[4:], kind: "child-closed",
 			want: "LEGION-209 is done"},
 		{name: "nothing to name at all", status: "icebox", kind: "child-status", want: "LEGION-209 is icebox"},
+		{name: "an open pull request and a linked one of a second repository", status: "triage", pr: record.PullRequestOpen, linked: true,
+			kind: "child-status", want: "LEGION-209 is triage. Its pull requests acme/deploy#6990 and sjawhar/legion#43 are open"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -320,11 +324,16 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 				seedPR(t, pool, record.PullRequest{State: tc.pr, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", MergeSHA: "merge-43", Failing: []string{}})
 			}
 			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
+			seq := int64(2)
+			if tc.linked {
+				linkDeploy(t, pool, applyFacts(t, pool, engine), "LEGION-209", "LEGION-208", seq, "fix/deploy")
+				seq++
+			}
 			kind := "issue.updated"
 			if tc.status == record.DoneStatus {
 				kind = "issue.closed"
 			}
-			move := intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: kind, Status: tc.status, Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"}
+			move := intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: kind, Status: tc.status, Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"}
 			if result, err := intake.ApplyFact(context.Background(), pool, "dispatch", "child-moves", move, engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact = %#v, %v", result, err)
 			}
@@ -413,7 +422,7 @@ func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect the rows the merge added: %v", err)
 	}
-	want := []added{{kind: "notice", notice: "pr-merged", reason: "pull request #43 merged while LEGION-209 was in done, not merging"}}
+	want := []added{{kind: "notice", notice: "pr-merged", reason: "pull request sjawhar/legion#43 merged while LEGION-209 was in done, not merging"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the rows the merge added = %+v, want the pr-merged notice alone, %+v", got, want)
 	}

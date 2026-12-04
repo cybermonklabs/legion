@@ -86,8 +86,8 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 	if err != nil || issue == nil || !record.InWorkflow(*issue) || issue.Generation != notice.Generation || record.StandsAt(*issue) != notice.Phase {
 		return nil, nil, err
 	}
-	pr, err := records.PullRequestRow(ctx, tx, key)
-	if err != nil || !conflictNoticeOwed(*issue, pr) || !matchesConflictNotice(pr, notice, token) {
+	pr, err := records.PullRequestRowByNumber(ctx, tx, notice.Repo, notice.Number)
+	if err != nil || pr == nil || pr.Issue != key || !conflictNoticeOwed(*issue, pr) || !matchesConflictNotice(pr, notice, token) {
 		return nil, nil, err
 	}
 	if lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree); err != nil || lingers {
@@ -133,14 +133,28 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		}
 	}
 	if fact.Role != claim.RoleArchitect {
-		pr, err := e.store.PullRequestRow(ctx, tx, owner.Key)
-		if err != nil || !conflictNoticeOwed(owner, pr) {
+		prs, err := e.pullRequestSet(ctx, tx, owner.Key)
+		if err != nil {
 			return err
+		}
+		var owed []record.PullRequest
+		for _, pr := range prs {
+			if conflictNoticeOwed(owner, &pr) {
+				owed = append(owed, pr)
+			}
+		}
+		if len(owed) == 0 {
+			return nil
 		}
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
 			return err
 		}
-		return tellConflictAgain(ctx, e.store, tx, owner, pr, token, fact.Launch, e.now())
+		for at := range owed {
+			if err := tellConflictAgain(ctx, e.store, tx, owner, &owed[at], token, fact.Launch, e.now()); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
 		return err
@@ -156,14 +170,17 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 			keys = append(keys, issue.Key)
 		}
 	}
-	pulls, err := e.store.PullRequestsOf(ctx, tx, keys)
+	pulls, err := e.store.PullRequestSetsOf(ctx, tx, keys)
 	if err != nil {
 		return err
 	}
 	for _, issue := range members {
-		if pr, ok := pulls[issue.Key]; ok && conflictNoticeOwed(issue, &pr) {
-			if err := tellConflictAgain(ctx, e.store, tx, issue, &pr, token, fact.Launch, e.now()); err != nil {
-				return err
+		for at := range pulls[issue.Key] {
+			pr := &pulls[issue.Key][at]
+			if conflictNoticeOwed(issue, pr) {
+				if err := tellConflictAgain(ctx, e.store, tx, issue, pr, token, fact.Launch, e.now()); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -179,8 +196,8 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 	if err != nil || issue == nil || issue.Generation != notice.Generation {
 		return err
 	}
-	pr, err := records.PullRequestRow(ctx, tx, key)
-	if err != nil || pr == nil || pr.Repo != notice.Repo || pr.Number != notice.Number || pr.HeadSHA != notice.Head {
+	pr, err := records.PullRequestRowByNumber(ctx, tx, notice.Repo, notice.Number)
+	if err != nil || pr == nil || pr.Issue != key || pr.Repo != notice.Repo || pr.Number != notice.Number || pr.HeadSHA != notice.Head {
 		return err
 	}
 	state := conflictNoticeOf(pr, notice.Generation)

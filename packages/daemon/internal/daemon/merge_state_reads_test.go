@@ -793,10 +793,10 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 	// climb asks for a climb, as the same push asks it for an issue in reviewing; follow hands the
 	// batch the head a climb of one pull request ended on `unknown` for.
 	once := func(rig *readRig) {
-		rig.w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{Issue: "CAPTURE-1", Once: true}})
+		rig.w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{PullRequestKey: workflow.PullRequestKey{Repo: "acme/widgets", Number: 86}, Once: true}})
 	}
 	climb := func(rig *readRig) {
-		rig.w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{Issue: "CAPTURE-1"}})
+		rig.w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{PullRequestKey: workflow.PullRequestKey{Repo: "acme/widgets", Number: 86}}})
 	}
 	follow := func(rig *readRig) {
 		rig.w.queueBaseReads(acme, "main", []baseRequest{{issue: "CAPTURE-1", head: "code"}}, false)

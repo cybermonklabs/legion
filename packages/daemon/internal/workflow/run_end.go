@@ -441,12 +441,9 @@ func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, me
 	if record.Lingering(root, e.now()) && !runs.closed[root.Tree] {
 		return true, nil
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, member.Key)
-	if err != nil {
-		return false, err
-	}
-	if pr != nil && pr.State == record.PullRequestOpen {
-		return true, nil
+	toLand, err := e.mergeToLand(ctx, tx, member)
+	if err != nil || toLand {
+		return toLand, err
 	}
 	handover, err := e.store.Handover(ctx, tx, member.Key)
 	if err != nil {

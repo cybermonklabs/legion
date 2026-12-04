@@ -2,11 +2,14 @@ package workflow
 
 import (
 	"context"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -66,7 +69,10 @@ import (
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
 // what it would answer after the repair.
-func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (intake.Result, error) {
+func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
+	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.sweepMerged(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
@@ -99,6 +105,85 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (
 			"phase", issue.Phase, "suspendedBy", held.SuspendedBy)
 	}
 	return intake.Result{}, nil
+}
+
+// takeBootLinks applies the boot's read of each running issue's links from Dispatch
+// (fact.Links.Issues) and of each linked pull request from GitHub (fact.Links.Reads) before
+// sweepMerged judges any close (dispatch://INFRA-5910 decision 9): a link added or removed while
+// the daemon was down, or a linked pull request that opened, merged or closed while the daemon was
+// down, is recorded first, so the sweep never closes an issue over an open linked pull request and
+// closes one whose last open linked pull request merged or went. An issue that left the workflow
+// meanwhile is skipped (D10: a done issue is never reopened by its links), and an issue whose
+// record already applied a Dispatch event newer than the boot's read keeps that newer event's
+// links. The issues' links are taken in the order of their keys, so an issue that took a link from
+// another while the daemon was down can be taken before the issue that held it, and takes the link
+// from that issue (takeLinks). A boot that read none (fact.Links nil) changes nothing.
+func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) error {
+	if fact.Links == nil {
+		return nil
+	}
+	boot := *fact.Links
+	read := map[PullRequestKey]bool{}
+	for _, r := range boot.Reads {
+		read[PullRequestKey{Repo: strings.ToLower(r.Repo), Number: r.Number}] = true
+	}
+	var updated []string
+	for _, key := range slices.Sorted(maps.Keys(boot.Issues)) {
+		booted := boot.Issues[key]
+		issue, err := e.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if issue == nil || !InWorkflow(*issue) {
+			continue
+		}
+		if booted.Seq != 0 && booted.Seq < issue.LastDispatchSeq {
+			continue
+		}
+		if _, err := e.takeLinks(ctx, tx, *issue, booted.Links, false); err != nil {
+			return err
+		}
+		updated = append(updated, key)
+	}
+	for _, r := range boot.Reads {
+		if _, err := e.pullRequestLinkRead(ctx, tx, r); err != nil {
+			return err
+		}
+	}
+	// Any link whose read the boot could not complete (for example a transient GitHub error) is
+	// queued for the outbox executor so it is read on backoff rather than left unread until the
+	// next boot. The boot read a link under the name Dispatch's URL carries, and a link of an
+	// issue's own repository by the other name of a configured rename is written in the issue's
+	// name (takeLinks), so the reads are looked up under both names of its pair (ghrepo.Under).
+	for _, key := range updated {
+		links, err := e.store.PullRequestLinksOf(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		for _, link := range links {
+			if wasRead, _ := ghrepo.Under(e.cfg.RepositoryRenames, link.Repo, func(name string) (bool, error) {
+				return read[PullRequestKey{Repo: strings.ToLower(name), Number: link.Number}], nil
+			}); wasRead {
+				continue
+			}
+			switch {
+			case link.Refused.OutOfSet():
+				continue
+			case !link.Refused.HoldsClose():
+				pr, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, link.Repo, link.Number)
+				if err != nil {
+					return err
+				}
+				if pr != nil {
+					continue
+				}
+			}
+			if err := e.enqueue(ctx, tx, key, record.PullRequestLinkRead{Repo: link.Repo, Number: link.Number}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // suspendedOwner is a claim that owns its issue's unfinished phase in a running tree and stands
@@ -277,32 +362,14 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if !awaitsMerge(listed) {
 			continue
 		}
-		pr, err := e.store.PullRequestRow(ctx, tx, listed.Key)
-		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !awaitsMerge(*issue) {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		if pr.MergedIntoIssueBase {
-			continue
-		}
-		waiting, err := e.closeMerged(ctx, tx, *issue, pr)
+		judged, err := e.judgeClose(ctx, tx, listed.Key, nil, "the boot's sweep")
 		if err != nil {
 			return err
 		}
-		if len(waiting) > 0 {
-			continue
+		if judged.closed {
+			e.logOnCommit(ctx, "workflow: the boot's sweep closes an issue whose close nothing holds any longer", "issue", listed.Key,
+				"tree", listed.Tree, "phase", listed.Phase)
 		}
-		e.logOnCommit(ctx, "workflow: the boot closes an issue whose pull request merged before the upgrade", "issue", issue.Key,
-			"tree", issue.Tree, "pullRequest", pr.Number, "phase", issue.Phase)
 	}
 	return nil
 }

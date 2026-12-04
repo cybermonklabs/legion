@@ -290,8 +290,10 @@ func findingsClause(topic string) string {
 // topic), then how the retro is reported. The start that carries it names no phase.
 func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 	text := taskOpening(stood, at) + at.lines
-	if pr != nil && pr.Number != 0 {
-		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
+	if at.pull != "" {
+		text += at.pull
+	} else {
+		text += pullRequestPart(stood, pr, scopedPulls{})
 	}
 	text += " This issue is closed: the retro moves it nowhere, and the retro skill's steps that move work back do not apply to it." +
 		findingsClause(topic) +
