@@ -229,7 +229,7 @@ func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKuber
 	}
 	for kind, reservation := range map[string]config.Reservation{"issue": k.Resources.Issue, "controller": k.Resources.Controller, "repository cache": k.RepositoryCache.Resources} {
 		for _, request := range []struct {
-			name       corev1.ResourceName
+			name      corev1.ResourceName
 			got, want string
 		}{
 			{corev1.ResourceCPU, reservation.CPURequest, "100m"},
@@ -253,7 +253,9 @@ func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKuber
 	}
 	var held []string
 	hold := func(point string) func(context.Context, runtime.GatewayClassTarget) {
-		return func(_ context.Context, target runtime.GatewayClassTarget) { held = append(held, point+" "+target.Issue) }
+		return func(_ context.Context, target runtime.GatewayClassTarget) {
+			held = append(held, point+" "+target.Issue)
+		}
 	}
 	var seen *sandbox.Options
 	probed := false

@@ -4110,7 +4110,7 @@ test("the state golden names the claims nothing will wake, and the list may be l
 test("the state golden names the held lifecycle rows, and the list may be left out", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   expect(state.heldOutboxRows).toEqual([
-    { id: 3, kind: "supervise", issue: "LEGION-208", waitedSeconds: 150, waitsOn: 2 },
+    { id: 4, kind: "supervise", issue: "LEGION-208", waitedSeconds: 150, waitsOn: 3 },
   ]);
   expect(LegionStateResponse.parse(fixture("state-stage3.json")).heldOutboxRows).toEqual([]);
 
@@ -4366,13 +4366,13 @@ test("the state goldens carry the pause that stands and the last pause, and both
     ],
     held: [
       {
-        id: 3,
+        id: 4,
         kind: "supervise",
         issue: "LEGION-208",
         claim: "legion-legion-legion-208-architect",
         waitedSeconds: 160,
       },
-      { id: 4, kind: "notice", issue: "LEGION-208", waitedSeconds: 7 },
+      { id: 5, kind: "notice", issue: "LEGION-208", waitedSeconds: 7 },
     ],
   });
   expect(paused.lastPause).toBeUndefined();
