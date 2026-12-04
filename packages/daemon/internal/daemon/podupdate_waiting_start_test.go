@@ -45,29 +45,40 @@ func podBuiltBeforeChecker(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 	return newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}}, roles...)
 }
 
-// startWaits queues a start on the role's slot and the issue's branch, then records its try.
+// startWaits queues a start of role on the rig's issue, naming no claim and no branch, and ends its
+// first try (startTried), as the outbox leaves a start on its backoff, and answers its row. It is
+// startWaitsOn with an empty claim and branch, so the row waits on the role's own slot. Its
+// created_at is the rig's clock at the queueing, as the store's now() dates a row it queues, so a
+// row's age reads on the clock the walk reads a decline by.
 func (r *podUpdateRig) startWaits(role claim.Role, lastError string, waits bool) int64 {
 	r.t.Helper()
-	return r.startWaitsFor(role, "", "", lastError, waits)
+	return r.startWaitsOn(role, "", "", lastError, waits)
 }
 
-func (r *podUpdateRig) startWaitsOnBranch(role claim.Role, branch, lastError string, waits bool) int64 {
-	r.t.Helper()
-	return r.startWaitsFor(role, "", branch, lastError, waits)
-}
-
+// startWaitsClaim is startWaits for a start that names the claim it acts on
+// (record.SuperviseRequest.Claim), so its row waits on the slot of that claim rather than on the
+// role of its step: a second agent of one role, `…-implementer-2`, names its own token.
 func (r *podUpdateRig) startWaitsClaim(role claim.Role, named claim.Token, lastError string, waits bool) int64 {
 	r.t.Helper()
-	return r.startWaitsFor(role, named, "", lastError, waits)
+	return r.startWaitsOn(role, named, "", lastError, waits)
 }
 
-func (r *podUpdateRig) startWaitsFor(role claim.Role, named claim.Token, branch, lastError string, waits bool) int64 {
+// startWaitsOnBranch is startWaits for a start that also carries branch in its payload
+// (record.SuperviseRequest.Branch), as a start of a step of a task on its own branch does.
+func (r *podUpdateRig) startWaitsOnBranch(role claim.Role, branch, lastError string, waits bool) int64 {
+	r.t.Helper()
+	return r.startWaitsOn(role, "", branch, lastError, waits)
+}
+
+// startWaitsOn is the one writer of the rows of startWaits, startWaitsClaim and
+// startWaitsOnBranch: a start of role that names the claim named and carries branch. An empty
+// claim or branch writes no key (nullif, jsonb_strip_nulls), as the daemon does.
+func (r *podUpdateRig) startWaitsOn(role claim.Role, named claim.Token, branch, lastError string, waits bool) int64 {
 	r.t.Helper()
 	var id int64
 	if err := r.pool.QueryRow(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
-		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $1::text,
-		'role', $2::text, 'claim', nullif($3::text, ''), 'branch', nullif($4::text, ''), 'generation', 1)),
-		0, now() + interval '1 day', '', $5) returning id`, podUpdateIssue, string(role), string(named), branch, r.clock.Now()).Scan(&id); err != nil {
+		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'claim', nullif($3::text, ''), 'branch', nullif($4::text, ''), 'generation', 1)), 0,
+		now() + interval '1 day', '', $5) returning id`, podUpdateIssue, string(role), string(named), branch, r.clock.Now()).Scan(&id); err != nil {
 		r.t.Fatalf("queue the start of %s (claim %q, branch %q): %v", role, named, branch, err)
 	}
 	r.startTried(id, lastError, waits)
@@ -419,7 +430,13 @@ func TestAStartWaitingOnATaskBranchOpensItsPodsUpdateRound(t *testing.T) {
 	})
 }
 
-// A persisted slot wait outdates a standing decline though the pod holds the start's step role.
+// A persisted slot wait outdates a standing decline though the pod holds the start's step role: a
+// start of a second agent `…-implementer-2` waits on the slot the pod lacks, and waitBegan dates
+// its wait by that slot (waitReasons over the start's slot, not its role), so a decline read
+// before the wait began does not hold the round back and the round opens. The round's reason
+// (waitingStartDrift) and its date (waitBegan) read the slot alike. The control is waitBegan
+// reading the step's role in place of the start's slot: the pod holds implementer, so waitBegan
+// finds no wait, dates it zero, and the decline older than the wait holds the round back.
 func TestASlotWaitOutdatesAStandingDecline(t *testing.T) {
 	t.Parallel()
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
@@ -431,8 +448,13 @@ func TestASlotWaitOutdatesAStandingDecline(t *testing.T) {
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 }
 
-// When no claim records the pod, the boot reads both the plan's missing slots and persisted
-// slot waits by issue. An operator suspension keeps the pod so the round does not end that tick.
+// bootIssuePodDrift, the boot reading by the issue where no claim records a pod (podlessBootReading),
+// reads the plan's slot drift (planSlotsDrift) and a persisted slot wait (startsWaitingForPod,
+// waitingStartDrift) over the pod of a round found open, so a slot-only round resumes across a
+// restart rather than ending. An operator's suspension holds the pod so the sweep does not end and
+// replace the round in the same tick, and the rig's seeded breaking drift is cleared before the
+// tick so the slot drift and the slot wait, which only drain, keep the round alone (no Breaks). The
+// control is bootIssuePodDrift dropping its planSlotsDrift call, which loses the plan's slot reason.
 func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testing.T) {
 	t.Parallel()
 	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator)

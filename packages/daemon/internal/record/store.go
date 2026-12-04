@@ -5651,11 +5651,20 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project s
 	return waiting, nil
 }
 
-// StartsWaitingForPodSince lists, for each issue, one start per role, claim and branch whose row
-// waits for the issue's pod, in the order of its oldest waiting row. Since is the earliest
-// awaits_pod_since, which RetryOutbox stamps on the first try that waits. The slot is the claim's
-// own, or the role's when the row names no claim. The update round uses these starts to identify
-// missing roles, slots and task-branch adoption, and compares Since with any prior decline.
+// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits for the
+// issue's pod (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the
+// order of its oldest such row, and each with when its wait began: the oldest awaits_pod_since of
+// the rows with that role, claim and branch. RetryOutbox writes that column, by the daemon's clock,
+// at the first try of a row that ends in the wait and keeps it at each later one, so it is the
+// moment the wait began; a row's created_at is not, since a start may begin to wait long after its
+// row was queued. Each start's slot is the one its claim runs in (claim.Token.Slot), the role's own
+// where the row names no claim, so the walk and a launch ask the pod for the slot the launch would
+// run in, a name no role need have (`implementer-2`); its branch is the row's task branch, "" for
+// the issue's own, so they ask too whether the pod can adopt it. It is the daemon's one read of the
+// starts that wait: the walk's, and a launch's reading of a round found open at the boot
+// (internal/daemon's startsWaitingForPod). The slots, roles and branches open a round over the
+// pod, or keep one found open at the boot going, and the walk reads the dates against the moment of
+// a decline.
 func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), min(awaits_pod_since) from outbox
 		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+`

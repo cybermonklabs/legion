@@ -24,18 +24,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// podFacts is what the fake runtime's issue pod was built without. lacks maps missing role and
-// slot keys to pod UIDs (runtime.IssuePodRoles). lacksTaskBranch is the UID of the pod that cannot
-// adopt a task's branch (runtime.IssuePodTaskBranches). slotsDrift answers drift for slots the
-// plan names. Nil answers no drift. The zero value supplies every role, slot and branch capability.
+// podFacts is what the fake runtime's issue pod was built without: lacks names each lacked role
+// or slot with the uid of the pod (runtime.IssuePodRoles), lacksTaskBranch names the uid of the
+// pod that lacks task-branch adoption (runtime.IssuePodTaskBranches), and slotsDrift, where a test
+// sets it, is the pod's drift from the slots the issue's plan names (runtime.PlanSlotsDrift); nil
+// answers nothing, which every sweep test that sets no slots reads. The zero value is a pod built
+// with every role and with task-branch adoption.
 type podFacts struct {
 	lacks           map[claim.Role]string
 	lacksTaskBranch string
 	slotsDrift      func(issue, podUID string) (runtime.DriftReasons, error)
 }
 
-// over installs the same pod facts at initial boot and at restart. It returns rt itself when
-// f has no pod facts to report.
+// over is the runtime rt answering f (podRolesRuntime), and rt itself where f names no lacked role,
+// no pod that lacks task-branch adoption and no plan-slot drift. newPodUpdateRigWith and the rig's
+// restart both read it, so the two build the sweep's runtime the one way.
 func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
 	if f.lacks == nil && f.lacksTaskBranch == "" && f.slotsDrift == nil {
 		return rt
@@ -43,8 +46,8 @@ func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
 	return podRolesRuntime{Runtime: rt, podFacts: f}
 }
 
-// podRolesRuntime reads missing roles, slots and task-branch adoption from podFacts. A test
-// can also set slotsDrift to answer which slots named by the plan the pod lacks.
+// podRolesRuntime is the fake runtime with an issue pod built before some roles of the
+// deployment, before a slot of its plan or before task-branch adoption, as its podFacts say.
 type podRolesRuntime struct {
 	*fake.Runtime
 	podFacts

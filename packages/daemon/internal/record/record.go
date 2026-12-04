@@ -4470,11 +4470,11 @@ type Store interface {
 	// by a daemon whose shim cannot adopt that branch (its awaits_pod_since is set,
 	// pods.StartWaitsForPodSQL), distinct and in the order of their rows.
 	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
-	// StartsWaitingForPodSince lists the starts of each issue of project, one per role, claim and
-	// task branch ("" when none), in the order of the first queued row in each group. The slot
-	// comes from the claim, or from the role if the row names no claim. Since is the group's
-	// earliest awaits_pod_since, the daemon's time when the first attempt that waited ended
-	// (RetryOutbox).
+	// StartsWaitingForPodSince is those starts of each issue of project, each role once for each
+	// claim ("" for none) and task branch ("" for none) its waiting starts name, in the order of the
+	// oldest row of each, each with when its wait began (WaitingStart): the oldest awaits_pod_since
+	// of its start rows that wait, the moment by the daemon's clock that the first try of the wait
+	// ended (RetryOutbox).
 	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
@@ -4620,10 +4620,13 @@ type Store interface {
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
 }
 
-// WaitingStart is a start waiting for its issue's pod because it lacks the role, launch slot or
-// task-branch adoption. Since is the oldest awaits_pod_since of the rows for the same role, claim
-// and branch (Store.StartsWaitingForPodSince). Slot is the named claim's slot, or the role's own
-// slot where the row names no claim.
+// WaitingStart is a start row that waits because its issue's pod was built without the slot its
+// claim runs in or the role of its step, or cannot adopt the task branch it starts on, and when
+// that wait began: the oldest awaits_pod_since of the rows that wait with that role, slot and
+// branch (Store.StartsWaitingForPodSince). Role is the role of the step; Slot is the slot of the
+// claim the row names (claim.Token.Slot), a name no role need have (`implementer-2`), and the
+// role's own where the row names no claim, so a reader asks the pod for the slot the launch would
+// run in; Branch is the start's task branch (SuperviseRequest.Branch), "" for the issue's own.
 type WaitingStart struct {
 	Role   claim.Role
 	Slot   claim.Agent

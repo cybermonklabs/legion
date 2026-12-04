@@ -462,10 +462,11 @@ type IssuePodReader interface {
 // nothing and answers this; the pod's update round, which asks each role in it to push first and
 // replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
 // its release replaces it, and the claim starts in the new pod (IssuePodRoles). A runtime refuses
-// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod. A start
-// on a task branch the pod's shim cannot adopt waits on its row for the same round
-// (IssuePodTaskBranches).
-var ErrAwaitsPodUpdate = errors.New("the issue's pod lacks a slot, role or task branch capability this start needs, and only its update round or its release replaces it")
+// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod. A start of
+// a step on a task's own branch whose issue's live pod was made by a daemon whose shim cannot adopt
+// that branch waits for the pod the same way, on its row (IssuePodTaskBranches, internal/daemon's
+// taskBranchWaitsForItsPod).
+var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, or before it could run this task's branch, and only its update round or its release replaces it")
 
 // AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
 // without lacks, what runtime.PodLacks found it was made without (the slot of the claim's agent,

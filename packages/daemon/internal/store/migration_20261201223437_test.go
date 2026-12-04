@@ -355,19 +355,22 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the earlier release cannot decode and keeps every other. The test migrates through
-// production_check_of_each_merge and runs the rollback blocks of both chains, newest first,
-// before running the two blocks. The tree-run rollback rewrites the child's pod rows to the root's
-// generation, 3. Claim-session-agent removes claims.session_agent and its function.
-// Phase-step-key restores the phases key (issue, role). Outbox-kinds replaces its foreign
-// key with outbox_kind_check, which it reconstructs from its table.
-// Branch-refusals and pull-requests-by-task leave the check alone. Task-copies rewrites it last,
-// and merged-new-work changes the defects schema.
-//
-// Block B leaves the same schema as migrations below this one: each column,
-// constraint, function, index and version recorded. That includes 20261201022639's outbox check,
-// with project_controller_publish among its kinds. A difference shows what the block leaves of
-// this migration or what it takes from the earlier store.
+// the rows the release before cannot decode and keeps every other. Fifteen migrations stand above
+// this one. The test migrates the store through 20261204060000_production_check_of_each_merge, so it
+// holds all of them, and their ways back run first, newest first: the production check of each
+// merge's, the delivery branch's, the waited starts', the step wait's, the held task's, the stacked
+// merge snapshots', the tree run's, which gives the child's pod rows its root's generation, 3,
+// the claim session agent's, which takes the key agent off queued supervise rows and drops
+// claims.session_agent and claim_agent_from_steps, the phase step key's, which writes the key
+// (issue, role) of phases again, the outbox kinds', which replaced outbox_kind_check with a
+// foreign key and writes the check again from its table, 20261203030000_merged_into_issue_base's,
+// 20261202160500_branch_refusals' and 20261202072700_pull_requests_by_task's, which write no
+// check, the task copies', which wrote the check last, and 20261201223438_merged_new_work's,
+// which changes this migration's table of defects. Block B then leaves the store exactly as the
+// store of every migration below this one, which is the store the release before boots on: each
+// column, constraint, function, index and version recorded. That includes 20261201022639's outbox
+// check, with project_controller_publish among its kinds. A difference shows what the block leaves
+// of this migration or what it takes from the earlier store.
 //
 // Block A also deletes each branch-refused notice, which this release writes and the release before
 // does not decode. The way back of 20261202160500_branch_refusals deletes them too, but a rollback
@@ -469,14 +472,21 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The fixture rolls back tree-run, claim-session-agent and phase-step-key before block A.
-	// It leaves stacked-merge snapshots, task-held, step-wait, waited-starts, delivery-branch
-	// and production-check-of-each-merge in place. Task-held affects plan tasks, pending
-	// deliveries and queued supervise starts. Step-wait adds step_wait, step_wait_since and
-	// start_reason to plan_tasks. Waited-starts adds step_wait_from, start_report, start_task
-	// and start_moved_back. Delivery-branch adds pending_task_deliveries.branch and affects
-	// queued supervise starts. This test compares the store with itself before block B, not
-	// with a store that lacks those six migrations.
+	// The store holds nine migrations above the outbox kinds. Of those, seeded runs the ways back
+	// of 20261203194037_tree_run, which restores the functions that read the root's issue generation
+	// and rewrites queued pod rows to use it; 20261203110224_claim_session_agent, which drops
+	// claims.session_agent and the function claim_agent_from_steps and strips agent from queued
+	// supervise starts; and 20261203085337_phase_step_key, which restores the earlier phases key.
+	// Seeded runs none of the other six ways back, each of which touches only its own version row
+	// and: for 20261203212249_stacked_merge_snapshots, nothing else; for 20261204000100_task_held,
+	// plan_tasks, pending_task_deliveries and the queued supervise starts; for
+	// 20261204000200_step_wait, the columns step_wait, step_wait_since and start_reason of
+	// plan_tasks; for 20261204000201_waited_starts, the columns step_wait_from, start_report,
+	// start_task and start_moved_back of plan_tasks; for 20261204000300_delivery_branch,
+	// pending_task_deliveries.branch and the queued supervise starts; and for
+	// 20261204060000_production_check_of_each_merge, production_checks and queued check_bound rows.
+	// This test compares the store with no store that lacks any of the six, only with itself before
+	// block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
@@ -571,16 +581,22 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. The upgrade applies done_by_checks, merged_new_work, task_copies,
-// pull_requests_by_task, branch_refusals, merged_into_issue_base, outbox_kinds, phase_step_key,
-// claim_session_agent, tree_run, stacked_merge_snapshots, task_held, step_wait, waited_starts,
-// delivery_branch and production_check_of_each_merge in version order, as a fresh database does.
-// The narrower fixtures in migration_20261202072600_test.go and migration_20261202072700_test.go
-// start just below task-copies and pull-requests-by-task, respectively. The fixture in
-// migration_20261203030347_test.go rolls outbox-kinds back and forward. The fixtures in
-// migration_20261204000100_test.go, migration_20261204000200_test.go, migration_20261204000201_test.go
-// and migration_20261204000300_test.go start just below task-held, step-wait, waited-starts and
-// delivery-branch, respectively.
+// version recorded. The migrations it lacks are this one and the fifteen above it, merged_new_work,
+// task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base, the outbox kinds',
+// 20261203085337_phase_step_key, 20261203110224_claim_session_agent, 20261203194037_tree_run,
+// 20261203212249_stacked_merge_snapshots, the held task's 20261204000100_task_held, the step wait's
+// 20261204000200_step_wait, the waited starts' 20261204000201_waited_starts, the delivery branch's
+// 20261204000300_delivery_branch and 20261204060000_production_check_of_each_merge, with any
+// later one, and the upgrade applies them in version order, as a fresh database does. A database
+// of every migration below 20261202072600_task_copies is compared in migration_20261202072600_test.go,
+// migration_20261202072700_test.go builds a database through the version below
+// 20261202072700_pull_requests_by_task and migrates it, a database that lacks the outbox kinds
+// alone, as their way back leaves one, is rolled forward and compared with the store migrated
+// through them in migration_20261203030347_test.go, and migration_20261204000100_test.go,
+// migration_20261204000200_test.go, migration_20261204000201_test.go and
+// migration_20261204000300_test.go build databases through the versions below
+// 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts and
+// 20261204000300_delivery_branch and migrate them.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
