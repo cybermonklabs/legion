@@ -11,6 +11,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,19 +130,22 @@ func TestARoleTheIssueRunsNoStartOfOpensNoRound(t *testing.T) {
 // over a reason of runtime.DriftRoles that names the role and the pod, and so does a claim whose
 // pod the runtime reads as built without its role. Neither reason carries runtime.BreakingDrift:
 // every role the pod was built with keeps working in it, so the round's read keeps a pod that holds
-// work (roundKeeps). The line that opens the round names the kind.
+// work (roundKeeps). Each reason's item names the setting `roles`, which the round's ask carries
+// (supervise.DriftFacts), the claim's as the runtime's rolesDrift names it. The line that opens
+// the round names the kind.
 func TestAStartThatWaitsOnThePodOpensARoundAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		drift func(*podUpdateRig)
-		want  string
+		name     string
+		drift    func(*podUpdateRig)
+		want     string
+		settings []string
 	}{
 		{name: "a start that waits", drift: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) },
-			want: "start of checker waits for pod " + podUpdatePod + ", built without checker"},
+			want: "start of checker waits for pod " + podUpdatePod + ", built without checker", settings: []string{"roles"}},
 		{name: "a claim of a role the pod lacks", drift: func(r *podUpdateRig) {
-			r.driftsBy(runtime.DriftReason{Kind: runtime.DriftRoles, Text: "roles implementer, tester, without checker"})
-		}, want: "roles implementer, tester, without checker"},
+			r.driftsBy(runtime.MovedSetting(runtime.DriftRoles, string(runtime.DriftRoles), "roles implementer, tester, without checker"))
+		}, want: "roles implementer, tester, without checker", settings: []string{"roles"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -155,6 +159,10 @@ func TestAStartThatWaitsOnThePodOpensARoundAtOnce(t *testing.T) {
 				}
 				if strings.Contains(c.UpdateReasons, runtime.BreakingDrift) || runtime.Breaks(c.UpdateReasons) {
 					t.Errorf("the %s's round records reasons %q, want no mark of a drift that breaks", role, c.UpdateReasons)
+				}
+				if _, settings := supervise.DriftFacts(c.UpdateDrift); !slices.Equal(settings, tc.settings) {
+					t.Errorf("the %s's round records the drift items %+v, whose ask names the settings %q, want %q and no setting \"\"",
+						role, c.UpdateDrift, settings, tc.settings)
 				}
 			}
 			opened := loggedMessages(t, rig.logs.String(), roundOpensLine)

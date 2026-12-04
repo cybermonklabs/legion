@@ -164,6 +164,13 @@ func MovedSetting(kind DriftKind, key, text string) DriftReason {
 	return DriftReason{Kind: kind, DriftItem: DriftItem{Key: key}, Text: text}
 }
 
+// SlotsDriftKey is the key of the item of a reason that a pod was built without a slot
+// (DriftItem.Key, of DriftRoles): the slots of the pod, its launchers, one for each slot, which a
+// round's ask names by this key alone. The Sandbox runtime's slotsDrift names a slot of the plan by
+// it, and internal/daemon's waitingStartDrift the slot of a start that waits on the pod
+// (PodLack.Slot), as both name a role the pod lacks by the key of DriftRoles.
+const SlotsDriftKey = "slots"
+
 // DriftReasons is every reason one read of a pod's drift gave.
 type DriftReasons []DriftReason
 

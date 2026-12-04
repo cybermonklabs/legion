@@ -954,8 +954,8 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 // ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose first step's role
 // names no App, which no build gives a slot, is no reason either: a round over it would build the
 // same pod again, and the next sweep would open another. The reason names its item by the key
-// `slots` (runtime.MovedSetting), which the update ask carries as a setting, as rolesDrift's names
-// `roles`.
+// `slots` (runtime.SlotsDriftKey, runtime.MovedSetting), which the update ask carries as a setting,
+// as rolesDrift's names `roles`.
 func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, pod *corev1.Pod) runtime.DriftReasons {
 	var slots []claim.Role
 	for _, agent := range r.agentSlots(r.issueRoles, agents) {
@@ -969,12 +969,8 @@ func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, pod *corev1.Pod)
 		return nil
 	}
 	now := append(slices.Clone(r.issueRoles), slots...)
-	return runtime.DriftReasons{runtime.MovedSetting(runtime.DriftRoles, slotsDriftKey, "slots "+runtime.JoinRoles(built)+", now "+runtime.JoinRoles(now))}
+	return runtime.DriftReasons{runtime.MovedSetting(runtime.DriftRoles, runtime.SlotsDriftKey, "slots "+runtime.JoinRoles(built)+", now "+runtime.JoinRoles(now))}
 }
-
-// slotsDriftKey is the key of the item of slotsDrift's reason (runtime.DriftItem.Key): the slots
-// of the pod, which a round's ask names by this key alone.
-const slotsDriftKey = "slots"
 
 // PodLacks satisfies runtime.IssuePodRoles: what the issue's live pod was built without of a launch
 // whose claim runs in slot on a step of role (podLack over builtRoles), and that pod's uid, both

@@ -8,7 +8,8 @@ body: |-
   pod's update round or its release rather than being charged, and the wait names what the pod was
   built without: the slot of the claim's agent, the role of its step, or both. The controller's
   `pod-wait-held` notice of such a start names them in `lacks_slot` and `lacks_role`, and the
-  controller's prompt says what each field names.
+  controller's prompt says what each field names. The update ask of the round such a start opens
+  names the setting `slots` for a slot the pod lacks and `roles` for a role it lacks.
   A supervise outbox row of any op may name the claim it acts on, so a start of a second agent of
   one role runs in that agent's own slot and its own claim, and a walk's close, suspend or retire
   of every claim of an issue acts on the stored claim it names.

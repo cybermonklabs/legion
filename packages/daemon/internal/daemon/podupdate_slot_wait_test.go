@@ -2,19 +2,23 @@ package daemon
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // Two persisted starts of one role, each naming a second agent of that role whose slot the pod was
 // built without (`…-implementer-2` and `…-implementer-3`), open the pod's update round through the
 // sweep, with a reason for each that names the slot it waits on: the sweep reads the waits by the
 // slot of each start's claim (startsWaitingForPod, waitingStartDrift over startPodLack), not by
-// the role, so the two are two reasons rather than one the text dedupe folds. The round is dated
-// from the waits, so it opens whatever its rows' age.
+// the role, so the two are two reasons rather than one the text dedupe folds. Each reason's item
+// names the setting `slots`, which the round's ask carries once (supervise.DriftFacts). The round
+// is dated from the waits, so it opens whatever its rows' age.
 func TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep(t *testing.T) {
 	t.Parallel()
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
@@ -30,6 +34,30 @@ func TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep(t *
 		if !strings.Contains(c.UpdateReasons, want) {
 			t.Errorf("the round records reasons %q, want it to name %q", c.UpdateReasons, want)
 		}
+	}
+	if _, settings := supervise.DriftFacts(c.UpdateDrift); !slices.Equal(settings, []string{"slots"}) {
+		t.Errorf("the round records the drift items %+v, whose ask names the settings %q, want %q and no setting \"\"",
+			c.UpdateDrift, settings, []string{"slots"})
+	}
+}
+
+// A start whose pod was built without both the slot of its claim's agent and the role of its step
+// (`checker-2`, a second agent of a role the deployment defined after the pod was built) gives a
+// reason for each, the slot's first (waitingStartDrift): each one's text names what the pod lacks,
+// and its item the setting of that, so the round's ask names both settings, `slots` and `roles`.
+func TestAStartWhosePodLacksItsSlotAndItsRoleNamesBothSettings(t *testing.T) {
+	t.Parallel()
+	s := &supervision{runtime: podRolesRuntime{lacks: map[claim.Role]string{"checker-2": podUpdatePod, checkerRole: podUpdatePod}}, log: quietLogger()}
+	drift := s.waitingStartDrift(podUpdateIssue, podUpdatePod, []record.WaitingStart{{Role: checkerRole, Slot: "checker-2"}})
+	want := []string{
+		"start of checker waits for pod " + podUpdatePod + ", built without checker-2, the slot of the claim's agent",
+		"start of checker waits for pod " + podUpdatePod + ", built without checker, the role of its step",
+	}
+	if !slices.Equal(drift.Texts(), want) {
+		t.Errorf("waitingStartDrift gives the reasons %q, want %q", drift.Texts(), want)
+	}
+	if _, settings := supervise.DriftFacts(drift.Items()); !slices.Equal(settings, []string{"slots", "roles"}) {
+		t.Errorf("waitingStartDrift gives the items %+v, whose ask names the settings %q, want %q", drift.Items(), settings, []string{"slots", "roles"})
 	}
 }
 
