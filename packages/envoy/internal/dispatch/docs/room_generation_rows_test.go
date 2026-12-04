@@ -1,28 +1,14 @@
 package docs
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// docRoomStateRow is the generation and the head the document's room state row holds. A document
-// with no row fails the test: every caller here has one written by the writer it is testing.
-func docRoomStateRow(t *testing.T, database *store.Store, artifactID string) (generation, head int64) {
-	t.Helper()
-	if err := database.Pool.QueryRow(context.Background(), `
-		select generation, head from doc_room_state where artifact_id = $1
-	`, artifactID).Scan(&generation, &head); err != nil {
-		t.Fatalf("read the document's room state row: %v", err)
-	}
-	return generation, head
-}
 
 // TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen is TD13 (dispatch://INFRA-7423, D2 and D6):
 // a document whose history the build before this one wrote has no room state row, so a room that

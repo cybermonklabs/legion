@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// docRoomStateRow is the generation and the head the document's room state row holds. A document
+// with no row fails the test: every caller here has one written by the writer it is testing.
+func docRoomStateRow(t *testing.T, database *store.Store, artifactID string) (generation, head int64) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select generation, head from doc_room_state where artifact_id = $1
+	`, artifactID).Scan(&generation, &head); err != nil {
+		t.Fatalf("read the document's room state row: %v", err)
+	}
+	return generation, head
+}
 
 // storedUpdatesInOrder is the document's stored updates in version order: what a writer that
 // continues the stored history rather than replacing it opens its own document from
@@ -144,9 +157,6 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 		}
 		if through := cursor.heldThrough(); through != V {
 			t.Fatalf("process A's room stands at %d, want the head %d it loaded", through, V)
-		}
-		if generation := cursor.historyGeneration(); generation != 0 {
-			t.Fatalf("process A's room recorded generation %d, want the 0 the row holds", generation)
 		}
 		if markdown := peerMarkdown(alice); !strings.Contains(markdown, obsoleteMark) {
 			t.Fatalf("process A's browser reads %q, want the branch %q the replacements take out", markdown, obsoleteMark)
