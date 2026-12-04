@@ -1,12 +1,12 @@
 /** The worker's side of the stack's two-process control server (`e2e/harness-pool.ts`): reads
- *  `DISPATCH_E2E_CONTROL_PORT` from the worker's stack record through `stackValue`
+ *  `DISPATCH_E2E_CONTROL_PORT` from the worker's stack record through `harnessPort`
  *  (`e2e/harness-ports.ts`) and stops, starts or restores Dispatch A and B.
  *
  *  This lives in its own module rather than `e2e/harness-processes.ts` because `e2e/harness-ports.ts`
  *  imports `e2e/harness-processes.ts`, so readers of the stack record that need both live here
  *  without a cycle. */
 
-import { stackValue } from "./harness-ports";
+import { harnessPort } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
 
 /** The stack's two-process control server port (`e2e/harness-pool.ts`), written into the stack's
@@ -20,16 +20,12 @@ export interface StartProcessOptions {
   readonly webDist?: string;
 }
 
-/** Reads `DISPATCH_E2E_CONTROL_PORT` from this worker's stack record through `stackValue`, or
- *  returns undefined when the stack runs no control server. */
+/** Reads `DISPATCH_E2E_CONTROL_PORT` from this worker's stack record through `harnessPort`, which
+ *  refuses a value that is not a port number, or returns undefined when the stack runs no control
+ *  server. */
 export function controlPort(env: NodeJS.ProcessEnv = process.env): number | undefined {
-  const given = stackValue(env, controlPortVariable) ?? "";
-  if (given === "") return undefined;
-  const port = Number(given);
-  if (!/^[1-9][0-9]{0,4}$/.test(given) || port > 65535) {
-    throw new Error(`${controlPortVariable} must be a port number, not ${JSON.stringify(given)}.`);
-  }
-  return port;
+  const { port } = harnessPort(env, controlPortVariable);
+  return port === 0 ? undefined : port;
 }
 
 /** The control server's origin for this worker's stack, or a refusal naming why this run has none. */

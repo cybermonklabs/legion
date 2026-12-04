@@ -1264,6 +1264,9 @@ at most 3 s. The build took 0 or 1 s on the 11 runs whose restore hit, and 77 s 
 two that missed (jobs 144851068039 and 144852503953). A miss counts at 140 s, the build of one
 release (legion-envoy-v35.108.1) in a two-CPU pod on 2026-12-04, which is above both misses and
 above the 107 s median of 2026-11-22 (.github/ci-notes/ci-caches.md#the-two-dispatch-builds).
+Run 47309483970 (job 144978598086, 2026-12-04) measured this job's build on a miss at 88 s, below
+that figure as well, and the 140 s stays until enough CI runs re-derive it by the rule in this
+file's head.
 The retention step's 3 minutes and the two-builds step's 5 minutes rest on pod figures too, which
 their own sections give.
 
@@ -1277,8 +1280,9 @@ the head replace them by the rule in this file's head.
 
 The dashboard step keeps the 4 minutes its 202 s derives from. It ran the two-builds spec's walk
 and focus rows until the two-builds step took that spec, and it now runs the cross-build spec's
-two kept-write rows, which no run has measured there, so the first runs at the head re-derive
-that budget too.
+two kept-write rows. Run 47309483970 (job 144978598086) measured the step at 40 s with those two
+rows in it, and the budget re-derives by the rule in this file's head once enough runs have
+measured it.
 
 ## Why the two-process job fetches main's history and the release tags
 
@@ -1453,12 +1457,14 @@ Its Postgres image and connection limit are the dashboard step's, for the reason
 above give. It sets no DISPATCH_E2E_PG_STALL_DIR, which only
 e2e/read-marker-disk-stall.multiprocess.e2e.ts reads.
 
-The budget: no run of this step has been measured yet. In a two-CPU pod on 2026-12-04, with B
-legion-envoy-v35.108.1's dist, the file took 156 s whole with the retention rows skipped: the
-walks 43.9 s and 41.1 s, the focus rows 1.3 s and 1.0 s, the rolls 19.2 s and 19.8 s and the
-missing asset 0.3 s. The two retention rolls add 60 s where they run. (156 s + 60 s) x 1.15 =
-248 s -> 5 min. Those are figures of another machine, two CPUs against the runner's four, and
-the first runs at the head replace them by the rule in this file's head.
+The budget: run 47309483970 (job 144978598086, 2026-12-04) measured this step at 88 s, with the
+retention rows skipped because the pair holds witnesses both ways. The 5 minutes stay from the
+pod figures until enough CI runs re-derive them by the rule in this file's head. In a two-CPU pod
+on 2026-12-04, with B legion-envoy-v35.108.1's dist, the file took 156 s whole with the retention
+rows skipped: the walks 43.9 s and 41.1 s, the focus rows 1.3 s and 1.0 s, the rolls 19.2 s and
+19.8 s and the missing asset 0.3 s. The two retention rolls add 60 s where they run.
+(156 s + 60 s) x 1.15 = 248 s -> 5 min. Those pod figures are of another machine, two CPUs
+against the runner's four.
 
 ## What the two-process dashboard step runs against
 

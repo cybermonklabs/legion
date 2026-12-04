@@ -185,7 +185,12 @@ export function withoutHarnessPort(
   return rest;
 }
 
-function harnessPort(env: NodeJS.ProcessEnv, variable: string): HarnessPort {
+/** `variable` as this process's stack carries it (`stackValue`), as a port: 0 where it is unset or
+ *  empty, and a refusal naming the variable where it is set to anything but a port in canonical
+ *  decimal. `harnessPorts` resolves each listener's port through it, and a reader of a variable of
+ *  its own that is no listener's (`controlPort` in `e2e/process-control.ts`) calls it for the same
+ *  answer. */
+export function harnessPort(env: NodeJS.ProcessEnv, variable: string): HarnessPort {
   const given = stackValue(env, variable) ?? "";
   if (given === "") return { port: 0, variable };
   const port = Number(given);

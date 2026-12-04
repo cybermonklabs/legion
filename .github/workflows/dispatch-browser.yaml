@@ -511,11 +511,12 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#what-the-two-builds-step-runs-against
         # (156 s + 60 s) x 1.15 = 248 s -> 5 min, from pod measurements until runs of it are.
         timeout-minutes: 5
+        env:
+          DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
         run: |
           export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
           export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
           export DISPATCH_E2E_WEB_DIST_B="$RUNNER_TEMP/dispatch-previous/web"
-          export DISPATCH_E2E_RETENTION_BUILD="${{ steps.retention.outputs.build }}"
           bun run e2e:multiprocess:run -- two-builds.multiprocess
         working-directory: packages/dispatch
       - name: Browser-test dispatch dashboard against two server processes

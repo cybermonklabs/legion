@@ -320,7 +320,7 @@ async function liveSocketsProxied(): Promise<ProxiedSocket[]> {
 /** Why no tab of B can be retired while A serves with the B this run was given, read from the two
  *  web dists' bytes, or undefined where one can: B's dist must differ from A's, and B's page must
  *  name its build on its live socket (`LIVE_SOCKET_WEB_BUILD_PARAM`), which Dispatch retires a page
- *  by and a page before #6421, as the first-rollout build's is, never sends. */
+ *  by and an older page, as the first-rollout build's is, never sends. */
 function noRetiredTabOfB(): string | undefined {
   const distA = webDistOf("a");
   const dist = webDistOf("b");
@@ -332,8 +332,8 @@ function noRetiredTabOfB(): string | undefined {
   return namesItsBuild
     ? undefined
     : `B's page names no build on its live socket: no script of ${assets} holds the ` +
-        `${LIVE_SOCKET_WEB_BUILD_PARAM} parameter, so its page predates #6421, and Dispatch ` +
-        "retires no tab of it";
+        `${LIVE_SOCKET_WEB_BUILD_PARAM} parameter, so its page never names its build on its live ` +
+        "socket, and Dispatch retires no tab of it";
 }
 
 for (const pageProcess of dispatchProcesses) {
@@ -684,7 +684,7 @@ for (const pageProcess of ["b", "a"] as const) {
 // tab's live socket with 1012, and the tab opens its next one on A. The fleet is read as having
 // served A alone for two hours (`retireTheStoppedBuild`), and the tab's next live socket, which a
 // rotation opens, is closed with 4002: Dispatch decides as a socket opens whether the page's build
-// is retired (the rule of #6421, `retiredBuild` in `api/dashboard_builds.go`), and a page told so
+// is retired (`retiredBuild` in `api/dashboard_builds.go`), and a page told so
 // stops its live socket and, visible, offers Reload. Before the reload the tab's storage holds the
 // refused write and the two ask drafts byte for byte, and the composer still holds its own; the
 // page A then serves shows the refused write under its key with Retry and Discard, sends nothing

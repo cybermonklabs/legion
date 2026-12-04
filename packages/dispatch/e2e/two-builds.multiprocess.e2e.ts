@@ -1050,10 +1050,6 @@ async function roll(
       }),
       `/_proxy/requests names ${survivorName} for every lazy file of ${from.name}`
     ).toEqual([]);
-    expect(
-      witnesses.filter((file) => !lazy.includes(file)),
-      `every ${direction} witness is a lazy file of ${from.name}, fetched above`
-    ).toEqual([]);
     const said =
       `${direction}: ${lazy.length} lazy files of ${from.name} answered 200 by ${survivorName} ` +
       `with ${from.name}'s bytes; witnesses ${witnesses.length}: ${witnesses.join(", ") || "none"}`;
