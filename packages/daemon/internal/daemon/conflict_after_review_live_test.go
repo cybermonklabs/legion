@@ -71,14 +71,14 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.arch = r.claimant(claim.RoleArchitect, "ses_architect")
 		r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 		r.imp.startTurn("")
-		if status, failure := r.imp.complete("implemented", afterReviewHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+		if status, failure := r.imp.complete("implemented", afterReviewHead, r.imp.handoff("implement")); status != http.StatusOK {
 			t.Fatalf("implementer's completion = %d %+v, want 200", status, failure)
 		}
 		r.imp.endTurn()
 		r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 		tester := r.claimant(claim.RoleTester, "ses_tester")
 		tester.takeTask("Phase: testing")
-		if status, failure := tester.complete("tested", afterReviewHead, "", tester.handoff("test")); status != http.StatusOK {
+		if status, failure := tester.complete("tested", afterReviewHead, tester.handoff("test")); status != http.StatusOK {
 			t.Fatalf("tester's completion = %d %+v, want 200", status, failure)
 		}
 		tester.endTurn()
@@ -103,7 +103,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		if pr := r.pullRequestOf(r.key); pr.MergeForward != nil {
 			t.Fatalf("the active review has a merge request before its technical handoff: %+v", pr.MergeForward)
 		}
-		status, failure := reviewer.complete("technical review finished; required CI cannot run", afterReviewHead, "", reviewer.handoff("review"))
+		status, failure := reviewer.complete("technical review finished; required CI cannot run", afterReviewHead, reviewer.handoff("review"))
 		if status != http.StatusOK {
 			t.Fatalf("reviewer's technical completion = %d %+v, want 200", status, failure)
 		}

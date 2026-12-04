@@ -141,12 +141,9 @@ func (s servedResponse) main() bool {
 //     ends the step over the daemon's route while the claim sits idle.
 type stepModelsStep struct {
 	ended bool
-	// verdict rides the handoff completion of an ended step, as the route holds a tester's
-	// completion to one. A tester's `fail` is a step whose checks fail at the head it tests: before
-	// the call, the driver gives the daemon the check state of that head as no for a fail
-	// (writeStepRecord), and the testing move sends the issue back for a second step of the same
-	// implementer. That is how one issue gives each harness two steps its agent ended.
-	verdict string
+	// checksFail tells writeStepRecord to give the daemon a failing check state at the tested
+	// head. The state sends the issue back for another step of the same implementer.
+	checksFail bool
 }
 
 // stepModelsEvent is what a stand-in tells the run's driver (driveTurns). An event says a step its
@@ -363,9 +360,6 @@ func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, pl
 			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false, false
 	case place == 3 && script.ended:
 		completion := map[string]any{"op": "handoff_complete", "summary": "The step is done, and this reports it."}
-		if script.verdict != "" {
-			completion["verdict"] = script.verdict
-		}
 		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), true, false
 	default:
 		return s.text(stepModelsWaiting), false, place == 3
@@ -1105,15 +1099,14 @@ func (r *stepModelsLive) personsShell() cliShell {
 //
 // Issue A: its implementer ends its first and second steps itself and has its third stopped by the
 // architect. Its tester ends its first and second. Issue B: its implementer ends its first and
-// second, and its tester ends its first and has its second stopped. Each step a tester ends fails
-// at the head it tests and its completion carries the verdict `fail` (stepModelsStep's verdict),
-// which sends the issue back for another step of the same implementer. So one issue gives each
-// harness two steps its agent ended.
+// second, and its tester ends its first and has its second stopped. Each tester completion
+// carries no verdict. The failing check state at the tested head sends the issue back for
+// another step of the same implementer. So one issue gives each harness two steps its agent ended.
 func (r *stepModelsLive) serveStandins() {
 	t := r.t
 	t.Helper()
 	ended := stepModelsStep{ended: true}
-	failed := stepModelsStep{ended: true, verdict: "fail"}
+	failed := stepModelsStep{ended: true, checksFail: true}
 	stopped := stepModelsStep{}
 	scripts := map[string][2][]stepModelsStep{
 		"A": {{ended, ended, stopped}, {failed, failed}},
@@ -1658,7 +1651,7 @@ func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModel
 	}
 	r.note("%s's step %d calls handoff_complete next: wrote %s's %s record as its session %s, naming head %s",
 		event.token, event.step+1, issue.key, word, held.Session, issue.head)
-	if r.panes[event.token].steps[event.step].verdict == "fail" {
+	if r.panes[event.token].steps[event.step].checksFail {
 		testedAs(r.t, r.st.Pool(), issue.key, issue.head, false)
 		r.note("%s's checks fail at %s: the daemon holds the state of its check there as no for a fail", issue.key, issue.head)
 	}

@@ -299,27 +299,26 @@ func (w Walk) returnOf(issue record.Issue, trigger TriggerKind, target phase.Pha
 	return returned, false, nil
 }
 
-// returnStep is the phase of step n of w's task, the step that the tester's completion of the
-// step standing at failed names as the one its task returns to (returnTo) should the check states
-// fail that step, or why that step is none to return to (returnRefusal): an issue with no plan
-// rows has no step to name, a phase that runs no step of the task's line now names no step to
-// return from, a place past the task's last step names no step of it, and the step the completion
-// ends or a later one is not earlier (the spec's words: a report that names a step of another task,
-// or a step that is not earlier). The sentences take the route's shape for a returnTo it refuses
-// before the workflow reads one (api's INVALID_RETURN_TO). The phase is off the line where a later
-// version of the plan took its step away while the completion was on its way: the completion is of
-// a run the daemon ended without it (leftItsPhase), and the route takes returnTo on every tester's
-// completion.
-func returnStep(issue record.Issue, w Walk, failed phase.Phase, n int) (phase.Phase, *returnRefusal) {
+// returnStep is the phase of step n of w's task, the step the tester's completion names as its
+// return to if the check states fail the step at ended, or why n cannot be a return (returnRefusal).
+// An issue with no plan rows has no step to name, a phase that runs no step of the task's line
+// names no step to return from, a place past the task's last step names no step of it, and the
+// step the completion ends or a later one is not earlier (the spec's words: a report that names
+// a step of another task, or a step that is not earlier). The sentences take the route's shape
+// for a returnTo it refuses before the workflow reads one (api's INVALID_RETURN_TO).
+// The phase is off the line where a later version of the plan took its step away while the
+// completion was on its way: the completion is of a run the daemon ended without it
+// (leftItsPhase), and the route takes returnTo on a tester's completion.
+func returnStep(issue record.Issue, w Walk, ended phase.Phase, n int) (phase.Phase, *returnRefusal) {
 	const noReturnTo = "send the completion again without returnTo"
 	if !w.Stored {
 		return "", &returnRefusal{cause: fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name",
 			n, issue.Key), remedy: noReturnTo}
 	}
-	at, _ := w.PlaceOf(failed)
+	at, _ := w.PlaceOf(ended)
 	if at.Kind != record.PlaceStep {
 		return "", &returnRefusal{cause: fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so this completion names no step of the task to return to",
-			n, w.Task, issue.Key, failed, strings.Join(plan.Words(record.NamedSteps(w.Steps)), " ")), remedy: noReturnTo}
+			n, w.Task, issue.Key, ended, strings.Join(plan.Words(record.NamedSteps(w.Steps)), " ")), remedy: noReturnTo}
 	}
 	role := w.Steps[at.Position-1].Role
 	switch {

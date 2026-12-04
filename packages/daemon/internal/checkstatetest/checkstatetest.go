@@ -3,8 +3,8 @@
 // Envoy's golden test writes from the payload Dispatch publishes, with the fields of the state a
 // test names written over it, wrapped as Dispatch's event log serves an event and its durable
 // stream carries one, and decoded by the intake's own decoder of a Dispatch event (the one the
-// live consumer's envelope decoder and the boot catch-up both call). So no test writes a state to
-// the store: each goes through the decoder and intake.ApplyFact as a live one does.
+// live consumer's envelope decoder and the boot catch-up both call). Apply and ApplyTested send
+// the decoded facts through intake.ApplyFact rather than writing directly to the store.
 //
 // It is an ordinary package rather than a _test.go file so the tests of api, daemon and workflow
 // can share it; Go cannot share test-only code across packages.
@@ -74,7 +74,8 @@ func readDispatchEvents(t testing.TB, name string, into any) {
 // serial is a later event of the same log, as Dispatch appends them.
 func Seq(serial int64) int64 { return 1000 + serial }
 
-// EventID is the event id the live consumer applies the event of issue's log at seq under.
+// EventID is the synthetic id Decoded uses to distinguish fixture events by issue and sequence.
+// The live consumer instead uses the envelope's event_id, dispatch-<Dispatch event id>.
 func EventID(issue string, seq int64) string { return fmt.Sprintf("dispatch-event:%s:%d", issue, seq) }
 
 // Event is the event of issue's Dispatch event log at seq that carries state, with the Dispatch
@@ -119,7 +120,7 @@ func Event(t testing.TB, issue, repo, head string, seq int64, state intake.Dispa
 }
 
 // Decoded is Event of state at Seq(state.Serial), decoded by the intake's decoder of a Dispatch
-// event for the project issue's key names, and the event id the live consumer applies it under.
+// event for the project issue's key names, and its synthetic id (EventID).
 // It fails t unless the event decodes to a check state with nothing unread.
 func Decoded(t testing.TB, issue, repo, head string, state intake.DispatchCheckState) (intake.DispatchCheckState, string) {
 	t.Helper()
@@ -196,4 +197,13 @@ func Tested(t testing.TB, pool store.TxPool, issue, repo, head string, passes bo
 	}
 	state.Checks, state.Serial = []string{"k1"}, serial+1
 	return Decoded(t, issue, repo, head, state)
+}
+
+// ApplyTested applies Tested's decoded state through intake.ApplyFact.
+func ApplyTested(t testing.TB, pool store.TxPool, issue, repo, head string, passes bool, handlers ...intake.Handler) {
+	t.Helper()
+	fact, id := Tested(t, pool, issue, repo, head, passes)
+	if result, err := intake.ApplyFact(context.Background(), pool, "dispatch", id, fact, handlers...); err != nil || result.Refusal != nil {
+		t.Fatalf("apply the state event %s: %+v, %v", id, result.Refusal, err)
+	}
 }

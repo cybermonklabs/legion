@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -86,12 +87,20 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 // factIssue is the issue fact names: its own, or the issue of the pull request it names by number
 // or by branch. That pull request is read as the fact's handlers read it (pullRequestRow,
 // pullRequestRowByBranch). So it is found under a renamed repository's other name too, and only
-// where its issue is on the fact's repository. It is "" for a fact that names none, or a pull
-// request the store does not hold, and for a check state (intake.DispatchCheckState), which starts
-// and ends no step, so ReadFact reads no totals for it.
+// where its issue is on the fact's repository. It is "" for a fact that names none or a pull
+// request the store does not hold. A check state names its issue only while it is in testing with
+// a completed tester: redecideTesting can then end the testing step and start another.
 func (e *Engine) factIssue(ctx context.Context, tx pgx.Tx, fact intake.Fact) (string, error) {
-	if _, ok := fact.(intake.DispatchCheckState); ok {
-		return "", nil
+	if state, ok := fact.(intake.DispatchCheckState); ok {
+		issue, err := e.store.Issue(ctx, tx, state.Key)
+		if err != nil || issue == nil || issue.Phase != phase.Testing {
+			return "", err
+		}
+		row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleTester)
+		if err != nil || !row.Completed() {
+			return "", err
+		}
+		return issue.Key, nil
 	}
 	if issue, ok := intake.IssueOf(fact); ok {
 		return issue, nil

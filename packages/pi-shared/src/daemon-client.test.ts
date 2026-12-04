@@ -779,21 +779,25 @@ test("a refused plan surfaces its code and every reason in its sentence", async 
   expect(requests).toHaveLength(1);
 });
 
-// The daemon refuses a returnTo on a completion that fails no step (RETURN_TO_NEEDS_FAIL); the
-// request's schema refuses it the same, so it never leaves the pane.
-test("a completion naming returnTo without the verdict fail is refused before it goes", async () => {
+// The request schema refuses a production check report with returnTo before it leaves the pane.
+test("a production check report naming returnTo is refused before it goes", async () => {
   const { fetch, requests } = daemon(() => Response.json({}));
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch,
   });
-  for (const verdict of ["pass", ""]) {
-    const refused = await (async () =>
-      client.handoffComplete({ grantId: "grant-209", summary: "done", verdict, returnTo: 1 }))()
-      .then(() => undefined)
-      .catch((caught: unknown) => caught);
-    expect(refused, `verdict ${JSON.stringify(verdict)} with returnTo`).toBeInstanceOf(Error);
-  }
+  const refused = await (async () =>
+    client.handoffComplete({
+      grantId: "grant-209",
+      summary: "done",
+      verdict: "fail",
+      checkOpenedAt: "2026-11-30T10:00:00Z",
+      returnTo: 1,
+    }))()
+    .then(() => undefined)
+    .catch((caught: unknown) => caught);
+  expect(refused).toBeInstanceOf(Error);
+  expect((refused as Error).message).toContain("a production check report carries no returnTo");
   expect(requests).toHaveLength(0);
 });
 // A refused pause or resume carries more than a code and a sentence: the pause that stands, or

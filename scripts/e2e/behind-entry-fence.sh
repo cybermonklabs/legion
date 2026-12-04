@@ -23,14 +23,13 @@
 # testing. The move back is the real one, over POST
 # /legion/v1/phase/backward from a reviewer whose session is registered and holds a grant, because
 # the engine takes a backward move from no role but the one running the issue's phase
-# (BACKWARD_REFUSED). The proof publishes no CI settlement, because the daemon judges no check and
-# moves no issue on a red, and no conflict, because the daemon makes no move at all for a head that
-# conflicts with its base. The whole daemon is booted by the function `legion start`
+# (BACKWARD_REFUSED). The proof publishes neither CI settlements nor conflicts. It gives the
+# daemon a passing check state at the tested head. The whole daemon is booted by the function `legion start`
 # calls, over a real PostgreSQL and a real nats-server, and driven only through GitHub envelopes on
 # the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP routes and its worker stream, which the
 # driver speaks as `legion worker-shim` does; every step is read back from GET /legion/v1/state and
 # from the operator's claim listing, but for the tester's phases row — whether the entry it stands
-# on was raised by a move back, and the verdict and commit a refusal leaves unwritten or unchanged —
+# on was raised by a move back, and the completion and commit a refusal leaves unwritten or unchanged —
 # and the tester's completions the daemon recorded as processed, which no route shows and the
 # driver reads from the daemon's own store
 # (packages/daemon/internal/daemon/behind_entry_fence_live_test.go, which this script builds with

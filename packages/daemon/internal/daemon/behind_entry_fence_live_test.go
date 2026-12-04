@@ -198,7 +198,7 @@ func (r *behindEntryFenceLive) testerWorksItsEntry() {
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
 	r.imp.startTurn("")
-	if status, failure := r.imp.complete("implemented it", behindFenceFirstHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("implemented it", behindFenceFirstHead, r.imp.handoff("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.imp.endTurn()
@@ -241,7 +241,7 @@ func (r *behindEntryFenceLive) testingIsEnteredAgain() {
 	r.note("the tester began a turn of its own while the implementer works")
 	r.push(behindFenceFirstHead, behindFenceSecondHead, "fix the fault the tests showed")
 	r.note("drove the implementer's push of %s onto %s and GitHub's synchronize of #%d to it", behindFenceSecondHead, behindFenceFirstHead, r.number)
-	if status, failure := r.imp.complete("fixed the fault the tests showed", behindFenceSecondHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("fixed the fault the tests showed", behindFenceSecondHead, r.imp.handoff("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's second completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.imp.endTurn()
@@ -292,7 +292,7 @@ func (r *behindEntryFenceLive) behindAtTheHead() {
 	t := r.t
 	r.taken = r.test.handoff("test")
 	testedAs(t, r.st.Pool(), r.key, behindFenceSecondHead, true)
-	if status, failure := r.test.complete(behindFenceTakenSummary, behindFenceSecondHead, "", r.taken); status != http.StatusOK {
+	if status, failure := r.test.complete(behindFenceTakenSummary, behindFenceSecondHead, r.taken); status != http.StatusOK {
 		t.Fatalf("the behind completion at the head the record holds = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	moved := r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
@@ -387,7 +387,7 @@ func (r *behindEntryFenceLive) behindAfterABackwardMove() {
 func (r *behindEntryFenceLive) refused(commit string, says ...string) {
 	t := r.t
 	t.Helper()
-	status, failure := r.test.complete("tested it", commit, "", r.test.handoff("test"))
+	status, failure := r.test.complete("tested it", commit, r.test.handoff("test"))
 	if status != http.StatusConflict || failure.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the behind completion at commit %q = %d %s %s, want 409 HANDOFF_STALE_ENTRY", commit, status, failure.Code, failure.Error)
 	}
@@ -424,7 +424,7 @@ func (r *behindEntryFenceLive) notCurrentPhase(taken record.PhaseRow, what, summ
 	t := r.t
 	t.Helper()
 	processed := r.testerCompletionsProcessed()
-	status, failure := r.test.complete(summary, behindFenceSecondHead, "", handoffID)
+	status, failure := r.test.complete(summary, behindFenceSecondHead, handoffID)
 	if status != http.StatusConflict || failure.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 		t.Fatalf("%s, naming record %s = %d %s %s, want 409 HANDOFF_NOT_CURRENT_PHASE: step 5's completion moved %s to reviewing, a phase the tester does not work",
 			what, handoffID, status, failure.Code, failure.Error, r.key)

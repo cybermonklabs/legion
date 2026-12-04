@@ -465,8 +465,8 @@ news_base() {
 # returns the base's constant api.DaemonAPIVersion, which #5399 made a function of the registry.
 # versionNewsTesterPass, a tester's completion of a testing phase that passes
 # (approved-version-news-control-pass.go.txt), names the verdict pass and gives the store no check
-# state, since the base's testing move reads the tester's verdict, where the head's reads the check
-# states at the head the completion names and moves nothing by the verdict the route still takes.
+# state, since the base's testing move reads the tester's verdict. At this checkout the tester
+# completes without a verdict, and the check states at the tested head move the issue.
 # The transcript names each file written and each seam TREE already defines.
 control_compat() {
   local tree=$1 daemon_dir seam fn source file use

@@ -655,16 +655,12 @@ func legacyMergeForwardAsked(t *testing.T, h *harness, in phase.Phase) {
 }
 
 // completionOf is c's completion of the phase whose handoff word is word, at commit, naming
-// version of that handoff, which c writes under its own session first; a tester's carries a pass.
+// version of that handoff, which c writes under its own session first.
 // Each call mints a grant of its own, as each handoff_complete of the legion tool does.
 func completionOf(t *testing.T, c liveClaim, word, commit string, version int) HandoffCompleteRequest {
 	t.Helper()
-	request := HandoffCompleteRequest{GrantID: c.grant(t), Summary: word + " done", Commit: commit,
+	return HandoffCompleteRequest{GrantID: c.grant(t), Summary: word + " done", Commit: commit,
 		HandoffID: c.writeHandoff(word, version), HandoffVersion: version}
-	if word == "test" {
-		request.Verdict = "pass"
-	}
-	return request
 }
 
 // implemented has the implementer's completion at headSHA taken, which moves LEGION-208 from

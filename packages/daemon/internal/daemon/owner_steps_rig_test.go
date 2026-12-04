@@ -288,11 +288,9 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
 	case step == "tester":
-		// A tester's completion names the verdict the route holds it to, which moves nothing: the
-		// check state of the head it tested decides its step, a pass for answerPass and a fail for
-		// answerFail, which the store holds before the completion names that head, as Dispatch's
-		// event of the tester's result puts it there (testedAs). finish holds the pass of a round
-		// that moves into reviewing itself.
+		// The tester completes without a verdict. The check state at the tested head decides its
+		// step, a pass for answerPass and a fail for answerFail. The store holds the state before
+		// the completion (testedAs); finish sets the passing state for a move into reviewing.
 		c := r.worker(claim.RoleTester)
 		c.take()
 		if answer != answerPass || next != phase.Reviewing {

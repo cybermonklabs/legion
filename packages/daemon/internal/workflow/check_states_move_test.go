@@ -203,7 +203,7 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 
 		r.states(headTwo, 4, k3Passed)
 		assertPhase(t, r.pool, phase.Implementing)
-		if starts := roleStarts(t, r.pool, claim.RoleImplementer); starts != 1 {
+		if starts := len(roleStartsOf(t, r.pool, "LEGION-208", claim.RoleImplementer)); starts != 1 {
 			t.Fatalf("after the pass at %s the implementer started %d times, want once", headTwo, starts)
 		}
 	})
@@ -240,7 +240,7 @@ func TestTheTestersNoticeOfEitherMoveCarriesItsSummary(t *testing.T) {
 	t.Parallel()
 	tellsTheTester := func(r *statesRig) {
 		r.t.Helper()
-		if notices := r.finishedNotices(); len(notices) != 1 || notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing ||
+		if notices := noticesOf(r.t, r.pool, "LEGION-208", "phase-finished"); len(notices) != 1 || notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing ||
 			notices[0].Summary != "Every check passes." {
 			r.t.Fatalf("phase-finished notices = %+v, want the tester's one of testing with its summary", notices)
 		}
@@ -250,7 +250,7 @@ func TestTheTestersNoticeOfEitherMoveCarriesItsSummary(t *testing.T) {
 		r.states(headOne, 1, passOf("k1", "tester"))
 		r.complete(headOne, 1)
 		assertPhase(t, r.pool, phase.Reviewing)
-		if starts := roleStarts(t, r.pool, claim.RoleReviewer); starts != 1 {
+		if starts := len(roleStartsOf(t, r.pool, "LEGION-208", claim.RoleReviewer)); starts != 1 {
 			t.Fatalf("the pass started the reviewer %d times, want once", starts)
 		}
 		tellsTheTester(r)
@@ -291,10 +291,10 @@ func TestAFailStateBeforeTheTesterCompletesStartsNothing(t *testing.T) {
 		t.Fatalf("the daemon holds k1 at %s as %+v, want no for fail", headOne, k1)
 	}
 	assertPhase(t, r.pool, phase.Testing)
-	if task := startTask(t, r.pool, claim.RoleImplementer); task != "" || r.starts() != 0 {
+	if task := startTask(t, r.pool, claim.RoleImplementer); task != "" || len(superviseRowsOf(t, r.pool, "LEGION-208", "start")) != 0 {
 		t.Fatalf("the early fail started a worker (the implementer's task %q), want none", task)
 	}
-	if notices := r.finished(); len(notices) != 0 {
+	if notices := noticesOf(t, r.pool, "LEGION-208", "phase-finished"); len(notices) != 0 {
 		t.Fatalf("the early fail wrote %v, want no notice", notices)
 	}
 }

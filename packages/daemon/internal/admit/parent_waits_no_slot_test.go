@@ -993,7 +993,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	t.Run("a held implementing after a tester's fail comes back with the tester's reason in the task", func(t *testing.T) {
+	t.Run("a held implementing after the testing step's fail comes back with the testing step's reason in the task", func(t *testing.T) {
 		pool, admission, wait := pnMovedParent(t, phase.Testing, nil, "api", tested("the empty list panics"), "fail",
 			phase.Implementing, pwFailedCause)
 

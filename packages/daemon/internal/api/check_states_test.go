@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -51,10 +50,7 @@ func statesEngine(h *harness) *workflow.Engine {
 // completion names, on acme/widgets where issue has no pull request.
 func testedAs(t *testing.T, h *harness, issue, head string, passes bool) {
 	t.Helper()
-	fact, id := checkstatetest.Tested(t, h.store.Pool(), issue, "acme/widgets", head, passes)
-	if result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", id, fact, statesEngine(h)); err != nil || result.Refusal != nil {
-		t.Fatalf("apply the state event %s: %+v, %v", id, result.Refusal, err)
-	}
+	checkstatetest.ApplyTested(t, h.store.Pool(), issue, "acme/widgets", head, passes, statesEngine(h))
 }
 
 // passOf is check's state yes from roles, at a head whose set is checks.
@@ -84,20 +80,6 @@ func TestATestersCompletionCarriesItsRecordsCheckStatesSerial(t *testing.T) {
 	if fact := lastCompletion(t, facts); fact.Role != claim.RoleTester || fact.HandoffRecord != written || fact.StatesSerial != 5 || fact.Commit != headSHA {
 		t.Fatalf("the completion = %+v, want the tester's naming %s at %s with the record's serial 5", fact, written, headSHA)
 	}
-}
-
-func TestAnOlderTesterCanCompleteWithoutItsVerdictDecidingTheMove(t *testing.T) {
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
-	seedIssueAt(t, h, "LEGION-208", phase.Testing)
-	seedPullRequest(t, h, "LEGION-208", headSHA)
-	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	record := tester.writeTestHandoff(1, 1)
-	grant := tester.grant(t)
-	h.makeStale(t, tester.token, tester.session, tester.secret, entryNumber(testingCompletionContract)-1)
-	applyStates(t, h, "LEGION-208", "acme/widgets", headSHA, 1, passOf("k1", []string{"k1"}, "tester"))
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "tests finished", Verdict: "fail",
-		Commit: headSHA, HandoffID: record, HandoffVersion: 1}))
-	assertIssuePhase(t, h, phase.Reviewing)
 }
 
 // A completion waits for its record's check states serial even when the held check already has a

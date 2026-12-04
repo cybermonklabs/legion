@@ -836,13 +836,10 @@ func seedTransact(ctx context.Context, pool *store.Pool, write func(ctx context.
 func versionNewsPluginContract() int { return api.DaemonAPIVersion() }
 
 // versionNewsTesterPass is the approved-version-news tester's completion of key's testing that
-// passes, naming the test record id at version: the check state of head, the head of key's pull
-// request, passes, which the store holds before the completion as Dispatch's event of the
-// tester's result puts it there (testedAs), and the completion names that head, since the check
-// states at the tested head decide the testing phase, and the verdict pass, which the route holds
-// a tester's completion to and which moves nothing. An older base's testing move reads the
-// tester's verdict and no state, so it is a seam of that driver too (recordTaskAt says why it
-// lives here).
+// passes, naming the test record id at version. The completion names head and gives no verdict.
+// The store already holds a passing check state for head (testedAs), which moves the issue.
+// An older base's testing move reads the tester's verdict and no state, so this is a seam of
+// that driver too (recordTaskAt says why it lives here).
 func versionNewsTesterPass(t *testing.T, pool *store.Pool, key, head, id string, version int) api.HandoffCompleteRequest {
 	t.Helper()
 	testedAs(t, pool, key, head, true)

@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -122,8 +121,8 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 			assertViewSentence(t, "the tester's task", tester, tc.view)
 
 			// The tester's completion names the head it tested and no verdict: the states of that
-			// head decide the move, so k1's pass there is applied first (checkstatetest.Tested).
-			tested, id := checkstatetest.Tested(t, pool, gatedRoot, "sjawhar/legion", headOne, true)
+			// head decide the move, so k1's pass there is applied first (testedFact).
+			tested, id := testedFact(t, pool, gatedRoot, headOne, true)
 			if result := apply(id, tested); result.Refusal != nil {
 				t.Fatalf("the tested state was refused: %+v", *result.Refusal)
 			}

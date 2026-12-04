@@ -153,7 +153,7 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
 	r.imp.startTurn("")
-	if status, failure := r.imp.complete("implemented it", conflictTestedHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("implemented it", conflictTestedHead, r.imp.handoff("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.imp.endTurn()
@@ -286,7 +286,7 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	r.published(r.key)
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
 	testedAs(t, r.st.Pool(), r.key, conflictTestedHead, true)
-	if status, failure := r.test.complete("tested it", conflictTestedHead, "", r.test.handoff("test")); status != http.StatusOK {
+	if status, failure := r.test.complete("tested it", conflictTestedHead, r.test.handoff("test")); status != http.StatusOK {
 		t.Fatalf("the tester's completion at %s = %d %s %s, want 200", conflictTestedHead, status, failure.Code, failure.Error)
 	}
 	r.test.endTurn()

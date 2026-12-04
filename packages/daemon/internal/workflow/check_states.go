@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The words of a check state the testing move reads, as Dispatch publishes them in
@@ -375,9 +374,7 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 		return intake.Result{}, err
 	}
 	if fact.Unreadable != "" {
-		store.OnCommit(ctx, func() {
-			e.log.Warn("workflow: only the serial of an unreadable check state event is held", "issue", fact.Key, "serial", fact.Serial, "reason", fact.Unreadable)
-		})
+		e.warnOnCommit(ctx, "workflow: only the serial of an unreadable check state event is held", "issue", fact.Key, "serial", fact.Serial, "reason", fact.Unreadable)
 	}
 	return intake.Result{}, e.redecideTesting(ctx, tx, *issue, nil)
 }

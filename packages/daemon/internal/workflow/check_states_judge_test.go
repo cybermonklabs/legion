@@ -189,8 +189,10 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 					r.t.Fatalf("the daemon holds k1 as %+v, want yes", k1)
 				}
 				assertPhase(r.t, r.pool, phase.Testing)
-				if r.starts() != 0 || len(r.finished()) != 0 {
-					r.t.Fatalf("a state before the completion started %d workers and wrote %v", r.starts(), r.finished())
+				starts := len(superviseRowsOf(r.t, r.pool, "LEGION-208", "start"))
+				notices := noticesOf(r.t, r.pool, "LEGION-208", "phase-finished")
+				if starts != 0 || len(notices) != 0 {
+					r.t.Fatalf("a state before the completion started %d workers and wrote %v", starts, notices)
 				}
 			},
 		},
@@ -440,8 +442,10 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 					r.t.Fatalf("the daemon holds k1 as %+v, want no", k1)
 				}
 				assertPhase(r.t, r.pool, phase.Reviewing)
-				if r.starts() != 0 || len(r.finished()) != 0 {
-					r.t.Fatalf("a state in reviewing started %d workers and wrote %v", r.starts(), r.finished())
+				starts := len(superviseRowsOf(r.t, r.pool, "LEGION-208", "start"))
+				notices := noticesOf(r.t, r.pool, "LEGION-208", "phase-finished")
+				if starts != 0 || len(notices) != 0 {
+					r.t.Fatalf("a state in reviewing started %d workers and wrote %v", starts, notices)
 				}
 			},
 		},

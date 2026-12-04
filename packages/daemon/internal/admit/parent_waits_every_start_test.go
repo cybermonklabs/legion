@@ -880,12 +880,12 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// phase pair or hook (workflow's recordPass). A child holding the next phase does not
 	// change the count. Seed a request a released daemon could have written during testing,
 	// then fail the testing step by its check's state with a hook configured for every backward move.
-	t.Run("the tester's fail at a head conflicting with its base, its merge forward open, counts the pass, no pair and no hook", func(t *testing.T) {
+	t.Run("the testing step's fail at a head conflicting with its base, its merge forward open, counts the pass, no pair and no hook", func(t *testing.T) {
 		conflictAsked := func(t *testing.T, pool *pgxpool.Pool) {
 			pwConflicting(t, pool)
 			pwSeedForward(t, pool, pwAsked(phase.Testing, false))
 		}
-		pwHoldsMove(t, pwMove{name: "the tester's fail at a head conflicting with its base", from: phase.Testing, seed: conflictAsked,
+		pwHoldsMove(t, pwMove{name: "the testing step's fail at a head conflicting with its base", from: phase.Testing, seed: conflictAsked,
 			source: "api", fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: "tester",
 				Summary: "a check failed", Commit: pwHead, HandoffRecord: "test-1", HandoffVersion: 1}, tested: "fail",
 			start: phase.Implementing, cause: pwFailedCause, summary: "a check failed", pass: 1})

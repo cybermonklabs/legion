@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
@@ -20,11 +19,10 @@ const phaseVerdictGoneVersion = 20261130205628
 // since a check.state_changed event names its head as one.
 const entryRigHead = "0000000000000000000000000000000000c0ffee"
 
-// testedFact is the check.state_changed event that decides a tester's completion of issue's
-// testing, decoded, and the event id the live consumer would apply it under
-// (checkstatetest.Tested): k1, the head's one check, yes from the tester where passes, and no for a
-// fail where not, at head, the commit the completion names, on acme/widgets where issue has no
-// pull request.
+// testedFact is the decoded check.state_changed event that decides a tester's completion and its
+// synthetic event id (checkstatetest.Tested): k1, the head's one check, yes from the tester where
+// passes, and no for a fail where not, at head, the commit the completion names, on acme/widgets
+// where issue has no pull request.
 func testedFact(t *testing.T, pool store.TxPool, issue, head string, passes bool) (intake.DispatchCheckState, string) {
 	t.Helper()
 	return checkstatetest.Tested(t, pool, issue, "acme/widgets", head, passes)
@@ -40,8 +38,5 @@ func testedAs(t *testing.T, pool store.TxPool, issue, head string, passes bool, 
 	if len(handlers) == 0 {
 		handlers = []intake.Handler{workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger())}
 	}
-	fact, id := testedFact(t, pool, issue, head, passes)
-	if result, err := intake.ApplyFact(context.Background(), pool, "dispatch", id, fact, handlers...); err != nil || result.Refusal != nil {
-		t.Fatalf("apply the state event %s: %+v, %v", id, result.Refusal, err)
-	}
+	checkstatetest.ApplyTested(t, pool, issue, "acme/widgets", head, passes, handlers...)
 }

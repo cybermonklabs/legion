@@ -131,6 +131,6 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	}
 	testedAs(t, h, parent, headSHA, true)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass on the head merged with its base",
-		Verdict: "pass", Commit: headSHA, HandoffID: tester.writeHandoff("test", 2), HandoffVersion: 2}))
+		Commit: headSHA, HandoffID: tester.writeHandoff("test", 2), HandoffVersion: 2}))
 	assertIssuePhase(t, h, phase.Reviewing)
 }

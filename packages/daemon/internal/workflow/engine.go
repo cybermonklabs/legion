@@ -1177,11 +1177,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 		return intake.Result{Refusal: late}, nil
 	}
-	// The step a tester's completion names for its task to return to (returnTo) is judged here,
-	// before anything is written, against the task's steps as they stand: a step the task cannot go
-	// back to is refused (RETURN_REFUSED). The move reads no verdict, so the step is kept with the
-	// completion below, and the testing move reads it when the check states fail the step
-	// (decideTesting), whether they stand now or arrive in a later state event.
+	// Refuse a return step (RETURN_REFUSED) that the task cannot go back to before writing anything.
 	if refusal, err := e.refusedReturn(ctx, tx, *issue, fact, reported); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}

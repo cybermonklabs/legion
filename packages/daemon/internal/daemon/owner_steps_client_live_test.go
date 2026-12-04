@@ -176,20 +176,17 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		}
 	})
 
-	// A tester's completion names the verdict the route holds it to, which moves nothing: the check
-	// state of the head it tested decides its step, and the store holds the state before the
-	// completion, as Dispatch's event of the tester's result puts it there (testedAs). With the
-	// state a fail, the tester's handoff_complete naming returnTo 1 returns the task to the
-	// planner. With none named, or with the step it names left unread, the fail would return it
-	// to the implementer.
+	// The tester completes without a verdict. The store already holds the check state at the
+	// tested head (testedAs). When that state fails the step, handoff_complete naming returnTo 1
+	// returns the task to the planner. With no step named, the fail returns it to the implementer.
 	l.check("client-return-to", func() {
 		l.runStep("implementer", answerPass, phase.Testing)
 		tester := l.worker(claim.RoleTester)
 		tester.take()
 		testedAs(t, l.st.Pool(), l.key, stepRecordsHead, false)
-		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "verdict": "fail", "return_to": 1}, l.report(tester))
+		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "return_to": 1}, l.report(tester))
 		if !outcome.OK {
-			t.Fatalf("the tester's handoff_complete with verdict fail and return_to 1, on a failing check, %s, want it taken", outcome)
+			t.Fatalf("the tester's handoff_complete with return_to 1, on a failing check, %s, want it taken", outcome)
 		}
 		tester.endTurn()
 		l.waitPhase(phase.Planning)
@@ -198,7 +195,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			!slices.ContainsFunc(starts, func(s string) bool { return strings.HasPrefix(s, "a step 2 starts 1 ") }) {
 			t.Fatalf("%s's step starts after the return are %v, want task a's step 1, the planner, started a second time and step 2, the implementer, once", planned, starts)
 		}
-		l.note("executePhaseOp handoff_complete {verdict fail, return_to 1} by the tester, its check failing at %s: %s; %s stands in planning, task a's step 1 started again and step 2 not (%v)",
+		l.note("executePhaseOp handoff_complete {return_to 1} by the tester, its check failing at %s: %s; %s stands in planning, task a's step 1 started again and step 2 not (%v)",
 			stepRecordsHead, outcome, planned, starts)
 	})
 
@@ -214,16 +211,16 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		tester := l.worker(claim.RoleTester)
 		tester.take()
 		testedAs(t, l.st.Pool(), l.key, stepRecordsHead, false)
-		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "verdict": "fail", "return_to": 3}, l.report(tester))
+		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "return_to": 3}, l.report(tester))
 		if err := refused(outcome, http.StatusConflict, "RETURN_REFUSED"); err != nil {
 			t.Fatalf("return_to 3, the tester's own place: %v", err)
 		}
 		if got := phase.Phase(l.d.state().Issues[returnRefused].Phase); got != phase.Testing {
 			t.Fatalf("%s stands in %s after the refused return, want testing", returnRefused, got)
 		}
-		l.note("control: handoff_complete {verdict fail, return_to 3} %s; %s still stands in testing, so the check of client-return-to fails on it", outcome, returnRefused)
+		l.note("control: handoff_complete {return_to 3} %s; %s still stands in testing, so the check of client-return-to fails on it", outcome, returnRefused)
 		testedAs(t, l.st.Pool(), l.key, stepRecordsHead, true)
-		taken = l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
+		taken = l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds"}, l.report(tester))
 		if !taken.OK {
 			t.Fatalf("the tester's pass after the refused return %s, want it taken", taken)
 		}
@@ -324,7 +321,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	l.check("client-stopped-report-refused", func() {
 		tester := l.worker(claim.RoleTester)
 		testedAs(t, l.st.Pool(), l.key, stepRecordsHead, true)
-		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
+		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds"}, l.report(tester))
 		if err := refused(outcome, http.StatusConflict, "TASK_STOPPED"); err != nil {
 			t.Fatalf("the stopped task's report: %v", err)
 		}

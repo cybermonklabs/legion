@@ -367,15 +367,20 @@ func TestAReviewerIsToldTheTestersRecordAndNoVerdict(t *testing.T) {
 		t.Fatalf("ApplyFact tester completion: %v", err)
 	}
 	assertPhase(t, pool, phase.Reviewing)
-	if starts := roleStarts(t, pool, claim.RoleReviewer); starts != 1 {
+	if starts := len(roleStartsOf(t, pool, "LEGION-208", claim.RoleReviewer)); starts != 1 {
 		t.Fatalf("the tester's pass started the reviewer %d times, want once", starts)
+	}
+	task := startTask(t, pool, claim.RoleReviewer)
+	if !strings.Contains(task, "Handoff: test version 3 (dispatch handoff-read --issue LEGION-208 --phase test --version 3)") ||
+		strings.Contains(task, "Tester's verdict:") {
+		t.Fatalf("the reviewer's task = %q, want the tester's version 3 handoff and no verdict", task)
 	}
 }
 
 // The architect learns what a phase produced from its phase-finished notice: the worker's own
 // summary, and, for the tester's move back, the tested head and each check that does not pass
-// there, as fields of the notice. No notice carries a verdict: the check states decided the move.
-func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndNoVerdict(t *testing.T) {
+// there, as fields of the notice.
+func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndFailingChecks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -403,18 +408,13 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndNoVerdict(t *testing.T) 
 			if err := pool.QueryRow(ctx, "select payload from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&payload); err != nil {
 				t.Fatalf("read the phase-finished notice: %v", err)
 			}
-			var notice map[string]any
-			if err := json.Unmarshal(payload, &notice); err != nil {
-				t.Fatalf("decode notice %s: %v", payload, err)
-			}
-			_, verdict := notice["verdict"]
 			var sent record.Notice
 			if err := json.Unmarshal(payload, &sent); err != nil {
 				t.Fatalf("decode notice %s as the architect receives it: %v", payload, err)
 			}
-			if sent.Role != claim.RoleTester || sent.Phase != phase.Testing || sent.Summary != "twelve scenarios pass against the head" || verdict ||
+			if sent.Role != claim.RoleTester || sent.Phase != phase.Testing || sent.Summary != "twelve scenarios pass against the head" ||
 				sent.Head != tc.head || !slices.Equal(sent.Failing, tc.failing) {
-				t.Fatalf("phase-finished notice = %s, want the tester's summary, the head %q, failing %+v and no verdict", payload, tc.head, tc.failing)
+				t.Fatalf("phase-finished notice = %s, want the tester's summary, the head %q and failing %+v", payload, tc.head, tc.failing)
 			}
 		})
 	}

@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
     Daemon API contract entry `20261130212544` testing-moves-by-check-states: Dispatch's check
-    states at the tested head decide the testing phase, and the tester's verdict
-    moves nothing. A tester still completes with `pass` or `fail`, which the daemon API holds to that
-    shape and no longer passes to the workflow; the completion names its `test` record, whose
-    `check_states_serial` the daemon keeps on the tester's row. The workflow holds each
+    states at the tested head decide the testing phase. The route refuses a phase completion with
+    a verdict from a plugin at or above contract entry `20261201005038` (`VERDICT_NOT_TAKEN`);
+    it takes an older tester's completion and ignores its verdict. The completion names its `test`
+    record, whose `check_states_serial` the daemon keeps on the tester's row. The workflow holds each
     `check.state_changed` event of an issue it records (the head's set of checks, the check's state
     and the event's serial, which the decoder now requires from 1 up) in the event's own transaction.
     The move waits until the daemon holds every state event of the issue through the record's serial;

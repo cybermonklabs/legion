@@ -735,21 +735,17 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 		return unreadable(fmt.Sprintf("payload head %q is not 40 lowercase hex digits", payload.Head))
 	case !cicase.Known(payload.CICase) && !contractWord.MatchString(payload.CICase):
 		return unreadable(fmt.Sprintf("payload ci_case %q is no case the event's schema accepts, nor a word a later schema could add", payload.CICase))
+	case payload.Check == nil && payload.State != nil:
+		return unreadable(fmt.Sprintf("payload has state %q of no check", *payload.State))
+	case payload.Check != nil && payload.State == nil:
+		return unreadable(fmt.Sprintf("payload has no state of check %q", *payload.Check))
 	}
-	if payload.Check == nil {
-		if payload.State != nil {
-			return unreadable(fmt.Sprintf("payload has state %q of no check", *payload.State))
+	if payload.State != nil {
+		known, err := dispatchCheckStateWord(*payload.State)
+		if err != nil {
+			return nil, err
 		}
-	} else {
-		if payload.State == nil {
-			return unreadable(fmt.Sprintf("payload has no state of check %q", *payload.Check))
-		}
-		switch *payload.State {
-		case "yes", "no", "unknown":
-		default:
-			if contractWord.MatchString(*payload.State) {
-				return nil, fmt.Errorf("Dispatch check.state_changed payload state %q is not yes, no or unknown: %w", *payload.State, ErrUnknownCheckStateWord)
-			}
+		if !known {
 			return unreadable(fmt.Sprintf("payload state %q is not yes, no or unknown", *payload.State))
 		}
 		fact.Check, fact.State = *payload.Check, *payload.State
@@ -758,6 +754,19 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 	fact.Reason, fact.Roles, fact.CICase = payload.Reason, payload.Roles, payload.CICase
 	noteUnknownCICase(payload.CICase, unread)
 	return fact, nil
+}
+
+// dispatchCheckStateWord reports whether this release knows state. A word of a later contract
+// returns ErrUnknownCheckStateWord; a value outside the form of a state word is unreadable.
+func dispatchCheckStateWord(state string) (bool, error) {
+	switch state {
+	case "yes", "no", "unknown":
+		return true, nil
+	}
+	if contractWord.MatchString(state) {
+		return false, fmt.Errorf("Dispatch check.state_changed payload state %q is not yes, no or unknown: %w", state, ErrUnknownCheckStateWord)
+	}
+	return false, nil
 }
 
 // noteUnknownCICase names ciCase in unread where it is a case outside the closed list this

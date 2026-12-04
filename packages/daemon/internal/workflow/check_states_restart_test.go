@@ -84,10 +84,10 @@ func TestATestersClaimFailingAfterItsCompletionHoldsNothing(t *testing.T) {
 
 		r.states(headOne, 2, ofSet(passOf("k2", "tester"), "k1", "k2"))
 		assertPhase(t, r.pool, phase.Reviewing)
-		if starts := roleStarts(t, r.pool, claim.RoleTester); starts != 0 {
+		if starts := len(roleStartsOf(t, r.pool, "LEGION-208", claim.RoleTester)); starts != 0 {
 			t.Fatalf("the tester was started %d times, want none: its completion decided the move", starts)
 		}
-		if starts := roleStarts(t, r.pool, claim.RoleReviewer); starts != 1 {
+		if starts := len(roleStartsOf(t, r.pool, "LEGION-208", claim.RoleReviewer)); starts != 1 {
 			t.Fatalf("the move started the reviewer %d times, want once", starts)
 		}
 	})

@@ -977,7 +977,7 @@ primary_issue() {
   assert_round_handoff "$root_issue" 3
   assert_handoff_record "$root_issue" implementer implementing 3
   wait_for_worker "$root_issue" tester
-  send_agent "$root_issue" tester "Stage 3 proof final test: verify pull request #$pr_number, record the tester pass handoff, then complete it."
+  send_agent "$root_issue" tester "Stage 3 proof final test: verify pull request #$pr_number. Record the check result at the tested commit and write the test handoff. Complete the phase without a verdict."
   wait_for_phase "$root_issue" reviewing
   assert_handoff_record "$root_issue" tester testing 3
   wait_for_worker "$root_issue" reviewer
