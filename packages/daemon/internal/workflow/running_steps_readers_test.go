@@ -246,19 +246,29 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		issue := strandedIssue(key, key, phase.Implementing)
 		issue.Running = stored.Running
 		var claims []supervise.Claim
+		var want []claim.Token
 		saved := map[claim.Token]supervise.Claim{}
-		for _, role := range roles {
-			c := strandedClaim(t, key, key, role, supervise.StateFailed)
-			claims = append(claims, c)
-			saved[c.Token] = c
+		for i, role := range roles {
+			agent := strandedClaim(t, key, key, role, supervise.StateFailed)
+			agent.Token = agentClaim(t, key, claim.Agent(string(role)+"-"+[]string{"a", "b", "c"}[i]))
+			own := strandedClaim(t, key, key, role, supervise.StateFailed)
+			claims = append(claims, agent, own)
+			saved[agent.Token], saved[own.Token] = agent, own
+			if slices.Contains(reached, role) {
+				want = append(want, agent.Token)
+			}
 		}
 		s := &strandedStore{issues: []record.Issue{issue}, slots: slotsOf(key), claims: saved}
 		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims, nil, strandedNow)
 		if err != nil {
 			t.Fatalf("Stranded: %v", err)
 		}
-		if want := claims[:2]; !slices.Equal(names(got), names(want)) {
-			t.Fatalf("stranded = %v, want %v: each running step's failed claim once", names(got), names(want))
+		var gotTokens []claim.Token
+		for _, c := range got {
+			gotTokens = append(gotTokens, c.Token)
+		}
+		if !slices.Equal(gotTokens, want) {
+			t.Fatalf("stranded = %v, want %v: each running step's failed agent once", gotTokens, want)
 		}
 	})
 
