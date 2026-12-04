@@ -65,6 +65,7 @@ import {
   VIEWS_FOCUS,
 } from "./issue-page-n-documents";
 import { viewportAt } from "./issue-page-p";
+import { modKey } from "./keyboard-palette";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -875,7 +876,8 @@ function viewName(view: OpenedView): string {
  *    its widest (`widestDetails`) More holds Verification, Plan, Decisions, Threads and Documents,
  *    never Dashboard or Spec, which the row keeps from its start; at 390 px there is no More;
  * 5. its chord, `t` and the view's key (`OPENING_CHORDS`): every view, at both widths;
- * 6. the palette's row of that chord (`PALETTE_ROWS`), opened by `Control+k`: every view, at both
+ * 6. the palette's row of that chord (`PALETTE_ROWS`), opened by the page's `$mod` and `k`
+ *    (`modKey`: Meta on the phone's iPhone user agent, Control at 1440 px): every view, at both
  *    widths;
  * 7. a brief row of Contents (`IssueThreeThings.tsx`'s `BriefRow`), which turns Plan or
  *    Verification on, the two views it has a row for: in the Contents pane at 1440 px, and in the
@@ -930,8 +932,9 @@ const VIEW_OPENINGS: readonly ViewOpening[] = [
     open: async ({ at, page, view }) => {
       const label = PALETTE_ROWS[view];
       const palette = page.getByRole("dialog", { name: "Search" });
-      await page.keyboard.press("Control+k");
-      await expect(palette, `Control+k opens no palette ${at}`).toBeVisible();
+      const chord = `${await modKey(page)}+k`;
+      await page.keyboard.press(chord);
+      await expect(palette, `${chord} opens no palette ${at}`).toBeVisible();
       await palette.getByRole("combobox", { name: "Search" }).fill(label);
       const row = palette.getByRole("option", {
         name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`, "u"),
