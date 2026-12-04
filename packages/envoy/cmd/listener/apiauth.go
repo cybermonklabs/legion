@@ -254,13 +254,12 @@ func identityRefusal(err error, reason string) error {
 
 // refuseIdentityToken answers an identity token this listener did not admit. A token the verifier
 // reached no verdict on, because the issuer's discovery or key set could not be read
-// (oidc.ErrIssuerUnavailable), is the 503 with Retry-After: 1 a broker token the broker could not
-// be asked about gets (refuseBrokerToken): the listener could not run the check, which is its own
-// failure rather than the token's. A 401 would tell Dispatch's client that its identity token was
-// refused (internal/dispatch/envoy, Client.do). The 503 carries listenerwire.CodeIdentityUnchecked,
-// which tells Dispatch's client that nothing was done and that it may make the call again after
-// the Retry-After, where that wait ends within the call's window counted from its first try
-// (Client.do). Every other outcome is a 401.
+// (oidc.ErrIssuerUnavailable), gets a 503 with Retry-After: 1: the listener could not run the
+// check, which is its own failure rather than the token's. A 401 would tell Dispatch's client
+// that its identity token was refused (internal/dispatch/envoy, Client.do). The 503 carries
+// listenerwire.CodeIdentityUnchecked, which tells Dispatch's client that nothing was done and
+// that it may make the call again after the Retry-After, where that wait ends within the call's
+// window counted from its first try (Client.do). Every other outcome is a 401.
 func refuseIdentityToken(w http.ResponseWriter, err error) {
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		w.Header().Set("Retry-After", "1")
