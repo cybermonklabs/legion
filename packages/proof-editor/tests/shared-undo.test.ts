@@ -3,6 +3,7 @@ import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
 import type { Node } from "@milkdown/kit/prose/model";
 import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { isPendingPictureAddress } from "@legion/contracts";
 import { yDocToProsemirrorJSON, ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR, blockIdOf } from "../src/lib-headless.js";
@@ -171,6 +172,52 @@ for (const item of ["delete-row", "delete-column"] as const) {
             ["dispatchAsk", "ask-a1"],
           ]);
         }
+      },
+      SHARED
+    );
+  });
+}
+
+for (const landed of [false, true]) {
+  test(`${landed ? "U5" : "U4"}: undo after the peer's edit and redo the ${landed ? "stored" : "pending"} picture`, async () => {
+    await withTwoEditors(
+      DOCUMENT,
+      (room) => {
+        const { alice, aliceHandle, sync } = room;
+        const stored = "dispatch://EXAMPLE-1/artifact/shot-png@v1";
+        const line = `![shot.png](${stored})`;
+        const addresses: string[] = [];
+        aliceHandle.setInsertHost({
+          receiveFiles(_files, pictures) { addresses.push(...pictures.map(({ address }) => address)); },
+        });
+        const at = endOfParagraph(alice.state.doc, 0);
+        alice.dispatch(alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at)));
+        const before = alice.state.doc;
+        const clipboardData = new window.DataTransfer();
+        clipboardData.items.add(new window.File(["png"], "shot.png", { type: "image/png" }));
+        alice.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData, cancelable: true }));
+        expect(addresses).toHaveLength(1);
+        const [pending] = addresses;
+        expect(isPendingPictureAddress(pending)).toBe(true);
+        if (landed) expect(aliceHandle.resolvePendingPicture(pending, line)).toBe(true);
+        expect(managerOf(alice).undoStack).toHaveLength(1);
+        const after = alice.state.doc;
+        sync();
+        peerWord(room);
+        const withWord = (doc: Node) =>
+          EditorState.create({ doc }).tr.insertText("W", endOfParagraph(doc, 1) - "Bravo".length).doc;
+        expectDocument(room, withWord(after));
+        expect(press(alice, "Mod-z").defaultPrevented).toBe(true);
+        sync();
+        expectDocument(room, withWord(before));
+        if (!landed) expect(aliceHandle.resolvePendingPicture(pending, line)).toBe(false);
+        expect(press(alice, "Mod-Shift-z").defaultPrevented).toBe(true);
+        sync();
+        expectDocument(room, withWord(after));
+        expect(alice.state.doc.nodeAt(at)?.attrs).toEqual({
+          src: landed ? stored : pending, alt: "shot.png", title: "",
+        });
+        expect(addresses).toHaveLength(1);
       },
       SHARED
     );

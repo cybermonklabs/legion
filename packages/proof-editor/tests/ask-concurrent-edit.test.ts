@@ -7,13 +7,16 @@
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { pendingPictureAddress } from "@legion/contracts";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
+import { PENDING_PICTURE_SETTLE_META } from "../src/file-insertion";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
+import { withTwoEditors } from "./two-editors";
 
 const ASK_DOC = "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n- After\n:::\n";
 /** Every word of `ASK_DOC` and of the list a collaborator adds to its ask. */
@@ -695,6 +698,50 @@ test("deleting an image-only paragraph of a broken ask the selection does not to
       expect(yAskChildren(ydoc)).toEqual(["paragraph", "bullet_list", "paragraph"]);
     },
     { blockSchema }
+  );
+});
+
+test("P4b: a settlement cannot delete a stored image, another pending image or text from a broken ask", async () => {
+  const pending = pendingPictureAddress("11111111-1111-1111-1111-111111111111");
+  const other = pendingPictureAddress("22222222-2222-2222-2222-222222222222");
+  const stored = "dispatch://EXAMPLE-1/artifact/shot-png@v1";
+  await withTwoEditors(
+    "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n:::\n",
+    ({ alice: view, aliceDoc: ydoc, server, sync }) => {
+      const ask = requireYAsk(server);
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.setAttribute(BLOCK_ID_ATTR, "33333333-3333-3333-3333-333333333333");
+      const pictures = [pending, other, stored].map((src) => {
+        const node = new Y.XmlElement("image");
+        node.setAttribute("src", src);
+        node.setAttribute("alt", "shot.png");
+        return node;
+      });
+      paragraph.insert(0, [...pictures, new Y.XmlText("kept")]);
+      ask.insert(ask.length, [paragraph]);
+      sync();
+
+      const before = view.state.doc;
+      const sharedBefore = ydoc.getXmlFragment("prosemirror").toString();
+      const positions: number[] = [];
+      before.descendants((node, pos) => {
+        if (node.type.name === "image" || node.text === "kept") positions.push(pos);
+      });
+      expect(positions).toHaveLength(4);
+      const [first, ...unrelated] = positions;
+      for (const at of unrelated) {
+        view.dispatch(
+          view.state.tr.delete(at, at + 1).delete(first, first + 1)
+            .setMeta(PENDING_PICTURE_SETTLE_META, pending)
+        );
+        expect(view.state.doc).toBe(before);
+        expect(ydoc.getXmlFragment("prosemirror").toString()).toBe(sharedBefore);
+      }
+      view.dispatch(view.state.tr.delete(first, first + 1).setMeta(PENDING_PICTURE_SETTLE_META, pending));
+      expect(view.state.doc === before).toBe(false);
+      expect(ydoc.getXmlFragment("prosemirror").toString()).not.toContain(pending);
+    },
+    { blockSchema, undo: "shared", awareness: true }
   );
 });
 

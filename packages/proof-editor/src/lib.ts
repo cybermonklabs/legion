@@ -150,7 +150,16 @@ import type { EditorReferencePicker, ReferenceInsertion } from './reference-pick
 import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
 import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 import { menuKeyDown } from './editor-menu';
-import { type EditorInsertHost, setEditorInsertHost } from './file-insertion';
+import {
+  type EditorInsertHost,
+  fileIntakePlugin,
+  insertPendingPicture,
+  type PendingPicture,
+  removePendingPicture,
+  resolvePendingPicture,
+  type RetryPlace,
+  setEditorInsertHost,
+} from './file-insertion';
 import { insertMenuPlugin } from './insert-menu';
 import { tableMenuPlugin } from './table-menu';
 
@@ -160,7 +169,7 @@ export type { RemarkOutcome, RemarkRefusal, RetypedMark, RetypeRefusal, RetypeOu
 export type { BlockWidget, ChangeDecorations, TextDecoration } from './editor-change-decorations';
 export type { EditorReferences, OfferedReference, ReferenceCandidate, ReferenceTarget } from './reference-decorations';
 export type { EditorReferencePicker, ReferenceInsertion, ReferencePickerCaret } from './reference-picker';
-export type { EditorInsertHost, PendingPicture } from './file-insertion';
+export type { EditorInsertHost, PendingPicture, RetryPlace } from './file-insertion';
 export type { BlockMark } from './editor-highlights';
 export type { DocumentJSON, DocumentMarkJSON } from './document-json';
 export type {
@@ -381,6 +390,12 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   insertReference(insertion: ReferenceInsertion): boolean;
   /** Enables the document menus with this file host. Null removes the host. */
   setInsertHost(host: EditorInsertHost | null): void;
+  /** Replaces pending images with the stored picture address or a bare file reference. */
+  resolvePendingPicture(address: string, markdown: string): boolean;
+  /** Removes pending images and keeps the first image's place for Retry. */
+  removePendingPicture(address: string): RetryPlace | undefined;
+  /** Re-inserts a pending image at its kept place for Retry. */
+  insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   /** The stable id of the block containing the selection head, if any. */
   blockIdAtSelection(): string | null;
   /**
@@ -728,6 +743,7 @@ async function theConstruction(
     .use(tableRepairPlugin)
     .use(tableMenuPlugin)
     .use(insertMenuPlugin)
+    .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
@@ -944,6 +960,16 @@ async function theConstruction(
     },
     setInsertHost(host: EditorInsertHost | null): void {
       if (alive) setEditorInsertHost(view, host);
+    },
+    resolvePendingPicture(address, markdown) {
+      return alive && !view.isDestroyed &&
+        resolvePendingPicture(view, editor.ctx.get(parserCtx), address, markdown);
+    },
+    removePendingPicture(address) {
+      return alive ? removePendingPicture(view, address) : undefined;
+    },
+    insertPendingPicture(place, picture) {
+      return alive && insertPendingPicture(view, place, picture);
     },
     blockIdAtSelection(): string | null {
       const $head = view.state.selection.$head;

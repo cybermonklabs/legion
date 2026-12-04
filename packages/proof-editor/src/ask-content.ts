@@ -1,3 +1,4 @@
+import { isPendingPictureAddress } from "@legion/contracts";
 import { $prose } from "@milkdown/kit/utils";
 import { isHistoryTransaction } from "@milkdown/prose/history";
 import type { Fragment, NodeType, ResolvedPos, Schema } from "@milkdown/prose/model";
@@ -5,6 +6,7 @@ import { type EditorState, Plugin, TextSelection, type Transaction } from "@milk
 import { dropPoint } from "@milkdown/prose/transform";
 import type { EditorProps, EditorView } from "@milkdown/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
+import { PENDING_PICTURE_SETTLE_META } from "./file-insertion";
 
 /**
  * Makes `schema`'s `ask` node (when it has one), and every node a typed block's `parents` name (a
@@ -240,12 +242,15 @@ function dropsUnselectedAskBlock(tr: Transaction, state: EditorState, askPos: nu
     contentTo = map.map(contentTo, 1);
   }
   const { from, to } = state.selection;
+  const address: unknown = tr.getMeta(PENDING_PICTURE_SETTLE_META);
+  const pending = typeof address === "string" && isPendingPictureAddress(address) ? address : null;
   let dropped = false;
   ask.forEach((block, offset) => {
     const start = askPos + 1 + offset;
     if (dropped || (start + block.nodeSize > from && start < to)) return;
     state.doc.nodesBetween(start, start + block.nodeSize, (node, pos) => {
       if (dropped || !node.isLeaf) return !dropped;
+      if (pending !== null && node.type.name === "image" && node.attrs.src === pending) return false;
       // A leaf unit `[at, at + 1]` is deleted when a step's deleted range ends at or spans its
       // end (`deletedBefore`, the end mapped to the left); an insertion at either side, which
       // `deletedAfter` also reports at the insertion point, deletes nothing.
