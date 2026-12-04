@@ -1,0 +1,26 @@
+{
+  "header": {
+    "base": "6fe28d84be4f",
+    "sources": [
+      {
+        "recording": "packages/dispatch/e2e/__recordings__/stub/nav/issue-tabs-are-url-driven-and-keyboard-navigable-and-titles-follow-direct-issue-routes-pr.har",
+        "command": "bun run e2e:stub:record -- nav.stub"
+      }
+    ],
+    "taken": "A refusal answered 404, in the ErrorBody envelope."
+  },
+  "answers": [
+    {
+      "recording": "packages/dispatch/e2e/__recordings__/stub/nav/issue-tabs-are-url-driven-and-keyboard-navigable-and-titles-follow-direct-issue-routes-pr.har",
+      "request": {
+        "method": "GET",
+        "url": "/api/v1/issues/CORE-999"
+      },
+      "response": {
+        "status": 404,
+        "contentType": "application/json",
+        "text": "{\"code\":\"NOT_FOUND\",\"error\":\"not found\"}\n"
+      }
+    }
+  ]
+}

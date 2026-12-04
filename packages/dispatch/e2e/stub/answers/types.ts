@@ -43,10 +43,12 @@ export interface StateDefinition<Ids extends IdMap = IdMap, Scene = unknown> {
   readonly id: string;
   /** Deterministic ids served to the browser so every row's scene needs no recording. */
   readonly fixed: Ids;
+  // `relations` and `scene` are methods, whose parameter TypeScript compares both ways, so a
+  // state typed by its own ids is still a `RegisteredState` that `states.ts` and the cores take.
   /** Relations built from an id map (fixed ids in the browser, real ids in the value test). */
-  readonly relations: (ids: Ids) => StateRelations;
+  relations(ids: Ids): StateRelations;
   /** The `scene` handed to spec rows, derived from an id map. */
-  readonly scene: (ids: Ids) => Scene;
+  scene(ids: Ids): Scene;
   /** Builds this state on the real server and returns its server-minted id map. */
   readonly make: (harness: StateHarness) => Promise<Ids>;
 }
