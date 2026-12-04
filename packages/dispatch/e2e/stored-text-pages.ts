@@ -11,8 +11,8 @@
  *
  *  An exclusion is one of three kinds: a text Dispatch does not store (a live turn's streamed
  *  frames); an edit path, where the writer's editor takes the stored text in as Markdown; and a
- *  page whose answer carries no tree at this head (`/people/:login`, until INFRA-7366's
- *  person-node tree), which is excluded until it does.
+ *  page whose answer carries no tree at this head (`/people/:login`, until
+ *  cybermonklabs/legion#6887 adds the person-node tree), which is excluded until it does.
  *
  *  This module holds data only, and imports types alone, so the bun test reads it without
  *  Playwright and the browser spec reads it without the web build. */
@@ -39,7 +39,6 @@ export const storedTextSurfaces = [
   "the Broadcasts page",
   "a component's page",
   "the architecture page, into a component",
-  "the related panel",
   "the new issue page's tree rows",
   "a target's name, on the new issue page's Dashboard",
   "the spec filter",
@@ -150,16 +149,10 @@ const issueViewSurfaces = new Set<StoredTextSurface>(
 export const storedTextRoutes = {
   "*": { drawsNoStoredText: true, surfaces: ["the not-found page"] },
   // `/replies` is no route of its own: the router sends it to the Inbox's reply rows
-  // (`app.tsx`'s `<Navigate>`), so the Replies page is the Inbox's, and so are the palette and the
-  // create dialog the walk opens over it.
+  // (`app.tsx`'s `<Navigate>`), so the Replies page is the Inbox's, and so is the palette the
+  // walk opens over it.
   "/": {
-    surfaces: [
-      "the Inbox",
-      "the search palette",
-      "the Replies page",
-      "the related panel",
-      "an approval in the Inbox",
-    ],
+    surfaces: ["the Inbox", "the search palette", "the Replies page", "an approval in the Inbox"],
   },
   "/agents": { surfaces: ["the Agents page"] },
   "/agents/:sessionId/artifacts/:slug": { surfaces: ["an agent's artifact page"] },
@@ -168,9 +161,8 @@ export const storedTextRoutes = {
       "A live turn's streamed text frames, a frame that repeats a stored message's body " +
       "included, are the session's transcript, which Dispatch does not store, and carry no " +
       "tree; nor does the reasoning beside them (`UNTREED_ROWS`' `agent-turn-reasoning`, " +
-      "web/src/features/refs/surface-lists.test.ts; " +
-      "dispatch://INFRA-7678/comment/de5e2580-65e2-45bb-901c-89f4d371fcab). The messages and " +
-      "replies Dispatch stores are walked with the session's stream turned off.",
+      "web/src/features/refs/surface-lists.test.ts). The messages and replies Dispatch stores " +
+      "are walked with the session's stream turned off.",
     surfaces: ["the live agent page (stored messages and replies)"],
   },
   "/agents/broadcasts": { surfaces: ["the Broadcasts page"] },
@@ -187,8 +179,8 @@ export const storedTextRoutes = {
   "/machines/:machine": { drawsNoStoredText: true, surfaces: ["a machine's page"] },
   "/people/:login": {
     excluded:
-      "The person nodes read sends each node's first line with no tree until INFRA-7366's " +
-      "person-node tree (cybermonklabs/legion#6887), so the page parses it " +
+      "The person nodes read sends each node's first line with no tree until " +
+      "cybermonklabs/legion#6887 adds it, so the page parses it " +
       "(web/src/features/people/PersonPage.tsx, `UNTREED_ROWS`' `person-node-title`).",
     surfaces: [],
   },

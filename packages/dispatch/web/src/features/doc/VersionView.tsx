@@ -88,9 +88,9 @@ export function VersionView({
   // The server's reading of this version's text, in its version mode: what the editor draws,
   // with no parse of its own.
   const tree = isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined;
-  // The version's own markdown, beside its display tree; `features/refs/display-reading.ts`
-  // (`storedTextChoice`) decides whether the read-only editor draws the tree or imports the
-  // markdown when no tree is present.
+  // The version's own markdown, which draws it where no reading arrived: a stored text with no
+  // tree is parsed rather than refused. Telling a reader the version could not be loaded, where
+  // the document is right there in the answer, is the one reading this view must not make.
   const markdown = isText(versionQuery.data) ? versionQuery.data.markdown : undefined;
   // Where a `#id` in this version's text resolves: the document it is a version of, whose
   // latest version's question blocks declare the asks it names, as the server reads them.
@@ -165,14 +165,13 @@ export function VersionView({
         editor.destroy();
         return;
       }
-      // `features/refs/display-reading.ts` (`storedTextChoice`) chooses the display tree or the
-      // editor's own markdown import. A highlight is embedded in a tree, so a version drawn from
-      // its markdown is drawn first and the editor's own reading of it is what the quote is
-      // embedded in: the reader who followed a comment's deep link into a past version sees the
-      // quote marked either way, and is told the range is gone only where the text really no
-      // longer holds it. That reading is read back for a highlight alone: a version nobody
-      // deep-linked into is drawn already, and serializing the whole document again would buy
-      // nothing.
+      // The reading where the answer carried one, and the markdown itself where it carried
+      // none. A highlight is embedded in a tree, so a version drawn from its markdown is drawn
+      // first and the editor's own reading of it is what the quote is embedded in: the reader
+      // who followed a comment's deep link into a past version sees the quote marked either
+      // way, and is told the range is gone only where the text really no longer holds it. That
+      // reading is read back for a highlight alone: a version nobody deep-linked into is drawn
+      // already, and serializing the whole document again would buy nothing.
       const choice = storedTextChoice(markdown, tree);
       // `DisplayTree` is the same JSON `DocumentJSON` describes - one ProseMirror node - typed
       // openly because a response carries whatever the server's schema wrote.

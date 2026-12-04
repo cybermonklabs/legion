@@ -5,10 +5,11 @@
  * The choice: a tree the answer carries, whose `content` is an array, is the reading, and nothing
  * is parsed; an empty stored text (`""`), for which the server builds no tree, reads as
  * `EMPTY_READING` with no parse and no reader loaded; a text with no Markdown and no tree reads
- * as nothing. Only a non-empty text whose answer carries no tree is read from its Markdown: a pod
- * of the build before INFRA-7366 answers some stored texts so, and this module reads them until
- * INFRA-7679 deletes that fallback. It reads them by one of its two lazy readers, each loaded
- * through a dynamic import and each parse counted by the surface that asked (`storedTextParses`):
+ * as nothing. Only a non-empty text whose answer carries no tree is read from its Markdown: a
+ * pod of the build before the server sent these trees answers some stored texts so, and this
+ * module reads them until that fallback is deleted. It reads them by one of its two lazy
+ * readers, each loaded through a dynamic import and each parse counted by the surface that asked
+ * (`storedTextParses`):
  * - the stored-text reader (`features/decision-card/stored-reading.ts`), in a chunk of its own
  *   that only the one `import()` below loads, for a view that reads a text's words: the Contents
  *   line (`issue-page/issue-tree.ts`), a target's name (`issue-page/target-naming.ts`), a change
@@ -32,10 +33,14 @@
  *   `features/refs/parsed-references.ts`, `features/refs/useRenderedMarkdown.tsx`, and the parse
  *   worker `features/refs/markdown-parse.worker.ts`
  * - edit paths: `features/conversation/draft-pills.tsx` and a draft's preview
- * Two rules of the repository's `.dependency-cruiser.json` hold that boundary:
+ * The repository's `.dependency-cruiser.json` defines two rules for that boundary:
  * `stored-reading-only-from-reading-module` (no other production file imports the stored-text
  * reader) and `markdown-parsers-only-in-readers` (no other production file imports a
- * `mdast-util-*` or `micromark-*` package).
+ * `mdast-util-*` or `micromark-*` package). A run of dependency-cruiser with that config reports
+ * a violation of either, where TypeScript is installed beside it as `tools/quality/npm` pins the
+ * two; one run through `bunx` alone loads no TypeScript and reads no `.ts` file. The quality
+ * tool (`tools/quality/internal/tools/depcruise.go`) records only `no-circular` violations, so
+ * no CI job enforces the two rules.
  */
 
 import type { Node as ProseMirrorNode } from "prosemirror-model";
@@ -149,14 +154,17 @@ function subscribeStoredTextReader(listener: () => void): () => void {
   };
 }
 
-function storedTextReaderSnapshot(): StoredTextReaderState {
+/** The lazy stored-text reader's load state now: `"failed"` once its chunk failed to load, which
+ *  `storedTextReading` alone does not tell from a load still running under
+ *  `{ onFailure: "none" }`. */
+export function storedTextReaderState(): StoredTextReaderState {
   return readerState;
 }
 
 /** Subscribes a component or hook to the lazy stored-text reader's load state so memos that read
  *  through `storedTextReading` re-run when the chunk resolves or fails. */
 export function useStoredTextReader(): StoredTextReaderState {
-  return useSyncExternalStore(subscribeStoredTextReader, storedTextReaderSnapshot);
+  return useSyncExternalStore(subscribeStoredTextReader, storedTextReaderState);
 }
 
 /** Starts loading the stored-text reader chunk once and settles when it resolves or fails. A failed
@@ -399,10 +407,10 @@ function sameHeadline(
  * for a text that carries no tree to take the words from. That is the three texts Dispatch does
  * not store — a refused broadcast send's row names its own text on hover
  * (`BroadcastSends.tsx`) — and it is also a stored text whose answer carries no tree: a caller
- * that did not ask for one, or a pod of the build before INFRA-7366 (this module's header). It
- * is parsed (`renderWithEngine`) as a body (`rawHtml: "text"`), so a title made from one holding
- * the `<!-- legion: … -->` footer reads the words before it and nothing of the comment, and
- * other raw HTML reads as the characters the body itself shows.
+ * that did not ask for one, or a pod of the build before the server sent one (this module's
+ * header). It is parsed (`renderWithEngine`) as a body (`rawHtml: "text"`), so a title made from
+ * one holding the `<!-- legion: … -->` footer reads the words before it and nothing of the
+ * comment, and other raw HTML reads as the characters the body itself shows.
  *
  * `naming` is what a caller has resolved for the references the last projection answered; a
  * caller that leaves it out reads every reference as written. A title drawn over one record's

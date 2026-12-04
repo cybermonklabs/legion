@@ -343,8 +343,7 @@ export function PriorityDescription({
   // server's parser takes it whole or the server says nothing of that.
   const writes = canWrite && !unreadable;
   // The tree the editor draws the server's text from (`draw`): none for an editor the reader
-  // writes in, which takes its markdown in; in the read case, `storedTextChoice` from
-  // `features/refs/display-reading.ts` chooses between the server's reading and the markdown.
+  // writes in, which takes its markdown in, and the server's reading for every other.
   const readingChoice = writes ? undefined : storedTextChoice(description, descriptionTree);
   const reading =
     readingChoice !== undefined && "tree" in readingChoice ? readingChoice.tree : undefined;

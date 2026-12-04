@@ -82,14 +82,9 @@ const searchTerm = "astrolabe";
  *  by its address (`Seeded.quotedReference`). */
 const quotedBlock = "A **quoted** paragraph of its own.";
 
-/** The question of an answered ask the related-item check finds. Its rare words are the ones
- *  `relatedDraft` is typed with, and the issue the ask sits on carries none of them, so the ask
- *  itself is what the check offers and the panel shows its state and link
- *  (`e2e/create-issue-decision-claim.e2e.ts` seeds the same shape). */
+/** The question of an ask on an issue of its own, which a comment of the issue cites: today's
+ *  Artifacts tab lists the ask under References by this question. */
 const hangarQuestion = "Which zeppelin hangar stores the blimps over winter?";
-
-/** The title typed into the create dialog, which reaches `hangarQuestion` by those rare words. */
-const relatedDraft = "Zeppelin hangar for the blimps over winter";
 
 /** The reason the spec's reviewer asked for changes with, which the design gate's line under the
  *  issue header's steps draws on every tab of today's issue page. */
@@ -463,11 +458,8 @@ async function seedStoredTexts(): Promise<Seeded> {
     session
   );
 
-  // An answered ask on an issue of its own, which the related-item check behind the create
-  // dialog offers for a title typed with the question's rare words: the panel draws that
-  // answer, and the issue around the ask shares no word with the draft, so the item the check
-  // offers is the ask itself. A comment of the issue cites the ask, which the issue's Artifacts
-  // tab lists under References by the ask's question.
+  // An ask on an issue of its own, which a comment of the issue cites: the issue's Artifacts tab
+  // lists it under References by the ask's question.
   const mast = await createIssue({
     project: "CORE",
     spec: "The mast is repainted each spring, before the sailing season.\n",
@@ -478,11 +470,6 @@ async function seedStoredTexts(): Promise<Seeded> {
     { options: [{ label: "North" }, { label: "South" }], question: hangarQuestion },
     session
   );
-  await answerAsk(hangarAsk.id, {
-    expected_edited_at: null,
-    selected: ["North"],
-    text: "The **northern** one, which holds them all winter.",
-  });
   await createComment(
     issue.key,
     { body: `The hangar question is dispatch://${mast.key}/ask/${hangarAsk.id}.` },
@@ -880,22 +867,6 @@ function surfaces(seeded: Seeded): Surface[] {
         await expect(bold(page, "SPA")).toBeVisible();
       },
       words: async (page) => [await wordsAround(bold(page, "SPA"))],
-    },
-    {
-      name: "the related panel",
-      seeds: [plain("The **northern** one, which holds them all winter.")],
-      show: async (page) => {
-        await page.goto("/");
-        await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
-        await page.locator("body").focus();
-        await page.keyboard.press("c");
-        const dialog = page.getByRole("dialog", { name: "Create issue" });
-        await expect(dialog).toBeVisible();
-        await dialog.getByRole("textbox", { name: "Title" }).fill(relatedDraft);
-        await expect(dialog.getByText("Answered", { exact: true })).toBeVisible();
-        await expect(dialog).not.toContainText("The northern one, which holds them all winter.");
-      },
-      words: async (page) => [await wordsAround(bold(page, "northern"))],
     },
     {
       name: "the new issue page's tree rows",
@@ -1417,7 +1388,7 @@ interface SurfaceWalk {
  * Opens a page of `context`, shows `surface` on it and answers what it parsed and drew.
  *
  * The surface names itself in whatever showing it fails with, and the walk goes on past it: each
- * walk below is one test over forty-nine pages, so the surface that drew nothing has to be in the
+ * walk below is one test over forty-eight pages, so the surface that drew nothing has to be in the
  * failure itself and not only in the line number under it, and a page that drew nothing must not
  * hide what the pages after it did. And the stored text has to stand in place of the document
  * rather than beside an apology for it: a view that gave up and drew its error can still leave the
@@ -1464,7 +1435,7 @@ async function walk(context: BrowserContext, pages: readonly Surface[]): Promise
 /** How long one page of a walk may take on a two-core box: its load, its reads and its waits. */
 const PAGE_DEADLINE_MS = 20_000;
 
-/** How long the seed may take: some forty writes, one wait on the coverage read among them. */
+/** How long the seed may take: fifty-eight writes, one wait on the coverage read among them. */
 const SEED_DEADLINE_MS = 60_000;
 
 /** The deadline of a row that seeds once and walks every surface `walks` times. */
@@ -1476,7 +1447,8 @@ test.beforeEach(async () => {
   await resetDatabase();
 });
 
-// SLOW(>=2s): the seed's forty writes and forty-nine page loads, each waiting for what it draws.
+// SLOW(>=2s): the seed's fifty-eight writes and forty-eight page loads, each waiting for what it
+// draws.
 test("no page that draws stored text parses markdown in either browser engine", async ({
   browser,
 }, testInfo) => {
@@ -1491,11 +1463,11 @@ test("no page that draws stored text parses markdown in either browser engine", 
     // its page, or a surface dropped from `surfaces`, leaves the comparison below green over
     // what remains, so the count the claim rests on is pinned here and moves only deliberately,
     // and the names are the inventory's, which holds every route and view to a surface.
-    expect(pages).toHaveLength(49);
+    expect(pages).toHaveLength(48);
     expect(pages.map((surface) => surface.name)).toEqual([...storedTextSurfaces]);
     const walked = await walk(alice, pages);
-    // One comparison over all forty-nine, so a page that parses, or that drew nothing, is named
-    // beside the forty-eight that do not rather than stopping the walk at the first.
+    // One comparison over all forty-eight, so a page that parses, or that drew nothing, is named
+    // beside the forty-seven that do not rather than stopping the walk at the first.
     expect(walked.map((one) => one.parses)).toEqual(
       pages.map((surface) => ({
         display: 0,
@@ -1521,8 +1493,8 @@ test("no page that draws stored text parses markdown in either browser engine", 
   }
 });
 
-// SLOW(>=2s): the seed's forty writes and two walks of forty-nine page loads, one of them parsing
-// every stored text it draws.
+// SLOW(>=2s): the seed's fifty-eight writes and two walks of forty-eight page loads, one of them
+// parsing every stored text it draws.
 test("the counter sees the parse a text served with no reading costs", async ({
   browser,
 }, testInfo) => {
@@ -1533,7 +1505,7 @@ test("the counter sees the parse a text served with no reading costs", async ({
   // The same list the row above walks, pinned the same way: the control is what says each of
   // those pages falls back to the markdown, so a surface missing from one list is missing from
   // both.
-  expect(pages).toHaveLength(49);
+  expect(pages).toHaveLength(48);
   expect(pages.map((surface) => surface.name)).toEqual([...storedTextSurfaces]);
   const servedContext = await asUser(browser, "alice");
   await countParses(servedContext);

@@ -503,18 +503,17 @@ export function useRenderedMarkdown(
     setIsFallback(false);
     renders.current += 1;
     const render = renders.current;
-    const choice = storedTextChoice(markdown, tree);
-    if ("tree" in choice && choice.tree === EMPTY_READING) {
-      paintedRender.current = render;
+    /** Stops the paint still filling the element and the diagrams the paint before it asked
+     *  for, and forgets both. */
+    const replacePaint = (): void => {
       painting.current?.();
       painting.current = undefined;
       drawing.current?.();
       drawing.current = undefined;
-      wasPending.current = false;
-      painted.current = "";
-      element.replaceChildren();
-      setIsPending(false);
-      setAskHosts(NO_ASK_HOSTS);
+    };
+    /** Runs the passes over what the element holds now (`portalAnchors`) and publishes what the
+     *  portals mount into. */
+    const publishAnchors = (): void => {
       const { pictures: placeholders, references: anchors } = portalAnchors(
         element,
         decorate,
@@ -523,6 +522,17 @@ export function useRenderedMarkdown(
       );
       setReferenceAnchors(anchors);
       setPictureAnchors(placeholders);
+    };
+    const choice = storedTextChoice(markdown, tree);
+    if ("tree" in choice && choice.tree === EMPTY_READING) {
+      paintedRender.current = render;
+      replacePaint();
+      wasPending.current = false;
+      painted.current = "";
+      element.replaceChildren();
+      setIsPending(false);
+      setAskHosts(NO_ASK_HOSTS);
+      publishAnchors();
       onRenderedRef.current?.();
       return;
     }
@@ -553,23 +563,13 @@ export function useRenderedMarkdown(
           }
           element.replaceChildren(document.createTextNode(markdown));
           setAskHosts(NO_ASK_HOSTS);
-          const { pictures: placeholders, references: anchors } = portalAnchors(
-            element,
-            decorate,
-            references,
-            host
-          );
-          setReferenceAnchors(anchors);
-          setPictureAnchors(placeholders);
+          publishAnchors();
           return;
         }
         paintedRender.current = render;
         // The paint this element was being filled by, and the diagrams of the paint before it,
         // belong to what is about to be replaced.
-        painting.current?.();
-        painting.current = undefined;
-        drawing.current?.();
-        drawing.current = undefined;
+        replacePaint();
         const replacesPending = wasPending.current;
         // A frame newer than this source may already be owed, and the element stays marked
         // pending until its answer lands, so that paint replaces a pending element too.
@@ -607,14 +607,7 @@ export function useRenderedMarkdown(
             hosts = collectAskHosts(element, parsed);
           }
           setAskHosts(hosts);
-          const { pictures: placeholders, references: anchors } = portalAnchors(
-            element,
-            decorate,
-            references,
-            host
-          );
-          setReferenceAnchors(anchors);
-          setPictureAnchors(placeholders);
+          publishAnchors();
           if (engine !== undefined && parsed !== undefined) {
             drawing.current = drawMermaidDiagrams(
               element,
