@@ -723,7 +723,7 @@ func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return TaskScope{}, nil, err
 	}
 	// Which tasks stand held, held or stopped, is the one rule record.HeldTasks reads, which a
-	// retry of a held claim reads too (api's heldTaskOfRole); each is taken on its scope.
+	// retry of a held claim reads too (api's heldTaskOfClaim); each is taken on its scope.
 	var held, stopped []TaskScope
 	for _, task := range record.HeldTasks(issue, stored) {
 		s := scopes[slices.IndexFunc(scopes, func(s TaskScope) bool { return s.walk.Task == task.Task })]

@@ -737,12 +737,15 @@ func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase
 
 // HeldTask is a task of an issue's plan whose copy stands held (HeldTasks): its id, the phase its
 // hold is from, the role of its step there (roleAt over the step at its place, the role a retry
-// of it starts, which is never the architect's at admitted: no hold is from admitted), and
+// of it starts, which is never the architect's at admitted: no hold is from admitted), the name of
+// the agent of that step (PlanStep.AgentName), "" where the task is held at no step of the plan,
+// at its retro or its merge, or at a step of the key owner, which name none on the issue, and
 // whether it is stopped, whose hold its stop is.
 type HeldTask struct {
 	Task    string
 	From    phase.Phase
 	Role    claim.Role
+	Agent   claim.Agent
 	Stopped bool
 }
 
@@ -750,7 +753,7 @@ type HeldTask struct {
 // held (StandingOfTask, on the line it walks): a held task, a running task whose issue the release
 // before held from its phase, and a stopped task. It is the one rule of which tasks an owner's
 // decision on a hold is of (the workflow's heldScope) and of which held task a retry of a claim is
-// of (api's heldTaskOfRole). None where stored is nil.
+// of (api's heldTaskOfClaim, by Role and Agent). None where stored is nil.
 func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	if stored == nil {
 		return nil
@@ -764,10 +767,12 @@ func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 			continue
 		}
 		var stepRole claim.Role
-		if task.Place.Kind == PlaceStep && task.Place.Position >= 1 && task.Place.Position <= len(steps) {
-			stepRole = claim.Role(steps[task.Place.Position-1].Role)
+		var agent claim.Agent
+		if step, ok := StepAt(steps, task.Place); ok {
+			stepRole, agent = claim.Role(step.Role), step.AgentName()
 		}
-		held = append(held, HeldTask{Task: task.Task, From: hold.From, Role: roleAt(hold.From, stepRole), Stopped: task.State == TaskStopped})
+		held = append(held, HeldTask{Task: task.Task, From: hold.From, Role: roleAt(hold.From, stepRole), Agent: agent,
+			Stopped: task.State == TaskStopped})
 	}
 	return held
 }

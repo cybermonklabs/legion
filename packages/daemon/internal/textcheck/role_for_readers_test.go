@@ -116,7 +116,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	// merge, which admitted never is (taskWorks).
 	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, test: "TestTwoTasksOfTwoRolesKeepTheirOwnCounts"},
 	// The role of a held task's step at the phase its hold is from, which a retry of a held claim
-	// names its task by (api's heldTaskOfRole); no hold is from admitted.
+	// names its task by (api's heldTaskOfClaim); no hold is from admitted.
 	{file: "internal/record/record.go", fn: "HeldTasks"}: {calls: 1, test: "TestARetryOfAClaimRetriesTheHeldTaskOfItsRole"},
 	// Whether the task the per-issue read judges stands in implementing, for an issue with plan
 	// rows: an unheld running step of that task at implementing, which no step at admitted is.
