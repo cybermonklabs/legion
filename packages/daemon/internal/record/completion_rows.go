@@ -2,21 +2,22 @@ package record
 
 import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // CompletionRow is the row of the run a completion of role serving entry reports, among rows, the
-// issue's phases rows: where role works the place the task stands at (works), its row there
-// (PhaseRowAt), so a role that stands at two steps is held to the step it works; otherwise the row
-// whose entry is the one served, since a step's start raises its entry above every row of its role
-// (workflow's enter), so no two rows of a role stand on one entry, and the served entry names the
-// run whichever of the role's places the task stands at since, before, between or after its steps.
-// Where no row stands on that entry (a completion of no entry, or of one a later run of its step
-// raised past), it is the role's row now (PhaseRowOf), the run the role ran last, and where the
-// role has no row at all, the row PhaseRowAt stamps for it. task is "" for an issue with no plan
-// rows; at is where the task stands, on steps, its issue standing in standsIn.
-func CompletionRow(rows []PhaseRow, role claim.Role, entry int64, works bool, task string, at TaskPlace, steps []PlanStep, standsIn phase.Phase) PhaseRow {
-	if works {
+// issue's phases rows: where role works the issue's phase (Issue.Works), its row where the task
+// stands (PhaseRowAt), so a role that stands at two steps is held to the step it works; otherwise
+// the row whose entry is the one served, since a step's start raises its entry above every row of
+// its role (workflow's enter), so no two rows of a role stand on one entry, and the served entry
+// names the run whichever of the role's places the task stands at since, before, between or after
+// its steps. Where no row stands on that entry (a completion of no entry, or of one a later run of
+// its step raised past), it is the role's row now (PhaseRowOf), the run the role ran last, and
+// where the role has no row at all, the row PhaseRowAt stamps for it. issue is the completion's,
+// read for whether role works its phase and the phase it stands in (StandsAt); task is "" for an
+// issue with no plan rows, and at is where the task stands, on steps.
+func CompletionRow(rows []PhaseRow, issue Issue, role claim.Role, entry int64, task string, at TaskPlace, steps []PlanStep) PhaseRow {
+	standsIn := StandsAt(issue)
+	if issue.Works(role) {
 		return PhaseRowAt(rows, role, task, at, steps, standsIn)
 	}
 	if row, ok := rowOnEntry(rows, role, entry); ok {

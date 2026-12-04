@@ -129,8 +129,8 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		approveReview(t, pool, engine)
 
 		held := issueOf(t, pool, engine, "LEGION-208")
-		if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
+		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: new(stepClock)}) {
+			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children since %s", held.Phase, held.Hold, stepClock)
 		}
 		if task := taskOf(t, pool, engine, "LEGION-208"); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
 			t.Fatalf("task a after the approval is %s at %+v, want running at its retro", task.State, task.Place)
@@ -326,8 +326,8 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		approveReview(t, pool, engine)
 
 		held := issueOf(t, pool, engine, root.Key)
-		if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-			t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
+		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: new(stepClock)}) {
+			t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children since %s", root.Key, held.Phase, held.Hold, stepClock)
 		}
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
 			t.Fatalf("task a after the approval is %s at %+v, want running at its retro", task.State, task.Place)

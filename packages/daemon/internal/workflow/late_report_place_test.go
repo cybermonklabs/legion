@@ -48,7 +48,7 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
-	stopped := record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
+	stopped := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
 	// The step a stop ended is no running step, so its role is read as the stop's (StoppedStepRole).
 	stoppedRole := func(held record.Issue) claim.Role {
 		t.Helper()
@@ -60,7 +60,7 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 		})
 		return role
 	}
-	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != stopped || stoppedRole(held) != "checker" {
+	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) || stoppedRole(held) != "checker" {
 		t.Fatalf("premise: %s after the stop stands in %s with hold %+v at the %q step, want held %+v at the checker's", root.Key, held.Phase, held.Hold, stoppedRole(held), stopped)
 	}
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.Place != stepPlace(3) {
@@ -128,9 +128,10 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 // A role that stands at two steps and is stopped at its later one. In `implementer checker reviewer
 // checker` the checker runs steps 2 and 4, and the owner stops task a at step 4. The report of step
 // 4 is the late report of the run the stop ended (lateReport reads the run by Walk.runPlace, the
-// step the report is of, not the role's first step), answered TASK_STOPPED. The report of step 2, a
+// step the report is of), answered TASK_STOPPED. The report of step 2, a
 // run the task left while the checker works the stopped step 4, is taken as a left phase and moves
-// nothing (leftItsPhase).
+// nothing (leftItsPhase): its report is recorded on step 2's row, and step 4's row, the run the
+// stop ended, stays unreported.
 func TestALateReportOfARoleStoppedAtItsLaterStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -169,6 +170,13 @@ func TestALateReportOfARoleStoppedAtItsLaterStep(t *testing.T) {
 		}
 		if after := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(after, task) {
 			t.Fatalf("task a after the report of step 2 = %+v, want %+v as it stood", after, task)
+		}
+		rows := rolesRows(t, pool, root.Key, "checker")
+		if step2 := rows[rowStep{"a", 2}]; step2.HandoffRecord != "check-2" {
+			t.Fatalf("step 2's row after its report = %+v, want check-2 recorded, the step the report is of", step2)
+		}
+		if step4 := rows[rowStep{"a", 4}]; step4.Completed() {
+			t.Fatalf("step 4's row after step 2's report = %+v, want it still unreported, the run the stop ended", step4)
 		}
 	})
 }

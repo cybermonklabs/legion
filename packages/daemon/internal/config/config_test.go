@@ -1407,6 +1407,18 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			want: "github_apps.implement.private_key_secret must be a single secretsd key name (no whitespace)",
 		},
 		{
+			// The test deployment's setting says one App runs both roles, so a file that names two
+			// is refused by the loader, before the boot reads either App's login.
+			name: "github_apps one_app_for_both_roles names two Apps",
+			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}, one_app_for_both_roles: true}\n",
+			want: "github_apps.one_app_for_both_roles is true, but github_apps.review names App 2 and github_apps.implement App 1: the setting runs one App in both roles",
+		},
+		{
+			name: "github_apps one_app_for_both_roles is not a boolean",
+			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"1\", private_key: key}, one_app_for_both_roles: \"true\"}\n",
+			want: "github_apps.one_app_for_both_roles must be true or false",
+		},
+		{
 			name: "linger_hours exceeds the timer bound",
 			body: minimalFile + "linger_hours: 597\n",
 			want: "linger_hours must be at most 596",
@@ -1429,6 +1441,42 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			}
 			if err.Error() != tc.want {
 				t.Errorf("Load error = %q, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// `github_apps.one_app_for_both_roles` is a test deployment's setting, read through Load so the
+// resolved Apps carry it (ResolveGitHubApps): true where both roles name one App, its id compared
+// trimmed as the loader reads an id, and off where the file leaves it out or sets it false, the two
+// Apps then read as they always were.
+func TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp(t *testing.T) {
+	reviewApp := "  review:\n    app_id: \"2\"\n"
+	if !strings.Contains(minimalFile, reviewApp) {
+		t.Fatalf("minimalFile names no review App %q to replace", reviewApp)
+	}
+	setting := func(body, value string) string {
+		return strings.Replace(body, "github_apps:\n", "github_apps:\n  one_app_for_both_roles: "+value+"\n", 1)
+	}
+	oneApp := func(id string) string {
+		return strings.Replace(minimalFile, reviewApp, "  review:\n    app_id: \""+id+"\"\n", 1)
+	}
+	for name, tc := range map[string]struct {
+		body string
+		want bool
+	}{
+		"true, both roles naming App 1":                  {setting(oneApp("1"), "true"), true},
+		"true, the review App's id written with a space": {setting(oneApp(" 1 "), "true"), true},
+		"absent, two Apps":                               {minimalFile, false},
+		"false, two Apps":                                {setting(minimalFile, "false"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := Load(writeConfigFile(t, tc.body), noEnv)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.GitHubApps.OneAppForBothRoles != tc.want {
+				t.Errorf("OneAppForBothRoles = %t, want %t", cfg.GitHubApps.OneAppForBothRoles, tc.want)
 			}
 		})
 	}
