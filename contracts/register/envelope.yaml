@@ -34,6 +34,10 @@ steps:
           - packages/contracts/src/subject.ts
       - path: packages/envoy/listenerwire/envelope_generated.go
         exception: {child: envelope}
+        multiple_sources: {child: closed-sets}
+        sources:
+          - packages/contracts/schemas/envelope.schema.json
+          - packages/contracts/src/subject.ts
       - path: packages/daemon/internal/dispatch/keyed_generated.go
         exception: {child: closed-sets}
         sources:
@@ -64,3 +68,8 @@ readers:
   - {path: packages/claude-envoy/src, releases: [claude-envoy-v]}
   - {path: packages/pi-envoy/extensions, releases: [pi-envoy-v]}
 compatibility: corpus
+notes: >-
+  The shared gen-go-envelope step also writes the Dispatch keyed-write constants (the IDEMPOTENCY_*
+  names packages/contracts/src/dispatch-api.ts exports): into packages/envoy/internal/contracts/generated.go,
+  and into packages/daemon/internal/dispatch/keyed_generated.go for the daemon's own Go module,
+  which cannot import envoy's internal packages.

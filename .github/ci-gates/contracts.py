@@ -1,14 +1,6 @@
-# The contracts filter's gate: it starts ci-job-contracts.yaml on what either of its jobs reads.
-# Job contracts runs behind a step gate of its own (contracts.contracts_package.py), whose reads
-# are contracts_package_reads(); job check runs `bun run contracts:check`, then `bun run
-# contracts` and the command's own tests, and reads the rest: the register and every path it
-# names, the generator scripts and their sources, the committed outputs, the release workflows
-# and the Go the documents are emitted from.
 CHECK_STEP = at("check", CONTRACTS_CHECK, CONTRACTS_FILE)
 COMMAND_TESTS = "Test the contracts command"
 
-# Each OpenAPI emitter step of the register is a go command the command runs from the register
-# file's text, in the check and in the write after it, so the Run stands for what it compiles.
 GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP), reads=contracts_package_reads() + reads(
     ("packages/contracts/**", f"{CHECK_STEP}: the generator scripts, the sources they import, the register reader and "
                               "stamp modules the command imports, and the committed documents and fixtures it compares"),

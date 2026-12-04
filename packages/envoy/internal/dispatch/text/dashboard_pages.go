@@ -7,13 +7,6 @@ import (
 	"strings"
 )
 
-// dashboardPagesFile is the dashboard's pages file, which the dashboard's route table generates
-// (packages/dispatch/web/src/features/refs/dashboard-pages-file.ts) into @legion/contracts
-// (packages/contracts/src/dashboard-pages.json), where the agent client and
-// `DISPATCH_HREF_REFERENCES` read it too, so every reader of a dashboard address reads the same
-// tabs and document segments. dashboard-pages.json here is the copy that
-// `bun run contracts` writes, and `bun run contracts:check` fails when the copy differs.
-//
 //go:embed dashboard-pages.json
 var dashboardPagesFile []byte
 

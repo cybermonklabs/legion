@@ -86,7 +86,6 @@ const EXTRA_STAMP_INPUTS = [
   "bun.lock",
 ];
 
-/** What makes two steps one invocation: everything but the entries that name it. */
 function invocation(step: Step) {
   const { run, list, cwd, env, inputs, outputs, generator, kind } = step;
   return { run, list, cwd, env, inputs, outputs, generator, kind };
@@ -132,7 +131,6 @@ function words(text: string): string[] {
   return text.trim().split(/\s+/).filter(Boolean);
 }
 
-/** A step's command, `run` or `list`, with `{src}`, `{out}` and `{overlay}` filled. */
 function command(text: string, root: string, out: string, overlay = ""): string[] {
   return words(text)
     .map((word) =>
@@ -175,9 +173,6 @@ export function missingTools(steps: Step[]): string[] {
   return [...needed].filter((tool) => Bun.which(tool) === null).sort();
 }
 
-/** Each TypeScript path a command names in any word, whatever starts it (`bun`, `bun run`,
- * `node`, `bunx tsx`, a flag's `=` value or a comma list), as repository paths: the word as written
- * and the word in the step's `cwd`, with a leading `{out}/` or `{src}/` taken off. */
 function namedTypeScript(
   text: string,
   cwd: string | undefined
@@ -279,7 +274,6 @@ function tsClosure(root: string, entry: string): string[] {
   }
 }
 
-/** The main modules `go` sees in a step's directory, as [module path, its directory]. */
 function goModules(root: string, step: Step): [string, string][] {
   const listed = spawn(
     ["go", "list", "-m", "-f", "{{.Path}}|{{.Dir}}"],
@@ -399,7 +393,7 @@ function typeScriptEntries(root: string, step: Step): string[] {
 /** The files each step reads: its paths and the imports of each TypeScript file it names
  * (typeScriptEntries), and with `go`, the Go files and embedded files of its Go package with
  * every package it imports. The Go closure is read after the steps run, since a package of it
- * may be one a step writes. */
+ * may be one a step writes, and once per package, directory and environment. */
 export function resolveInputs(
   root: string,
   steps: Step[],
@@ -407,6 +401,7 @@ export function resolveInputs(
 ): Map<string, Resolved> {
   const resolved = new Map<string, Resolved>();
   const tsClosures = new Map<string, string[]>();
+  const goClosures = new Map<string, Resolved>();
   for (const step of steps) {
     const files = new Set<string>();
     const listings: Listing[] = [];
@@ -420,7 +415,9 @@ export function resolveInputs(
       for (const file of closure) files.add(file);
     }
     if (options.go && step.inputs.go_closure) {
-      const go = goClosure(root, step, step.inputs.go_closure);
+      const key = JSON.stringify([step.inputs.go_closure, step.cwd ?? ".", step.env ?? {}]);
+      const go = goClosures.get(key) ?? goClosure(root, step, step.inputs.go_closure);
+      goClosures.set(key, go);
       for (const file of go.files) files.add(file);
       listings.push(...go.listings);
     }
@@ -759,7 +756,6 @@ function pinProblem(root: string, step: Step): string | undefined {
   }
 }
 
-/** `name`'s version in a package.json's dependencies or devDependencies. */
 function dependencyVersion(manifest: unknown, name: string): string | undefined {
   if (manifest === null || typeof manifest !== "object") return undefined;
   for (const field of ["dependencies", "devDependencies"]) {
@@ -777,9 +773,6 @@ function placeName(place: Place): string {
   return place.repository === undefined ? place.path : `${place.repository}:${place.path}`;
 }
 
-/** What `bun run contracts` and `bun run contracts:check` say of a register with no entry at
- * all: a run that enumerated nothing has checked nothing, since every generated output of the
- * tree is then named by no entry. */
 const NO_ENTRY = `${REGISTER_DIR} holds no entry, so no generated output is named`;
 
 /** The register's own rules: that it holds an entry at all, required fields, release prefixes,
@@ -851,8 +844,6 @@ export function checkRegister(
       const pin = pinProblem(root, step);
       if (pin !== undefined)
         problems.push({ kind: "pin", entry: id, message: `${id}: step ${step.id}: ${pin}` });
-      // A TypeScript file a step reads, other than the one script its command starts, is a
-      // source the step renders from: that script's imports, or a declared input.
       const readsTypeScript = (resolved.get(step.id)?.files ?? []).some(
         (file) => TS_FILE.test(file) && file !== step.inputs.ts_closure
       );
@@ -960,7 +951,6 @@ export function writeContracts(rootArg: string): string {
   const resolved = resolveInputs(root, steps, { go: true });
   const files = new Set<string>(entries.map((entry) => entry.file));
   for (const path of EXTRA_STAMP_INPUTS) if (existsSync(join(root, path))) files.add(path);
-  // The register directory's own listing, so an entry added after the stamp makes it stale.
   const listings = new Map<string, Listing>([
     [REGISTER_DIR, { dir: REGISTER_DIR, recursive: false }],
   ]);
