@@ -391,10 +391,9 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		}
 		// The rate reading's first pass, which starts with the process, lists the App's
 		// installations under the App's JWT, which GitHub charges to the App, so the series count it
-		// under the App, app-<id> (githubAppEnv's DISPATCH_APP_ID, 4242), and its caller kind. That
-		// the recorder is set before the pass starts is held by main's source
-		// (TestMainSetsTheGitHubCallRecorderBeforeAnyClientOrLoop), since a live process counts the
-		// pass with the recorder set either side of the router's build.
+		// under the App, app-<id> (githubAppEnv's DISPATCH_APP_ID, 4242), and its caller kind. This
+		// read does not show when main sets the recorder: the process counts the pass with the
+		// recorder set before or after the router's build alike.
 		const app = "app-4242"
 		reading := counted(samples, "envoy_dispatch_github_requests_total", map[string]string{"caller": "rate_reading", "installation": app})
 		t.Logf("caller rate_reading: envoy_dispatch_github_requests_total{caller=\"rate_reading\",installation=%q} sums %v", app, reading)
