@@ -1,17 +1,33 @@
-// Package execlog reads Bazel 8.9.0's compact execution log (--execution_log_compact_file) and
-// computes the input key of a spawn.
+// Package execlog reads the compact execution log (--execution_log_compact_file) of Bazel 8.9.0
+// and of Bazel 9.3.3, and computes the input key of a spawn.
 //
 // # The log
 //
 // The log is a zstd stream of ExecLogEntry messages, each preceded by its length as a varint.
 // The reader decodes each message with google.golang.org/protobuf/encoding/protowire against the
-// field numbers of Bazel 8.9.0's src/main/protobuf/spawn.proto
-// (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/protobuf/spawn.proto), with no
-// generated code. It expands each spawn's input set as Bazel 8.9.0's own
-// src/main/java/com/google/devtools/build/lib/exec/SpawnLogReconstructor.java does for the
-// inputs of the expanded log's SpawnExec: nested input sets are walked in postorder, directories
-// become their files, runfiles trees become their files at their runfiles paths, and the inputs
-// are kept once per path (the last entry for a path wins) and sorted by path.
+// field numbers of src/main/protobuf/spawn.proto at Bazel's tags 8.9.0 and 9.3.3
+// (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/protobuf/spawn.proto,
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/protobuf/spawn.proto), with no
+// generated code. The two differ in two fields: 9.3.3 adds SpawnMetrics.measured_memory_peak_bytes
+// (21) and drops RunfilesTree.legacy_external_runfiles (7, reserved), which an 8.9.0 log may set
+// and a 9.3.3 log never does; the reader takes both.
+//
+// The reader is strict: a field number that neither spawn.proto names for its message, an entry
+// of no case either names, and a reserved field are recorded in Log.Unknown, and a log that holds
+// any of them gives no spawn a key (Log.InputKey refuses, naming them). A field of a known number
+// with another wire type is an error.
+//
+// It expands each spawn's inputs into typed inputs as Bazel's own
+// src/main/java/com/google/devtools/build/lib/exec/SpawnLogReconstructor.java (at both tags)
+// expands them for the expanded log, and keeps what that expansion drops: nested input sets are
+// walked in postorder; a file is a file, an unresolved symlink a symlink with its target, and a
+// directory a directory record beside its files, so an empty directory stays; a runfiles tree is
+// a runfiles_tree record, its files, symlinks and directories at their runfiles paths, and its
+// mappings: runfiles_artifact (the exec path an artifact at a runfiles path came from),
+// runfiles_symlink and runfiles_root_symlink (the exec path a symlink entry points at, empty for
+// none). Files, symlinks and directories are kept once per path, the last for a path winning as in
+// the reconstructor; a mapping is kept once per kind and path, the last winning. Spawn.Inputs are
+// sorted by path, then kind, then value.
 //
 // A log cut short, by a runner that stopped or a write that never finished, is read up to its
 // last whole entry, and Log.Cut says where it ends and why: the zstd stream ended inside a frame,
@@ -21,23 +37,25 @@
 //
 // InputKey is the key of dispatch://INFRA-7799/spec ("The input key"), encoded as
 // legion-input-key/v1. It is the lower-case hex SHA-256 of these bytes, where "a length" is an
-// unsigned 64-bit big-endian integer:
+// unsigned 64-bit big-endian integer and "a string" is its length then its UTF-8 bytes:
 //
-//  1. the length of the UTF-8 tag "legion-input-key/v1", then the tag;
+//  1. the string "legion-input-key/v1";
 //  2. four sections, in this order: arguments, environment variables, platform properties,
-//     expanded inputs; each section starts with its item count as a length, the count of an
-//     empty section (zero) included;
-//  3. each argument, in the spawn's order, as its byte length then its bytes;
-//  4. each environment variable, as the length of its name, its name, the length of the
-//     lower-case hex SHA-256 of its value's bytes, and that hex digest, sorted by name and then by
-//     that digest: the environment's values enter the key as their SHA-256, so the key's form needs
-//     no raw value;
-//  5. each platform property, sorted by name and then by value, as the length of its name, its
-//     name, the length of its value, and its value (no "=" joins a name and a value);
-//  6. each expanded input, sorted by path (and by digest for an equal path, which a spawn never
-//     has), as the length of its UTF-8 path, its path, the length of its digest, and its digest:
-//     the lower-case hex SHA-256 of its content, or the SHA-256 of the empty file where the log
-//     omits the digest (Bazel omits it for an empty file; an unresolved symlink has none either).
+//     typed inputs; each section starts with its item count as a length, the count of an empty
+//     section (zero) included;
+//  3. each argument, in the spawn's order, as a string;
+//  4. each environment variable as two strings, its name and the lower-case hex SHA-256 of its
+//     value's bytes, sorted by name and then by that digest: the environment's values enter the
+//     key as their SHA-256, so the key's form needs no raw value;
+//  5. each platform property as two strings, its name and its value, sorted by name and then by
+//     value (no "=" joins a name and a value);
+//  6. each typed input as three strings, its kind, its path and its value, sorted by path, then
+//     kind, then value. The kinds and their values: "file", the lower-case hex SHA-256 of its
+//     content, or the empty file's (EmptySHA256) where the log gives none (an empty file of a
+//     runfiles tree, its .runfile, a symlink entry with no target); "directory", the empty
+//     string; "symlink" (an unresolved symlink), its target path; "runfiles_tree", the empty
+//     string; "runfiles_artifact", "runfiles_symlink" and "runfiles_root_symlink", the exec path
+//     the runfiles path maps to.
 //
 // No NUL or other separator is written: the lengths and counts are the only boundaries, so no
 // item can move between sections or fields without changing the bytes. TestInputKeyGolden holds
@@ -65,7 +83,7 @@ import (
 // KeyTag is the tag the input key's encoding starts with.
 const KeyTag = "legion-input-key/v1"
 
-// EmptySHA256 is the SHA-256 of the empty file, the digest of an input the log gives none.
+// EmptySHA256 is the SHA-256 of the empty file, the digest of a file the log gives none.
 const EmptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 // TestRunnerMnemonic is the mnemonic of a test's own spawn.
@@ -92,14 +110,35 @@ type Property struct {
 	Value string
 }
 
-// Input is one file of a spawn's expanded inputs.
+// InputKind is the kind of a typed input.
+type InputKind string
+
+// The kinds of typed input (the package documentation says what each one's value is).
+const (
+	InputFile                InputKind = "file"
+	InputDirectory           InputKind = "directory"
+	InputSymlink             InputKind = "symlink"
+	InputRunfilesTree        InputKind = "runfiles_tree"
+	InputRunfilesArtifact    InputKind = "runfiles_artifact"
+	InputRunfilesSymlink     InputKind = "runfiles_symlink"
+	InputRunfilesRootSymlink InputKind = "runfiles_root_symlink"
+)
+
+// materialized says the kind is a file, symlink or directory at its path, as opposed to a tree
+// or a mapping record.
+func (k InputKind) materialized() bool {
+	return k == InputFile || k == InputSymlink || k == InputDirectory
+}
+
+// Input is one typed input of a spawn.
 type Input struct {
+	Kind InputKind
 	Path string
-	// Digest is nil where the log omits it: an empty file, or an unresolved symlink.
+	// Digest is a file's; nil where the log gives none (an empty file).
 	Digest *Digest
-	// SymlinkTarget is an unresolved symlink's target.
-	SymlinkTarget string
-	// IsTool says the input is also in the spawn's tool set.
+	// Target is a symlink's target, or the exec path a runfiles mapping points at.
+	Target string
+	// IsTool says a file or symlink is also in the spawn's tool set.
 	IsTool bool
 }
 
@@ -111,7 +150,7 @@ type Spawn struct {
 	Env   []Property
 	// Platform is the execution platform's properties, in the log's order.
 	Platform []Property
-	// Inputs are the expanded inputs, one per path, sorted by path.
+	// Inputs are the typed inputs, sorted by path, then kind, then value.
 	Inputs []Input
 	// Outputs are the paths of the listed outputs, sorted.
 	Outputs         []string
@@ -153,6 +192,9 @@ type Log struct {
 	Entries int
 	// Cut is nil for a whole log.
 	Cut *Cut
+	// Unknown names, sorted, each entry case, field number and reserved field of the log that
+	// spawn.proto at 8.9.0 and 9.3.3 does not name ("Spawn field 30"). A log with any gives no key.
+	Unknown []string
 }
 
 // ReadFile reads the log at path.
@@ -177,8 +219,14 @@ func Read(r io.Reader) (*Log, error) {
 	}
 	defer dec.Close()
 	in := &countingReader{r: bufio.NewReader(dec)}
-	rd := &reader{entries: map[uint32]any{}}
+	rd := &reader{entries: map[uint32]any{}, unknown: map[string]bool{}}
 	log := &Log{}
+	defer func() {
+		for u := range rd.unknown {
+			log.Unknown = append(log.Unknown, u)
+		}
+		slices.Sort(log.Unknown)
+	}()
 	for {
 		start := in.n
 		size, err := readVarint(in)
@@ -186,10 +234,10 @@ func Read(r io.Reader) (*Log, error) {
 			return log, nil
 		}
 		if err != nil {
-			log.Cut = &Cut{Offset: start, Err: cutReason(err, "the length of the next entry")}
 			if !isCut(err) {
 				return nil, err
 			}
+			log.Cut = &Cut{Offset: start, Err: cutReason(err, "the length of the next entry")}
 			return log, nil
 		}
 		if size > 1<<30 {
@@ -259,14 +307,16 @@ func readVarint(r io.ByteReader) (uint64, error) {
 	return 0, errors.New("a varint longer than 10 bytes")
 }
 
-// The entries a spawn refers to by ID, as SpawnLogReconstructor keeps them.
+// The entries a spawn refers to by ID.
 type (
 	// fileInput is a file or an unresolved symlink.
 	fileInput Input
-	// dirInput is a directory, or a runfiles tree reconstructed as one: its files' paths are whole.
+	// dirInput is a directory or a runfiles tree: files are the files, symlinks and directories it
+	// materializes (whole paths), and records its typed inputs (files and its own records).
 	dirInput struct {
-		path  string
-		files []Input
+		path    string
+		files   []Input
+		records []Input
 	}
 	inputSet struct {
 		inputs     []uint32
@@ -280,115 +330,49 @@ type (
 		direct     []symlinkEntry
 		transitive []uint32
 	}
+	// unknownEntry is an entry of no case the reader knows.
+	unknownEntry struct{}
 )
 
 type reader struct {
 	inv     Invocation
 	entries map[uint32]any
+	unknown map[string]bool
 }
 
-// The field numbers of Bazel 8.9.0's spawn.proto.
-const (
-	entryID               = 1
-	entryInvocation       = 2
-	entryFile             = 3
-	entryDirectory        = 4
-	entryUnresolvedSymlnk = 5
-	entryInputSet         = 6
-	entrySpawn            = 7
-	entrySymlinkAction    = 8
-	entrySymlinkEntrySet  = 9
-	entryRunfilesTree     = 10
+// wire is the wire type a field must have: 'v' a varint, 'b' length-delimited, 'p' a repeated
+// scalar packed or not, 'a' any (SpawnMetrics, whose values the reader does not read).
+type wire byte
+
+// The fields of each message of spawn.proto at 8.9.0 and 9.3.3 (reserved numbers left out).
+var (
+	execLogEntryFields    = map[protowire.Number]wire{1: 'v', 2: 'b', 3: 'b', 4: 'b', 5: 'b', 6: 'b', 7: 'b', 8: 'b', 9: 'b', 10: 'b'}
+	invocationFields      = map[protowire.Number]wire{1: 'b', 2: 'b', 3: 'v', 4: 'b'}
+	fileFields            = map[protowire.Number]wire{1: 'b', 2: 'b'}
+	digestFields          = map[protowire.Number]wire{1: 'b', 2: 'v', 3: 'b'}
+	directoryFields       = map[protowire.Number]wire{1: 'b', 2: 'b'}
+	unresolvedFields      = map[protowire.Number]wire{1: 'b', 2: 'b'}
+	inputSetFields        = map[protowire.Number]wire{4: 'p', 5: 'p'}
+	symlinkEntrySetFields = map[protowire.Number]wire{1: 'b', 2: 'p'}
+	mapEntryFields        = map[protowire.Number]wire{1: 'b', 2: 'v'}
+	// 7, legacy_external_runfiles, is 8.9.0's; 9.3.3 reserves it.
+	runfilesTreeFields   = map[protowire.Number]wire{1: 'b', 2: 'v', 3: 'v', 4: 'v', 5: 'b', 6: 'b', 7: 'v'}
+	outputFields         = map[protowire.Number]wire{4: 'b', 5: 'v'}
+	symlinkActionFields  = map[protowire.Number]wire{1: 'b', 2: 'b', 3: 'b', 4: 'b'}
+	propertyFields       = map[protowire.Number]wire{1: 'b', 2: 'b'}
+	platformFields       = map[protowire.Number]wire{1: 'b'}
+	spawnMetricsFields   = map[protowire.Number]wire{}
+	spawnFields          = map[protowire.Number]wire{1: 'b', 2: 'b', 3: 'b', 4: 'v', 5: 'v', 6: 'b', 7: 'b', 8: 'b', 9: 'v', 10: 'b', 11: 'b', 12: 'v', 13: 'v', 14: 'v', 15: 'v', 16: 'b', 17: 'v', 18: 'b'}
+	entryCaseOfNumber    = map[protowire.Number]string{2: "Invocation", 3: "File", 4: "Directory", 5: "UnresolvedSymlink", 6: "InputSet", 7: "Spawn", 8: "SymlinkAction", 9: "SymlinkEntrySet", 10: "RunfilesTree"}
+	errWrongWireType     = errors.New("a field of another wire type than spawn.proto's")
+	measuredMemoryPeak   = protowire.Number(21) // SpawnMetrics, 9.3.3
+	lastSpawnMetricField = measuredMemoryPeak
 )
 
-func (rd *reader) entry(log *Log, msg []byte) error {
-	var id uint32
-	var kind protowire.Number
-	var payload []byte
-	err := fields(msg, func(num protowire.Number, f field) error {
-		switch num {
-		case entryID:
-			id = uint32(f.v)
-		case entryInvocation, entryFile, entryDirectory, entryUnresolvedSymlnk, entryInputSet,
-			entrySpawn, entrySymlinkAction, entrySymlinkEntrySet, entryRunfilesTree:
-			kind, payload = num, f.b
-		}
-		return nil
-	})
-	if err != nil {
-		return err
+func init() {
+	for n := protowire.Number(1); n <= lastSpawnMetricField; n++ {
+		spawnMetricsFields[n] = 'a'
 	}
-	var value any
-	switch kind {
-	case entryInvocation:
-		if log.Invocation != nil {
-			return errors.New("a second Invocation entry")
-		}
-		inv, err := parseInvocation(payload)
-		if err != nil {
-			return err
-		}
-		rd.inv = inv
-		log.Invocation = &inv
-		return nil
-	case entryFile:
-		f, err := parseFile(payload)
-		if err != nil {
-			return err
-		}
-		value = fileInput(f)
-	case entryDirectory:
-		d, err := parseDirectory(payload)
-		if err != nil {
-			return err
-		}
-		value = d
-	case entryUnresolvedSymlnk:
-		s, err := parseSymlink(payload)
-		if err != nil {
-			return err
-		}
-		value = fileInput(s)
-	case entryInputSet:
-		s, err := parseInputSet(payload)
-		if err != nil {
-			return err
-		}
-		value = s
-	case entrySymlinkEntrySet:
-		s, err := parseSymlinkEntrySet(payload)
-		if err != nil {
-			return err
-		}
-		value = s
-	case entryRunfilesTree:
-		d, err := rd.runfilesTree(payload)
-		if err != nil {
-			return err
-		}
-		value = d
-	case entrySpawn:
-		s, err := rd.spawn(payload)
-		if err != nil {
-			return err
-		}
-		s.Entry = log.Entries
-		log.Spawns = append(log.Spawns, s)
-		return nil
-	case entrySymlinkAction:
-		// A symlink action is no spawn, and the expanded log leaves it out too.
-		return nil
-	default:
-		return errors.New("an entry of no type that Bazel 8.9.0's spawn.proto names")
-	}
-	if id == 0 {
-		return nil
-	}
-	if _, ok := rd.entries[id]; ok {
-		return fmt.Errorf("a second entry with ID %d", id)
-	}
-	rd.entries[id] = value
-	return nil
 }
 
 // field is one field's value: v for a varint, b for a length-delimited field.
@@ -398,8 +382,9 @@ type field struct {
 	b   []byte
 }
 
-// fields calls fn for each field of msg, in order.
-func fields(msg []byte, fn func(protowire.Number, field) error) error {
+// fields calls fn for each field of msg that schema names, in order; it records each other
+// field number as unknown, and fails on a known number of another wire type.
+func (rd *reader) fields(name string, schema map[protowire.Number]wire, msg []byte, fn func(protowire.Number, field) error) error {
 	for len(msg) > 0 {
 		num, typ, n := protowire.ConsumeTag(msg)
 		if n < 0 {
@@ -417,9 +402,20 @@ func fields(msg []byte, fn func(protowire.Number, field) error) error {
 			n = protowire.ConsumeFieldValue(num, typ, msg)
 		}
 		if n < 0 {
-			return fmt.Errorf("field %d: %w", num, protowire.ParseError(n))
+			return fmt.Errorf("%s field %d: %w", name, num, protowire.ParseError(n))
 		}
 		msg = msg[n:]
+		want, ok := schema[num]
+		if !ok {
+			rd.unknown[fmt.Sprintf("%s field %d", name, num)] = true
+			continue
+		}
+		switch {
+		case want == 'v' && typ != protowire.VarintType,
+			want == 'b' && typ != protowire.BytesType,
+			want == 'p' && typ != protowire.VarintType && typ != protowire.BytesType:
+			return fmt.Errorf("%s field %d: %w", name, num, errWrongWireType)
+		}
 		if err := fn(num, f); err != nil {
 			return err
 		}
@@ -444,9 +440,107 @@ func uint32s(dst []uint32, f field) ([]uint32, error) {
 	return dst, nil
 }
 
-func parseInvocation(b []byte) (Invocation, error) {
+func (rd *reader) entry(log *Log, msg []byte) error {
+	var id uint32
+	var kind protowire.Number
+	var payload []byte
+	err := rd.fields("ExecLogEntry", execLogEntryFields, msg, func(num protowire.Number, f field) error {
+		if num == 1 {
+			id = uint32(f.v)
+		} else {
+			kind, payload = num, f.b
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var value any
+	switch kind {
+	case 2:
+		if log.Invocation != nil {
+			return errors.New("a second Invocation entry")
+		}
+		inv, err := rd.parseInvocation(payload)
+		if err != nil {
+			return err
+		}
+		rd.inv = inv
+		log.Invocation = &inv
+		return nil
+	case 3:
+		f, err := rd.parseFile("File", payload)
+		if err != nil {
+			return err
+		}
+		value = fileInput(f)
+	case 4:
+		d, err := rd.parseDirectory(payload)
+		if err != nil {
+			return err
+		}
+		value = d
+	case 5:
+		s := Input{Kind: InputSymlink}
+		err := rd.fields("UnresolvedSymlink", unresolvedFields, payload, func(num protowire.Number, f field) error {
+			if num == 1 {
+				s.Path = string(f.b)
+			} else {
+				s.Target = string(f.b)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		value = fileInput(s)
+	case 6:
+		s, err := rd.parseInputSet(payload)
+		if err != nil {
+			return err
+		}
+		value = s
+	case 7:
+		s, err := rd.spawn(payload)
+		if err != nil {
+			return err
+		}
+		s.Entry = log.Entries
+		log.Spawns = append(log.Spawns, s)
+		return nil
+	case 8:
+		// A symlink action is no spawn, and the expanded log leaves it out too.
+		return rd.fields("SymlinkAction", symlinkActionFields, payload, func(protowire.Number, field) error { return nil })
+	case 9:
+		s, err := rd.parseSymlinkEntrySet(payload)
+		if err != nil {
+			return err
+		}
+		value = s
+	case 10:
+		d, err := rd.runfilesTree(payload)
+		if err != nil {
+			return err
+		}
+		value = d
+	default:
+		// An unknown case's field number is in Unknown already; an entry may also have no case.
+		rd.unknown["ExecLogEntry of no known case"] = true
+		value = unknownEntry{}
+	}
+	if id == 0 {
+		return nil
+	}
+	if _, ok := rd.entries[id]; ok {
+		return fmt.Errorf("a second entry with ID %d", id)
+	}
+	rd.entries[id] = value
+	return nil
+}
+
+func (rd *reader) parseInvocation(b []byte) (Invocation, error) {
 	var inv Invocation
-	err := fields(b, func(num protowire.Number, f field) error {
+	err := rd.fields("Invocation", invocationFields, b, func(num protowire.Number, f field) error {
 		switch num {
 		case 1:
 			inv.HashFunctionName = string(f.b)
@@ -462,9 +556,9 @@ func parseInvocation(b []byte) (Invocation, error) {
 	return inv, err
 }
 
-func parseDigest(b []byte) (*Digest, error) {
+func (rd *reader) parseDigest(b []byte) (*Digest, error) {
 	d := &Digest{}
-	err := fields(b, func(num protowire.Number, f field) error {
+	err := rd.fields("Digest", digestFields, b, func(num protowire.Number, f field) error {
 		switch num {
 		case 1:
 			d.Hash = string(f.b)
@@ -476,32 +570,27 @@ func parseDigest(b []byte) (*Digest, error) {
 	return d, err
 }
 
-func parseFile(b []byte) (Input, error) {
-	var in Input
-	err := fields(b, func(num protowire.Number, f field) error {
-		switch num {
-		case 1:
+func (rd *reader) parseFile(name string, b []byte) (Input, error) {
+	in := Input{Kind: InputFile}
+	err := rd.fields(name, fileFields, b, func(num protowire.Number, f field) error {
+		if num == 1 {
 			in.Path = string(f.b)
-		case 2:
-			d, err := parseDigest(f.b)
-			if err != nil {
-				return err
-			}
-			in.Digest = d
+			return nil
 		}
-		return nil
+		d, err := rd.parseDigest(f.b)
+		in.Digest = d
+		return err
 	})
 	return in, err
 }
 
-func parseDirectory(b []byte) (dirInput, error) {
+func (rd *reader) parseDirectory(b []byte) (dirInput, error) {
 	var d dirInput
 	var files [][]byte
-	err := fields(b, func(num protowire.Number, f field) error {
-		switch num {
-		case 1:
+	err := rd.fields("Directory", directoryFields, b, func(num protowire.Number, f field) error {
+		if num == 1 {
 			d.path = string(f.b)
-		case 2:
+		} else {
 			files = append(files, f.b)
 		}
 		return nil
@@ -509,39 +598,26 @@ func parseDirectory(b []byte) (dirInput, error) {
 	if err != nil {
 		return d, err
 	}
+	d.records = []Input{{Kind: InputDirectory, Path: d.path}}
 	for _, fb := range files {
-		in, err := parseFile(fb)
+		in, err := rd.parseFile("File", fb)
 		if err != nil {
 			return d, err
 		}
 		in.Path = d.path + "/" + in.Path
 		d.files = append(d.files, in)
+		d.records = append(d.records, in)
 	}
 	return d, nil
 }
 
-func parseSymlink(b []byte) (Input, error) {
-	var in Input
-	err := fields(b, func(num protowire.Number, f field) error {
-		switch num {
-		case 1:
-			in.Path = string(f.b)
-		case 2:
-			in.SymlinkTarget = string(f.b)
-		}
-		return nil
-	})
-	return in, err
-}
-
-func parseInputSet(b []byte) (inputSet, error) {
+func (rd *reader) parseInputSet(b []byte) (inputSet, error) {
 	var s inputSet
-	err := fields(b, func(num protowire.Number, f field) error {
+	err := rd.fields("InputSet", inputSetFields, b, func(num protowire.Number, f field) error {
 		var err error
-		switch num {
-		case 5:
+		if num == 5 {
 			s.inputs, err = uint32s(s.inputs, f)
-		case 4:
+		} else {
 			s.transitive, err = uint32s(s.transitive, f)
 		}
 		return err
@@ -549,69 +625,44 @@ func parseInputSet(b []byte) (inputSet, error) {
 	return s, err
 }
 
-func parseSymlinkEntrySet(b []byte) (symlinkEntrySet, error) {
+func (rd *reader) parseSymlinkEntrySet(b []byte) (symlinkEntrySet, error) {
 	var s symlinkEntrySet
-	err := fields(b, func(num protowire.Number, f field) error {
-		switch num {
-		case 1:
-			var e symlinkEntry
-			err := fields(f.b, func(num protowire.Number, f field) error {
-				switch num {
-				case 1:
-					e.path = string(f.b)
-				case 2:
-					e.id = uint32(f.v)
-				}
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			// A map entry whose key came before keeps its place and takes the new value, as the
-			// parsed map of protobuf-java does.
-			if i := slices.IndexFunc(s.direct, func(d symlinkEntry) bool { return d.path == e.path }); i >= 0 {
-				s.direct[i].id = e.id
-			} else {
-				s.direct = append(s.direct, e)
-			}
-		case 2:
+	err := rd.fields("SymlinkEntrySet", symlinkEntrySetFields, b, func(num protowire.Number, f field) error {
+		if num == 2 {
 			var err error
 			s.transitive, err = uint32s(s.transitive, f)
 			return err
+		}
+		var e symlinkEntry
+		err := rd.fields("SymlinkEntrySet.DirectEntriesEntry", mapEntryFields, f.b, func(num protowire.Number, f field) error {
+			if num == 1 {
+				e.path = string(f.b)
+			} else {
+				e.id = uint32(f.v)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		// A map entry whose key came before keeps its place and takes the new value, as the
+		// parsed map of protobuf-java does.
+		if i := slices.IndexFunc(s.direct, func(d symlinkEntry) bool { return d.path == e.path }); i >= 0 {
+			s.direct[i].id = e.id
+		} else {
+			s.direct = append(s.direct, e)
 		}
 		return nil
 	})
 	return s, err
 }
 
-// The fields of a Spawn entry.
-const (
-	spawnArgs            = 1
-	spawnEnvVars         = 2
-	spawnPlatform        = 3
-	spawnInputSetID      = 4
-	spawnToolSetID       = 5
-	spawnOutputs         = 6
-	spawnTargetLabel     = 7
-	spawnMnemonic        = 8
-	spawnExitCode        = 9
-	spawnStatus          = 10
-	spawnRunner          = 11
-	spawnCacheHit        = 12
-	spawnRemotable       = 13
-	spawnCacheable       = 14
-	spawnRemoteCacheable = 15
-	spawnDigest          = 16
-	spawnTimeoutMillis   = 17
-)
-
-func parseProperty(b []byte) (Property, error) {
+func (rd *reader) parseProperty(name string, b []byte) (Property, error) {
 	var p Property
-	err := fields(b, func(num protowire.Number, f field) error {
-		switch num {
-		case 1:
+	err := rd.fields(name, propertyFields, b, func(num protowire.Number, f field) error {
+		if num == 1 {
 			p.Name = string(f.b)
-		case 2:
+		} else {
 			p.Value = string(f.b)
 		}
 		return nil
@@ -623,72 +674,65 @@ func (rd *reader) spawn(b []byte) (Spawn, error) {
 	var s Spawn
 	var inputSetID, toolSetID uint32
 	var outputs []string
-	err := fields(b, func(num protowire.Number, f field) error {
+	err := rd.fields("Spawn", spawnFields, b, func(num protowire.Number, f field) error {
 		switch num {
-		case spawnArgs:
+		case 1:
 			s.Args = append(s.Args, string(f.b))
-		case spawnEnvVars:
-			p, err := parseProperty(f.b)
-			if err != nil {
-				return err
-			}
+		case 2:
+			p, err := rd.parseProperty("EnvironmentVariable", f.b)
 			s.Env = append(s.Env, p)
-		case spawnPlatform:
-			return fields(f.b, func(num protowire.Number, f field) error {
-				if num != 1 {
+			return err
+		case 3:
+			return rd.fields("Platform", platformFields, f.b, func(_ protowire.Number, f field) error {
+				p, err := rd.parseProperty("Platform.Property", f.b)
+				s.Platform = append(s.Platform, p)
+				return err
+			})
+		case 4:
+			inputSetID = uint32(f.v)
+		case 5:
+			toolSetID = uint32(f.v)
+		case 6:
+			return rd.fields("Output", outputFields, f.b, func(num protowire.Number, f field) error {
+				if num == 4 {
+					outputs = append(outputs, string(f.b))
 					return nil
 				}
-				p, err := parseProperty(f.b)
+				in, err := rd.input(uint32(f.v))
 				if err != nil {
 					return err
 				}
-				s.Platform = append(s.Platform, p)
-				return nil
-			})
-		case spawnInputSetID:
-			inputSetID = uint32(f.v)
-		case spawnToolSetID:
-			toolSetID = uint32(f.v)
-		case spawnOutputs:
-			return fields(f.b, func(num protowire.Number, f field) error {
-				switch num {
-				case 5:
-					in, err := rd.input(uint32(f.v))
-					if err != nil {
-						return err
-					}
+				if in != nil {
 					outputs = append(outputs, inputPath(in))
-				case 4:
-					outputs = append(outputs, string(f.b))
 				}
 				return nil
 			})
-		case spawnTargetLabel:
+		case 7:
 			s.TargetLabel = string(f.b)
-		case spawnMnemonic:
+		case 8:
 			s.Mnemonic = string(f.b)
-		case spawnExitCode:
+		case 9:
 			s.ExitCode = int32(f.v)
-		case spawnStatus:
+		case 10:
 			s.Status = string(f.b)
-		case spawnRunner:
+		case 11:
 			s.Runner = string(f.b)
-		case spawnCacheHit:
+		case 12:
 			s.CacheHit = f.v != 0
-		case spawnRemotable:
+		case 13:
 			s.Remotable = f.v != 0
-		case spawnCacheable:
+		case 14:
 			s.Cacheable = f.v != 0
-		case spawnRemoteCacheable:
+		case 15:
 			s.RemoteCacheable = f.v != 0
-		case spawnDigest:
-			d, err := parseDigest(f.b)
-			if err != nil {
-				return err
-			}
+		case 16:
+			d, err := rd.parseDigest(f.b)
 			s.Digest = d
-		case spawnTimeoutMillis:
+			return err
+		case 17:
 			s.TimeoutMillis = int64(f.v)
+		case 18:
+			return rd.fields("SpawnMetrics", spawnMetricsFields, f.b, func(protowire.Number, field) error { return nil })
 		}
 		return nil
 	})
@@ -696,22 +740,60 @@ func (rd *reader) spawn(b []byte) (Spawn, error) {
 		return s, err
 	}
 	inputs := map[string]Input{}
-	if err := rd.visitInputSet(inputSetID, func(in Input) { inputs[in.Path] = in }, nil); err != nil {
+	if err := rd.visitInputSet(inputSetID, func(in Input) { inputs[recordKey(in)] = in }, nil); err != nil {
 		return s, err
 	}
 	tools := map[string]bool{}
-	if err := rd.visitInputSet(toolSetID, func(in Input) { tools[in.Path] = true }, nil); err != nil {
+	if err := rd.visitInputSet(toolSetID, func(in Input) {
+		if in.Kind == InputFile || in.Kind == InputSymlink {
+			tools[in.Path] = true
+		}
+	}, nil); err != nil {
 		return s, err
 	}
 	s.Inputs = make([]Input, 0, len(inputs))
-	for path, in := range inputs {
-		in.IsTool = tools[path]
+	for _, in := range inputs {
+		in.IsTool = (in.Kind == InputFile || in.Kind == InputSymlink) && tools[in.Path]
 		s.Inputs = append(s.Inputs, in)
 	}
-	slices.SortFunc(s.Inputs, func(a, b Input) int { return cmp.Compare(a.Path, b.Path) })
+	slices.SortFunc(s.Inputs, compareInputs)
 	slices.Sort(outputs)
 	s.Outputs = slices.Compact(outputs)
 	return s, nil
+}
+
+// recordKey keeps one file, symlink or directory per path, and one mapping per kind and path.
+func recordKey(in Input) string {
+	if in.Kind.materialized() {
+		return "\x00" + in.Path
+	}
+	return string(in.Kind) + "\x00" + in.Path
+}
+
+// value is a typed input's value in the key (the package documentation).
+func (in Input) value() string {
+	switch in.Kind {
+	case InputFile:
+		if in.Digest == nil {
+			return EmptySHA256
+		}
+		return in.Digest.Hash
+	case InputDirectory, InputRunfilesTree:
+		return ""
+	}
+	return in.Target
+}
+
+func compareInputs(a, b Input) int {
+	return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.sortValue(), b.sortValue()))
+}
+
+// sortValue is value, with a file's omitted digest kept apart from the empty file's own.
+func (in Input) sortValue() string {
+	if in.Kind == InputFile && in.Digest == nil {
+		return ""
+	}
+	return in.value()
 }
 
 func inputPath(in any) string {
@@ -724,10 +806,14 @@ func inputPath(in any) string {
 	return ""
 }
 
+// input returns the entry id as an input, or nil for an entry of no known case (whose case is in
+// Unknown, so no key is computed from it).
 func (rd *reader) input(id uint32) (any, error) {
 	switch v := rd.entries[id].(type) {
 	case fileInput, dirInput:
 		return v, nil
+	case unknownEntry:
+		return nil, nil
 	case nil:
 		return nil, fmt.Errorf("the input %d it refers to is missing", id)
 	default:
@@ -739,6 +825,8 @@ func (rd *reader) inputSet(id uint32) (inputSet, error) {
 	switch v := rd.entries[id].(type) {
 	case inputSet:
 		return v, nil
+	case unknownEntry:
+		return inputSet{}, nil
 	case nil:
 		return inputSet{}, fmt.Errorf("the input set %d it refers to is missing", id)
 	default:
@@ -750,6 +838,8 @@ func (rd *reader) symlinkEntrySet(id uint32) (symlinkEntrySet, error) {
 	switch v := rd.entries[id].(type) {
 	case symlinkEntrySet:
 		return v, nil
+	case unknownEntry:
+		return symlinkEntrySet{}, nil
 	case nil:
 		return symlinkEntrySet{}, fmt.Errorf("the symlink entry set %d it refers to is missing", id)
 	default:
@@ -757,10 +847,10 @@ func (rd *reader) symlinkEntrySet(id uint32) (symlinkEntrySet, error) {
 	}
 }
 
-// visitInputSet calls visitFile for each file of the set and visitInput (when not nil) for each
-// input entry, in SpawnLogReconstructor's postorder: transitive sets before direct entries, each
-// left to right, each set and each input once.
-func (rd *reader) visitInputSet(id uint32, visitFile func(Input), visitInput func(any)) error {
+// visitInputSet calls visit for each typed input of the set and visitInput (when not nil) for
+// each input entry, in SpawnLogReconstructor's postorder: transitive sets before direct entries,
+// each left to right, each set and each input once.
+func (rd *reader) visitInputSet(id uint32, visit func(Input), visitInput func(any)) error {
 	if id == 0 {
 		return nil
 	}
@@ -797,15 +887,18 @@ func (rd *reader) visitInputSet(id uint32, visitFile func(Input), visitInput fun
 			if err != nil {
 				return err
 			}
+			if in == nil {
+				continue
+			}
 			if visitInput != nil {
 				visitInput(in)
 			}
 			switch v := in.(type) {
 			case fileInput:
-				visitFile(Input(v))
+				visit(Input(v))
 			case dirInput:
-				for _, f := range v.files {
-					visitFile(f)
+				for _, r := range v.records {
+					visit(r)
 				}
 			}
 		}
@@ -813,40 +906,29 @@ func (rd *reader) visitInputSet(id uint32, visitFile func(Input), visitInput fun
 	return nil
 }
 
-// The fields of a RunfilesTree entry.
-const (
-	runfilesPath                = 1
-	runfilesInputSetID          = 2
-	runfilesSymlinksID          = 3
-	runfilesRootSymlinksID      = 4
-	runfilesEmptyFiles          = 5
-	runfilesRepoMappingManifest = 6
-	runfilesLegacyExternal      = 7
-)
-
-// orderedFiles is a map from key to file that keeps its first insertion order, as a Java
+// orderedInputs is a map from key to typed input that keeps its first insertion order, as a Java
 // LinkedHashMap does.
-type orderedFiles struct {
-	index map[string]int
-	files []Input
+type orderedInputs struct {
+	index  map[string]int
+	inputs []Input
 }
 
-func (o *orderedFiles) put(key string, f Input) {
+func (o *orderedInputs) put(key string, in Input) {
 	if o.index == nil {
 		o.index = map[string]int{}
 	}
 	if i, ok := o.index[key]; ok {
-		o.files[i] = f
+		o.inputs[i] = in
 		return
 	}
-	o.index[key] = len(o.files)
-	o.files = append(o.files, f)
+	o.index[key] = len(o.inputs)
+	o.inputs = append(o.inputs, in)
 }
 
-// runfilesTree reconstructs a runfiles tree as a directory of its files at their runfiles paths,
-// as SpawnLogReconstructor.reconstructRunfilesDir does, later sources overriding earlier ones:
-// symlinks, artifacts at their canonical locations, empty files, root symlinks, the repo mapping
-// manifest, and <workspace>/.runfile where the tree would have no workspace directory otherwise.
+// runfilesTree reconstructs a runfiles tree as SpawnLogReconstructor.reconstructRunfilesDir does,
+// later sources overriding earlier ones: symlinks, artifacts at their canonical locations, empty
+// files, root symlinks, the repo mapping manifest, and <workspace>/.runfile where the tree would
+// have no workspace directory otherwise; and it keeps the tree's mappings beside its files.
 func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 	var tree struct {
 		path                       string
@@ -856,25 +938,23 @@ func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 		repoMapping                *Input
 		legacyExternal             bool
 	}
-	err := fields(b, func(num protowire.Number, f field) error {
+	err := rd.fields("RunfilesTree", runfilesTreeFields, b, func(num protowire.Number, f field) error {
 		switch num {
-		case runfilesPath:
+		case 1:
 			tree.path = string(f.b)
-		case runfilesInputSetID:
+		case 2:
 			tree.inputSetID = uint32(f.v)
-		case runfilesSymlinksID:
+		case 3:
 			tree.symlinksID = uint32(f.v)
-		case runfilesRootSymlinksID:
+		case 4:
 			tree.rootSymlinksID = uint32(f.v)
-		case runfilesEmptyFiles:
+		case 5:
 			tree.emptyFiles = append(tree.emptyFiles, string(f.b))
-		case runfilesRepoMappingManifest:
-			in, err := parseFile(f.b)
-			if err != nil {
-				return err
-			}
+		case 6:
+			in, err := rd.parseFile("RunfilesTree.File", f.b)
 			tree.repoMapping = &in
-		case runfilesLegacyExternal:
+			return err
+		case 7:
 			tree.legacyExternal = f.v != 0
 		}
 		return nil
@@ -886,16 +966,22 @@ func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 		return dirInput{}, errors.New("a runfiles tree of a log with --experimental_sibling_repository_layout, which this reader does not expand")
 	}
 	ws := rd.inv.WorkspaceRunfilesDirectory
-	var runfiles orderedFiles
+	var runfiles, mappings orderedInputs
 	hasWorkspaceDir := tree.legacyExternal
 	addSymlinks := func(root bool) error {
-		return rd.visitSymlinkEntries(tree.path, ws, tree.legacyExternal, root, tree.symlinksID, tree.rootSymlinksID, func(rel string, files []Input) {
+		kind := InputRunfilesSymlink
+		if root {
+			kind = InputRunfilesRootSymlink
+		}
+		return rd.visitSymlinkEntries(tree.path, ws, tree.legacyExternal, root, tree.symlinksID, tree.rootSymlinksID, func(rel, target string, files []Input) {
 			if strings.HasPrefix(rel, ws+"/") {
 				hasWorkspaceDir = true
 			}
 			for _, f := range files {
 				runfiles.put(f.Path, f)
 			}
+			path := tree.path + "/" + rel
+			mappings.put(string(kind)+"\x00"+path, Input{Kind: kind, Path: path, Target: target})
 		})
 	}
 	if err := addSymlinks(false); err != nil {
@@ -903,7 +989,11 @@ func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 	}
 	var artifacts []Input
 	var pathErr error
-	err = rd.visitInputSet(tree.inputSetID, func(f Input) { artifacts = append(artifacts, f) }, func(in any) {
+	err = rd.visitInputSet(tree.inputSetID, func(in Input) {
+		if in.Kind.materialized() {
+			artifacts = append(artifacts, in)
+		}
+	}, func(in any) {
 		repo, _, ok := runfilesPathOf(inputPath(in))
 		if !ok {
 			pathErr = fmt.Errorf("the runfiles input %q has no runfiles path", inputPath(in))
@@ -918,10 +1008,10 @@ func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 	if pathErr != nil {
 		return dirInput{}, pathErr
 	}
-	for _, f := range artifacts {
-		repo, path, ok := runfilesPathOf(f.Path)
+	for _, a := range artifacts {
+		repo, path, ok := runfilesPathOf(a.Path)
 		if !ok {
-			return dirInput{}, fmt.Errorf("the runfiles input %q has no runfiles path", f.Path)
+			return dirInput{}, fmt.Errorf("the runfiles input %q has no runfiles path", a.Path)
 		}
 		var rels []string
 		if repo == "" {
@@ -933,9 +1023,10 @@ func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 			}
 		}
 		for _, rel := range rels {
-			g := f
-			g.Path = tree.path + "/" + rel
-			runfiles.put(g.Path, g)
+			placed := a
+			placed.Path = tree.path + "/" + rel
+			runfiles.put(placed.Path, placed)
+			mappings.put(string(InputRunfilesArtifact)+"\x00"+placed.Path, Input{Kind: InputRunfilesArtifact, Path: placed.Path, Target: a.Path})
 		}
 	}
 	for _, empty := range tree.emptyFiles {
@@ -945,20 +1036,22 @@ func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 		} else {
 			p = tree.path + "/" + ws + "/" + empty
 		}
-		runfiles.put(p, Input{Path: p})
+		runfiles.put(p, Input{Kind: InputFile, Path: p})
 	}
 	if err := addSymlinks(true); err != nil {
 		return dirInput{}, err
 	}
 	if tree.repoMapping != nil {
 		// SpawnLogReconstructor keys this one by the bare name "_repo_mapping", not by its path.
-		runfiles.put("_repo_mapping", Input{Path: tree.path + "/_repo_mapping", Digest: tree.repoMapping.Digest})
+		runfiles.put("_repo_mapping", Input{Kind: InputFile, Path: tree.path + "/_repo_mapping", Digest: tree.repoMapping.Digest})
 	}
 	if !tree.legacyExternal && !hasWorkspaceDir {
 		p := tree.path + "/" + ws + "/.runfile"
-		runfiles.put(p, Input{Path: p})
+		runfiles.put(p, Input{Kind: InputFile, Path: p})
 	}
-	return dirInput{path: tree.path, files: runfiles.files}, nil
+	records := append([]Input{{Kind: InputRunfilesTree, Path: tree.path}}, mappings.inputs...)
+	records = append(records, runfiles.inputs...)
+	return dirInput{path: tree.path, files: runfiles.inputs, records: records}, nil
 }
 
 // The runfiles path of an exec path, SpawnLogReconstructor's patterns for the default layout.
@@ -980,9 +1073,10 @@ func runfilesPathOf(execPath string) (repo, path string, ok bool) {
 	return m[1], m[2], true
 }
 
-// visitSymlinkEntries calls fn with the tree-relative path and the files of each entry of the
-// tree's symlinks (or root symlinks), in postorder, as SpawnLogReconstructor does.
-func (rd *reader) visitSymlinkEntries(treePath, ws string, legacyExternal, root bool, symlinksID, rootSymlinksID uint32, fn func(rel string, files []Input)) error {
+// visitSymlinkEntries calls fn with the tree-relative path, the target's exec path ("" for none)
+// and the materialized inputs of each entry of the tree's symlinks (or root symlinks), in
+// postorder, as SpawnLogReconstructor does.
+func (rd *reader) visitSymlinkEntries(treePath, ws string, legacyExternal, root bool, symlinksID, rootSymlinksID uint32, fn func(rel, target string, files []Input)) error {
 	id := symlinksID
 	if root {
 		id = rootSymlinksID
@@ -1023,48 +1117,49 @@ func (rd *reader) visitSymlinkEntries(treePath, ws string, legacyExternal, root 
 			default:
 				rel = ws + "/" + e.path
 			}
-			files, err := rd.symlinkTarget(treePath+"/"+rel, e.id)
+			target, files, err := rd.symlinkTarget(treePath+"/"+rel, e.id)
 			if err != nil {
 				return err
 			}
-			fn(rel, files)
+			fn(rel, target, files)
 			if legacyExternal && !root && !strings.HasPrefix(rel, ws+"/") {
 				legacy := ws + "/external/" + rel
-				files, err := rd.symlinkTarget(treePath+"/"+legacy, e.id)
+				target, files, err := rd.symlinkTarget(treePath+"/"+legacy, e.id)
 				if err != nil {
 					return err
 				}
-				fn(legacy, files)
+				fn(legacy, target, files)
 			}
 		}
 	}
 	return nil
 }
 
-// symlinkTarget is a runfiles symlink's files at its path: an empty file for no target, the
-// target file, or each file of the target directory under the symlink's path.
-func (rd *reader) symlinkTarget(path string, id uint32) ([]Input, error) {
+// symlinkTarget is a runfiles symlink's target exec path and its materialized inputs at its path:
+// an empty file for no target, the target file or symlink, or the target directory and each of
+// its files under the symlink's path.
+func (rd *reader) symlinkTarget(path string, id uint32) (string, []Input, error) {
 	if id == 0 {
-		return []Input{{Path: path}}, nil
+		return "", []Input{{Kind: InputFile, Path: path}}, nil
 	}
 	in, err := rd.input(id)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	switch v := in.(type) {
 	case fileInput:
 		f := Input(v)
 		f.Path = path
-		return []Input{f}, nil
+		return v.Path, []Input{f}, nil
 	case dirInput:
-		files := make([]Input, 0, len(v.files))
+		files := []Input{{Kind: InputDirectory, Path: path}}
 		for _, f := range v.files {
 			f.Path = path + f.Path[len(v.path):]
 			files = append(files, f)
 		}
-		return files, nil
+		return v.path, files, nil
 	}
-	return nil, fmt.Errorf("symlink target %d is no input", id)
+	return "", nil, nil
 }
 
 // TestSpawns returns the target's own test spawns, in log order: its TestRunner spawns that do not
@@ -1079,8 +1174,8 @@ func (l *Log) TestSpawns(label string) []*Spawn {
 	return spawns
 }
 
-// IsTestXMLGeneration says the spawn is the second TestRunner spawn Bazel 8.9.0 runs for a test
-// that wrote no test.xml of its own (EXPERIMENTAL_SPLIT_XML_GENERATION): it runs
+// IsTestXMLGeneration says the spawn is the second TestRunner spawn Bazel runs for a test that
+// wrote no test.xml of its own (EXPERIMENTAL_SPLIT_XML_GENERATION): it runs
 // @bazel_tools//tools/test:generate-xml.sh on the test's test.log, and test.xml is its one output.
 func (s *Spawn) IsTestXMLGeneration() bool {
 	return s.Mnemonic == TestRunnerMnemonic && len(s.Args) > 0 && strings.HasSuffix(s.Args[0], "/tools/test/generate-xml.sh") &&
@@ -1092,17 +1187,21 @@ type KeyParts struct {
 	Args     []string
 	Env      []Property
 	Platform []Property
-	// Inputs are read for their Path and Digest; a nil Digest is the empty file's.
+	// Inputs are read for their Kind, Path, Digest (a file's; nil is the empty file's) and Target.
 	Inputs []Input
 }
 
-// KeyParts returns the spawn's arguments, environment, platform and expanded inputs.
+// KeyParts returns the spawn's arguments, environment, platform and typed inputs.
 func (s *Spawn) KeyParts() KeyParts {
 	return KeyParts{Args: s.Args, Env: s.Env, Platform: s.Platform, Inputs: s.Inputs}
 }
 
-// InputKey is the spawn's input key. The log's digests must be SHA-256.
+// InputKey is the spawn's input key. The log's digests must be SHA-256, and the log must hold
+// nothing the reader does not know.
 func (l *Log) InputKey(s *Spawn) (string, error) {
+	if len(l.Unknown) > 0 {
+		return "", fmt.Errorf("the log holds what spawn.proto of Bazel 8.9.0 and 9.3.3 does not name (%s), so no spawn of it has a key", strings.Join(l.Unknown, ", "))
+	}
 	if l.Invocation == nil {
 		return "", errors.New("the log has no Invocation entry, so its digest function is unknown")
 	}
@@ -1113,7 +1212,8 @@ func (l *Log) InputKey(s *Spawn) (string, error) {
 }
 
 // InputKeyBytes returns the bytes the input key hashes (legion-input-key/v1, in the package
-// documentation). A digest that is not lower-case hex SHA-256 is an error.
+// documentation). A file digest that is not lower-case hex SHA-256 and an input of no kind the
+// package names are errors.
 func InputKeyBytes(p KeyParts) ([]byte, error) {
 	var b []byte
 	putString := func(s string) {
@@ -1142,25 +1242,28 @@ func InputKeyBytes(p KeyParts) ([]byte, error) {
 			putString(prop.Value)
 		}
 	}
-	type record struct{ path, digest string }
+	type record struct{ kind, path, value string }
 	records := make([]record, 0, len(p.Inputs))
 	for _, in := range p.Inputs {
-		digest := EmptySHA256
-		if in.Digest != nil {
-			digest = in.Digest.Hash
+		switch in.Kind {
+		case InputFile:
+			if v := in.value(); !isSHA256Hex(v) {
+				return nil, fmt.Errorf("input %q: digest %q is not lower-case hex SHA-256", in.Path, v)
+			}
+		case InputDirectory, InputSymlink, InputRunfilesTree, InputRunfilesArtifact, InputRunfilesSymlink, InputRunfilesRootSymlink:
+		default:
+			return nil, fmt.Errorf("input %q: the kind %q is none the input key names", in.Path, in.Kind)
 		}
-		if !isSHA256Hex(digest) {
-			return nil, fmt.Errorf("input %q: digest %q is not lower-case hex SHA-256", in.Path, digest)
-		}
-		records = append(records, record{in.Path, digest})
+		records = append(records, record{string(in.Kind), in.Path, in.value()})
 	}
 	slices.SortFunc(records, func(a, b record) int {
-		return cmp.Or(cmp.Compare(a.path, b.path), cmp.Compare(a.digest, b.digest))
+		return cmp.Or(cmp.Compare(a.path, b.path), cmp.Compare(a.kind, b.kind), cmp.Compare(a.value, b.value))
 	})
 	putCount(len(records))
 	for _, r := range records {
+		putString(r.kind)
 		putString(r.path)
-		putString(r.digest)
+		putString(r.value)
 	}
 	return b, nil
 }

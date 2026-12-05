@@ -40,10 +40,16 @@ func newBazel(opts *options, _, stderr io.Writer) *cobra.Command {
 	}
 }
 
-// bazelCommand is a bazel command in capture-ws with the startup flags of the pod (docs/testing.md),
-// in an environment of PATH, HOME, USER and TMPDIR alone (and Go's own variables for go run), so
-// the build events' --client_env holds no other variable of the machine.
+// bazelCommand is a bazel command in capture-ws (bazelCommandIn).
 func (o *options) bazelCommand(args ...string) command {
+	return o.bazelCommandIn(filepath.Join(o.testdata, "capture-ws"), args...)
+}
+
+// bazelCommandIn is a bazel command of --bazel-version in the workspace dir with the startup
+// flags of the pod (docs/testing.md), in an environment of PATH, HOME, USER and TMPDIR alone (and
+// Go's own variables for go run), so the build events' --client_env holds no other variable of the
+// machine.
+func (o *options) bazelCommandIn(dir string, args ...string) command {
 	keep := []string{"PATH", "HOME", "USER", "TMPDIR"}
 	argv := []string{o.bazel}
 	if o.bazel == "" {
@@ -53,12 +59,15 @@ func (o *options) bazelCommand(args ...string) command {
 	argv = append(argv, "--output_user_root="+o.outputUserRoot, "--host_jvm_args=-Xmx1536m")
 	argv = append(argv, args...)
 	return command{
-		dir:  filepath.Join(o.testdata, "capture-ws"),
+		dir:  dir,
 		keep: keep,
-		env:  []string{"USE_BAZEL_VERSION=" + bazelVersion, "BAZELISK_HOME=" + o.bazeliskHome},
+		env:  []string{"USE_BAZEL_VERSION=" + o.bazelVersion, "BAZELISK_HOME=" + o.bazeliskHome},
 		args: argv,
 	}
 }
+
+// otherVersionShapes are the shapes another Bazel version than the tree's (--bazel-version) runs.
+var otherVersionShapes = map[string]bool{"cold": true, "disk-hit": true, "audit": true, "expanded": true}
 
 // invocationFlags are the flags of every captured invocation: the pod's resources, the report
 // carriage of today's CI (--nozip_undeclared_test_outputs), file:// references in the build
@@ -67,7 +76,7 @@ func invocationFlags(dir string) []string {
 	return []string{
 		"--lockfile_mode=off",
 		"--symlink_prefix=/",
-		"--jobs=2",
+		"--jobs=1",
 		"--local_test_jobs=1",
 		"--local_resources=cpu=2",
 		"--local_resources=memory=2048",
@@ -99,7 +108,10 @@ func testCommand(o *options, dir string, flags []string, targets ...string) comm
 
 func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error) {
 	out := filepath.Join(o.testdata, "bazel")
-	scratch := filepath.Join(o.scratch, "bazel")
+	if o.bazelVersion != defaultBazelVersion {
+		out = filepath.Join(o.testdata, "bazel-"+o.bazelVersion)
+	}
+	scratch := filepath.Join(o.scratch, "bazel-"+o.bazelVersion)
 	if err := freshDir(out); err != nil {
 		return err
 	}
@@ -124,14 +136,18 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 	diskCold := filepath.Join(scratch, "disk-cache")
 	markers := filepath.Join(scratch, "markers")
 	// shape runs one captured shape: its setup, its bazel test and its checks, then writes its
-	// command.txt; every command also goes in the session's record.
+	// command.txt; every command also goes in the session's record. Another Bazel version than
+	// the tree's runs the shapes of otherVersionShapes alone.
 	shape := func(name, header string, body func(r *recorder, dir string) error) error {
+		if o.bazelVersion != defaultBazelVersion && !otherVersionShapes[name] {
+			return nil
+		}
 		dir := filepath.Join(out, name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
 		r := &recorder{stderr: stderr}
-		r.note("shape %s", name)
+		r.note("shape %s with Bazel %s", name, o.bazelVersion)
 		berr := body(r, dir)
 		session.lines = append(session.lines, r.lines...)
 		if berr != nil {
@@ -282,6 +298,15 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 			})
 		},
 		func() error {
+			if o.bazelVersion != defaultBazelVersion {
+				return nil
+			}
+			return o.captureVariants(ctx, session, stderr, out, scratch)
+		},
+		func() error {
+			if o.bazelVersion != defaultBazelVersion {
+				return nil
+			}
 			dir := filepath.Join(out, "query")
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return err
@@ -298,6 +323,9 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 		},
 		func() error {
 			br.stop()
+			if o.bazelVersion != defaultBazelVersion {
+				return nil
+			}
 			return o.captureBucket(ctx, session, stderr, scratch)
 		},
 	}

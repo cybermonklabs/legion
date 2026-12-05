@@ -1,4 +1,6 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(":defs.bzl", "runfiles_link", "tree", "unresolved_link")
+load(":variant.bzl", "ARGS", "EMPTY_DIRECTORY", "EMPTY_FILE", "EXEC_PROPERTIES", "LINK_TARGET", "SYMLINK_TARGET", "TREE_FILES")
 
 # Passes.
 sh_test(
@@ -43,4 +45,42 @@ genrule(
     name = "gen",
     outs = ["gen.txt"],
     cmd = "echo generated > $@",
+)
+
+# //:inputs_test holds each kind of typed input of a spawn: a source file, a data directory
+# (tree artifact), an unresolved symlink, a runfiles symlink, and optionally an empty directory
+# and an empty file, beside its arguments, environment (--test_env) and platform
+# (exec_properties). variant.bzl holds the values that bazel-capture's variants change.
+
+runfiles_link(
+    name = "link",
+    link = "mapped.txt",
+    target = LINK_TARGET,
+)
+
+unresolved_link(
+    name = "dangling",
+    target_path = SYMLINK_TARGET,
+)
+
+tree(
+    name = "datadir",
+    files = TREE_FILES,
+)
+
+tree(
+    name = "emptydir",
+    files = [],
+)
+
+sh_test(
+    name = "inputs_test",
+    srcs = ["inputs_test.sh"],
+    args = ARGS,
+    data = [
+        ":dangling",
+        ":datadir",
+        ":link",
+    ] + ([":emptydir"] if EMPTY_DIRECTORY else []) + (["empty.txt"] if EMPTY_FILE else []),
+    exec_properties = EXEC_PROPERTIES,
 )

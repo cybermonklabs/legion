@@ -39,8 +39,8 @@
   "remoteCacheable": true,
   "targetLabel": "//:gen",
   "metrics": {
-    "totalTime": "0.192s",
-    "executionWallTime": "0.192s",
+    "totalTime": "0.078s",
+    "executionWallTime": "0.078s",
     "inputBytes": "0",
     "inputFiles": "0",
     "memoryEstimateBytes": "0",
@@ -49,7 +49,7 @@
     "outputBytesLimit": "0",
     "outputFilesLimit": "0",
     "memoryBytesLimit": "0",
-    "startTime": "2026-12-05T21:50:26.297Z"
+    "startTime": "2026-12-05T22:25:07.722Z"
   }
 }{
   "commandArgs": ["external/bazel_tools/tools/test/test-setup.sh", "../ext+/ext_test"],
@@ -192,8 +192,8 @@
   "remoteCacheable": true,
   "targetLabel": "@@ext+//:ext_test",
   "metrics": {
-    "totalTime": "0.311s",
-    "executionWallTime": "0.311s",
+    "totalTime": "0.117s",
+    "executionWallTime": "0.117s",
     "inputBytes": "0",
     "inputFiles": "0",
     "memoryEstimateBytes": "0",
@@ -202,7 +202,7 @@
     "outputBytesLimit": "0",
     "outputFilesLimit": "0",
     "memoryBytesLimit": "0",
-    "startTime": "2026-12-05T21:50:28.280Z"
+    "startTime": "2026-12-05T22:25:08.779Z"
   }
 }{
   "commandArgs": ["external/bazel_tools/tools/test/generate-xml.sh", "bazel-out/k8-fastbuild/testlogs/external/ext+/ext_test/test.log", "bazel-out/k8-fastbuild/testlogs/external/ext+/ext_test/test.xml", "0", "0"],
@@ -332,8 +332,8 @@
   "remoteCacheable": true,
   "targetLabel": "@@ext+//:ext_test",
   "metrics": {
-    "totalTime": "0.140s",
-    "executionWallTime": "0.140s",
+    "totalTime": "0.061s",
+    "executionWallTime": "0.061s",
     "inputBytes": "0",
     "inputFiles": "0",
     "memoryEstimateBytes": "0",
@@ -342,7 +342,7 @@
     "outputBytesLimit": "0",
     "outputFilesLimit": "0",
     "memoryBytesLimit": "0",
-    "startTime": "2026-12-05T21:50:28.632Z"
+    "startTime": "2026-12-05T22:25:08.922Z"
   }
 }{
   "commandArgs": ["external/bazel_tools/tools/test/test-setup.sh", "./pass_test"],
@@ -481,8 +481,8 @@
   "remoteCacheable": true,
   "targetLabel": "//:pass_test",
   "metrics": {
-    "totalTime": "0.222s",
-    "executionWallTime": "0.222s",
+    "totalTime": "0.595s",
+    "executionWallTime": "0.595s",
     "inputBytes": "0",
     "inputFiles": "0",
     "memoryEstimateBytes": "0",
@@ -491,7 +491,7 @@
     "outputBytesLimit": "0",
     "outputFilesLimit": "0",
     "memoryBytesLimit": "0",
-    "startTime": "2026-12-05T21:50:29.273Z"
+    "startTime": "2026-12-05T22:25:09.834Z"
   }
 }{
   "commandArgs": ["external/bazel_tools/tools/test/generate-xml.sh", "bazel-out/k8-fastbuild/testlogs/pass_test/test.log", "bazel-out/k8-fastbuild/testlogs/pass_test/test.xml", "0", "0"],
@@ -621,8 +621,8 @@
   "remoteCacheable": true,
   "targetLabel": "//:pass_test",
   "metrics": {
-    "totalTime": "0.154s",
-    "executionWallTime": "0.154s",
+    "totalTime": "0.188s",
+    "executionWallTime": "0.188s",
     "inputBytes": "0",
     "inputFiles": "0",
     "memoryEstimateBytes": "0",
@@ -631,7 +631,7 @@
     "outputBytesLimit": "0",
     "outputFilesLimit": "0",
     "memoryBytesLimit": "0",
-    "startTime": "2026-12-05T21:50:29.517Z"
+    "startTime": "2026-12-05T22:25:10.716Z"
   }
 }{
   "commandArgs": ["external/bazel_tools/tools/test/test-setup.sh", "./reports_test"],
@@ -806,8 +806,8 @@
   "remoteCacheable": true,
   "targetLabel": "//:reports_test",
   "metrics": {
-    "totalTime": "0.250s",
-    "executionWallTime": "0.250s",
+    "totalTime": "0.643s",
+    "executionWallTime": "0.643s",
     "inputBytes": "0",
     "inputFiles": "0",
     "memoryEstimateBytes": "0",
@@ -816,7 +816,7 @@
     "outputBytesLimit": "0",
     "outputFilesLimit": "0",
     "memoryBytesLimit": "0",
-    "startTime": "2026-12-05T21:50:28.967Z"
+    "startTime": "2026-12-05T22:25:11.074Z"
   }
 }{
   "commandArgs": ["external/bazel_tools/tools/test/test-setup.sh", "./sharded_test"],
@@ -973,8 +973,8 @@
   "remoteCacheable": true,
   "targetLabel": "//:sharded_test",
   "metrics": {
-    "totalTime": "0.257s",
-    "executionWallTime": "0.257s",
+    "totalTime": "0.166s",
+    "executionWallTime": "0.166s",
     "inputBytes": "0",
     "inputFiles": "0",
     "memoryEstimateBytes": "0",
@@ -983,7 +983,7 @@
     "outputBytesLimit": "0",
     "outputFilesLimit": "0",
     "memoryBytesLimit": "0",
-    "startTime": "2026-12-05T21:50:28.668Z"
+    "startTime": "2026-12-05T22:25:09.049Z"
   }
 }{
   "commandArgs": ["external/bazel_tools/tools/test/generate-xml.sh", "bazel-out/k8-fastbuild/testlogs/sharded_test/shard_1_of_2/test.log", "bazel-out/k8-fastbuild/testlogs/sharded_test/shard_1_of_2/test.xml", "0", "0"],
@@ -1126,7 +1126,7 @@
     "outputBytesLimit": "0",
     "outputFilesLimit": "0",
     "memoryBytesLimit": "0",
-    "startTime": "2026-12-05T21:50:28.973Z"
+    "startTime": "2026-12-05T22:25:09.266Z"
   }
 }{
   "commandArgs": ["external/bazel_tools/tools/test/test-setup.sh", "./sharded_test"],
@@ -1283,8 +1283,8 @@
   "remoteCacheable": true,
   "targetLabel": "//:sharded_test",
   "metrics": {
-    "totalTime": "0.317s",
-    "executionWallTime": "0.317s",
+    "totalTime": "0.215s",
+    "executionWallTime": "0.215s",
     "inputBytes": "0",
     "inputFiles": "0",
     "memoryEstimateBytes": "0",
@@ -1293,7 +1293,7 @@
     "outputBytesLimit": "0",
     "outputFilesLimit": "0",
     "memoryBytesLimit": "0",
-    "startTime": "2026-12-05T21:50:27.885Z"
+    "startTime": "2026-12-05T22:25:09.412Z"
   }
 }{
   "commandArgs": ["external/bazel_tools/tools/test/generate-xml.sh", "bazel-out/k8-fastbuild/testlogs/sharded_test/shard_2_of_2/test.log", "bazel-out/k8-fastbuild/testlogs/sharded_test/shard_2_of_2/test.xml", "0", "0"],
@@ -1426,8 +1426,8 @@
   "remoteCacheable": true,
   "targetLabel": "//:sharded_test",
   "metrics": {
-    "totalTime": "0.140s",
-    "executionWallTime": "0.140s",
+    "totalTime": "0.137s",
+    "executionWallTime": "0.137s",
     "inputBytes": "0",
     "inputFiles": "0",
     "memoryEstimateBytes": "0",
@@ -1436,6 +1436,6 @@
     "outputBytesLimit": "0",
     "outputFilesLimit": "0",
     "memoryBytesLimit": "0",
-    "startTime": "2026-12-05T21:50:28.304Z"
+    "startTime": "2026-12-05T22:25:09.650Z"
   }
 }

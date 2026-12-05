@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	bazelVersion       = "8.9.0"
-	bazeliskVersion    = "v1.31.0"
-	bazelRemoteVersion = "v2.6.4"
+	// defaultBazelVersion is the tree's Bazel; --bazel-version takes another (9.3.3).
+	defaultBazelVersion = "8.9.0"
+	bazeliskVersion     = "v1.31.0"
+	bazelRemoteVersion  = "v2.6.4"
 )
 
 // command is one run of a program: its working directory, the variables it adds to the
@@ -213,7 +214,12 @@ func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	out, err := os.Create(dst)
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	// The mode goes with the bytes: a copied workspace's test scripts stay executable.
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
 	if err != nil {
 		return err
 	}

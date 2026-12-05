@@ -8,7 +8,7 @@ Each fixture directory holds `command.txt`, the exact commands that made it, set
 
 | Directory | What it is |
 | --- | --- |
-| `capture-ws/` | A Bazel 8.9.0 workspace of its own (`MODULE.bazel`, `.bazelversion`): `pass_test`, `fail_test`, `timeout_test` (sleeps past `--test_timeout=3`), `sharded_test` (`shard_count = 2`), `flaky_test` (fails on its first try and passes on its second), `reports_test` (writes its own `test.xml` and `playwright-report.json` into `$TEST_UNDECLARED_OUTPUTS_DIR`, the path the browser targets' Playwright JSON report takes) and the `genrule` `gen`. |
+| `capture-ws/` | A Bazel workspace of its own (`MODULE.bazel`, `.bazelversion` 8.9.0; it also builds under 9.3.3): `pass_test`, `fail_test`, `timeout_test` (sleeps past `--test_timeout=3`), `sharded_test` (`shard_count = 2`), `flaky_test` (fails on its first try and passes on its second), `reports_test` (writes its own `test.xml` and `playwright-report.json` into `$TEST_UNDECLARED_OUTPUTS_DIR`, the path the browser targets' Playwright JSON report takes), the `genrule` `gen`, and `inputs_test`, which holds each kind of typed input (a source file, a data directory, an unresolved symlink, a runfiles symlink, optionally an empty directory and an empty file, arguments, `exec_properties`), its values in `variant.bzl` and its rules in `defs.bzl`. |
 | `capture-ext/` | The module `ext`, which `capture-ws` takes by `local_path_override`: its `ext_test` has a runfiles tree with no file of `capture-ws`, so the compact log gives it a `_main/.runfile` input with no digest. |
 | `capture-playwright/` | One Playwright spec that needs no browser: it fails while its marker file is absent, writes it, and so passes on its retry (`retries: 1`). |
 
@@ -28,6 +28,7 @@ Then, from the repository's root (`go -C tools run` is `cd tools && go run`):
 ```sh
 go -C tools run ./bazelci/cmd/bazel-capture playwright --scratch=/legion/scratch/tmp/infra-7803/capture
 go -C tools run ./bazelci/cmd/bazel-capture bazel --scratch=/legion/scratch/tmp/infra-7803/capture --bazel=/legion/scratch/tmp/infra-7803/bin/bazelisk --bazelisk-home=/legion/scratch/tmp/infra-7803/bazelisk --output-user-root=/legion/scratch/tmp/infra-7803/bazel-root --bazel-remote=/legion/scratch/tmp/infra-7803/bin/bazel-remote
+go -C tools run ./bazelci/cmd/bazel-capture bazel --bazel-version=9.3.3 --scratch=/legion/scratch/tmp/infra-7803/capture --bazel=/legion/scratch/tmp/infra-7803/bin/bazelisk --bazelisk-home=/legion/scratch/tmp/infra-7803/bazelisk --output-user-root=/legion/scratch/tmp/infra-7803/bazel-root-9 --bazel-remote=/legion/scratch/tmp/infra-7803/bin/bazel-remote
 go -C tools run ./bazelci/cmd/bazel-capture artifact --head-sha=d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd --scratch=/legion/scratch/tmp/infra-7803/capture --bazel=/legion/scratch/tmp/infra-7803/bin/bazelisk --bazelisk-home=/legion/scratch/tmp/infra-7803/bazelisk --output-user-root=/legion/scratch/tmp/infra-7803/bazel-root --bazel-remote=/legion/scratch/tmp/infra-7803/bin/bazel-remote
 ```
 
@@ -49,6 +50,8 @@ What each one ran, after the common flags below (`<cache>` is a CI job's cache f
 | `bazel/expanded` | `bazel clean`; `bazel test //:pass_test //:reports_test @ext//:ext_test //:sharded_test //:gen` with no cache; `bazel clean`; the same with `--execution_log_json_file=…/execution-log.json` in place of the compact log |
 | `bazel/cut` | no command: the cold log decompressed, cut inside its last spawn entry, compressed again |
 | `bazel/query` | `bazel query --lockfile_mode=off 'deps(//...)' --output=streamed_jsonproto` |
+| `bazel/variants/<name>` | `bazel shutdown`; capture-ws and capture-ext copied into the scratch directory; for each variant, `variant.bzl` written with one value changed from the baseline's (or a line added to `inputs_test.sh`, or another `--test_env=CAPTURE_VARIANT` value), then `bazel test --disk_cache=<one new directory> --test_env=CAPTURE_VARIANT=<a or b> //:inputs_test` in the copy: `baseline` (after `bazel clean`), `cached` (after `bazel clean`: a disk cache hit), `audit` (after `bazel clean`, `--nocache_test_results --noremote_accept_cached`), `source-content`, `data-file`, `empty-directory`, `symlink-target`, `runfiles-mapping`, `empty-file`, `argument`, `environment`, `platform`; `bazel shutdown` in the copy |
+| `bazel-9.3.3/<shape>` | the `cold`, `disk-hit`, `audit` and `expanded` shapes' commands with `USE_BAZEL_VERSION=9.3.3` and an output user root of their own |
 | `bazel-remote-bucket` | bazel-remote `--storage_mode=uncompressed --http_proxy.url=http://127.0.0.1:<stand-in port>`; `bazel clean`; `bazel test --remote_cache=grpc://127.0.0.1:19092 --remote_upload_local_results=true //:pass_test //:gen`; a wait until the stand-in has had no PUT for 5 s |
 | `artifacts/executed` | `bazel clean`; `bazel test <cache> //:pass_test //:reports_test @ext//:ext_test` with a new disk cache and an empty bazel-remote; `bep.Bundle` |
 | `artifacts/served` | the executed run's disk cache PUT into bazel-remote's HTTP API; `bazel clean`; the executed command with a new disk cache; `bep.Bundle`; the served-download proof |
@@ -59,8 +62,8 @@ What each one ran, after the common flags below (`<cache>` is a CI job's cache f
 Both `bazel` and `artifact` end with `bazel shutdown`.
 
 Without `--bazel` and `--bazel-remote` the command runs `go run github.com/bazelbuild/bazelisk@v1.31.0` and `go run github.com/buchgr/bazel-remote/v2@v2.6.4` itself.
-Every Bazel command has the pod's startup flags (`--output_user_root=… --host_jvm_args=-Xmx1536m`), `USE_BAZEL_VERSION=8.9.0`, and an environment of `PATH`, `HOME`, `USER` and `TMPDIR` alone, because Bazel writes its client's whole environment into the build events (`--client_env` in the unstructured command line).
-Every invocation has `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048`, `--nozip_undeclared_test_outputs` (today's report carriage) and `--nobuild_event_json_file_path_conversion`: with a remote cache on, Bazel otherwise writes each report reference as a `bytestream://` URI of the cache, which names no file on the runner, and `bep.Bundle` reads only `file://` references.
+Every Bazel command has the pod's startup flags (`--output_user_root=… --host_jvm_args=-Xmx1536m`), `USE_BAZEL_VERSION=8.9.0` (9.3.3 for `bazel-9.3.3/`), and an environment of `PATH`, `HOME`, `USER` and `TMPDIR` alone, because Bazel writes its client's whole environment into the build events (`--client_env` in the unstructured command line).
+Every invocation has `--jobs=1 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048`, `--nozip_undeclared_test_outputs` (today's report carriage) and `--nobuild_event_json_file_path_conversion`: with a remote cache on, Bazel otherwise writes each report reference as a `bytestream://` URI of the cache, which names no file on the runner, and `bep.Bundle` reads only `file://` references.
 A CI job's cache flags are `--disk_cache=<new directory> --remote_cache=grpc://127.0.0.1:<port> --remote_upload_local_results=false --remote_download_minimal --remote_download_regex=.*testlogs/.*`, with bazel-remote `--storage_mode=uncompressed` on 127.0.0.1 ports 19092 (gRPC) and 19093 (HTTP).
 
 ## The fixtures
@@ -70,6 +73,8 @@ A CI job's cache flags are `--disk_cache=<new directory> --remote_cache=grpc://1
 | `playwright/report.json` | `playwright` | Playwright 1.64.1's `--reporter=json` report (`PLAYWRIGHT_JSON_OUTPUT_FILE`) of one row that fails on its first try and passes on its retry: status `flaky`, results `failed` then `passed`. |
 | `bazel/<shape>/bep.json`, `execution-log.binpb.zst` | `bazel` | One build-event stream and compact execution log per shape: `cold`, `disk-hit`, `remote-hit` (through bazel-remote), `failure`, `timeout`, `sharded`, `flaky` (`--flaky_test_attempts=2`), `audit` (`--nocache_test_results --noremote_accept_cached`), `action-cache-hit` (`cachedLocally`, after `bazel shutdown`), and `expanded` (no cache; with `execution-log.json`, Bazel's own expanded log of a second run of the same targets). |
 | `bazel/cut/execution-log.binpb.zst` | `bazel` | The cold log cut inside its last spawn entry and compressed again (`cut/command.txt` says where). |
+| `bazel/variants/<name>/execution-log.binpb.zst` | `bazel` | The compact log of one run of `inputs_test` per variant: one equal key for its cold, cached and audit runs, and one changed key for each kind of input. |
+| `bazel-9.3.3/<shape>/` | `bazel --bazel-version=9.3.3` | Bazel 9.3.3's build events and compact logs of `cold`, `disk-hit`, `audit` and `expanded` (with Bazel 9.3.3's own `execution-log.json`). |
 | `bazel/cold/disk-cache/`, `disk-cache.txt` | `bazel` | The disk cache the cold run left with `--disk_cache`, `--remote_cache` and `--remote_upload_local_results=false`: `ac/<D>` holds the ActionResult of each executed spawn's digest D. |
 | `bazel/cold/testlogs/`, `bazel/flaky/testlogs/` | `bazel` | Copies of the tests' testlogs directories the shape's references name, for the `bep.Bundle` tests. |
 | `bazel/query/deps.streamed_jsonproto` | `bazel` | `bazel query 'deps(//...)' --output=streamed_jsonproto` over `capture-ws`. |
@@ -78,3 +83,4 @@ A CI job's cache flags are `--disk_cache=<new directory> --remote_cache=grpc://1
 | `artifacts/served-proof.txt` | `artifact` | The served-download proof: each report the served run names, against the executed run's copy, by bytes and SHA-256. |
 
 Git keeps no empty directory, so the testlogs copies and the artifacts' `testlogs/` hold no `test.raw_splitlogs/`; nothing reads one.
+`.gitignore` here re-includes the `*.log` reports that the repository's root `.gitignore` drops.

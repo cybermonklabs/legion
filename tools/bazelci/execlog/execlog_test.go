@@ -3,6 +3,7 @@ package execlog_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,9 +20,13 @@ import (
 )
 
 // The captured shapes, tools/bazelci/testdata/bazel/<shape>; README.md there has the commands.
+// A shape under bazel9 is a run of Bazel 9.3.3 (tools/bazelci/testdata/bazel-9.3.3/<shape>).
 func fixture(shape string) string {
 	return filepath.Join("..", "testdata", "bazel", shape, "execution-log.binpb.zst")
 }
+
+// bazel9 prefixes a shape of Bazel 9.3.3's captures.
+const bazel9 = "../bazel-9.3.3/"
 
 func readFixture(t *testing.T, shape string) *execlog.Log {
 	t.Helper()
@@ -137,6 +142,16 @@ func TestReadEachFixture(t *testing.T) {
 		// The cut is inside the cold log's last spawn entry; TestCutLogReadsWhatItHolds holds the
 		// spawns before it to the cold log's.
 		{shape: "cut", uuidOf: "cold", cut: true, spawnsOfCold: true},
+		{shape: bazel9 + "cold", tests: []testSpawn{executed("//:pass_test"), executed("//:reports_test"), executed(ext)}, genrule: true, diskCacheAC: true},
+		{shape: bazel9 + "disk-hit", tests: []testSpawn{served("//:pass_test", "disk cache hit"), served("//:reports_test", "disk cache hit"), served(ext, "disk cache hit")}, genrule: true, genruleHit: true},
+		{shape: bazel9 + "audit", tests: []testSpawn{uncached("//:pass_test"), uncached("//:reports_test"), uncached(ext)}, genrule: true, genruleHit: true},
+		{shape: bazel9 + "expanded", tests: []testSpawn{
+			uncached("//:pass_test"),
+			uncached("//:reports_test"),
+			uncached(ext),
+			{label: "//:sharded_test", runner: "linux-sandbox", shard: "0"},
+			{label: "//:sharded_test", runner: "linux-sandbox", shard: "1"},
+		}, genrule: true},
 	}
 	for _, row := range rows {
 		t.Run(row.shape, func(t *testing.T) {
@@ -291,20 +306,32 @@ func spawnEntry(label string, inputSet, toolSet uint64) pb {
 	return pb{}.msg(7, s)
 }
 
+// expanded is one typed input as a test compares it: value is a file's digest ("" where the log
+// omits it), a symlink's or a runfiles mapping's target, and "" for a directory or a tree.
 type expanded struct {
-	path, hash string
-	tool       bool
+	kind        execlog.InputKind
+	path, value string
+	tool        bool
 }
 
 func inputsOf(s *execlog.Spawn) []expanded {
 	var out []expanded
 	for _, in := range s.Inputs {
-		e := expanded{path: in.Path, tool: in.IsTool}
+		e := expanded{kind: in.Kind, path: in.Path, value: in.Target, tool: in.IsTool}
 		if in.Digest != nil {
-			e.hash = in.Digest.Hash
+			e.value = in.Digest.Hash
 		}
 		out = append(out, e)
 	}
+	return out
+}
+
+// sortedExpanded sorts inputs as the key does: by path, then kind, then value.
+func sortedExpanded(in []expanded) []expanded {
+	out := slices.Clone(in)
+	slices.SortFunc(out, func(a, b expanded) int {
+		return cmp.Or(strings.Compare(a.path, b.path), strings.Compare(string(a.kind), string(b.kind)), strings.Compare(a.value, b.value))
+	})
 	return out
 }
 
@@ -339,149 +366,160 @@ func TestExpandNestedInputSets(t *testing.T) {
 			pb{}.uint(1, 17).msg(10, pb{}.str(1, "out/ext.runfiles").uint(2, 16)),
 			inputSetEntry(18, []uint64{17}, nil),
 			spawnEntry("//:external_only", 18, 0),
+			// An unresolved symlink and an empty directory.
+			pb{}.uint(1, 19).msg(5, pb{}.str(1, "s").str(2, "t")),
+			pb{}.uint(1, 20).msg(4, pb{}.str(1, "e")),
+			inputSetEntry(21, []uint64{19, 20}, nil),
+			spawnEntry("//:typed", 21, 0),
 		)
 		log, err := execlog.Read(bytes.NewReader(data))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if log.Cut != nil || log.Entries != 23 || len(log.Spawns) != 4 {
-			t.Fatalf("Cut %v, %d entries, %d spawns; want a whole log of 23 entries and 4 spawns", log.Cut, log.Entries, len(log.Spawns))
+		if log.Cut != nil || log.Entries != 27 || len(log.Spawns) != 5 || len(log.Unknown) != 0 {
+			t.Fatalf("Cut %v, %d entries, %d spawns, unknown %v; want a whole log of 27 entries and 5 spawns", log.Cut, log.Entries, len(log.Spawns), log.Unknown)
 		}
+		const (
+			file      = execlog.InputFile
+			directory = execlog.InputDirectory
+			symlink   = execlog.InputSymlink
+			rtree     = execlog.InputRunfilesTree
+			rartifact = execlog.InputRunfilesArtifact
+			rsymlink  = execlog.InputRunfilesSymlink
+		)
 		want := map[string][]expanded{
 			"//:nested": {
-				{path: "a", hash: hexOf("a")},
-				{path: "b", tool: true},
-				{path: "d/x", hash: hexOf("c")},
-				{path: "d/y/z", hash: hexOf("d")},
+				{kind: file, path: "a", value: hexOf("a")},
+				{kind: file, path: "b", tool: true},
+				{kind: directory, path: "d"},
+				{kind: file, path: "d/x", value: hexOf("c")},
+				{kind: file, path: "d/y/z", value: hexOf("d")},
 			},
 			"//:last_wins": {
-				{path: "a", hash: hexOf("e")},
-				{path: "b"},
-				{path: "d/x", hash: hexOf("c")},
-				{path: "d/y/z", hash: hexOf("d")},
+				{kind: file, path: "a", value: hexOf("e")},
+				{kind: file, path: "b"},
+				{kind: directory, path: "d"},
+				{kind: file, path: "d/x", value: hexOf("c")},
+				{kind: file, path: "d/y/z", value: hexOf("d")},
 			},
 			"//:runfiles": {
-				{path: tree + "/_main/custom/link", hash: hexOf("a")},
-				{path: tree + "/_main/pkg/__init__.py"},
-				{path: tree + "/_main/pkg/tool.sh", hash: hexOf("f")},
-				{path: tree + "/_repo_mapping", hash: hexOf("2")},
-				{path: tree + "/some_repo/lib/l.txt", hash: hexOf("1")},
+				{kind: rtree, path: tree},
+				{kind: file, path: tree + "/_main/custom/link", value: hexOf("a")},
+				{kind: rsymlink, path: tree + "/_main/custom/link", value: "a"},
+				{kind: file, path: tree + "/_main/pkg/__init__.py"},
+				{kind: file, path: tree + "/_main/pkg/tool.sh", value: hexOf("f")},
+				{kind: rartifact, path: tree + "/_main/pkg/tool.sh", value: "bazel-out/k8-fastbuild/bin/pkg/tool.sh"},
+				{kind: file, path: tree + "/_repo_mapping", value: hexOf("2")},
+				{kind: file, path: tree + "/some_repo/lib/l.txt", value: hexOf("1")},
+				{kind: rartifact, path: tree + "/some_repo/lib/l.txt", value: "external/some_repo/lib/l.txt"},
 			},
 			"//:external_only": {
-				{path: "out/ext.runfiles/_main/.runfile"},
-				{path: "out/ext.runfiles/some_repo/lib/l.txt", hash: hexOf("1")},
+				{kind: rtree, path: "out/ext.runfiles"},
+				{kind: file, path: "out/ext.runfiles/_main/.runfile"},
+				{kind: file, path: "out/ext.runfiles/some_repo/lib/l.txt", value: hexOf("1")},
+				{kind: rartifact, path: "out/ext.runfiles/some_repo/lib/l.txt", value: "external/some_repo/lib/l.txt"},
+			},
+			"//:typed": {
+				{kind: directory, path: "e"},
+				{kind: symlink, path: "s", value: "t"},
 			},
 		}
 		for i := range log.Spawns {
 			s := &log.Spawns[i]
-			if got := inputsOf(s); !slices.Equal(got, want[s.TargetLabel]) {
-				t.Errorf("%s inputs:\n got %+v\nwant %+v", s.TargetLabel, got, want[s.TargetLabel])
+			if got, want := inputsOf(s), sortedExpanded(want[s.TargetLabel]); !slices.Equal(got, want) {
+				t.Errorf("%s inputs:\n got %+v\nwant %+v", s.TargetLabel, got, want)
 			}
 		}
 	})
-	t.Run("bazel's own expansion", func(t *testing.T) {
-		t.Parallel()
-		// Bazel 8.9.0's expanded JSON log of the same spawns, from a second run of the same targets
-		// (tools/bazelci/testdata/bazel/expanded/command.txt).
-		log := readFixture(t, "expanded")
-		f, err := os.Open(filepath.Join("..", "testdata", "bazel", "expanded", "execution-log.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		type pair struct{ Name, Value string }
-		type spawnExec struct {
-			CommandArgs          []string `json:"commandArgs"`
-			EnvironmentVariables []pair   `json:"environmentVariables"`
-			Platform             *struct {
-				Properties []pair `json:"properties"`
-			} `json:"platform"`
-			Inputs []struct {
-				Path   string `json:"path"`
-				Digest *struct {
-					Hash string `json:"hash"`
-				} `json:"digest"`
-				IsTool bool `json:"isTool"`
-			} `json:"inputs"`
-			TargetLabel string `json:"targetLabel"`
-			Mnemonic    string `json:"mnemonic"`
-		}
-		identity := func(mnemonic, label string, args []string, env []pair) string {
-			parts := append([]string{mnemonic, label}, args...)
-			for _, e := range env {
-				parts = append(parts, e.Name+"="+e.Value)
-			}
-			return strings.Join(parts, "\x00")
-		}
-		type bazelSpawn struct {
-			inputs []expanded
-			// key is the input key of Bazel's own expansion of the spawn.
-			key string
-		}
-		bazel := map[string]bazelSpawn{}
-		dec := json.NewDecoder(f)
-		for {
-			var s spawnExec
-			if err := dec.Decode(&s); errors.Is(err, io.EOF) {
-				break
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			var ins []expanded
-			parts := execlog.KeyParts{Args: s.CommandArgs}
-			for _, e := range s.EnvironmentVariables {
-				parts.Env = append(parts.Env, execlog.Property{Name: e.Name, Value: e.Value})
-			}
-			if s.Platform != nil {
-				for _, p := range s.Platform.Properties {
-					parts.Platform = append(parts.Platform, execlog.Property{Name: p.Name, Value: p.Value})
-				}
-			}
-			for _, in := range s.Inputs {
-				e := expanded{path: in.Path, tool: in.IsTool}
-				input := execlog.Input{Path: in.Path}
-				if in.Digest != nil {
-					e.hash = in.Digest.Hash
-					input.Digest = &execlog.Digest{Hash: in.Digest.Hash}
-				}
-				ins = append(ins, e)
-				parts.Inputs = append(parts.Inputs, input)
-			}
-			key, err := execlog.InputKey(parts)
+	// Bazel's own expanded JSON log of the same spawns, from a second run of the same targets
+	// (tools/bazelci/testdata/bazel*/expanded/command.txt): its inputs are the files and
+	// unresolved symlinks the typed inputs materialize.
+	for _, shape := range []string{"expanded", bazel9 + "expanded"} {
+		t.Run("bazel's own expansion "+shape, func(t *testing.T) {
+			t.Parallel()
+			log := readFixture(t, shape)
+			f, err := os.Open(filepath.Join("..", "testdata", "bazel", shape, "execution-log.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			bazel[identity(s.Mnemonic, s.TargetLabel, s.CommandArgs, s.EnvironmentVariables)] = bazelSpawn{ins, key}
-		}
-		if len(bazel) != len(log.Spawns) || len(bazel) == 0 {
-			t.Fatalf("the expanded log has %d spawns and the compact log %d", len(bazel), len(log.Spawns))
-		}
-		tests := 0
-		for i := range log.Spawns {
-			s := &log.Spawns[i]
-			var env []pair
-			for _, e := range s.Env {
-				env = append(env, pair{e.Name, e.Value})
+			defer f.Close()
+			type pair struct{ Name, Value string }
+			type spawnExec struct {
+				CommandArgs          []string `json:"commandArgs"`
+				EnvironmentVariables []pair   `json:"environmentVariables"`
+				Inputs               []struct {
+					Path   string `json:"path"`
+					Digest *struct {
+						Hash string `json:"hash"`
+					} `json:"digest"`
+					SymlinkTargetPath string `json:"symlinkTargetPath"`
+					IsTool            bool   `json:"isTool"`
+				} `json:"inputs"`
+				TargetLabel string `json:"targetLabel"`
+				Mnemonic    string `json:"mnemonic"`
 			}
-			want, ok := bazel[identity(s.Mnemonic, s.TargetLabel, s.Args, env)]
-			if !ok {
-				t.Errorf("%s %s: no spawn of the expanded log has its mnemonic, label, args and environment", s.Mnemonic, s.TargetLabel)
-				continue
+			identity := func(mnemonic, label string, args []string, env []pair) string {
+				parts := append([]string{mnemonic, label}, args...)
+				for _, e := range env {
+					parts = append(parts, e.Name+"="+e.Value)
+				}
+				return strings.Join(parts, "\x00")
 			}
-			if s.Mnemonic == execlog.TestRunnerMnemonic && !s.IsTestXMLGeneration() {
-				tests++
+			bazel := map[string][]expanded{}
+			dec := json.NewDecoder(f)
+			for {
+				var s spawnExec
+				if err := dec.Decode(&s); errors.Is(err, io.EOF) {
+					break
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				var ins []expanded
+				for _, in := range s.Inputs {
+					e := expanded{kind: execlog.InputFile, path: in.Path, tool: in.IsTool}
+					switch {
+					case in.SymlinkTargetPath != "":
+						e.kind, e.value = execlog.InputSymlink, in.SymlinkTargetPath
+					case in.Digest != nil:
+						e.value = in.Digest.Hash
+					}
+					ins = append(ins, e)
+				}
+				bazel[identity(s.Mnemonic, s.TargetLabel, s.CommandArgs, s.EnvironmentVariables)] = ins
 			}
-			if got := inputsOf(s); !slices.Equal(got, want.inputs) {
-				t.Errorf("%s %s inputs differ from Bazel's expansion:\n got %+v\nwant %+v", s.Mnemonic, s.TargetLabel, got, want.inputs)
+			if len(bazel) != len(log.Spawns) || len(bazel) == 0 {
+				t.Fatalf("the expanded log has %d spawns and the compact log %d", len(bazel), len(log.Spawns))
 			}
-			if key, err := log.InputKey(s); err != nil || key != want.key {
-				t.Errorf("%s %s: key %s (%v), and the key of Bazel's expansion is %s", s.Mnemonic, s.TargetLabel, key, err, want.key)
+			tests := 0
+			for i := range log.Spawns {
+				s := &log.Spawns[i]
+				var env []pair
+				for _, e := range s.Env {
+					env = append(env, pair{e.Name, e.Value})
+				}
+				want, ok := bazel[identity(s.Mnemonic, s.TargetLabel, s.Args, env)]
+				if !ok {
+					t.Errorf("%s %s: no spawn of the expanded log has its mnemonic, label, args and environment", s.Mnemonic, s.TargetLabel)
+					continue
+				}
+				if s.Mnemonic == execlog.TestRunnerMnemonic && !s.IsTestXMLGeneration() {
+					tests++
+				}
+				var got []expanded
+				for _, e := range inputsOf(s) {
+					if e.kind == execlog.InputFile || e.kind == execlog.InputSymlink {
+						got = append(got, e)
+					}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s %s inputs differ from Bazel's expansion:\n got %+v\nwant %+v", s.Mnemonic, s.TargetLabel, got, want)
+				}
 			}
-		}
-		if tests != 5 {
-			t.Errorf("%d test spawns compared, want 5", tests)
-		}
-	})
+			if tests != 5 {
+				t.Errorf("%d test spawns compared, want 5", tests)
+			}
+		})
+	}
 }
 
 // control is one pair of structured inputs from the plan's table of key controls.
@@ -516,11 +554,13 @@ func TestInputKeyGolden(t *testing.T) {
 			secondKey: "5f0b3675209ac4c2562e8e0b8225e616ef720ba63622afc1bd6ce3057fcda191",
 		},
 		{
-			name:      "platform_input_boundary",
-			first:     execlog.KeyParts{Args: []string{"runner"}, Platform: []execlog.Property{{Name: "k", Value: "v\x00" + empty}}},
-			second:    execlog.KeyParts{Args: []string{"runner"}, Inputs: []execlog.Input{{Path: "k=v", Digest: &execlog.Digest{Hash: empty}}}},
-			firstKey:  "713685a8827c379e498cc4a9952d85f83793d17b6fc40e3b0c21398fd2293b2a",
-			secondKey: "64e4b6f9212dcd584aa58c1cac17f1e1cff8943e0b5626175cfbe12fb97a6161",
+			name:     "platform_input_boundary",
+			first:    execlog.KeyParts{Args: []string{"runner"}, Platform: []execlog.Property{{Name: "k", Value: "v\x00" + empty}}},
+			second:   execlog.KeyParts{Args: []string{"runner"}, Inputs: []execlog.Input{{Kind: execlog.InputFile, Path: "k=v", Digest: &execlog.Digest{Hash: empty}}}},
+			firstKey: "713685a8827c379e498cc4a9952d85f83793d17b6fc40e3b0c21398fd2293b2a",
+			// The plan's 64e4b6f9212dcd584aa58c1cac17f1e1cff8943e0b5626175cfbe12fb97a6161 before an input
+			// record carried its kind.
+			secondKey: "b18e0e70283bbb58d745d49756cde83272bfa35a0b2221fd31a13d60e59c0e61",
 		},
 		{
 			name:      "platform_name_value_boundary",
@@ -570,12 +610,12 @@ func TestInputKeyGolden(t *testing.T) {
 	// it with the same inputs, served or not, with or without a cache; the two attempts of the
 	// flaky test have one key, and each shard its own.
 	const (
-		pass    = "c75e619bc5713569c7611d5c339f96f70295c5b6035916ae05ad94b1db94a83d"
-		reports = "44942feaaea003f256bbf02ef6aaf89f4139dce721a2ac5755c595319dcc029c"
-		extKey  = "841a4bfd0f9e07b7520f7a6849244f44c190d378562c0619b2f9b7a60dcc4164"
-		shard0  = "73ead11fca9d33fd7c409f98e35a308dd357c19a52cc49e5f571d96ff31ff547"
-		shard1  = "ef0d5176d183ac2f9fff8c385db351a1e62b449f85df5dd3dc32cbc6615349ce"
-		flaky   = "7bbb1d3f3bd552a6528746d0767e60fc83a062ab862b35d6dde195d50426b612"
+		pass    = "4c61ed773506cf981b7a22d2be97be76dafed1bd13c0e6fc747cc80df79f31ba"
+		reports = "5fafcbf5ab744863e60e6e0eb193f5d444aff5b1c4e37097ab5eed90a136d6ee"
+		extKey  = "97fc085f5ccf1ea66921bcbb9bf3b197cbc46607c8b4b7a30c111f037fd183a7"
+		shard0  = "ccdd1dbb0870713e0e251f21931bfc46b6ec03aa3d6954a2619ac720c7447985"
+		shard1  = "f89960390a0d730506e1a2012a6c083483b01b1f131c7ee71ac0eb0ed8c23bed"
+		flaky   = "6b1078504f71446c82182b64936a87aa4194d1c685dcd528c4d0858c97d35d19"
 	)
 	goldens := []struct {
 		shape, label, shard string
@@ -592,8 +632,8 @@ func TestInputKeyGolden(t *testing.T) {
 		{shape: "remote-hit", label: "//:pass_test", key: pass},
 		{shape: "remote-hit", label: "//:reports_test", key: reports},
 		{shape: "remote-hit", label: "@@ext+//:ext_test", key: extKey},
-		{shape: "failure", label: "//:fail_test", key: "b07d837886fe926d7e6e1c9ab85b583f74ac80d72c5544efff4302902a0ad21a"},
-		{shape: "timeout", label: "//:timeout_test", key: "66e9d202c596df4c22bb89dea0d60e23314fa7bb982528f302b701b13c6e26ce"},
+		{shape: "failure", label: "//:fail_test", key: "869d302189cca94bcc86fdff996cda67892c41be43472481f93599d1946f008c"},
+		{shape: "timeout", label: "//:timeout_test", key: "205851dd2dd83f5b049aefa68278fb93089aad811fbcc271d96f686e1e844d1a"},
 		{shape: "sharded", label: "//:sharded_test", shard: "0", key: shard0},
 		{shape: "sharded", label: "//:sharded_test", shard: "1", key: shard1},
 		{shape: "flaky", label: "//:flaky_test", attempt: 0, key: flaky},
@@ -716,7 +756,7 @@ func TestInputKeyMissingDigestIsTheEmptyFile(t *testing.T) {
 		t.Fatalf("%d test spawns of @@ext+//:ext_test, want 1", len(spawns))
 	}
 	spawn := spawns[0]
-	missing := slices.IndexFunc(spawn.Inputs, func(in execlog.Input) bool { return in.Digest == nil })
+	missing := slices.IndexFunc(spawn.Inputs, func(in execlog.Input) bool { return in.Kind == execlog.InputFile && in.Digest == nil })
 	if missing < 0 || !strings.HasSuffix(spawn.Inputs[missing].Path, "/_main/.runfile") {
 		t.Fatalf("the cold run's @@ext+//:ext_test spawn has no _main/.runfile input with no digest: %+v", spawn.Inputs)
 	}
@@ -808,4 +848,143 @@ func TestCutLogReadsWhatItHolds(t *testing.T) {
 			t.Fatal("bytes that are no zstd stream read as a log")
 		}
 	})
+}
+
+// variant reads //:inputs_test's test spawn from the variant's real run
+// (tools/bazelci/testdata/bazel/variants/<name>, `bazel-capture bazel`), with its key.
+func variant(t *testing.T, name string) (*execlog.Spawn, string) {
+	t.Helper()
+	log := readFixture(t, "variants/"+name)
+	spawns := log.TestSpawns("//:inputs_test")
+	if len(spawns) != 1 {
+		t.Fatalf("variant %s: %d test spawns of //:inputs_test, want 1", name, len(spawns))
+	}
+	key, err := log.InputKey(spawns[0])
+	if err != nil {
+		t.Fatalf("variant %s: %v", name, err)
+	}
+	return spawns[0], key
+}
+
+func TestInputKeySameForCachedAndUncachedRun(t *testing.T) {
+	t.Parallel()
+	// One test, run cold, served by the disk cache after bazel clean, and in the daily audit mode.
+	_, cold := variant(t, "baseline")
+	cached, cachedKey := variant(t, "cached")
+	audit, auditKey := variant(t, "audit")
+	if !cached.CacheHit || audit.CacheHit || audit.Digest != nil {
+		t.Errorf("the cached run's spawn has cache_hit %v; the audit run's has cache_hit %v and digest %v", cached.CacheHit, audit.CacheHit, audit.Digest)
+	}
+	if cachedKey != cold || auditKey != cold {
+		t.Errorf("keys: cold %s, cached %s, audit %s; want one key", cold, cachedKey, auditKey)
+	}
+	// The same holds for Bazel 9.3.3's runs of the capture workspace.
+	for _, label := range []string{"//:pass_test", "//:reports_test", "@@ext+//:ext_test"} {
+		keys := map[string]string{}
+		for _, shape := range []string{"cold", "disk-hit", "audit"} {
+			keys[shape] = onlyKey(t, readFixture(t, bazel9+shape), label)
+		}
+		if keys["cold"] != keys["disk-hit"] || keys["cold"] != keys["audit"] {
+			t.Errorf("Bazel 9.3.3 %s: keys %v, want one key", label, keys)
+		}
+	}
+}
+
+func TestInputKeyChangesWithEachInput(t *testing.T) {
+	t.Parallel()
+	base, baseKey := variant(t, "baseline")
+	baseParts := base.KeyParts()
+	// Each row is one real run that changes one input of //:inputs_test from the baseline's
+	// (testdata/capture-ws/variant.bzl, inputs_test.sh, --test_env): section names the one part of
+	// the key that differs, and for an input, the kind and path suffix of a record that changed.
+	rows := []struct {
+		name, section string
+		kind          execlog.InputKind
+		suffix        string
+	}{
+		{"source-content", "inputs", execlog.InputFile, "/_main/inputs_test.sh"},
+		{"data-file", "inputs", execlog.InputFile, "/_main/datadir/two.txt"},
+		{"empty-directory", "inputs", execlog.InputDirectory, "/_main/emptydir"},
+		{"symlink-target", "inputs", execlog.InputSymlink, "/_main/dangling"},
+		{"runfiles-mapping", "inputs", execlog.InputRunfilesSymlink, "/_main/mapped.txt"},
+		{"empty-file", "inputs", execlog.InputFile, "/_main/empty.txt"},
+		{"argument", "args", "", ""},
+		{"environment", "env", "", ""},
+		{"platform", "platform", "", ""},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s, key := variant(t, row.name)
+			if key == baseKey {
+				t.Fatalf("the key %s did not change", key)
+			}
+			parts := s.KeyParts()
+			differs := map[string]bool{
+				"args":     !slices.Equal(parts.Args, baseParts.Args),
+				"env":      !slices.Equal(parts.Env, baseParts.Env),
+				"platform": !slices.Equal(parts.Platform, baseParts.Platform),
+				"inputs":   !slices.Equal(inputsOf(s), inputsOf(base)),
+			}
+			for section, d := range differs {
+				if d != (section == row.section) {
+					t.Errorf("section %s differs: %v, and the run changes only %s", section, d, row.section)
+				}
+			}
+			if row.kind == "" {
+				return
+			}
+			old, changed := map[expanded]bool{}, []expanded{}
+			for _, e := range inputsOf(base) {
+				old[e] = true
+			}
+			for _, e := range inputsOf(s) {
+				if !old[e] {
+					changed = append(changed, e)
+				}
+			}
+			if !slices.ContainsFunc(changed, func(e expanded) bool { return e.kind == row.kind && strings.HasSuffix(e.path, row.suffix) }) {
+				t.Errorf("no %s record at *%s changed; the new records are %+v", row.kind, row.suffix, changed)
+			}
+		})
+	}
+}
+
+func TestInputKeyRefusesWhatItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	invocation := pb{}.msg(2, pb{}.str(1, "SHA-256").str(2, "_main").str(4, "unknown"))
+	rows := []struct {
+		name    string
+		entries []pb
+		// unknown is what the reader must name; "" for a log it knows whole.
+		unknown string
+	}{
+		{"a log it knows", []pb{invocation, fileEntry(1, "a", hexOf("a")), inputSetEntry(2, []uint64{1}, nil), spawnEntry("//:t", 2, 0)}, ""},
+		{"an entry type", []pb{invocation, pb{}.uint(1, 1).msg(11, pb{}.str(1, "x")), fileEntry(2, "a", hexOf("a")), inputSetEntry(3, []uint64{2}, nil), spawnEntry("//:t", 3, 0)}, "ExecLogEntry field 11"},
+		{"a spawn field", []pb{invocation, fileEntry(1, "a", hexOf("a")), inputSetEntry(2, []uint64{1}, nil), pb{}.msg(7, pb{}.str(1, "run").uint(4, 2).str(7, "//:t").str(8, "Synthetic").str(30, "new"))}, "Spawn field 30"},
+		{"a file field", []pb{invocation, pb{}.uint(1, 1).msg(3, pb{}.str(1, "a").str(9, "new")), inputSetEntry(2, []uint64{1}, nil), spawnEntry("//:t", 2, 0)}, "File field 9"},
+		{"an output case", []pb{invocation, fileEntry(1, "a", hexOf("a")), inputSetEntry(2, []uint64{1}, nil), pb{}.msg(7, pb{}.str(1, "run").uint(4, 2).str(7, "//:t").str(8, "Synthetic").msg(6, pb{}.str(9, "x")))}, "Output field 9"},
+		{"a reserved input set field of an older log", []pb{invocation, fileEntry(1, "a", hexOf("a")), pb{}.uint(1, 2).msg(6, pb{}.packed(5, 1).uint(1, 7)), spawnEntry("//:t", 2, 0)}, "InputSet field 1"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			log, err := execlog.Read(bytes.NewReader(encodeLog(t, row.entries...)))
+			if err != nil {
+				t.Fatalf("the log does not read: %v", err)
+			}
+			if len(log.Spawns) == 0 {
+				t.Fatal("no spawn")
+			}
+			for i := range log.Spawns {
+				key, err := log.InputKey(&log.Spawns[i])
+				switch {
+				case row.unknown == "" && err != nil:
+					t.Errorf("%s: %v", log.Spawns[i].TargetLabel, err)
+				case row.unknown != "" && (err == nil || !strings.Contains(err.Error(), row.unknown)):
+					t.Errorf("%s: key %q, error %v; want no key and an error naming %s", log.Spawns[i].TargetLabel, key, err, row.unknown)
+				}
+			}
+		})
+	}
 }
