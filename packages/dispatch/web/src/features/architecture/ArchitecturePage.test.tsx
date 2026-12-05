@@ -398,29 +398,15 @@ test("the details list open work first by status then activity, fold the done is
   }
 });
 
-/** A model in neutral values for the rows on a component's dependencies, whole as the dashboard
- *  reads it (`Dispatch-Trees: 1`, so each prose comes with its tree): App holds Web, Contracts,
- *  Docs and Server, and Web depends on Contracts at build, on Server at runtime, and on Docs by
- *  an edge Dispatch stored before the kinds, which has none. Each prose is one sentence, and its
- *  tree is the reading Dispatch sends of one: a paragraph of its text, with no `blockId` (main's
- *  answer holds none in a component's prose, which the page's own engine would write). */
+/** A model in neutral values for the rows on a component's dependencies: App holds Web, Contracts,
+ *  Docs and Server, and Web depends on Contracts at build, on Server at runtime, and on Docs by an
+ *  edge Dispatch stored before the kinds, which has none. */
 function dependencyFixture(): ArchitectureTree {
-  const described = (id: string, title: string, overrides: Partial<ArchitectureComponentRead>) =>
-    component({
-      id,
-      prose: `The ${title}.`,
-      prose_tree: {
-        content: [{ content: [{ text: `The ${title}.`, type: "text" }], type: "paragraph" }],
-        type: "doc",
-      },
-      title,
-      ...overrides,
-    });
   const part = (id: string, title: string, overrides: Partial<ArchitectureComponentRead> = {}) =>
-    described(id, title, { parent: "app", ...overrides });
+    component({ id, parent: "app", title, ...overrides });
   return fixture({
     components: [
-      described("app", "App", {}),
+      component({ id: "app", title: "App" }),
       part("web", "Web", {
         dependencies: [
           { id: "contracts", kind: "build" },

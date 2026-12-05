@@ -286,6 +286,34 @@ func TestParseDependsOnKinds(t *testing.T) {
 				"x.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
 			},
 		},
+		{
+			// splitFrontMatter keeps each line's "\r", and yaml.v3 counts "\r\n" as one line break,
+			// so the one-line check must count it as one too.
+			name: "a CRLF note writes depends_on on one line, and the mapping it breaks is refused",
+			files: map[string][]byte{
+				"x.md": []byte("---\r\ntitle: X\r\ndepends_on: {a: build}\r\n---\r\nA note.\r\n"),
+				"y.md": []byte("---\r\ntitle: Y\r\ndepends_on: {a: build,\r\n  g: runtime}\r\n---\r\nA note.\r\n"),
+				"a.md": note("title: A"),
+				"g.md": note("title: G"),
+			},
+			problems: []string{
+				"y.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+			},
+		},
+		{
+			// yaml.v3 counts a U+2028 inside a quoted title as a line break, so a depends_on below it
+			// has a later line number than the "\n"s give it.
+			name: "a flow mapping over two lines below a title holding U+2028 is refused",
+			files: map[string][]byte{
+				"x.md": note("title: \"A\u2028B\"\ndepends_on: {a: build,\n  g: runtime}"),
+				"y.md": note("title: \"A\u2028B\"\ndepends_on: {a: build}"),
+				"a.md": note("title: A"),
+				"g.md": note("title: G"),
+			},
+			problems: []string{
+				"x.md: depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge",
+			},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -317,12 +345,8 @@ func TestParseDependsOnKinds(t *testing.T) {
 	}
 }
 
-// The one form of depends_on is a flow mapping on one line, as the refusal names it ("on one
-// line") and cmd/architecture-check's comment and .github/actions/architecture-check/README.md
-// state it: a flow mapping that a note spreads over more than one line is refused as the block
-// mapping is, naming the note. c-production's negative control rests on the form: the deployed
-// parser names the line its mapping starts on, which is the depends_on line only when the mapping
-// is on it.
+// The one form of depends_on is a flow mapping on one line with its key: a flow mapping that a
+// note spreads over more than one line is refused as the block mapping is, naming the note.
 func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
 	t.Parallel()
 	note := func(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }

@@ -110,14 +110,11 @@ Plan no code for the root, and create no child only to give it a commit.
 
 ## Architecture components
 
-A project's components are the `.dispatch/architecture/` files Dispatch imports from its source repositories (`skill://dispatch`).
-
-- They exist: attach the root before you decompose, so every child inherits them:
+- If components (`.dispatch/architecture/` notes, `skill://dispatch`) exist, attach them to the root before decomposing so children inherit:
   `dispatch issue-update --issue <root> --components-json '{"mode":"explicit","ids":[…]}'`.
 
-- They do not: the root's first pull request writes `.dispatch/architecture/<id>.md` for each planned component (front matter `title`, `parent`, `depends_on`, `external`;
-  no `paths`) in the repository that holds it, with an id no other source uses.
-  `depends_on` maps each target to `build` if the code imports it, else `runtime`, on one line: `depends_on: {contracts: build, envoy-listener: runtime}`, or `{}`.
-  Leave the root on `inherit` until it merges (an earlier attach answers `400 COMPONENTS_INPUT`), then run `dispatch architecture-sync --project <KEY>` and attach.
+- Else the root's first pull request adds `<id>.md` there per planned component, in its repository, with an id no other source uses: front matter `title`, `parent`, `depends_on`, `external`, no `paths`.
+  `depends_on` is one line; `build` if the code imports the target, else `runtime`: `{api: build, bus: runtime}` or `{}`.
+  Keep the root on `inherit` until it merges (else `400 COMPONENTS_INPUT`), then `dispatch architecture-sync --project <KEY>` and attach.
 
-- Give a child its own `--components-json` only for a narrower set, and `{"mode":"none","reason":"…"}` when it changes no code a component describes.
+- Give a child its own `--components-json` only if narrower, or `{"mode":"none","reason":"…"}` if it changes no component's code.
