@@ -47,6 +47,7 @@ import {
   makeThePageScroll,
   priorityTrigger,
   propertiesLine,
+  scrollThePageTo,
   seedHeader,
   shortControls,
   sidebarBadgeValue,
@@ -1651,7 +1652,7 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
         ).toBeLessThanOrEqual(top.title.top + 1);
       }
 
-      await page.evaluate(() => window.scrollTo(0, 320));
+      await scrollThePageTo(page, 320);
       await expect
         .poll(async () => (await stickyReading(page))?.scrolled ?? 0, {
           message: `the page did not scroll at ${width} px`,

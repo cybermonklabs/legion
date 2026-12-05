@@ -4856,6 +4856,9 @@ test("Inbox shows an alert when Mark all read is stopped", async () => {
   const { queryClient, unmount } = renderInbox("/?group=none");
   try {
     const user = userEvent.setup();
+    // The bar offers Mark all read only while the list holds an unread Reply row, and it is an
+    // item of the bar's **More** now, so the row waits for the list before it presses.
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
     await user.click(await screen.findByRole("button", { name: "More" }));
     const markAll = await screen.findByRole("menuitem", { name: "Mark all read" });
     jest.useFakeTimers();

@@ -1004,6 +1004,29 @@ export async function makeThePageScroll(page: Page): Promise<void> {
   });
 }
 
+/** Scrolls the window to `y` and holds it there.
+ *
+ *  Nothing caps the page: `makeThePageScroll` leaves the document 4000 px tall at a 420 px
+ *  window, and a probe read `documentElement.scrollHeight` 4000 with every box from
+ *  `[data-issue-page]` up to `<html>` drawn `overflow: visible`. What takes the last pixels is
+ *  the title block itself: scrolling past the first pixels condenses it, which takes its lower
+ *  line - 26 px - out of the page above the reader, and the browser keeps the place they are
+ *  reading by scrolling back by that much (scroll anchoring). So one `scrollTo(0, 320)` settles
+ *  at 294. A reader's next wheel takes them the rest of the way, and this asks again, up to four
+ *  times, until the page holds the place it was given. */
+export async function scrollThePageTo(page: Page, y: number): Promise<void> {
+  for (let tries = 0; tries < 4; tries += 1) {
+    const at = await page.evaluate(async (top) => {
+      window.scrollTo(0, top);
+      await new Promise<void>((settle) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => settle()));
+      });
+      return window.scrollY;
+    }, y);
+    if (at === y) return;
+  }
+}
+
 /** A title of `lines` lines at the header's width: words added until the heading, drawn whole,
  *  takes that many lines of its own line height. */
 export async function titleOfLines(page: Page, lines: number): Promise<string> {

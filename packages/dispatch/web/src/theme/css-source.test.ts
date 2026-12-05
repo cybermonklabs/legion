@@ -257,10 +257,18 @@ test("the bar stylesheet separates drawn height from the coarse hit target", () 
   const base = rules.find(isBarSizing);
   const primaryCoarse = rules.find(({ prelude }) => prelude === "@media (pointer: coarse)");
   const primarySize = topLevelBlocks(primaryCoarse?.body ?? "").find(isBarSizing);
-  const anyCoarse = rules.find(({ prelude }) => prelude === "@media (any-pointer: coarse)");
-  const touchRules = topLevelBlocks(anyCoarse?.body ?? "");
+  // This part draws coarse-pointer rules of its own above the bar's, so the stylesheet holds
+  // more than one `@media (any-pointer: coarse)` block: the bar's rules are looked for in all
+  // of them rather than in whichever stands first.
+  const touchRules = rules
+    .filter(({ prelude }) => prelude === "@media (any-pointer: coarse)")
+    .flatMap(({ body }) => topLevelBlocks(body));
   const touchSize = touchRules.find(isBarSizing);
-  const touchArea = touchRules.find(({ prelude }) => prelude.endsWith("::after"));
+  // The bar's own square, not this part's `.ds-control::after`, which stands in a coarse block
+  // of its own above it.
+  const touchArea = touchRules.find(
+    ({ prelude }) => prelude.includes('[data-control="control-row"]') && prelude.endsWith("::after")
+  );
   for (const [rule, expected] of [
     [
       base,

@@ -23,6 +23,7 @@ import {
   makeThePageScroll,
   PULL_REQUEST_AT_390,
   propertiesLine,
+  scrollThePageTo,
   seedHeader,
   stickyReading,
   viewportAt,
@@ -528,7 +529,7 @@ test("the title block draws its lower line from the first pixel scrolled", async
         ).toBeVisible();
       }
       for (const y of [0, 1, 20, 40, 320]) {
-        await page.evaluate((top) => window.scrollTo(0, top), y);
+        await scrollThePageTo(page, y);
         await expect
           .poll(async () => (await stickyReading(page))?.scrolled, {
             message: `the page did not scroll to ${y} px at ${width} px`,

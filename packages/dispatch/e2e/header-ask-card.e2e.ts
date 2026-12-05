@@ -114,6 +114,7 @@ import {
   WORDS_AFTER_REFERENCE,
 } from "./header-ask-card-seed";
 import { openDrawerRow } from "./inbox-drawer";
+import { openFilterFields } from "./inbox-filter";
 import {
   dragDividerTo,
   inboxPane,
@@ -7964,35 +7965,96 @@ const MIDDLE_HEAD_FLOOR = 128;
  *  nothing of theirs is read. */
 const HEAD_CONTROLS = "[data-inbox-bar] :is(button, a, input)";
 
-/** Each control of the head as it is drawn: its own box, the box of the press square it offers
- *  a finger, and a name for the reading that says which control it is.
- *
- *  A control of the design language draws at its own height - 28 px with a mouse, 36 px with a
- *  finger - and hangs a 44 px square off itself that takes no room in the line (`::after`,
- *  `styles.css`; the design's Part 3 and Part 5, 21.2 rule 3). The bar's controls draw theirs
- *  that way too (`--bar-control-target`), and its search box paints its field in a wrapper and
- *  lays the input itself over the target's height. So the target is read as the larger of the
- *  control's own box and its `::after`, each in the one place the finger lands. */
+/** Each control of the head as it is drawn: its own box and a name for the reading that says
+ *  which control it is. The bar's look is #6908's: a control paints the design language's
+ *  control height for the width - 28 px with a mouse, 36 px with a finger (Part 3, 15.1) - and
+ *  the bar hangs a 44 px press square off it that takes no room in the line
+ *  (`--bar-control-target`, `styles.css`). */
 async function headControlsOf(page: Page) {
   return page.evaluate((selector) => {
     return [...document.querySelectorAll<HTMLElement>(selector)]
       .filter((element) => element.getClientRects().length > 0)
       .map((element) => {
         const box = element.getBoundingClientRect();
-        const square = window.getComputedStyle(element, "::after");
-        const sized = (value: string, own: number) =>
-          square.content === "none" ? own : Math.max(own, Number.parseFloat(value) || 0);
         return {
           bottom: Math.round(box.bottom),
           centre: Math.round(box.top + box.height / 2),
           height: Math.round(box.height),
           name: `${element.tagName.toLowerCase()} "${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 24)}"`,
-          targetHeight: Math.round(sized(square.height, box.height)),
-          targetWidth: Math.round(sized(square.width, box.width)),
           top: Math.round(box.top),
           width: Math.round(box.width),
         };
       });
+  }, HEAD_CONTROLS);
+}
+
+/** Where a press a reader makes inside one head control's press square lands on another control.
+ *
+ *  The bar gives each of its controls a 44 px square (`::after`, `--bar-control-target`), wider
+ *  than the control it hangs off, so two squares in one row may reach over each other. That
+ *  overlap is no fault in itself: what a finger is owed is lost only where a press inside one
+ *  control's square is answered by its neighbour. So each pair whose squares overlap is pressed
+ *  at the points of the overlap - its four corners and its middle - and each press is read with
+ *  `document.elementFromPoint`, the way the press-square audit reads its own (`hitTargetsOf`). A
+ *  press answered by a box that holds both controls - the bar itself - is neither control's and
+ *  takes nothing from either. */
+async function headPressFaults(page: Page): Promise<string[]> {
+  return page.evaluate((selector) => {
+    const named = (element: Element) =>
+      `${element.tagName.toLowerCase()} "${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 24)}"`;
+    /** The square a finger is owed: the control's own box and the `::after` the bar hangs off
+     *  it, centred on the control, whichever reaches further each way. */
+    const squareOf = (element: HTMLElement) => {
+      const box = element.getBoundingClientRect();
+      const after = getComputedStyle(element, "::after");
+      if (after.content === "none") return box;
+      const width = Math.max(box.width, Number.parseFloat(after.width) || 0);
+      const height = Math.max(box.height, Number.parseFloat(after.height) || 0);
+      return new DOMRect(
+        box.left + box.width / 2 - width / 2,
+        box.top + box.height / 2 - height / 2,
+        width,
+        height
+      );
+    };
+    const squares = [...document.querySelectorAll<HTMLElement>(selector)]
+      .filter((element) => element.getClientRects().length > 0)
+      .map((element) => ({ element, square: squareOf(element) }));
+    const findings: string[] = [];
+    for (const [at, one] of squares.entries()) {
+      for (const other of squares.slice(at + 1)) {
+        // A control drawn inside another - a field inside its label - is one control, not two.
+        if (one.element.contains(other.element) || other.element.contains(one.element)) continue;
+        const left = Math.max(one.square.left, other.square.left);
+        const right = Math.min(one.square.right, other.square.right);
+        const top = Math.max(one.square.top, other.square.top);
+        const bottom = Math.min(one.square.bottom, other.square.bottom);
+        if (right - left < 1 || bottom - top < 1) continue;
+        for (const [x, y] of [
+          [left + 0.5, top + 0.5],
+          [right - 0.5, top + 0.5],
+          [left + 0.5, bottom - 0.5],
+          [right - 0.5, bottom - 0.5],
+          [(left + right) / 2, (top + bottom) / 2],
+        ]) {
+          const hit = document.elementFromPoint(x as number, y as number);
+          if (hit === null) continue;
+          for (const [pressed, neighbour] of [
+            [one, other],
+            [other, one],
+          ] as const) {
+            const onNeighbour = neighbour.element.contains(hit) || hit.contains(neighbour.element);
+            const onItself = pressed.element.contains(hit) || hit.contains(pressed.element);
+            if (onNeighbour && !onItself) {
+              findings.push(
+                `${named(pressed.element)}: a press at ${Math.round(x as number)},${Math.round(y as number)} inside its own press square lands on ${named(neighbour.element)}`
+              );
+            }
+          }
+        }
+      }
+    }
+    return [...new Set(findings)];
   }, HEAD_CONTROLS);
 }
 
@@ -8078,21 +8140,20 @@ test("row 27: from the split width to 1279 px the Inbox's head is one row", asyn
         `${named}: the head's controls stand on one row: ${drawn}`
       ).toBe(1);
 
-      // Every one of them keeps the 44 px floor under a finger: the control draws at the design
-      // language's own height and the square it hangs off itself takes the press (Part 3; Part
-      // 5, 21.2 rule 3), so the floor is read on that square.
+      // The bar's look is #6908's: each control paints the design language's control height for
+      // this width (Part 3, 15.1), and the bar hangs a 44 px press square off it
+      // (`--bar-control-target`). A square that reaches over a neighbour's is no fault in
+      // itself; a press inside one control's square that another control answers is, since that
+      // control loses the part of the square a finger is owed (Part 5, 22.3).
       expect(
         controls
-          .filter((control) => control.targetHeight < 44 || control.targetWidth < 44)
-          .map(
-            (control) =>
-              `${control.name} ${control.targetWidth}x${control.targetHeight} (its box ${control.width}x${control.height})`
-          ),
-        `${named}: every control of the head answers a press in a square of at least 44 by 44 px`
+          .filter((control) => control.height < controlHeight(size.width))
+          .map((control) => `${control.name} ${control.width}x${control.height}`),
+        `${named}: every control of the head paints at least the design's ${controlHeight(size.width)} px control height`
       ).toEqual([]);
       expect(
-        await hitTargetsOf(page, HEAD_CONTROLS),
-        `${named}: a press 21 px each way from each control's centre lands on it`
+        await headPressFaults(page),
+        `${named}: a press inside one control's press square lands on another control`
       ).toEqual([]);
     } finally {
       await context.close();
@@ -9739,6 +9800,11 @@ test("row 49: a session with no title is named by the page's word, never by its 
     const named = `the Inbox at ${width} px`;
     await at(page, width);
     await page.goto(`/?agent=${seed.sessionId}&assignee=everyone`);
+    // From 1280 px the head draws its own line and the narrowing's chips stand in it. Below that
+    // width the head is #6908's one control bar, which keeps the chips inside **Filter** (on a
+    // phone Filter is itself under Inbox options, which `openFilterFields` opens first), so the
+    // reader opens Filter to see what the list is narrowed to.
+    if (width < 1280) await openFilterFields(page);
     const chip = page.getByText(`Asks from ${ASK_CARD_WORDS.unnamed_agent}`).first();
     await expect(chip, `${named}: the agent the list is narrowed to`).toBeVisible();
     await page.waitForLoadState("networkidle");

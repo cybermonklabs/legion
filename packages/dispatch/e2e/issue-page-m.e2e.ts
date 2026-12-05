@@ -4433,15 +4433,15 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 // sits (11.2), so the history, the one place a key lands below both rows, is what their growth
 // can move (rule 2).
 //
-// This part seeds four blockers where `main` seeded five: its group order stands Blocked by one
-// group higher, and with five the row's foot was 4 px inside the view at the moment the
-// heading reached the view's bottom, so no wheel met both of the row's bounds at once. Four
-// gives the scenario back; what the row asserts is unchanged.
+// This part seeds three blockers where `main` seeded five: its group order stands Blocked by two
+// groups higher, and with five the row's foot was 4 px inside the view at the moment the heading
+// reached the view's bottom, with four still 28 px inside it, so no wheel met both of the row's
+// bounds at once. Three gives the scenario back; what the row asserts is unchanged.
 test("t v, then a wheel that takes the focused history out of Details' view: the hold yields as Blocked by grows, and keeps the history again once a wheel brings it back", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  const key = await seedHeldRows({ blockers: 4, waiting: true });
+  const key = await seedHeldRows({ blockers: 3, waiting: true });
   const titles = Promise.withResolvers<void>();
   const waiting = Promise.withResolvers<void>();
   const { context, page } = await afterKey(
@@ -4827,11 +4827,13 @@ test("/activity read cold opens Details with the history's heading at the top of
     // and its rule (the design's Part 2, 11.2) - so the heading lands that far below the
     // view's top. The bound names that term, read from the page as it is drawn rather than
     // written as a second literal: the group lands within the 24 px the landing is allowed.
-    const leadIn = await page.evaluate(() => {
-      const group = document.querySelector('[data-testid="issue-history"]');
-      const words = group?.querySelector("h2, h3, [role='heading']");
-      if (group === null || words === null || words === undefined) return 0;
-      return Math.round(words.getBoundingClientRect().top - group.getBoundingClientRect().top);
+    const leadIn = await heading.evaluate((words) => {
+      const group = words.closest<HTMLElement>(
+        "[data-sidebar-group], [data-testid='issue-history']"
+      );
+      return group === null
+        ? 0
+        : Math.round(words.getBoundingClientRect().top - group.getBoundingClientRect().top);
     });
     await expect
       .poll(
@@ -6338,18 +6340,18 @@ test("each list of the page shows what its place allows and a control for the re
 // move's boundary events at the start of the next frame, at the point the pointer rests at, and
 // observes the growth only after them. The rows below hold that.
 
-/** An issue whose Blocked by names four issues with titles long enough to wrap
+/** An issue whose Blocked by names three issues with titles long enough to wrap
  *  (`seedHeldRows`), and whose history holds thirty of the Legion daemon's notes, each a thread
  *  the history holds, so Details scrolls past every one of its sections to the history's
  *  entries.
  *
- *  Four, not the five `main` seeded: under this part's group order (the design's 11.2) Blocked
- *  by stands one group higher, and with five blockers its foot was 4 px inside the view at the
- *  moment the history's heading reached the view's bottom, so no wheel met both bounds at once
- *  and the scenario the rows below read - the growth wholly above the view - did not exist.
- *  One blocker fewer gives it back; the rows' bounds are unchanged. */
+ *  Three, not the five `main` seeded: under this part's group order (the design's 11.2) Blocked
+ *  by stands two groups higher, and with five blockers its foot was 4 px inside the view at the
+ *  moment the history's heading reached the view's bottom - with four, 17 px inside it - so no
+ *  wheel met both bounds at once and the scenario the rows below read, the growth wholly above
+ *  the view, did not exist. Two blockers fewer give it back; the rows' bounds are unchanged. */
 async function seedHeldHistory(): Promise<string> {
-  const key = await seedHeldRows({ blockers: 4, waiting: false });
+  const key = await seedHeldRows({ blockers: 3, waiting: false });
   for (let index = 0; index < 30; index += 1) {
     await createMessage(key, { body: `A note of the daemon's ${index}.` }, asDaemon);
   }
