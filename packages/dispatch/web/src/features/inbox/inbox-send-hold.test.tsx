@@ -45,7 +45,7 @@ import { AskCard } from "./AskCard";
 import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 import { issueAsk } from "./inbox-fixture";
-import type { InboxListRow } from "./list-row";
+import { type InboxListRow, rowId } from "./list-row";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -85,6 +85,7 @@ function OwnSendHold({
     release: () => setReleased((count) => count + 1),
     renders,
     retained: () => subject,
+    shownId: rowId(subject),
     threads: subject.kind === "thread" ? [subject] : [],
   });
   useEffect(() => ownSend.afterSelection());
