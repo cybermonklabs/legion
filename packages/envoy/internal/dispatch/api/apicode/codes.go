@@ -305,13 +305,23 @@ var (
 	// credential that holds neither the person scope nor legion-status; its challenge names
 	// legion-status.
 	LegionStatusScopeRequired = both("LEGION_STATUS_SCOPE_REQUIRED", http.StatusForbidden)
-	MentionInput              = both("MENTION_INPUT", http.StatusBadRequest)
-	MessageIDInput            = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
-	MessageInput              = both("MESSAGE_INPUT", http.StatusBadRequest)
-	MessageNotFound           = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
-	MessageTargetChanged      = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
-	NearCopyCheckIDInput      = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
-	NearCopyCheckNotFound     = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
+	// MergeAfterInput refuses a merge_after input no relation can be written from, as
+	// BlockedByInput refuses a blocker list: more keys than contracts.MaxIssueMergeAfter, the
+	// issue itself, and a key no issue the caller sees holds.
+	MergeAfterInput = both("MERGE_AFTER_INPUT", http.StatusBadRequest)
+	// MergeOrderUnavailable refuses a write that would leave an issue with a merge order its
+	// repository's merge window does not enforce (refuseUnenforcedMergeOrder): a nonempty
+	// merge_after, or a move of an issue holding one, where the repository is not one the window
+	// runs or the window's latest observation is stale, unread, not required, bound to another
+	// App or from a writer that reads no merge order. Neither relation list changes.
+	MergeOrderUnavailable = both("MERGE_ORDER_UNAVAILABLE", http.StatusConflict)
+	MentionInput          = both("MENTION_INPUT", http.StatusBadRequest)
+	MessageIDInput        = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
+	MessageInput          = both("MESSAGE_INPUT", http.StatusBadRequest)
+	MessageNotFound       = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
+	MessageTargetChanged  = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
+	NearCopyCheckIDInput  = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
+	NearCopyCheckNotFound = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
 	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
 	// before_merge check whose input carries an empty negative_control, or one of whitespace
 	// alone: a passing before_merge result states the negative control that would have caught its

@@ -2,8 +2,9 @@
 // /api/v2/issues/{key} answers with include=legion, one issue's Legion state from what the Legion
 // intake recorded (dispatch://INFRA-4869): whether the issue's project names a daemon, the issue's
 // phase, the claims of its roles, its slot, its place in the daemon's waiting line, what holds it
-// and what it waits on from a person, the newest read of the project's daemon, and the revision of
-// the issue's runs. readLegionIssue computes that body from the key alone, so the `legion_issue`
+// and what it waits on from a person, the newest read of the project's daemon, the revision of
+// the issue's runs, and its merge waits as the merge window last posted them
+// (dispatch://INFRA-6597). readLegionIssue computes that body from the key alone, so the `legion_issue`
 // live view of the issue answers through the same function and sends the GET body byte for byte,
 // the hub's rule for every kind (live_frames.go), and the /api/v2 member is that body too, its
 // runs' revision the one the live view carries.
@@ -28,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -35,7 +37,7 @@ import (
 // legionIssueResponse is GET /api/v1/issues/{key}/legion, and the legion member of GET
 // /api/v2/issues/{key} (include=legion): the issue, the project its row names, whether that
 // project names a Legion daemon, the issue's state as that daemon recorded it, the newest read of
-// the daemon, and the revision of the issue's runs.
+// the daemon, the revision of the issue's runs, and the issue's merge waits.
 // Mirrors packages/contracts/src/dispatch-api.ts's LegionIssueResponse exactly.
 type legionIssueResponse struct {
 	Issue string `json:"issue"`
@@ -64,6 +66,13 @@ type legionIssueResponse struct {
 	// rise is how an open page learns of a run, since a run's write appends no event. It is in the
 	// GET body as well as the live one, so the two are one body.
 	RunsRevision int64 `json:"runs_revision"`
+	// MergeWaits is the issue's merge waits as the merge window last posted them, read from
+	// Dispatch's own receipts (delivery.ReadIssueMergeWaits) and never from the daemon's state, so
+	// it is here whatever Configured and State say: a project that names no daemon, and a daemon
+	// that has published nothing since the window's verdict, still show it. An issue the window
+	// never posted about reads unknown, no_receipt, never an empty wait. Every answer carries it;
+	// omitzero leaves it optional in the schema, as a Dispatch older than merge order sends none.
+	MergeWaits delivery.IssueMergeWaits `json:"merge_waits,omitzero"`
 }
 
 // legionIssueState is the state of an issue the daemon records, each value read through the one
@@ -164,7 +173,8 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 //   - only where the setting exists, the newest read of its daemon (readDaemonRead, the statement
 //     the board's header reads) and the issue's state (legion.ReadIssue, which reads the issue's
 //     rows and the project's admission row and no other issue's);
-//   - in every case, the runs' revision (workflowstore.IssueRunsRevision).
+//   - in every case, the runs' revision (workflowstore.IssueRunsRevision) and the issue's merge
+//     waits (delivery.ReadIssueMergeWaits), which are Dispatch's own records and no daemon's.
 func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueResponse, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -201,6 +211,11 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 	if answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, tx, key); err != nil {
 		return legionIssueResponse{}, err
 	}
+	waits, err := delivery.ReadIssueMergeWaits(ctx, tx, []string{key})
+	if err != nil {
+		return legionIssueResponse{}, err
+	}
+	answer.MergeWaits = waits[key]
 	if err := tx.Commit(ctx); err != nil {
 		return legionIssueResponse{}, err
 	}

@@ -1426,34 +1426,42 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261120122700_graph_edges_tuple_arm_filter, the last migration to restate graph_edges, keeps
-// that list and moves one filter of the tuple arm. Each of the four arms over a kind the store
-// now writes answers only the rows of its table that name no node, and the seed names the node of
-// every row it writes, so those four answer nothing here (armGatedPerRow).
-const graphArmCount = 28
+// 20261120122700_graph_edges_tuple_arm_filter keeps that list and moves one filter of the tuple
+// arm. 20261125163554_graph_edges_asks_and_tuple_arm_filter keeps it too: it keeps the three arms
+// over asks and ask_followers to the rows that name no node and has the tuple arm render an ask's
+// relations. 20261130012639_issue_merge_order, the last migration to restate graph_edges, adds the
+// merge_after arm beside blocked_by's, which the seed fills (mergeAfterLinks). Each of the seven
+// arms over a kind the store now writes answers only the rows of its table that name no node. The
+// seed names the node of every comment, block and block reference row it writes, so those four
+// answer nothing here (armGatedPerRow); it writes its asks and ask_followers rows naming no node,
+// so the three arms over them answer those rows.
+const graphArmCount = 29
 
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
 	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
 )
 
-// armGatedPerRow matches one of the four arms over a kind the node and tuple store writes: the
-// test that keeps it to the rows of its own table that name no node.
+// armGatedPerRow matches one of the seven arms over a kind the node and tuple store writes: the
+// test that keeps it to the rows of its own table that name no node. The seven are an ask's
+// anchored_to and owned_by over asks, a comment's anchored_to and owned_by over comments, an ask's
+// followed_by over ask_followers, a block's links over block_refs and a block's part_of its
+// document over document_blocks.
 var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL`)
 
 // assertEveryGraphArmHoldsRows runs each arm of graph_edges as its own query and holds it to at
 // least one row, and holds each (kind, to_kind) pair the view's literals define to a non-zero
 // count in the view itself. The arms come from pg_get_viewdef, the view's own text, not from a
 // list in this test and not from the seed's fixture: an arm a later migration adds is covered the
-// day it lands. One of the four arms the store answers for may hold no row of its own, since
-// every row the seed writes names its node; its pair is still held to a count in the view,
-// which is where the store's arm answers those rows.
+// day it lands. One of the seven arms the store answers for (armGatedPerRow) may hold no row of
+// its own, since the seed names the node of every row it writes of that arm's table; its pair is
+// still held to a count in the view, which is where the store's arm answers those rows.
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d migration 20261109215947 restates it with; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d migration 20261130012639 restates it with; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
@@ -1462,7 +1470,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		switch {
 		case rows > 0:
 		case armGatedPerRow.MatchString(arm):
-			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes names one, so the store's own arm answers them:\n%s",
+			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and the seed names the node of every row it writes of that table, so the store's own arm answers them:\n%s",
 				index+1, arm)
 		default:
 			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)

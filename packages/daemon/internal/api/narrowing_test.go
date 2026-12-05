@@ -727,7 +727,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 // `lowestPluginContract` for these claims, the repositories block, which the band of
 // repositoriesLiveContract writes in contract 152's shape whatever it names, and `intakeGiveUps`,
 // all but withoutRepositoryApps: this state serves no repository, so that band has no `apps` to
-// take and logs nothing.
+// take and logs nothing. Nor does the band of the merge waits: the route reads no merge waits for
+// a caller below their entry (stateRoute), so it writes neither `mergeWaits` nor
+// `mergeWaitsUnread`, and the band finds nothing to take.
 func TestAnEmptyStateLogsNoDropOfAKeyItNeverCarried(t *testing.T) {
 	const below = supervise.PodUpdateContract - 1
 	claims := podClaims(below)

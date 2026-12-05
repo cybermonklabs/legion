@@ -70,6 +70,10 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := lockProjectMergeOrderMove(r.Context(), tx, r.PathValue("key")); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	project, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, r.PathValue("key"), s.renamedRepo(repo))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -97,8 +101,23 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 // event. A change appends project.updated with the project row, as the gated steps' publish does.
 // The row is read in the transaction that wrote it, so the event carries the row as this write
 // left it, and a key no project carries is 404 PROJECT_NOT_FOUND. repo is the value parseIssueRepo
-// read, under the name renamedRepo gives it.
+// read, under the name renamedRepo gives it. The caller takes lockProjectMergeOrderMove first: a
+// change of the default moves each issue of the project that inherits it to another repository,
+// and one holding a merge order the new repository's window does not enforce refuses the write
+// (refuseUnenforcedMove).
 func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {
+	var ordered []string
+	if err := tx.QueryRow(ctx, `
+		select coalesce(array_agg(distinct l.issue_key), '{}')
+		from issue_links l join issues i on i.key = l.issue_key
+		where l.kind = 'merge_after' and i.project_key = $1
+	`, key).Scan(&ordered); err != nil {
+		return model.Project{}, nil, err
+	}
+	moving, err := readMergeOrderMove(ctx, tx, ordered)
+	if err != nil {
+		return model.Project{}, nil, err
+	}
 	// The project's owner lock before its row's update, as every projects writer takes them
 	// (createIssue, writeProjectGatedSteps, lockEventOwner): taking the row first and the lock at
 	// the append below would wait, holding the row, on an issue create that holds the lock in its
@@ -123,9 +142,23 @@ func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, a
 	if written.RowsAffected() == 0 {
 		return project, nil, nil
 	}
+	if err := s.refuseUnenforcedMove(ctx, tx, moving); err != nil {
+		return model.Project{}, nil, err
+	}
 	event, err := s.appendEvent(ctx, tx, projectOwner(project.Key).event("project.updated", actor, project))
 	if err != nil {
 		return model.Project{}, nil, err
 	}
 	return project, &event, nil
+}
+
+// lockProjectMergeOrderMove takes the dependency locks a change of project's default repository
+// needs, before any owner lock, as every dependency write takes them (lockIssueDependencyWrite):
+// the change moves the issues that inherit the default, and a merge order written beside it on one
+// of them would judge the repository the change is replacing.
+func lockProjectMergeOrderMove(ctx context.Context, tx pgx.Tx, project string) error {
+	if err := lockProjectIssueDependencies(ctx, tx, project); err != nil {
+		return err
+	}
+	return lockDeploymentIssueDependencies(ctx, tx)
 }

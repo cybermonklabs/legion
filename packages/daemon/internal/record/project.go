@@ -70,13 +70,14 @@ func OutOfWorkflow(status string) bool {
 // and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
 // backlog, icebox or triage on a child as it takes a person's move (workflow's
 // sessionStatusWrite). So the move is the architect's own status write in Dispatch, and no
-// operation of the legion tool makes it. Each thing the rule says stops a loss
-// that the move alone does not stop. A fold names its carrier, and the issues that wait on the
-// folded child wait on the carrier first, because done starts them. A running child's worker
-// pushes first, because done ends its turn and its pod at once, except for the agent and session
-// of a retro that the close starts or finds running (workflow's retro.go). An open pull request
-// leaves the merge queue and closes unless its work should land, because the daemon changes no
-// pull request.
+// operation of the legion tool makes it. Each thing the rule says stops a loss that the move
+// alone does not stop. A fold names its carrier, and the issues that wait on the folded child
+// wait on the carrier first, because done starts them; the architect makes those writes by hand
+// where the pod's dispatch has no fold, since dispatch and the prompts ship in separate releases.
+// A running child's worker pushes first, because done ends its turn and its pod at once, except
+// for the agent and session of a retro that the close starts or finds running (workflow's
+// retro.go). An open pull request leaves the merge queue and closes unless its work should land,
+// because the daemon changes no pull request.
 // Backlog and icebox are for a person's request or a restart, and finished work is done. A child
 // already done takes no status, because a move out of done ends its production check. And a read
 // back after each move finds a move that the daemon set back.
@@ -90,12 +91,22 @@ func OutOfWorkflow(status string) bool {
 // packages/contracts/fixtures/daemon-api/end-child-rule.json, and
 // packages/pi-legion/src/tools.test.ts holds the description to that file.
 const EndChildRule = "End a child with your own status write in Dispatch. " +
-	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
+	"Write done with a reason when the child's work is done or no longer needed: " +
 	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
+	"End a fold by the rules that follow instead. " +
 	"For a fold, name the carrier in the reason: the issue that carries the work. " +
-	"Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
-	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
-	"Before done on a running child, have its worker push the work that the carrier needs. " +
+	"End a fold with dispatch fold --issue <child> --into <carrier> --reason '<why>', not a plain done: it gives the carrier the child's merge_after targets, makes each open issue that waits on the child through blocked_by or merge_after wait on the carrier in the same list, and closes the child only once both hold. " +
+	"It does not carry the child's own blocked_by: before the fold, send the carrier's whole blocked_by with --blocked-by and --expected-sequence, its own prerequisites with each of the child's that it still needs. " +
+	"A plain done starts each issue that is blocked_by the child, and leaves each issue that merges after the child waiting for a merge that never comes. " +
+	"When dispatch fold --help answers that there is no such command, do the fold's work by hand. " +
+	"Take the child out of the carrier's blocked_by and merge_after, and give the carrier each start prerequisite of the child that it still needs. " +
+	"Give the carrier the child's merge_after targets other than the carrier itself. " +
+	"For each open issue other than the carrier that waits on the child in blocked_by or merge_after, replace the child with the carrier in the same list. " +
+	"Make each write one dispatch api --method PATCH --path /api/v1/issues/<KEY>, whose body holds both lists and expected_sequence: an older dispatch has no --merge-after flag, and dispatch api sends any field the server takes. " +
+	"Just before each write, read the issue's last_seq with dispatch api --path /api/v1/issues/<KEY>, and send it as expected_sequence. " +
+	"Read each issue back. " +
+	"Then write done with a reason that names the carrier. " +
+	"Before done or dispatch fold on a running child, have its worker push the work that the carrier needs. " +
 	"Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +

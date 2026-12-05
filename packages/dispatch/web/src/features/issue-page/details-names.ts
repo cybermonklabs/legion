@@ -21,6 +21,15 @@ export function blockedByControlName(issueKey: string, blockerCount: number): st
   return `${verb} issues ${issueKey} waits on`;
 }
 
+/** The name the merge-after control answers to, as `blockedByControlName` names the blocked-by
+ *  one and for the same reasons of reading and voice: "Add issues CORE-1 merges after", in the
+ *  words of the box it opens ("Issues CORE-1 merges after"). The add menu has no entry for it
+ *  (`IssueAddMenu.tsx`): Details draws the control only for an issue that holds a merge order. */
+export function mergeAfterControlName(issueKey: string, count: number): string {
+  const verb = count === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit;
+  return `${verb} issues ${issueKey} merges after`;
+}
+
 /** The text and name of Referenced by's control: its label, and how many rows the list it opens
  *  shows (`listedEdges`) once that list has been read; undefined before then, when the control
  *  reads its label alone. A count of zero is the fact Details draws in place of a control. */

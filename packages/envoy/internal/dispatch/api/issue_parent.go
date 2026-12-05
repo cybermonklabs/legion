@@ -144,9 +144,49 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 	return managed, nil
 }
 
-func normalizeIssueBlockers(targets []string) ([]string, error) {
-	if len(targets) > contracts.MaxIssueBlockers {
-		return nil, countExceededError(apicode.BlockedByInput, "blocked_by", len(targets), contracts.MaxIssueBlockers)
+// issueLinks is the issue_links a write names, by kind: blocked_by, the issues whose completion
+// the issue's start waits for, and merge_after, the issues whose merge its merge waits for. A nil
+// list is a kind the write leaves as it stands; an empty one clears that kind alone. Each list is
+// normalized (normalizeIssueLinks), so it is sorted and holds each key once.
+type issueLinks struct {
+	blockedBy  []string
+	mergeAfter []string
+}
+
+// keys is every key of both lists, blocked_by's first, each in key order, as the dependency
+// lock step and its reads take them (foreignDependencyTargets).
+func (links issueLinks) keys() []string {
+	return append(slices.Clone(links.blockedBy), links.mergeAfter...)
+}
+
+// empty is whether the write names no key in either list.
+func (links issueLinks) empty() bool {
+	return len(links.blockedBy) == 0 && len(links.mergeAfter) == 0
+}
+
+// issueLinkKind is one kind of issue_links: its name, the code its input refusals answer, and the
+// two phases of the wait graph its link joins (assertNoWaitPath): the dependent's phase that
+// waits, and the phase of each target it waits for.
+type issueLinkKind struct {
+	name   string
+	input  apicode.Code
+	waiter waitPhase
+	target waitPhase
+	cap    int
+}
+
+// blockedByLink is a start prerequisite: the dependent starts once each target is done.
+var blockedByLink = issueLinkKind{name: "blocked_by", input: apicode.BlockedByInput, waiter: waitStart, target: waitDone, cap: contracts.MaxIssueBlockers}
+
+// mergeAfterLink is a merge order: the dependent's merge waits for each target's merge, and its
+// start waits for nothing of the target's.
+var mergeAfterLink = issueLinkKind{name: "merge_after", input: apicode.MergeAfterInput, waiter: waitMerge, target: waitMerge, cap: contracts.MaxIssueMergeAfter}
+
+// normalizeIssueLinks sorts targets and keeps each key once, refusing more than the kind's cap
+// before duplicates are removed, as the tool schemas bound the input.
+func normalizeIssueLinks(kind issueLinkKind, targets []string) ([]string, error) {
+	if len(targets) > kind.cap {
+		return nil, countExceededError(kind.input, kind.name, len(targets), kind.cap)
 	}
 	slices.Sort(targets)
 	return slices.Compact(targets), nil
@@ -225,7 +265,7 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 // exclusively whatever they said. Reading a target's or the parent's project unlocked is sound
 // because no route moves an issue between projects (project_scope.go's file doc), and a key
 // created between that read and the lock is still refused by the write's own read inside the
-// transaction (writeBlockedBy's, validateIssueParent's and the create's read of its parent).
+// transaction (writeIssueLinks's, validateIssueParent's and the create's read of its parent).
 //
 // A caller whose credential names one project links a target, and puts its issue under a parent,
 // of every project that access.CredentialCovers covers. The one exception is a private project
@@ -237,11 +277,11 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 // writes anything (createIssueFrom), and a PATCH before a close settles the issue's documents
 // (writeIssue). For such a caller each step refuses a key that no issue holds and a key of a
 // private project that the credential does not name with one answer, the answer of a key that
-// does not exist (parentNotFound, blockedByNotFound). The write reads each key again under the
-// locks, which is the final check: writeBlockedBy for a target, and validateIssueParent or the
+// does not exist (parentNotFound, linkTargetNotFound). The write reads each key again under the
+// locks, which is the final check: writeIssueLinks for a target, and validateIssueParent or the
 // create's own read for the parent.
-func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, targets []string, parent string) error {
-	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, targets, parent)
+func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, links issueLinks, parent string) error {
+	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, links, parent)
 	if err != nil {
 		return err
 	}
@@ -262,23 +302,23 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 	return lockDeploymentIssueDependencies(ctx, tx)
 }
 
-// foreignDependencyTargets is the parent ("" for none) and every blocked_by target of targets
-// that belongs to a project other than project, the issue's own, read with no lock held, in one
-// statement (readDependencyKeys). caller is the one project the request's credential names, empty
-// for a credential that names none. Such a caller names a parent, and links a target, of every
-// project access.CredentialCovers covers, before anything else is read. It is refused the first
-// key that no issue holds or that is of a private project the credential does not name, with the
-// answer of a key that does not exist, in the order that the reads under the locks ask: the
-// parent first (parentNotFound), then the targets in key order (blockedByNotFound). So such a
-// caller gets one answer, at one step, for a key that no issue holds and for a private key. A
-// caller that names no project is refused nothing here: the write's own read refuses a key that
-// no issue holds, inside the transaction. The lock step, a create's check before its near-copy
-// gate and a PATCH's check before a close's settlement all run it, so each refuses the same key
-// in the same words.
-func foreignDependencyTargets(ctx context.Context, q queryer, project, caller string, targets []string, parent string) ([]dependencyKey, error) {
-	keys := targets
+// foreignDependencyTargets is the parent ("" for none) and every blocked_by and merge_after target
+// of links that belongs to a project other than project, the issue's own, read with no lock held,
+// in one statement (readDependencyKeys). caller is the one project the request's credential
+// names, empty for a credential that names none. Such a caller names a parent, and links a
+// target, of every project access.CredentialCovers covers, before anything else is read. It is
+// refused the first key that no issue holds or that is of a private project the credential does
+// not name, with the answer of a key that does not exist, in the order that the reads under the
+// locks ask: the parent first (parentNotFound), then the blocked_by targets and then the
+// merge_after targets, each in key order (linkTargetNotFound). So such a caller gets one answer,
+// at one step, for a key that no issue holds and for a private key. A caller that names no
+// project is refused nothing here: the write's own read refuses a key that no issue holds, inside
+// the transaction. The lock step, a create's check before its near-copy gate and a PATCH's check
+// before a close's settlement all run it, so each refuses the same key in the same words.
+func foreignDependencyTargets(ctx context.Context, q queryer, project, caller string, links issueLinks, parent string) ([]dependencyKey, error) {
+	keys := links.keys()
 	if parent != "" {
-		keys = append([]string{parent}, targets...)
+		keys = append([]string{parent}, keys...)
 	}
 	named, err := readDependencyKeys(ctx, q, keys)
 	if err != nil {
@@ -293,9 +333,13 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 		}
 	}
 	if caller != "" {
-		for _, target := range namedTargets {
+		for index, target := range namedTargets {
+			kind := blockedByLink
+			if index >= len(links.blockedBy) {
+				kind = mergeAfterLink
+			}
 			if target.project == "" || !access.CredentialCovers(access.Credential{Listed: []string{caller}}, target.project, target.private) {
-				return nil, blockedByNotFound(target.key)
+				return nil, linkTargetNotFound(kind, target.key)
 			}
 		}
 	}
@@ -308,8 +352,9 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 	return foreign, nil
 }
 
-// dependencyKey is a blocked_by target or a parent as a write names it, the project of the issue
-// that holds it ("" for a key that no issue holds), and whether that project is private.
+// dependencyKey is a blocked_by or merge_after target or a parent as a write names it, the project
+// of the issue that holds it ("" for a key that no issue holds), and whether that project is
+// private.
 type dependencyKey struct {
 	key, project string
 	private      bool
@@ -317,8 +362,8 @@ type dependencyKey struct {
 
 // readDependencyKeys reads each key of keys, in the order of keys, with the project of the issue
 // that holds it and whether that project is private, in one statement: a key that no issue holds
-// reads with no project. A blocked_by list is in key order (normalizeIssueBlockers), which is the
-// order writeBlockedBy reads its targets in.
+// reads with no project. Each link list is in key order (normalizeIssueLinks), which is the order
+// writeIssueLinks reads its targets in.
 func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]dependencyKey, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -347,12 +392,12 @@ func parentNotFound(parent string) error {
 	return errorf(apicode.ParentInput, "parent issue %s not found", parent)
 }
 
-// blockedByNotFound is the 400 BLOCKED_BY_INPUT of a blocked_by target that does not exist. A
-// credential that names one project gets it too for a target of a private project that it does
-// not name, at each step that asks about a target (foreignDependencyTargets and writeBlockedBy),
-// so the two answers cannot drift.
-func blockedByNotFound(target string) error {
-	return errorf(apicode.BlockedByInput, "blocked_by issue %s not found", target)
+// linkTargetNotFound is the 400 of a blocked_by or merge_after target that does not exist, under
+// the kind's own code (BLOCKED_BY_INPUT, MERGE_AFTER_INPUT). A credential that names one project
+// gets it too for a target of a private project that it does not name, at each step that asks
+// about a target (foreignDependencyTargets and writeIssueLinks), so the two answers cannot drift.
+func linkTargetNotFound(kind issueLinkKind, target string) error {
+	return errorf(kind.input, "%s issue %s not found", kind.name, target)
 }
 
 // lockIssueOwners takes the owner locks of key and of the issues in others in one statement, in the
@@ -607,38 +652,53 @@ func seenForeignChildren(children []foreignChildOpen, caller string) []foreignCh
 	return seenBy(caller, children, func(child foreignChildOpen) (string, bool) { return child.Project, child.private })
 }
 
-// waitNode is one half of an issue in the dependency graph. An issue starts after its blocked_by
-// targets are done and after its parent starts; it is done after it starts and after its children
-// are done. Splitting the two halves lets sibling dependencies stand while still refusing a child
-// that waits on its parent, or a parent that waits on its descendant.
+// waitPhase is one of the three phases of an issue in the dependency graph, in the order each
+// waits on the one before: its start, its merge and its completion.
+type waitPhase int
+
+const (
+	waitStart waitPhase = iota
+	waitMerge
+	waitDone
+)
+
+// waitNode is one phase of an issue in the dependency graph, whose edges run from a waiter to what
+// it waits for. An issue's start waits for its parent's start and for each blocked_by target's
+// completion. Its merge waits for its own start, for each merge_after target's merge and for each
+// child's completion, which is the daemon's awaiting_children: a parent reaches its merge only
+// once no child is open. Its completion waits for its merge. Splitting the three phases lets
+// sibling dependencies and parent-child start order stand while still refusing a child that
+// waits on its parent's completion or merges after an ancestor, a parent that waits on its
+// descendant, and a merge order that a start prerequisite closes into a ring.
 type waitNode struct {
-	key  string
-	done bool
+	key   string
+	phase waitPhase
 }
 
 // assertParentLeavesNoDependencyCycle checks a parent link already written in tx. The link adds
-// two waits: the parent's done waits on the child's done, and the child's start waits on the
-// parent's start.
+// two waits: the parent's merge waits on the child's completion, and the child's start waits on
+// the parent's start.
 func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, parent string) error {
-	if err := assertNoWaitPath(ctx, tx, []waitNode{{key: child, done: true}}, waitNode{key: parent, done: true}); err != nil {
+	if err := assertNoWaitPath(ctx, tx, []waitNode{{key: child, phase: waitDone}}, waitNode{key: parent, phase: waitMerge}); err != nil {
 		return err
 	}
-	return assertNoWaitPath(ctx, tx, []waitNode{{key: parent}}, waitNode{key: child})
+	return assertNoWaitPath(ctx, tx, []waitNode{{key: parent, phase: waitStart}}, waitNode{key: child, phase: waitStart})
 }
 
-// writeBlockedBy validates and replaces the normalized target list. A target may be an issue of
-// another project: an issue that waits on work tracked elsewhere has to be able to record that
-// wait, and the walk below is what refuses a ring, between projects as inside one.
+// writeIssueLinks validates and replaces the issue's normalized target list of one kind, leaving
+// the other kind's as it stands. A target may be an issue of another project: an issue that waits
+// on work tracked elsewhere has to be able to record that wait, and the walk below is what refuses
+// a ring, between projects as inside one.
 //
 // caller is the one project the request's credential names, empty for a credential that names
 // none (callerProject). A credential that names one project links a target of every project
 // that access.CredentialCovers covers. The one exception is a private project it does not name:
-// such a target answers as a target that does not exist (blockedByNotFound). writeBlockedBy asks
-// about each target of another project here, under the locks, and this is the final check.
+// such a target answers as a target that does not exist (linkTargetNotFound). writeIssueLinks
+// asks about each target of another project here, under the locks, and this is the final check.
 // lockIssueDependencyWrite asks the same before any lock is taken, and refuses in the same words.
-func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
+func writeIssueLinks(ctx context.Context, tx pgx.Tx, kind issueLinkKind, issue, project, caller string, targets []string) error {
 	if slices.Contains(targets, issue) {
-		return errorf(apicode.BlockedByInput, "%s cannot be blocked by itself", issue)
+		return errorf(kind.input, "%s cannot name itself in %s", issue, kind.name)
 	}
 	for _, target := range targets {
 		targetProject, targetPrivate, err := issueProject(ctx, tx, target)
@@ -646,21 +706,27 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 			return err
 		}
 		if targetProject == "" {
-			return blockedByNotFound(target)
+			return linkTargetNotFound(kind, target)
 		}
 		if targetProject != project && caller != "" &&
 			!access.CredentialCovers(access.Credential{Listed: []string{caller}}, targetProject, targetPrivate) {
-			return blockedByNotFound(target)
+			return linkTargetNotFound(kind, target)
 		}
 	}
 	from := make([]waitNode, len(targets))
 	for index, target := range targets {
-		from[index] = waitNode{key: target, done: true}
+		from[index] = waitNode{key: target, phase: kind.target}
 	}
-	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue}); err != nil {
+	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue, phase: kind.waiter}); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue); err != nil {
+	// A link the write keeps keeps its row, so its created_at stays the time it was first added: a
+	// link's generation, which a removal and a later re-add renews (the merge window's attention
+	// outbox keys a notice on it). Only the links the write drops are deleted, and only the ones it
+	// adds are inserted.
+	if _, err := tx.Exec(ctx, `
+		delete from issue_links where issue_key = $1 and kind = $2 and target_key <> all($3::text[])
+	`, issue, kind.name, targets); err != nil {
 		return err
 	}
 	if len(targets) == 0 {
@@ -668,13 +734,15 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	}
 	_, err := tx.Exec(ctx, `
 		insert into issue_links (issue_key, kind, target_key)
-		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
-	`, issue, targets)
+		select $1, $2, target_key from unnest($3::text[]) as target_key
+		on conflict (issue_key, kind, target_key) do nothing
+	`, issue, kind.name, targets)
 	return err
 }
 
 // assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.
-// The caller serializes blocker and parent changes, so traversal needs only plain reads.
+// The caller serializes link and parent changes, so traversal needs only plain reads. A phase
+// reached also reaches every earlier phase of the same issue, which it waits on.
 func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
 	seen := map[waitNode]bool{}
 	frontier := from
@@ -682,40 +750,47 @@ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal wait
 		if depth > parentDepthCap {
 			return errorf(apicode.DependencyCycle, "the dependency graph is deeper than %d links", parentDepthCap)
 		}
-		var starts, dones []string
+		var starts, merges []string
 		for _, node := range frontier {
-			halves := []waitNode{node, {key: node.key}}
-			if !node.done {
-				halves = halves[:1]
-			}
-			for _, half := range halves {
-				if half == goal {
-					return errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by and parent links", goal.key)
+			for phase := node.phase; phase >= waitStart; phase-- {
+				reached := waitNode{key: node.key, phase: phase}
+				if reached == goal {
+					return errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by, merge_after and parent links", goal.key)
 				}
-				if seen[half] {
+				if seen[reached] {
 					continue
 				}
-				seen[half] = true
-				if half.done {
-					dones = append(dones, half.key)
-				} else {
-					starts = append(starts, half.key)
+				seen[reached] = true
+				switch phase {
+				case waitStart:
+					starts = append(starts, reached.key)
+				case waitMerge:
+					merges = append(merges, reached.key)
 				}
 			}
 		}
+		// Each arm is one edge of waitNode's graph, answering the phase it waits for: a start
+		// waits on its parent's start and on each blocked_by target's phase (blockedByLink), and a
+		// merge on each merge_after target's phase (mergeAfterLink) and on each child's completion.
 		rows, err := tx.Query(ctx, `
-			select parent_key, false from issues where key = any($1) and parent_key is not null
+			select parent_key, $3::int from issues where key = any($1) and parent_key is not null
 			union
-			select target_key, true from issue_links where issue_key = any($1) and kind = 'blocked_by'
+			select target_key, $5::int from issue_links where issue_key = any($1) and kind = $4
 			union
-			select key, true from issues where parent_key = any($2)
-		`, starts, dones)
+			select target_key, $7::int from issue_links where issue_key = any($2) and kind = $6
+			union
+			select key, $8::int from issues where parent_key = any($2)
+		`, starts, merges, int(waitStart), blockedByLink.name, int(blockedByLink.target),
+			mergeAfterLink.name, int(mergeAfterLink.target), int(waitDone))
 		if err != nil {
 			return err
 		}
 		frontier, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitNode, error) {
 			var node waitNode
-			return node, row.Scan(&node.key, &node.done)
+			var phase int
+			err := row.Scan(&node.key, &phase)
+			node.phase = waitPhase(phase)
+			return node, err
 		})
 		if err != nil {
 			return err

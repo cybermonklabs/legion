@@ -111,8 +111,8 @@ import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { DetailsSlot } from "./slots/details";
 import { firstUsableIn, usableControl } from "./usable-control";
-import { blockedByRefusal } from "./useIssueBlockedBy";
 import { type IssueHeaderWrites, useIssueHeaderWrites } from "./useIssueHeaderWrites";
+import { issueLinkRefusal } from "./useIssueLinks";
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
@@ -762,9 +762,10 @@ test("the blocked-by editor opened again draws no refusal from the attempt befor
   }
 });
 
-// A closed section hides its rows, and the blocked-by editor's state is the panel's, which stays
-// drawn for the life of the page: a reader who closes Development while the save is out finds
-// the editor, the list they typed and the refusal that landed meanwhile when they open it again.
+// A closed section hides its rows, and the blocked-by editor's state is its row's
+// (`IssueLinksRow`), which the panel draws for the life of the page: a reader who closes
+// Development while the save is out finds the editor, the list they typed and the refusal that
+// landed meanwhile when they open it again.
 test("closing Development keeps the blocked-by editor, its typed list and a refusal that lands after the close", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -981,7 +982,7 @@ test("Escape in the blocked-by box closes its editor and goes no further", async
 // after the composition's end, as Safari sends it (WebKit bug 165004) - gives up what the reader
 // was composing, and the blocked-by editor closed on it, with the list typed into it. The editor
 // leaves the marked press alone, unmarked, as the page's other editors do, and marks Safari's
-// taken, so no enclosing Escape takes it either (`BlockedByControl.tsx`); a plain Escape still
+// taken, so no enclosing Escape takes it either (`IssueLinksControl.tsx`); a plain Escape still
 // closes it.
 test("an Escape that ends an IME composition leaves the blocked-by editor open with its list", async () => {
   const user = userEvent.setup();
@@ -1193,28 +1194,39 @@ test("on a closed issue, leaving the blocked-by editor hands the focus to the fi
 test("each refusal of a blocked-by list is the page's sentence about the key it names", () => {
   const refused = (code: string, error: string) => new ApiError(400, { code, error });
   expect(
-    blockedByRefusal(refused("BLOCKED_BY_INPUT", "blocked_by issue CORE-9 not found"), "CORE-1", [
-      "CORE-2",
-      "CORE-9",
-    ])
-  ).toEqual({ key: "CORE-9", words: "not_found" });
-  expect(
-    blockedByRefusal(refused("BLOCKED_BY_INPUT", "CORE-1 cannot be blocked by itself"), "CORE-1", [
+    issueLinkRefusal(
+      "blocked_by",
+      refused("BLOCKED_BY_INPUT", "blocked_by issue CORE-9 not found"),
       "CORE-1",
-    ])
-  ).toEqual({ key: "CORE-1", words: "itself" });
+      ["CORE-2", "CORE-9"]
+    )
+  ).toEqual({ key: "CORE-9", sentence: BLOCKED_BY_REFUSALS.not_found });
+  expect(
+    issueLinkRefusal(
+      "blocked_by",
+      refused("BLOCKED_BY_INPUT", "CORE-1 cannot be blocked by itself"),
+      "CORE-1",
+      ["CORE-1"]
+    )
+  ).toEqual({ key: "CORE-1", sentence: BLOCKED_BY_REFUSALS.itself });
   const many = keysFrom2(MAX_ISSUE_BLOCKERS + 1);
   expect(
-    blockedByRefusal(
+    issueLinkRefusal(
+      "blocked_by",
       refused("BLOCKED_BY_INPUT", "blocked_by is 1 over the 20-item limit (21/20)"),
       "CORE-1",
       many
     )
-  ).toEqual({ words: "too_many" });
+  ).toEqual({ sentence: BLOCKED_BY_REFUSALS.too_many });
   // Any other answer is none of these refusals, and is said as it was before: the server's own
   // words, or the page's line for a save that never reached it.
   expect(
-    blockedByRefusal(new ApiError(500, { code: "INTERNAL", error: "boom" }), "CORE-1", ["CORE-2"])
+    issueLinkRefusal(
+      "blocked_by",
+      new ApiError(500, { code: "INTERNAL", error: "boom" }),
+      "CORE-1",
+      ["CORE-2"]
+    )
   ).toBeUndefined();
 });
 
@@ -1226,15 +1238,21 @@ test("each refusal of a blocked-by list is the page's sentence about the key it 
 test("a blocked-by list that would make a loop is the page's sentence about the issue it names", () => {
   const refused = (error: string) => new ApiError(409, { code: "DEPENDENCY_CYCLE", error });
   expect(
-    blockedByRefusal(
+    issueLinkRefusal(
+      "blocked_by",
       refused("CORE-1 would wait on itself through blocked_by and parent links"),
       "CORE-1",
       ["CORE-7"]
     )
-  ).toEqual({ key: "CORE-1", words: "cycle" });
+  ).toEqual({ key: "CORE-1", sentence: BLOCKED_BY_REFUSALS.cycle });
   expect(
-    blockedByRefusal(refused("the dependency graph is deeper than 64 links"), "CORE-1", ["CORE-7"])
-  ).toEqual({ words: "too_deep" });
+    issueLinkRefusal(
+      "blocked_by",
+      refused("the dependency graph is deeper than 64 links"),
+      "CORE-1",
+      ["CORE-7"]
+    )
+  ).toEqual({ sentence: BLOCKED_BY_REFUSALS.too_deep });
 
   // Each sentence is the page's own: no wire token, and the key in it only where one goes.
   const sentences = Object.values(BLOCKED_BY_REFUSALS).map(
@@ -3681,6 +3699,7 @@ test("the add control is not drawn on a closed issue, nor when every property ha
       },
       due_date: "2026-12-03",
       labels: ["bug"],
+      merge_after: ["CORE-8"],
       parent: "CORE-2",
       repo: "acme/widgets",
       resolved_repo: "acme/widgets",
@@ -3774,6 +3793,7 @@ const orphan: IssueDetails = {
   },
   due_date: "2026-12-03",
   labels: ["bug"],
+  merge_after: ["CORE-8"],
   parent: null,
   repo: "acme/widgets",
   resolved_repo: "acme/widgets",
@@ -3832,6 +3852,7 @@ test("removing the last label draws Add, whose Labels the row's control now answ
     },
     due_date: "2026-12-03",
     labels: ["bug"],
+    merge_after: ["CORE-8"],
     parent: "CORE-2",
     repo: "acme/widgets",
     resolved_repo: "acme/widgets",
@@ -3909,6 +3930,7 @@ test("Advances opens the priorities' picker with the focus in its search box, an
     },
     due_date: "2026-12-03",
     labels: ["bug"],
+    merge_after: ["CORE-8"],
     parent: "CORE-2",
     repo: "acme/widgets",
     resolved_repo: "acme/widgets",
@@ -3997,6 +4019,7 @@ test("Add lists no entry whose control is disabled, and lists it again once it i
     },
     due_date: "2026-12-03",
     labels: ["bug"],
+    merge_after: ["CORE-8"],
     parent: "CORE-2",
     repo: "acme/widgets",
     resolved_repo: "acme/widgets",
@@ -4068,6 +4091,7 @@ const advancesOnly: IssueDetails = {
   },
   due_date: "2026-12-03",
   labels: ["bug"],
+  merge_after: ["CORE-8"],
   parent: "CORE-2",
   repo: "acme/widgets",
   resolved_repo: "acme/widgets",

@@ -14,10 +14,17 @@ import {
   type SentencePart,
 } from "../activity/SentenceParts";
 import { capabilityLabel } from "../conversation/delivery";
+import { ownEntry } from "../delivery/lib/facets";
+import { CONTROL_LABELS } from "../issue-page/page-words";
 import type { AgentPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
+
+/** The issue page's word for each reason the merge window holds an issue's merge, which its Legion
+ *  block draws too (`legion-block.ts`), for the lines that tell an `issue.merge_wait_changed`. */
+export const MERGE_WAIT_REASONS: Readonly<Record<string, string>> =
+  CONTROL_LABELS.legion.merge_wait_reasons;
 
 /** The line of an `issue.updated` whose `changed` names only `resolved_priority` and
  *  `priority_from`: Dispatch appends one on each issue whose inherited priority another write
@@ -262,6 +269,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.holders.length === 0
         ? "Role holders cleared"
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    case "issue.merge_wait_changed":
+      return event.payload.waits.length === 0
+        ? `The merge window's check ${event.payload.check_run_id} holds the merge for no other issue`
+        : `The merge window's check ${event.payload.check_run_id} holds the merge until ${event.payload.waits.map((wait) => `${wait.predecessor} (${ownEntry(MERGE_WAIT_REASONS, wait.reason) ?? wait.reason})`).join(", ")}`;
     case "deploy.recorded":
       return `Recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "handoff.recorded":

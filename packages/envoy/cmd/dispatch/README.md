@@ -575,10 +575,10 @@ A project key that is empty or is not a project key keeps its `400`, and a crede
 A credential that names one project may ask of any project, and of every project at once.
 Such a credential gets `404 PROJECT_NOT_FOUND` for a private project that it does not name and for a project that does not exist, with one body for both.
 A credential that names no project is answered as before: its question of a project that does not exist is recorded.
-A `blocked_by` target and a parent may each be an issue of any project.
-The issue create and `PATCH /api/v1/issues/{key}` make the same check for the parent and for each `blocked_by` target, before any lock is taken (`foreignDependencyTargets`) and again under the locks (`writeBlockedBy` for a target, and `validateIssueParent` or the create's own read of its parent for the parent).
-For a credential that names one project, the first check reads every key in one statement and refuses the first key that no issue holds or that is of a private project the credential does not name, in the order that the reads under the locks ask: the parent, then the targets in key order.
-Such a parent is `400 PARENT_INPUT` and such a target `400 BLOCKED_BY_INPUT`, each with the message of a key that does not exist.
+A `blocked_by` or `merge_after` target and a parent may each be an issue of any project.
+The issue create and `PATCH /api/v1/issues/{key}` make the same check for the parent and for each `blocked_by` and `merge_after` target, before any lock is taken (`foreignDependencyTargets`) and again under the locks (`writeIssueLinks` for a target, and `validateIssueParent` or the create's own read of its parent for the parent).
+For a credential that names one project, the first check reads every key in one statement and refuses the first key that no issue holds or that is of a private project the credential does not name, in the order that the reads under the locks ask: the parent, then the `blocked_by` targets and then the `merge_after` targets, each in key order.
+Such a parent is `400 PARENT_INPUT` and such a target `400 BLOCKED_BY_INPUT` or `400 MERGE_AFTER_INPUT`, each with the message of a key that does not exist.
 The check comes before a create's near-copy gate and its other checks of the body, and before a `PATCH` settles the documents of an issue it closes, so a key that does not exist and a private key get one answer whatever else the body holds.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The two results routes, `POST /api/v1/issues/{key}/results` and its dry run (`POST /api/v1/issues/{key}/results/dry-run`), leave out each check of a private project that the credential does not name when they resolve the body's `check`.
@@ -3139,6 +3139,28 @@ Its census answers `0`.
 Migration `0094_issue_links` creates `issue_links`, the issues each issue waits on through `blocked_by`, and its target index, and re-states the `graph_edges` view with the `blocked_by` arm.
 The table's two foreign keys take `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so an issue write waits behind it while an issue read does not, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits too.
 It touches no row; its census answers `0`.
+
+Migration `20261130012639_issue_merge_order` widens `issue_links`' kind check to take `merge_after` beside `blocked_by`, and re-states `graph_edges` with the `merge_after` arm (dispatch://INFRA-6597).
+A `merge_after` link names an issue whose merge must complete before the dependent's merge enters the merge queue; it holds no start, which `blocked_by` alone holds, and the Legion daemon admits an issue on its `blocked_by` alone.
+Every stored row is `blocked_by`, which the wider check takes, and the release before this one reads and writes `blocked_by` alone, naming the kind in each statement, so the two run against it at once.
+Replacing the check holds `issue_links` `ACCESS EXCLUSIVE` while it reads the table's rows once, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits behind it.
+Its census answers `0`.
+
+A nonempty `merge_after` is written only for an issue whose repository `DISPATCH_MERGE_WINDOW_REPOS` names and whose merge window's rules observation is enforced (`mergewindow.CoverageOf`): a known read of the window's exact trunk, at most 15 minutes old, requiring `merge-window` bound to the App the window's active check writer posts as.
+Anything less is `409 MERGE_ORDER_UNAVAILABLE`, which changes neither list; a change of an issue's repository or parent, or of its project's default repository, that moves an issue holding an order to such a repository is refused the same way.
+The observation comes from the window's Dispatch reconcile through `mergewindow.RulesSource` and `mergewindow.TrunkSource` (`api.DepsInput.MergeWindowRules`, `MergeWindowTrunks`); until a build wires them, every repository reads unread and every nonempty merge order is refused.
+
+Migration `20261130035513_merge_window_issue_receipts` creates `merge_window_issue_receipts` and `merge_order_attention` (dispatch://INFRA-6597); its census answers `0`.
+The first is the merge window's posted verdict per repository, head and dependent issue, whose one writer is the window's successful-post recording transaction (`delivery.RecordIssueMergeReceipts`) once the window's posting code calls it; until then nothing writes either table.
+It decides nothing, and no daemon reads it for a decision.
+A reader (`delivery.ReadIssueMergeWaits`) takes a receipt as `current` only while its head is the head of the issue's attributed open pull request and its relation digest is the issue's merge order now (`delivery.MergeOrderRelationDigests`, each link with its `issue_links.created_at`, which a write that keeps a link keeps); otherwise it is `unknown` with `no_receipt`, `no_head`, `stale_head` or `stale_relation`, never an empty wait.
+`GET /api/v1/issues/{key}/legion` carries it as `merge_waits` whether or not the project names a daemon, and `GET /api/v1/projects/{key}/merge-window/issue-waits` answers every open issue of the project that holds a merge order or a receipt, after the project visibility check (a private project the credential does not name answers `404 PROJECT_NOT_FOUND`); the daemon's whole state reads that route for display.
+A post that changes an issue's receipt appends the quiet `issue.merge_wait_changed`, which wakes nobody; the live hub marks the issue's `legion_issue` view on it, and on `issue.updated` and `issue.pull_request_attribution_changed`, which can turn a receipt stale.
+`merge_order_attention` is the outbox of the one notice an abnormal wait gets, keyed by the dependent, the predecessor, the link's generation and the reason, with the message id reserved on insert.
+The maintenance sweep (`api.Background.RunMergeOrderAttention`) stores each due row once under that id: a targeted message to the nearest published architect of the dependent or an issue above it, else to the dependent's claim session, else an open ask on the dependent waiting on its assignee or its project's default assignee, which is what reaches a person's Inbox.
+A row no destination takes stays due with its tries and the reason, and a notice already stored under the id completes its row with nothing more.
+A row on a dependent that has closed ends with why and stores nothing, since that issue merges nothing more; a pass takes due rows by fewest tries and then oldest, so rows that keep failing never keep a newer one out of its pass.
+The tables' three foreign keys to `issues` take `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so an issue write waits behind it while an issue read does not.
 
 Migrations `0095_user_threads` through `0099_user_threads_catch_up` build `user_threads`, the table behind the Inbox's Reply rows, which `20261105093500` through `20261105093503` give its dismissal mark and the two indexes the Inbox list and the Dismissed view read.
 `0095` creates the table, its partial index `user_threads_unread` and its `(thread_id)` index, the functions `user_threads_login`, `user_threads_record`, `user_threads_comment` and `user_threads_message`, and the trigger on `comments`;
@@ -8917,7 +8939,7 @@ Each item below names a path with its method and identity, then its purpose.
   Serve the dashboard static files.
 
 An event's payload says what its write moved, so a reader can refresh only what it shows (the dashboard's rules are `packages/dispatch/web/src/api/event-refresh.ts`).
-`issue.created`, `issue.updated` and `issue.closed` carry `changed`, the fields whose value the write moved (`title`, `status`, `closed_at` for a close or a reopen, `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`, `labels`, `route`, `repo`, `components`, `blocked_by`, `external_links`;
+`issue.created`, `issue.updated` and `issue.closed` carry `changed`, the fields whose value the write moved (`title`, `status`, `closed_at` for a close or a reopen, `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`, `labels`, `route`, `repo`, `components`, `blocked_by`, `merge_after`, `external_links`;
 on `issue.created` every field the new issue holds a value in), and `ancestors`, the issue's parent chain, parent first up to the root (`[]` for a root).
 A write that moves what an issue passes down to the issues under it that take their priority from it (a change or a clear of its own priority, a move under another parent, a detach) appends one `issue.updated` on each of them, at any status and in any project, in the write's own transaction, after the write's own events, with the writer as its actor (`api/issue_patch.go`, `queueInheritedPriorityEvents`);
 each step of a status change that unlinks a child appends its own.
@@ -8946,9 +8968,9 @@ its node id `<document ref_key>#<block id>`, its reference and its document's uu
 Each kind is capped on its own at 100 targets:
 past the cap of a kind the event names none of that kind, lists it in `references_changed_truncated_kinds` (of `issue`, `ask`, `artifact` and `block`), still names the targets of every other kind, and carries `references_changed_truncated: true`, which a reader that does not read the kinds takes as every kind cut.
 It also names a target whose edge the write kept but whose excerpt it moved:
-an edit of an ask's question or a comment's body that changes the head of its text names every target the text still cites, a document version names each target whose stored excerpt it changed and each target a block it changed still cites, and a retitle names the issue's parent and the issues it is blocked by, whose panels show its title.
+an edit of an ask's question or a comment's body that changes the head of its text names every target the text still cites, a document version names each target whose stored excerpt it changed and each target a block it changed still cites, and a retitle names the issue's parent and the issues it is blocked by or merges after, whose panels show its title.
 A document version also names each block it changed or deleted that something cites, since every link to the block shows its text, and a comment's or issue message's write names each target whose link it moved from one of the item's blocks to another.
-An issue write that adds or removes a `blocked_by` entry names each blocker it added or removed, whose `referenced_by_count` counts the edge, and an `issue.created` names every blocker the new issue holds.
+An issue write that adds or removes a `blocked_by` or `merge_after` entry names each target it added or removed, whose `referenced_by_count` counts the edge, and an `issue.created` names every target the new issue holds.
 A changed target that is an issue's own content (a document of the issue or a block of it, an ask of it or a part of it, a comment, a message, or a block of one) also names that issue, as a target of kind `issue`, once and after the other targets, unless the write names that issue already; a comment, a message and their blocks still name no target of their own.
 Those issues count toward the cap of `issue` (`refs.CountedChangeLimit`), so a page holding that issue's references read (`GET /api/v1/issues/{key}/references`, whose `linked_from` lists what links into the issue's content) refreshes it on that target.
 Each field is absent from an event written before it existed.

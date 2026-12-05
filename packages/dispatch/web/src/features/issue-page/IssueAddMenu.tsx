@@ -365,6 +365,9 @@ export function IssueAddMenu({
         ...atControl(blockedByControlName(details.key, 0)),
       });
     }
+    // No Merges after entry: Details draws that control only for an issue that already holds a
+    // merge order (IssueMargin.tsx), since until a merge window enforces merge order Dispatch
+    // refuses every new one, so the entry would name a control an issue with none does not have.
     if (details.repo === null) {
       // Inside `NoTooltips` the row of an issue with no repository of its own draws text, whose
       // press draws the repository's box with the focus in it: "None" while the issue resolves to

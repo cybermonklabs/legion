@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -44,15 +45,18 @@ const issueLegionKind = "legion_issue"
 // wireLegionIssue is GET /api/v1/issues/{key}/legion's answer as a page decodes it (the plan's
 // decision 1): the issue, its project, whether that project names a daemon, its state or null
 // where the daemon does not record it, the newest read of the project's daemon or null where none
-// was recorded, and the runs' revision. A project that names no daemon is configured false, with
-// a null state and a null read whatever an earlier daemon left, and still the runs' revision.
+// was recorded, the runs' revision, and the issue's merge waits as the merge window last posted
+// them (dispatch://INFRA-6597), read from Dispatch's own receipts whatever the daemon says. A
+// project that names no daemon is configured false, with a null state and a null read whatever an
+// earlier daemon left, and still the runs' revision and the merge waits.
 type wireLegionIssue struct {
-	Issue        string                `json:"issue"`
-	Project      string                `json:"project"`
-	Configured   bool                  `json:"configured"`
-	State        *wireLegionIssueState `json:"state"`
-	Read         *wireLegionRead       `json:"read"`
-	RunsRevision int64                 `json:"runs_revision"`
+	Issue        string                   `json:"issue"`
+	Project      string                   `json:"project"`
+	Configured   bool                     `json:"configured"`
+	State        *wireLegionIssueState    `json:"state"`
+	Read         *wireLegionRead          `json:"read"`
+	RunsRevision int64                    `json:"runs_revision"`
+	MergeWaits   delivery.IssueMergeWaits `json:"merge_waits"`
 }
 
 // wireLegionIssueState is the state of an issue the daemon records. WaitingOn stays the bytes the
@@ -94,14 +98,14 @@ type wireLegionRead struct {
 // The members of the answer, of its state and of its read, sorted: decision 1's shape, which
 // decodeLegionIssue holds every answer to before a row reads a value of it.
 var (
-	wireLegionIssueMembers = []string{"configured", "issue", "project", "read", "runs_revision", "state"}
+	wireLegionIssueMembers = []string{"configured", "issue", "merge_waits", "project", "read", "runs_revision", "state"}
 	wireLegionStateMembers = []string{
 		"blocked_by", "phase", "phase_since", "phase_start_seen", "roles", "slot", "waiting_line", "waiting_on",
 	}
 	wireLegionReadMembers = []string{"at", "error", "ok"}
 )
 
-// decodeLegionIssue decodes one answer, holding it to decision 1's shape first: exactly the six
+// decodeLegionIssue decodes one answer, holding it to decision 1's shape first: exactly the seven
 // members, a state of exactly its eight and a read of exactly its three where either is not null,
 // and a blocked_by that is an array, never null. A member the answer left out would decode as its
 // zero value and pass a row that expects that value.

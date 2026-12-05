@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -149,8 +150,11 @@ type testServerOptions struct {
 	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
 	// passes that store too. The zero value holds no pairs.
 	renames refs.Renames
-	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
-	// nil is the window off, as every test but the merge window's runs.
+	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos,
+	// DISPATCH_MERGE_WINDOW_REPOS), each lower-cased: the Attributor owes the window its reads, and
+	// Deps.MergeWindowRepos writes a merge order only for one of them. Nil is the window off, as
+	// every test but the merge window's and the merge order's runs, where every nonempty merge
+	// order is refused.
 	mergeWindowRepos []string
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
@@ -349,6 +353,11 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// mergeWindowRules and mergeWindowTrunks are Deps' merge window rules observation and trunks: a
+	// test's fixture of the contract (mergeOrderRules). Nil is the deployment that wires no
+	// producer, where every repository's coverage is unread.
+	mergeWindowRules  mergewindow.RulesSource
+	mergeWindowTrunks mergewindow.TrunkSource
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -576,6 +585,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,
+		MergeWindowRules:       options.mergeWindowRules,
+		MergeWindowTrunks:      options.mergeWindowTrunks,
 		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,

@@ -30,6 +30,7 @@
           "labels": [],
           "parent": "ACME-7",
           "blocked_by": [],
+          "merge_after": [],
           "advances": [],
           "advances_revision": 0,
           "assignee": "alice",

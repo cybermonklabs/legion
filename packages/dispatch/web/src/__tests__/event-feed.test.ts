@@ -755,6 +755,16 @@ const rules: Record<string, Rule> = {
       refreshes: ["detail", "unrelatedDetail"],
       spares: ["parent", "grandparent", "summary"],
     },
+  // The payload carries every field of the issue, its parent among them, so a write that moved
+  // only its merge order reads again no panel that lists only its `child_of` edge.
+  "a merge order change reads again no parent's panel, which lists only the child_of edge": {
+    event: event(
+      "issue.updated",
+      issue({ ancestors: [], changed: ["merge_after"], merge_after: ["CORE-9"] })
+    ),
+    refreshes: ["detail", "referencesTab"],
+    spares: ["parentPanel", "parent", "summary"],
+  },
   "an advances change refreshes the priorities body, the summary and the work under a priority, and no backlink panel":
     {
       event: event("issue.updated", issue({ ancestors: [], changed: ["advances"] })),
@@ -863,6 +873,18 @@ const rules: Record<string, Rule> = {
       previous_holders: [
         { recorded_at: "2026-11-25T00:34:14Z", role: "architect", session: "session-a" },
       ],
+    }),
+    refreshes: ["detail", "log", "projectList"],
+    spares: ["steps", "collaborators", "summary", "pinned", "inbox", "projects"],
+  },
+  "a merge wait change refreshes the issue's log and no step or collaborator": {
+    event: event("issue.merge_wait_changed", {
+      check_run_id: 7,
+      head_sha: "f".repeat(40),
+      inherited_rank: null,
+      issue: "CORE-1",
+      repo: "acme/widgets",
+      waits: [{ predecessor: "CORE-2", reason: "order_pending" }],
     }),
     refreshes: ["detail", "log", "projectList"],
     spares: ["steps", "collaborators", "summary", "pinned", "inbox", "projects"],
@@ -2232,6 +2254,14 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     source: "route",
   }),
   "issue.released": event("issue.released", { key: "CORE-1" }),
+  "issue.merge_wait_changed": event("issue.merge_wait_changed", {
+    check_run_id: 7,
+    head_sha: "f".repeat(40),
+    inherited_rank: null,
+    issue: "CORE-1",
+    repo: "acme/widgets",
+    waits: [],
+  }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
     key: "CORE-1",

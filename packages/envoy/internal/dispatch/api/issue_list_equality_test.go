@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -242,21 +243,39 @@ var main8d354c25PinnedPagedListing string
 
 // mainListingText is main's text at 8d354c25 of sent, one of the listing statements (the four
 // /api/v1 texts, walked or stored), the oracle the listing's comparisons hold its answers to
-// (compareWithMergeBase).
+// (compareWithMergeBase), with the one column main never had and today's scan reads beside its
+// blockers: merge_after, which main's issues could not hold, so it answers the empty list for
+// every row and reads nothing for it (mergeOrderOfMain).
 func mainListingText(t *testing.T, sent string) string {
 	t.Helper()
 	switch sent {
 	case listIssuesQuery, listIssuesStoredQuery:
-		return main8d354c25Listing
+		return mergeOrderOfMain(t, main8d354c25Listing)
 	case listIssuesPageQuery, listIssuesPageStoredQuery:
-		return main8d354c25PagedListing
+		return mergeOrderOfMain(t, main8d354c25PagedListing)
 	case listPinnedIssuesQuery, listPinnedIssuesStoredQuery:
-		return main8d354c25PinnedListing
+		return mergeOrderOfMain(t, main8d354c25PinnedListing)
 	case listPinnedIssuesPageQuery, listPinnedIssuesPageStoredQuery:
-		return main8d354c25PinnedPagedListing
+		return mergeOrderOfMain(t, main8d354c25PinnedPagedListing)
 	}
 	t.Fatalf("the listing sent a statement that is none of its eight /api/v1 texts")
 	return ""
+}
+
+// mainBlockersColumn is the blockers column of main's listing text, which merge_after stands
+// beside in today's (issueSummaryColumns).
+const mainBlockersColumn = `coalesce(blockers.keys, '{}'),`
+
+// mergeOrderOfMain is text, one of main's frozen listing texts, with merge_after's column after
+// its blockers column as the constant empty list: merge order did not exist at 8d354c25, so that
+// is what main answered of it, and a constant reads no buffer, so the buffers the oracle counts
+// stay main's.
+func mergeOrderOfMain(t *testing.T, text string) string {
+	t.Helper()
+	if strings.Count(text, mainBlockersColumn) != 1 {
+		t.Fatalf("main's listing text holds %d blockers columns, want 1", strings.Count(text, mainBlockersColumn))
+	}
+	return strings.Replace(text, mainBlockersColumn, mainBlockersColumn+` '{}'::text[],`, 1)
 }
 
 // No shape of the listing reads more than main's text of the same request, or answers other bytes:
@@ -596,22 +615,29 @@ func issueListRows(t *testing.T, database *store.Store, statement string, argume
 	return read
 }
 
-// advancesColumnsAt is where the three `advances` columns stand in a listing row
-// (issueSummaryColumns): behind the seven the issue's own table answers and the blockers, and
-// ahead of the two cells of the move, which stand ahead of the resolved priority and its source,
-// which stand ahead of the assignee.
-const advancesColumnsAt = 8
+// mergeAfterColumnAt is where merge_after stands in a listing row (issueSummaryColumns): behind
+// the seven the issue's own table answers and the blockers, and ahead of the three `advances`
+// columns, which stand ahead of the two cells of the move, which stand ahead of the resolved
+// priority and its source, which stand ahead of the assignee.
+const (
+	mergeAfterColumnAt = 8
+	advancesColumnsAt  = mergeAfterColumnAt + 1
+)
 
 // issueRowWithoutAdvances is a listing row as main's statement answered it: main carried no
-// `advances`, no move and no resolved priority, so the seven columns this change added are not
-// its to answer and the comparison runs over the columns both statements carry. The first five
-// are read instead by TestAdvancesInheritance and TestTheListingAnswersTheFaultLists, which this
-// comparison's fixture cannot reach: no issue of it states a relation, and no request here asks
-// for the move, which this function requires, so a row carrying either would be a fixture or a
-// request that outgrew the oracle rather than a silent pass. The resolved priority and its source
-// are read by TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove.
+// merge_after, no `advances`, no move and no resolved priority, so the eight columns later changes
+// added are not its to answer and the comparison runs over the columns both statements carry. The
+// merge order is read by TestIssueMergeOrderRoundTrip and the next five by
+// TestAdvancesInheritance and TestTheListingAnswersTheFaultLists, which this comparison's fixture
+// cannot reach: no issue of it holds a merge order or states a relation, and no request here asks
+// for the move, which this function requires, so a row carrying any of them would be a fixture or
+// a request that outgrew the oracle rather than a silent pass. The resolved priority and its
+// source are read by TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove.
 func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	t.Helper()
+	if order := fmt.Sprint(values[mergeAfterColumnAt]); order != "[]" {
+		t.Fatalf("a listed row of this fixture answered merge_after %s, want none", order)
+	}
 	own, revision, inherited := values[advancesColumnsAt], values[advancesColumnsAt+1], values[advancesColumnsAt+2]
 	if empty := fmt.Sprint(own, " ", revision, " ", inherited); empty != "[] 0 []" {
 		t.Fatalf("a listed row of this fixture answered the advances columns %s, want the empty relation", empty)
@@ -619,7 +645,7 @@ func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	if movedAt, movedBy := values[advancesColumnsAt+3], values[advancesColumnsAt+4]; movedAt != nil || movedBy != nil {
 		t.Fatalf("a listed row of a request that asked for no move answered it moved at %v by %v, want neither", movedAt, movedBy)
 	}
-	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:])
+	return slices.Concat(values[:mergeAfterColumnAt], values[advancesColumnsAt+7:])
 }
 
 // issueListPage runs a paged listing statement and returns the rows of its page and the count it

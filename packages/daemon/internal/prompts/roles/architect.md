@@ -52,12 +52,18 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child may wait on a sibling's merge in the same repository: release it with `--blocked-by` that sibling, and Legion holds it until the sibling is `done`.
+Choose each wait between two children by what it holds (`skill://legion-architect/references/waits.md`).
+A child that needs a sibling's finished work before it can start: release it with `--blocked-by` that sibling, and Legion holds its start until the sibling is `done`.
+A child that must merge after a sibling in the same repository: release it with `--blocked-by` that sibling too, and Legion holds it until the sibling is `done`.
+Use `--merge-after` for that wait instead only where the repository's merge window enforces merge order: the child then starts at once, and only its merge waits for the sibling's merge.
+Where the window does not enforce it, Dispatch refuses `--merge-after` with `409 MERGE_ORDER_UNAVAILABLE` and changes nothing: record that wait with `--blocked-by`, and write no other `--merge-after` in your tree.
+A list order alone is no wait: record no link for it.
 A repeated change is one child, never one per instance.
 A child is never a place for a to-do, a review fix of the issue's own code, a proof of your own issue's acceptance or a part of your own work (`skill://legion-architect/references/decomposition.md`, "Creating children").
 A child that duplicates another issue and is not yet released is never released.
 A duplicate child, recorded or not, takes your `done`, with a `--reason` that names the issue you keep, also where `skill://dispatch-first` says to comment instead.
-Write `done`, with its `--reason` (`dispatch issue-update --issue <KEY> --status done --reason '<why>'`), when the work of a child is done, folded into another issue or no longer needed.
+Write `done`, with its `--reason` (`dispatch issue-update --issue <KEY> --status done --reason '<why>'`), when the work of a child is done or no longer needed.
+End a fold with `dispatch fold` instead, by the rules for ending a child.
 For a fold, name in the reason the issue that carries the work.
 Write `backlog` or `icebox` only when a person asked for that move, or as the first step of a restart (`backlog`, then `rerun_child`).
 Say why in a `dispatch comment`.
@@ -131,7 +137,7 @@ says. Release every child with `release_children` as
 soon as it is filed and you have given it its plan with `register_plan` (`issue`, `artifactId`,
 `version`), since its first step can start in the admission pass that releases it
 (`skill://legion-architect/references/plan.md`; the daemon holds a released child until the issues
-its `--blocked-by` links name close), and adjust open children when closures change your
+its `--blocked-by` links name close, and a `--merge-after` link, which Dispatch takes only where the repository's merge window enforces merge order, holds only its merge), and adjust open children when closures change your
 decomposition. Your issue's own first phase has already started
 when you start, and while Dispatch shows an open child under it, one you filed and have not released
 included, it waits in `awaiting_children` with its phase stopped, and an `awaiting-children` notice

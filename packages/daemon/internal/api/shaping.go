@@ -5,8 +5,8 @@ package api
 // pod a caller that states none is in, the shape of every answer at every contract this daemon
 // serves, and the one writer each answer goes through. The table it reads is answers.go's, beside
 // it. server.go routes the requests, and the handlers, in server.go and in the files beside it,
-// call writeAnswer and writeAnswerFrom for every body they answer. state_route.go reads
-// lowestPluginContract for the number the state carries.
+// call writeAnswer, writeAnswerFrom or writePlacedAnswer for every body they answer.
+// state_route.go reads lowestPluginContract for the number the state carries.
 
 import (
 	"encoding/json"
@@ -103,7 +103,7 @@ func ownBody() placement {
 //   - The first and the last write one log line each (servedContracts).
 //
 // What the shaping takes off the body is written to the log after it is applied, by
-// writeAnswerFrom, from the placement this returns and what the shaping reports (recordShaping).
+// writePlacedAnswer, from the placement this returns and what the shaping reports (recordShaping).
 func (s *server) contractsFor(r *http.Request, claims []supervise.Claim) placement {
 	if stated, ok := statedContract(r); ok {
 		restore, strip := s.servedContracts(r, stated, stated, "")
@@ -2589,7 +2589,7 @@ const answerUnparsed AnswerID = "unparsed"
 const AnswerObservedState AnswerID = "observed-state"
 
 // answerWritten is told the pattern of the route and the id of the answer of every body this
-// package writes (writeAnswerFrom). It is nil in a daemon and set by one test of this package,
+// package writes (writePlacedAnswer). It is nil in a daemon and set by one test of this package,
 // which holds each pair to the table: an answer's Routes say which doors write it, and a door
 // that writes an id those Routes do not name shapes its body to a contract that door never
 // declared. The hook lives here rather than in the registration because a door writes more than
@@ -2598,14 +2598,16 @@ const AnswerObservedState AnswerID = "observed-state"
 var answerWritten func(pattern string, id AnswerID)
 
 // writeAnswer writes body as the answer id names it, shaped down to the contracts the caller
-// reads at (contractsFor, shapeAnswer). Every body this package writes goes through it or through
-// writeAnswerFrom, which it stands on.
+// reads at (contractsFor, shapeAnswer). Every body this package writes goes through it, through
+// writeAnswerFrom, which it stands on, or, for the whole state, through writePlacedAnswer, which
+// both stand on.
 //
 // It places a caller that states no contract by its pod on an answer placedByPod names, with the
 // claims placingClaims reads, and hands contractsFor no claims for any other, which costs a
 // caller nothing: a caller that states its own contract is placed by its header alone, and
-// contractsFor reads no pod for an answer written with none. The state and the record are
-// written by writeAnswerFrom with the claims of the very snapshot each answers.
+// contractsFor reads no pod for an answer written with none. The record and the observed state are
+// written by writeAnswerFrom, and the whole state by contractsFor then writePlacedAnswer, each
+// with the claims of the very snapshot it answers.
 func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID, status int, body any) {
 	var claims []supervise.Claim
 	if placedByPod(id, body) {
@@ -2626,8 +2628,8 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
 // claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
 // serving-down added to one of them reaches the caller of a pod only once this answers true for
-// it. The state and the record are no question for it: their routes hand in their own snapshot's
-// claims (writeAnswerFrom).
+// it. The state and the record are no question for it: their routes place the caller by their own
+// snapshot's claims (writeAnswerFrom, or contractsFor then writePlacedAnswer for the whole state).
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
 	case AnswerReleaseRecords:
@@ -2682,8 +2684,16 @@ func (s *server) placingClaims(r *http.Request) []supervise.Claim {
 // the record hand in the project's claims as the body being answered holds them, which each route
 // reads through the transaction it projected that body in, and writeAnswer hands in what
 // placingClaims reads for an answer placedByPod names, and none for any other. It places the
-// caller (contractsFor), shapes the body once (shapeAnswer), and writes to the log what that
-// shaping reported it took off (recordShaping) before it writes the body.
+// caller (contractsFor) and writes the body at that placement (writePlacedAnswer).
+func (s *server) writeAnswerFrom(w http.ResponseWriter, r *http.Request, id AnswerID, status int, body any, claims []supervise.Claim) {
+	s.writePlacedAnswer(w, r, id, status, body, s.contractsFor(r, claims))
+}
+
+// writePlacedAnswer writes body at the placement at, which contractsFor gave the caller of r: it
+// shapes the body once (shapeAnswer) and writes to the log what that shaping reported it took off
+// (recordShaping) before it writes the body. The whole state places its caller before it is
+// written, to leave out the read of the merge waits for a caller below their entry (stateRoute),
+// and hands that placement in, so the caller is placed, and any edge it is at logged, once.
 //
 // It is the one writer of a response body in this package: the encoding and the write are its
 // own, and no other function of the package writes a body, so a body written around it is one
@@ -2693,11 +2703,10 @@ func (s *server) placingClaims(r *http.Request) []supervise.Claim {
 // under — is told to answerWritten, so that the package's own census can hold each pair to the
 // table (daemon_contract_header_test.go). Nothing is told anything in a daemon: answerWritten is
 // nil there, and only a test of this package ever sets it.
-func (s *server) writeAnswerFrom(w http.ResponseWriter, r *http.Request, id AnswerID, status int, body any, claims []supervise.Claim) {
+func (s *server) writePlacedAnswer(w http.ResponseWriter, r *http.Request, id AnswerID, status int, body any, at placement) {
 	if answerWritten != nil {
 		answerWritten(r.Pattern, id)
 	}
-	at := s.contractsFor(r, claims)
 	shaped, took := shapeAnswer(id, body, at.restore, at.strip)
 	s.recordShaping(r, id, at, took)
 	encoded, err := json.Marshal(shaped)

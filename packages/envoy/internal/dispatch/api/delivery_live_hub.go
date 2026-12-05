@@ -592,11 +592,7 @@ func (h *deliveryHub) dirtyLegionIssue(g *hubGeneration, issue string) {
 	now := h.clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, view := range g.views {
-		if view.spec.issue != "" && view.spec.issue == issue {
-			h.markDirtyLocked(g, view, now, deliveryMarkLegionRun)
-		}
-	}
+	h.dirtyLegionIssueLocked(g, issue, now, deliveryMarkLegionRun)
 }
 
 // dirtyLegionViews marks every Legion view (viewReadsLegion), the boards and the legion_issue

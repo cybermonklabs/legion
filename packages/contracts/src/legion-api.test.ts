@@ -3843,7 +3843,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand eight entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand nine entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
@@ -3856,9 +3856,12 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // serves each issue without its `startWaitsForPod` (`withoutStartWaitsForPod`); the roles of a
   // deployment's, entry 20261202111020's (`deploymentRolesContract`), which serves the state
   // golden's issues at step and its claims of a role of the deployment as a caller below that entry
-  // reads them (`belowDeploymentRoles`); and the slots-reading entry's, which takes off
+  // reads them (`belowDeploymentRoles`); the merge-window waits' (dispatch://INFRA-6597), entry
+  // 20261130042026's, which serves the state without `mergeWaits` and `mergeWaitsUnread`
+  // (`withoutMergeWindowWaits`); and the slots-reading entry's, which takes off
   // `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`.
-  // So the golden's issues, rows, claim views and daemon block are compared without them. One
+  // So the golden's issues, rows, claim views, daemon block and top-level keys are compared
+  // without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
   // it and every other row as the state golden holds them. The gate-basis entry's value strips take
@@ -3881,6 +3884,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     lowestPluginContract: _lowest,
     dispatchCredential: _credential,
     intakeGiveUps: _giveUps,
+    mergeWaits: _mergeWaits,
+    mergeWaitsUnread: _mergeWaitsUnread,
     ...rest
   } = servedBelowSlotsReadingContract(fixtureBody("state.json"));
   const daemon = rest.daemon as Record<string, unknown>;

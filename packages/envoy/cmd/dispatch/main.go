@@ -171,7 +171,10 @@ type bootConfig struct {
 	ClosePullRequests bool
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
 	// the intake records, the merge window reconcile reads and the window's evaluator judges
-	// (mergeWindowRepos); empty turns the window off.
+	// (mergeWindowRepos); empty turns the window off. The API's merge-order check reads it too,
+	// through the list main hands the router (mergeWindow, built.MergeWindowRepos), and writes a
+	// merge order only for an issue of one of them whose window enforces it
+	// (api.Deps.MergeWindowRepos).
 	MergeWindowRepos []string
 	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker the window's
 	// evaluator asks (mergeWindowWorkerURL); set whenever MergeWindowRepos names a repository.
@@ -867,7 +870,9 @@ func main() {
 		Lifetime:       ctx,
 		AnswersLatency: answersLatency,
 	}
-	// The API's Attributor owes the merge window the reads this process's does (mergeWindow).
+	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
+	// the API's merge-order check writes a merge order only for one of these repositories
+	// (api.Deps.MergeWindowRepos): a window that does not run enforces no order.
 	built.MergeWindowRepos = mergeWindow
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
@@ -1794,15 +1799,17 @@ func main() {
 		Deliveries:   factsChangesWake,
 		Workflow:     factsWorkflow,
 	})
-	// The Idempotency-Keys past their 24 hours and the deliveries a process that died
-	// left owed, once a minute across the processes under the suggestion-outcomes lease. It is a
-	// timer and not a woken loop because no commit announces either, and it starts here because
-	// it resumes those deliveries through the API server built just above.
+	// The Idempotency-Keys past their 24 hours, the deliveries a process that died left owed and
+	// the due merge order notices (api.Background.RunMergeOrderAttention), once a minute across
+	// the processes under the suggestion-outcomes lease. It is a timer and not a woken loop
+	// because no commit announces any of them, and it starts here because it resumes those
+	// deliveries and posts those notices through the API server built just above.
 	maintenanceInterval := api.MaintenanceSweepInterval
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
-	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases,
+		background.ResumeDeliveries, background.RunMergeOrderAttention)
 	// /healthz names each GitHub read this process runs, from the copy of the record kept above. A
 	// loop this process did not start, for want of NATS or of the App's private key, is a read it
 	// does not run.

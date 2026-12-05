@@ -11,6 +11,8 @@ import (
 // DISPATCH_MERGE_WINDOW_REPOS as the boot reads it: empty turns the window off; each name is
 // trimmed, lowercased and taken once, in the order given. A name the worker would refuse stops
 // startup, as does any list beside DISPATCH_NATS_DISABLED=1, since the facts come through NATS.
+// The API's merge-order check reads the same list (api.Deps.MergeWindowRepos), which main hands
+// the router where the window runs (mergeWindow).
 func TestMergeWindowRepositoriesSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -9021,7 +9021,7 @@
     },
     "/api/v2/going-actions": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_project_update and dispatch_spec_source, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_project_update, dispatch_spec_source and dispatch_fold, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), a fold is a client-side sequence of issue writes, not one operation, and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
         "operationId": "getApiV2GoingActions",
         "parameters": [
           {
@@ -28169,6 +28169,12 @@
           "legion_managed_status": {
             "type": "boolean"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "number": {
             "type": "integer"
           },
@@ -29866,6 +29872,15 @@
             "type": "boolean"
           },
           "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "merge_after": {
             "items": {
               "type": "string"
             },
@@ -33693,6 +33708,34 @@
         },
         "type": "object"
       },
+      "InheritedRank": {
+        "additionalProperties": false,
+        "properties": {
+          "lent_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ranks": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ranks",
+          "lent_by"
+        ],
+        "type": "object"
+      },
       "Issue": {
         "additionalProperties": false,
         "properties": {
@@ -33790,6 +33833,12 @@
           },
           "last_seq": {
             "type": "integer"
+          },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "number": {
             "type": "integer"
@@ -33972,6 +34021,12 @@
           },
           "key": {
             "type": "string"
+          },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "needs": {
             "items": {
@@ -34403,6 +34458,64 @@
         },
         "type": "object"
       },
+      "IssueMergeWaits": {
+        "additionalProperties": false,
+        "properties": {
+          "check_run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "inherited_rank": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InheritedRank"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue": {
+            "type": "string"
+          },
+          "posted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "receipt_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "unknown": {
+            "type": "string"
+          },
+          "waits": {
+            "items": {
+              "$ref": "#/components/schemas/MergeWait"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "issue",
+          "state",
+          "waits",
+          "inherited_rank"
+        ],
+        "type": "object"
+      },
       "IssueProgress": {
         "additionalProperties": false,
         "properties": {
@@ -34642,6 +34755,12 @@
           },
           "legion": {
             "$ref": "#/components/schemas/LegionIssueResponse"
+          },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "number": {
             "type": "integer"
@@ -34937,6 +35056,12 @@
           "last_seq": {
             "type": "integer"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "moved_at": {
             "format": "date-time",
             "type": "string"
@@ -35162,6 +35287,12 @@
           "last_seq": {
             "type": "integer"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "number": {
             "type": "integer"
           },
@@ -35375,6 +35506,12 @@
           },
           "last_seq": {
             "type": "integer"
+          },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "number": {
             "type": "integer"
@@ -36224,6 +36361,9 @@
           "issue": {
             "type": "string"
           },
+          "merge_waits": {
+            "$ref": "#/components/schemas/IssueMergeWaits"
+          },
           "project": {
             "type": "string"
           },
@@ -36905,6 +37045,22 @@
           "scopes",
           "cut",
           "sign_in_required"
+        ],
+        "type": "object"
+      },
+      "MergeWait": {
+        "additionalProperties": false,
+        "properties": {
+          "predecessor": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "predecessor",
+          "reason"
         ],
         "type": "object"
       },
@@ -39796,6 +39952,15 @@
             ]
           },
           "labels_add": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "merge_after": {
             "items": {
               "type": "string"
             },
@@ -44943,6 +45108,8 @@
       "MACHINE_LOGIN_NOT_FOUND": 404,
       "MEMBER_KIND_UNCHECKABLE": 503,
       "MENTION_INPUT": 400,
+      "MERGE_AFTER_INPUT": 400,
+      "MERGE_ORDER_UNAVAILABLE": 409,
       "MESSAGE_ID_INPUT": 400,
       "MESSAGE_INPUT": 400,
       "MESSAGE_NOT_FOUND": 404,

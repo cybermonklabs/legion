@@ -60,17 +60,21 @@ function answerOf(state: Partial<LegionIssueState> = {}): LegionIssueResponse {
   };
 }
 
-/** The block alone, as Details draws it while it is open. */
-function renderBlock(): void {
+/** The block alone, as Details draws it while it is open. Answers the redraw of the same block
+ *  with `holdsOrder` changed, as Details draws it again once the issue gains or loses its order,
+ *  over the answers it has read. */
+function renderBlock(holdsOrder = false): (holdsOrder: boolean) => void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
-  render(
+  const tree = (holds: boolean) => (
     <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
       <QueryClientProvider client={client}>
-        <LegionBlock issueKey={KEY} />
+        <LegionBlock holdsOrder={holds} issueKey={KEY} />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const { rerender } = render(tree(holdsOrder));
+  return (holds) => rerender(tree(holds));
 }
 
 /** The page's live socket, accepted, and the `legion_issue` subscription it sent last. */
@@ -110,6 +114,73 @@ test("Q1: while the first answer is out the block draws nothing", async () => {
   expect(screen.queryByRole("region", { name: LEGION.heading })).toBeNull();
   expect(screen.queryByText(LEGION.heading)).toBeNull();
   expect(screen.queryByText(ANSWER_LINES.legion_unreadable)).toBeNull();
+});
+
+// The issue's merge waits (dispatch://INFRA-6597) are Dispatch's own receipts, read whatever the
+// daemon records: a project that names no daemon still draws the block for them, with each
+// predecessor linked and why it holds the merge, and who lends the issue their rank.
+test("the block draws the merge waits of an issue whose project names no daemon", async () => {
+  renderBlock(true);
+  const { socket, sub } = await subscribed();
+  act(() =>
+    socket.receive(
+      snapshotFrame(sub, {
+        ...answerOf(),
+        configured: false,
+        merge_waits: {
+          check_run_id: 9,
+          head_sha: "a".repeat(40),
+          inherited_rank: { lent_by: ["ACME-9"], ranks: ["P0"] },
+          issue: KEY,
+          repo: "acme/widgets",
+          state: "current",
+          waits: [{ predecessor: "ACME-2", reason: "order_pending" }],
+        },
+        read: null,
+        state: null,
+      })
+    )
+  );
+  const region = await screen.findByRole("region", { name: LEGION.heading });
+  const waits = region.querySelector('[data-legion-line="merge-waits"]');
+  expect(waits?.textContent).toBe(`${LEGION.merges_after} ACME-2 until it merges`);
+  expect(within(region).getByRole("link", { name: "ACME-2" }).getAttribute("href")).toBe(
+    "/issues/ACME-2"
+  );
+  expect(region.querySelector('[data-legion-line="ranks-with"]')?.textContent).toBe(
+    `${LEGION.ranks_with} ACME-9`
+  );
+});
+
+// While the first answer is out the block draws nothing either, so the row first sees the answer
+// drawn for an issue that holds an order - the block, saying its merge order is not judged yet -
+// and then draws the same block for an issue that holds none, over that answer.
+test("an issue that holds no merge order and has no receipt draws no block for it", async () => {
+  const redraw = renderBlock(true);
+  const { socket, sub } = await subscribed();
+  act(() =>
+    socket.receive(
+      snapshotFrame(sub, {
+        ...answerOf(),
+        configured: false,
+        merge_waits: {
+          inherited_rank: null,
+          issue: KEY,
+          state: "unknown",
+          unknown: "no_receipt",
+          waits: [],
+        },
+        read: null,
+        state: null,
+      })
+    )
+  );
+  const region = await screen.findByRole("region", { name: LEGION.heading });
+  expect(region.querySelector('[data-legion-line="merge-waits"]')?.textContent).toBe(
+    LEGION.merge_waits_unknown.no_receipt
+  );
+  redraw(false);
+  expect(screen.queryByRole("region", { name: LEGION.heading })).toBeNull();
 });
 
 test("Q2: a read that failed draws the heading, the error line and Retry", async () => {

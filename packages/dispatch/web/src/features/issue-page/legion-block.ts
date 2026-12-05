@@ -2,8 +2,12 @@ import type { LegionPhase } from "@legion/contracts/legion-api";
 
 import type { LegionIssueResponse, LegionIssueWaitingOn } from "../../api/types";
 import { roleStateWord } from "../dashboard/role-words";
+import { ownEntry } from "../delivery/lib/facets";
 import { buildIssuePath } from "../refs/page-routes";
 import { CONTROL_LABELS, PHASE_WORDS } from "./page-words";
+
+/** The block's words (`page-words.ts`). */
+const LEGION_WORDS = CONTROL_LABELS.legion;
 
 /**
  * The Legion block of Details (dispatch://INFRA-4870/spec#b-r-block), in the words of the
@@ -219,3 +223,51 @@ export function legionBlockOf(
     since: { at: state.phase_since, before: !state.phase_start_seen },
   };
 }
+
+/** One predecessor the issue's merge waits on, in the block's words: its key, the author's text,
+ *  and why it holds the merge. */
+export interface LegionMergeWaitLine {
+  readonly predecessor: string;
+  readonly reason: string;
+}
+
+/** What the block draws of the issue's merge waits: why the merge window's receipt is not
+ *  current (null where it is), each predecessor the merge waits on, and the issues lending their
+ *  rank. */
+export interface LegionMergeWaits {
+  readonly unknown: string | null;
+  readonly waits: readonly LegionMergeWaitLine[];
+  readonly lentBy: readonly string[];
+}
+
+/**
+ * What the block draws of `answer`'s merge waits (dispatch://INFRA-6597), the merge window's last
+ * receipt of the issue, which the Legion read carries whatever the daemon records; null where it
+ * draws none. A current receipt draws each predecessor with why, and the issues lending their
+ * rank, and nothing where it holds neither. A receipt that is not current draws why, but only
+ * where `holdsOrder`, the issue's own `merge_after` being nonempty: every other issue reads a
+ * missing receipt too, which says nothing. A reason the page has no word for draws its own text.
+ */
+export function mergeWaitsOf(
+  answer: LegionIssueResponse,
+  holdsOrder: boolean
+): LegionMergeWaits | null {
+  const receipt = answer.merge_waits;
+  if (receipt === undefined) return null;
+  if (receipt.state !== "current") {
+    if (!holdsOrder) return null;
+    const why = receipt.unknown ?? "";
+    return { lentBy: [], unknown: ownEntry(MERGE_WAITS_UNKNOWN, why) ?? why, waits: [] };
+  }
+  const waits = (receipt.waits ?? []).map((wait) => ({
+    predecessor: wait.predecessor,
+    reason: ownEntry(MERGE_WAIT_REASONS, wait.reason) ?? wait.reason,
+  }));
+  const lentBy = receipt.inherited_rank?.lent_by ?? [];
+  if (waits.length === 0 && lentBy.length === 0) return null;
+  return { lentBy, unknown: null, waits };
+}
+
+/** The page's words for each merge wait reason and each reason a receipt is unknown. */
+const MERGE_WAIT_REASONS: Readonly<Record<string, string>> = LEGION_WORDS.merge_wait_reasons;
+const MERGE_WAITS_UNKNOWN: Readonly<Record<string, string>> = LEGION_WORDS.merge_waits_unknown;

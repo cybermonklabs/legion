@@ -37,7 +37,7 @@ function ariaHiddenBelow(control: Element, bound: Element | null): boolean {
  * keys (`useHeaderKeys.ts`, the approval's `a` and `Shift+R` too) read before they list, offer or
  * press a control another component draws, so what is offered is exactly what a press opens.
  * Details reads it wherever it hands a focus on through `firstUsable` (`IssueMargin.tsx`,
- * `BlockedByControl.tsx`), as does the opener of a row (`details-rows.ts`), through `firstUsable`
+ * `IssueLinksControl.tsx`), as does the opener of a row (`details-rows.ts`), through `firstUsable`
  * for the row's marked opener it presses and `firstUsableIn` for the control it focuses or the
  * first control it presses in a row that marks none.
  *
