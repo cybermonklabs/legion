@@ -414,6 +414,43 @@ export function isPlaceableView(kind: string): boolean {
   return Object.hasOwn(VIEW_KINDS, kind);
 }
 
+/** Whether a tab sent a write to Dispatch in the window that opened at log position `openedSeq`:
+ *  a write the log holds, or a write of a tab that went silent, which the log keeps out and
+ *  `silentWrites` holds by the log position it fell at. A tab that is busy can go silent and still
+ *  write its read state after, so its write counts here. */
+export function tabWroteSince(
+  log: readonly TabLogEntry[],
+  silentWrites: readonly number[],
+  openedSeq: number,
+  origin: string
+): boolean {
+  return (
+    silentWrites.some((seq) => seq >= openedSeq) ||
+    log
+      .slice(openedSeq)
+      .some(
+        (entry) =>
+          entry.entry === "request" &&
+          entry.method !== "GET" &&
+          requestKind(new URL(entry.url), origin) === "dispatch"
+      )
+  );
+}
+
+/** The events between the write and the marker that are no tab's own work: the first event of the
+ *  class, and every event that the reader is not the actor of or that no tab's write in the window
+ *  can explain. A measured tab can write its own read state as the class event's frame reaches
+ *  it, before the marker, and that write's event is the tab's work, not a second event. */
+export function withoutOwnWrites(
+  between: readonly EventReading[],
+  classType: string | null,
+  reader: string,
+  tabWrote: boolean
+): EventReading[] {
+  const firstOfClass = between.find((event) => event.eventType === classType);
+  return between.filter((event) => event === firstOfClass || event.actorId !== reader || !tabWrote);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The log
 

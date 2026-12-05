@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { LIVE_SOCKET_SILENT_MS } from "../../web/src/api/live-socket";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../../web/src/features/credentials/pending";
 import { AGENT_REGISTRY_POLL_MS } from "../../web/src/features/refs/agent-registry";
+import { SILENCE_WAITS } from "../tab-work/bounds";
 import type { TabWorkPage } from "../tab-work/pages";
 import { answersDiffer, doubleRead, type TabAnswer } from "../tab-work/reads";
 import {
@@ -30,8 +31,10 @@ import {
   subscriptionsOf,
   type TabLogEntry,
   type TimerRead,
+  tabWroteSince,
   WINDOW_GUARD_STEPS,
   type WindowState,
+  withoutOwnWrites,
 } from "../tab-work/window";
 
 // The window protocol of the tab-work measure, one row for each line of the plan's state table,
@@ -848,4 +851,60 @@ test("the timers a ci run learned place a window in a few jumps", () => {
   }
   expect(jumps).toBeLessThanOrEqual(2);
   expect(timers.every((timer) => timer.dueFrom > index + WINDOW_GUARD_STEPS)).toBe(true);
+});
+
+describe("a tab that is busy, not silent", () => {
+  const origin = "http://127.0.0.1:4100";
+  const request = (seq: number, method: string, path: string): TabLogEntry => ({
+    entry: "request",
+    method,
+    page: "issue",
+    requestHeaders: {},
+    requestId: seq,
+    seq,
+    url: `${origin}${path}`,
+  });
+  const event = (eventId: string, eventType: string, actorId: string): EventReading => ({
+    actorId,
+    artifactId: null,
+    eventId,
+    eventType,
+    issueKey: "SHAPE-1",
+    payload: {},
+    projectKey: "SHAPE",
+  });
+
+  test("a marker 61 s late is within the marker wait, so the tab is not called silent", () => {
+    // At production-10x the issue page took more than 60 s to receive one window's marker.
+    expect(SILENCE_WAITS.marker.ms).toBeGreaterThan(61_000);
+  });
+
+  test("a write of a tab that went silent is still a tab's write in its window", () => {
+    const log = [request(0, "GET", "/api/v1/issues/SHAPE-1")];
+    expect(tabWroteSince(log, [], 0, origin)).toBe(false);
+    expect(tabWroteSince(log, [1], 0, origin)).toBe(true);
+    // A silent tab's write before the window opened explains nothing in it.
+    expect(tabWroteSince(log, [0], 1, origin)).toBe(false);
+    expect(
+      tabWroteSince([...log, request(1, "PUT", "/api/v1/me/issues/SHAPE-1/state")], [], 1, origin)
+    ).toBe(true);
+  });
+
+  test("the reader's later write is no second event when a tab wrote, and is one when none did", () => {
+    const classEvent = event("40", "user_agent_state.updated", "alice");
+    const own = event("41", "user_state.updated", "alice");
+    const opened = (between: readonly EventReading[]) => {
+      let state = settledWindow("user_agent_state.updated", "M");
+      state = stepWindow(state, { input: "open", seq: 0 });
+      state = stepWindow(state, { call: "publishTestEvent", input: "write-returned" });
+      state = stepWindow(state, { eventId: "42", input: "marker-written" });
+      return stepWindow(state, { between, input: "observer-saw-marker" });
+    };
+    const kept = withoutOwnWrites([classEvent, own], "user_agent_state.updated", "alice", true);
+    expect(opened(kept)).toMatchObject({ phase: "class-seen", unknowns: [] });
+    const counted = withoutOwnWrites([classEvent, own], "user_agent_state.updated", "alice", false);
+    expect(opened(counted).unknowns.map((item) => item.why)).toEqual([
+      "the window holds a second event: event 41 (user_state.updated on SHAPE-1)",
+    ]);
+  });
 });

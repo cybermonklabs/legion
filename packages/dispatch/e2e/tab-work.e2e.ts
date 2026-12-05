@@ -152,7 +152,9 @@ import {
   subscriptionsOf,
   type TabLogEntry,
   type TimerRead,
+  tabWroteSince,
   type WindowState,
+  withoutOwnWrites,
 } from "./tab-work/window";
 import { asUser } from "./users";
 
@@ -1391,20 +1393,8 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     // A measured tab can write its own read state as the class event's frame reaches it, before
     // the marker: an event the reader is the actor of, after the first of the class's type, made
     // while a tab had sent a write in the window, is that tab's work and no second event.
-    const tabWroteBy = () =>
-      silentWrites.some((seq) => seq >= openedSeq) ||
-      log
-        .slice(openedSeq)
-        .some(
-          (entry) =>
-            entry.entry === "request" &&
-            entry.method !== "GET" &&
-            requestKind(new URL(entry.url), origin) === "dispatch"
-        );
-    const firstOfClass = (between ?? []).find((event) => event.eventType === classType);
-    const observed = (between ?? []).filter(
-      (event) => event === firstOfClass || event.actorId !== subjects.reader || !tabWroteBy()
-    );
+    const tabWroteBy = () => tabWroteSince(log, silentWrites, openedSeq, origin);
+    const observed = withoutOwnWrites(between ?? [], classType, subjects.reader, tabWroteBy());
     state = stepWindow(state, { between: observed, input: "observer-saw-marker" });
     // Read once for both inputs: nothing between them awaits, so the log is the same for each. A
     // tab the measure lost holds no view and receives nothing more.
