@@ -20,6 +20,7 @@ import type {
   CommentThreadPage,
   DispatchEvent,
   IssueCollaborators,
+  IssueTreeRead,
   MessageThreadPage,
 } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -47,6 +48,7 @@ import {
   createMessage,
   createProject,
   deleteComment,
+  editArtifact,
   getIssue,
   getIssueEvents,
   getMyState,
@@ -146,8 +148,8 @@ export const KIND_WORDS = {
 } as const;
 
 /** The words a row and an opened record draw in `[data-thread-gone]` for a record on a node that
- *  was deleted in Graph (R7, R8). Owed until dispatch://INFRA-1253's change adds these words to
- *  `page-words-threads.ts` with the component that draws them. */
+ *  was deleted in Graph (R7, R8): `THREADS_WORDS.gone_node` of `page-words-threads.ts`, which
+ *  dispatch://INFRA-1253's change added with the component that draws them. */
 export const GONE_NODE = "On text deleted in Graph";
 
 /** The words of a record's link to its node (R8), which the element `SELECTORS.nodeLink` names
@@ -924,6 +926,119 @@ export async function seedThreads(
     project,
     second: secondIssue,
   };
+}
+
+/** The statement the seed's thread on a deleted node is on: a fourth requirement the reader writes
+ *  into the seeded spec, whose words no other block holds, and which the reader then deletes. */
+const DELETED_REQUIREMENT = {
+  id: "r4",
+  quote: "leaves its threads in the list",
+  words: "A statement deleted in Graph leaves its threads in the list.",
+} as const;
+
+/** `DELETE /api/v1/issues/{key}/nodes/{id}` under the reader's session (R7 of
+ *  dispatch://INFRA-1253's spec, `node_delete.go`): the dry run where `query` names `dry_run`,
+ *  else the delete itself, which names the dry run's count as `expected_count` and the node's
+ *  `placement_seq` in `If-Match`, quoted. Answers the count the server took, or would take. */
+async function deleteNodeAs(
+  key: string,
+  id: string,
+  query: { readonly dry_run: true } | { readonly expected_count: number },
+  placement?: number
+): Promise<number> {
+  const path = routeUrl("/api/v1/issues/{key}/nodes/{id}", { id, key }, query);
+  const response = await fetch(new URL(path, baseUrl), {
+    headers: {
+      ...(await userHeaders(READER)),
+      ...(placement === undefined ? {} : { "If-Match": `"${placement}"` }),
+    },
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    throw new Error(`DELETE ${path} failed: ${response.status} ${await response.text()}`);
+  }
+  const answer: unknown = await response.json();
+  if (
+    typeof answer !== "object" ||
+    answer === null ||
+    !("count" in answer) ||
+    typeof answer.count !== "number"
+  ) {
+    throw new Error(`DELETE ${path} answered no count: ${JSON.stringify(answer)}`);
+  }
+  return answer.count;
+}
+
+/**
+ * `seedThreads`, and a comment thread on a node deleted in Graph (R7, R8). The reader writes a
+ * fourth requirement into the seeded spec and comments on its words, and the planner replies
+ * there, which the reader has not read, so the thread's row carries a mark. The reader then
+ * deletes the requirement's node through `DELETE /api/v1/issues/{key}/nodes/{id}`
+ * (`deleteNodeAs`), with the count its dry run answers and the placement the spec's tree read
+ * answers for the node. The thread stays, and its first comment's node anchor names the deleted
+ * node: the seed waits until the comments read with `node_anchor=true` answers it `gone`.
+ */
+export async function seedThreadOnDeletedNode(): Promise<ThreadsSeed> {
+  const seed = await seedThreads();
+  const { key } = seed;
+  const spec = (await getIssue(key)).primary_artifact_id ?? "";
+  await editArtifact(spec, {
+    ops: [
+      {
+        after: "end",
+        markdown: `:::requirement{#${DELETED_REQUIREMENT.id}}\n${DELETED_REQUIREMENT.words}\n:::\n`,
+        op: "insert",
+      },
+    ],
+  });
+  // The block index places the requirement a moment after the edit answers: then the tree read
+  // answers its node with the placement a delete names, and a comment on its words names it.
+  const placed = async () => {
+    const tree = await readAs<IssueTreeRead>(
+      routeUrl("/api/v1/issues/{key}/tree", { key }, { view: "spec" })
+    );
+    return (tree.nodes ?? []).find(
+      (node) => node.block_id === DELETED_REQUIREMENT.id && typeof node.placement_seq === "number"
+    );
+  };
+  await expect
+    .poll(async () => (await placed())?.id ?? null, {
+      message: `${key}'s spec tree never placed the requirement ${DELETED_REQUIREMENT.id}`,
+      timeout: 20_000,
+    })
+    .not.toBeNull();
+  const comment = await createComment(key, {
+    anchor: { artifact: "spec", quote: DELETED_REQUIREMENT.quote },
+    body: "Does the list keep this thread once its statement is deleted?",
+  });
+  await createComment(
+    key,
+    { body: "It keeps it, with a mark.", reply_to: comment.id },
+    as(PLANNER)
+  );
+  const node = await placed();
+  if (node === undefined || typeof node.placement_seq !== "number") {
+    throw new Error(`${key}'s spec tree no longer places ${DELETED_REQUIREMENT.id}`);
+  }
+  const count = await deleteNodeAs(key, node.id, { dry_run: true });
+  await deleteNodeAs(key, node.id, { expected_count: count }, node.placement_seq);
+  // The version the delete writes states the requirement's blocks gone in its index pass.
+  const anchoredState = async () => {
+    const page = await readAs<CommentThreadPage>(
+      `/api/v1/issues/${key}/comments?order=activity&person=in&limit=20&node_anchor=true`
+    );
+    return (
+      (page.threads ?? []).find((row) => row.comment.id === comment.id)?.comment.node_anchor?.node
+        .state ?? null
+    );
+  };
+  await expect
+    .poll(anchoredState, {
+      message: `the comment ${comment.id} on the deleted requirement reads no gone node`,
+      timeout: 20_000,
+    })
+    .toBe("gone");
+  return seed;
 }
 
 /** The planner as a live session holding its role, which takes every delivery mode, as the

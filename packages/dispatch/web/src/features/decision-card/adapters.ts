@@ -22,12 +22,13 @@ function deciderOf(decider: NonNullable<DecisionEntry["decided_by"]>): Actor {
 }
 
 /**
- * An entry of the Decisions read (`GET /api/v1/issues/{key}/decisions`'s `entries`,
- * `DecisionEntry`) as the card draws it (R20). An agent's decision is a `decision` block of one of
- * the issue's documents: it is drawn by its own content, the block's with the lines that open and
- * close it left out (`decisionContent`), named by its first block that holds words
- * (`decisionHeading`), with the asks its `from_ask` settles. A person's answered ask is drawn by
- * its question, with the person's answer as its text and the server's reading of that answer as
+ * An entry of the Decisions query (`issueDecisionsQuery`: the nodes of
+ * `GET /api/v1/issues/{key}/tree?view=decisions` in the entry shape, `DecisionEntry`, which
+ * `api/decisions-tree.ts` makes) as the card draws it (R20). An agent's decision is a `decision`
+ * block of one of the issue's documents: it is drawn by its own content, the block's with the
+ * lines that open and close it left out (`decisionContent`), named by its first block that holds
+ * words (`decisionHeading`), with the asks its `from_ask` settles. A person's answered ask is drawn
+ * by its question, with the person's answer as its text and the server's reading of that answer as
  * its tree (`answer_tree`), or the labels they chose where they wrote no words of their own, and it
  * answers itself. A decision is a person's where a person made it (`isPersonDecision`): an
  * answered ask, or a `decision` block whose `decided_by` names a person. Its author, its level and

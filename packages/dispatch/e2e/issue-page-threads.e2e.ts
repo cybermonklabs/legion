@@ -107,6 +107,7 @@ import {
   SEND,
   type ServerThread,
   seedParties,
+  seedThreadOnDeletedNode,
   seedThreads,
   showNextControl,
   THREADS,
@@ -972,12 +973,15 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
     // post's without the quoting reply's entries, and the record on text with the reply that
     // joined it. A record that a quoting reply begins links to its node, where a view draws that
     // node (R8): the post or the message that reply answers, which Conversation's outline draws.
-    // The post's own record is on no text, and the link of the comment on the spec's text is owed
-    // until dispatch://INFRA-1253's node anchor is on the base, so neither draws a link. Each
-    // record of `linked` draws one.
-    const nodeLinks = new Map(
-      linked.map(({ id, post, segment }) => [id, `/issues/${key}/${segment}/${post}`] as const)
-    );
+    // The comment on the spec's text links to its own address: its node anchor names the
+    // statement it quotes, and the comment is a node of its own under that statement (R31 of
+    // dispatch://INFRA-1253's spec), where Conversation's outline lands on it. The post's own
+    // record is on no text, so it draws no link. Each record of `linked`, and the comment on
+    // text, draws one.
+    const nodeLinks = new Map([
+      ...linked.map(({ id, post, segment }) => [id, `/issues/${key}/${segment}/${post}`] as const),
+      [comments.text, `/issues/${key}/comments/${comments.text}`] as const,
+    ]);
     for (const id of [comments.postQuote, comments.post, messages.quotingReply, comments.text]) {
       const known = records.get(id);
       if (known === undefined) continue;
@@ -992,10 +996,7 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
       const link = openedRecord(page).locator(SELECTORS.nodeLink);
       const href = nodeLinks.get(id);
       if (href === undefined) {
-        await expect(
-          link,
-          `the record ${id}, on no text or with its link owed, draws a link to a node`
-        ).toHaveCount(0);
+        await expect(link, `the record ${id}, on no text, draws a link to a node`).toHaveCount(0);
       } else {
         await expect(link, `the record on text ${id} draws no link to its node`).toHaveText(
           OPEN_IN_CONVERSATION
@@ -1046,14 +1047,19 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
   });
 });
 
-test.skip("a reply with a quote begins its own record, and a thread on a deleted node keeps its row with a mark: the deleted node's words and the node anchor @owed", {
-  annotation: {
-    description:
-      "Owed on dispatch://INFRA-1253: the comments read carries node_anchor, and a node can be deleted in Graph, only once that part's node anchor is on the base, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedThreads, async (page, seed) => {
+// The deleted node's words and the node anchor (R7, R8): a comment thread on a statement deleted
+// in Graph keeps its row and its mark, and its row and its opened record draw the words for a
+// deleted node and no link to it. The seed deletes the statement's node through
+// `DELETE /api/v1/issues/{key}/nodes/{id}` (`seedThreadOnDeletedNode`), and the row reads which
+// threads are on a gone node from the node anchor the comments read answers. A record on text
+// whose node stands, the comment on the spec's text, links to its node.
+// SLOW(>=2s): the whole seed with a statement written, commented on and deleted, then every page
+// of All drawn and two records opened.
+test("a reply with a quote begins its own record, and a thread on a deleted node keeps its row with a mark: the deleted node's words and the node anchor", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  await phase(browser, seedThreadOnDeletedNode, async (page, seed) => {
     // The server's comment page with the node anchor: the threads whose node is gone.
     const page1 = await readAs<{
       readonly threads: readonly {

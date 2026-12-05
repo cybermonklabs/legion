@@ -1410,7 +1410,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     // that ask as it reads each ask block it draws.
     if (specSurface && path === askRead(data.decisions.person)) return true;
     if (specSurface || decisionsTab) {
-      if (path === `${issue}/decisions`) return true;
+      // The Decisions query reads the tree's Decisions view, page by page through its cursor,
+      // and not the old Decisions read (R8 of dispatch://INFRA-1253's spec, `#b-r-queries`).
+      if (sent.pathname === `${issue}/tree` && sent.searchParams.get("view") === "decisions") {
+        return true;
+      }
       // R21's one new read, which the count below holds to one batch of every statement.
       if (sent.pathname === `${api}/reference-targets`) return true;
       // A decision's text reads each reference it cites by its own link (`RefLink`), as main's
@@ -1456,7 +1460,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (answers) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
+  // The cards' one read of the decisions, the tree's Decisions view (R8 of INFRA-1253's spec).
+  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/tree?view=decisions`);
 }
 
 interface Control {

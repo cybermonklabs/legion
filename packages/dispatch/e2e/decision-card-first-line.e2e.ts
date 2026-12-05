@@ -2,7 +2,8 @@
  *  agent's decision: from 32rem of card the heading stands beside the end
  *  (the kind, the author where the surface draws one, and the time) only where it keeps 20rem,
  *  and otherwise takes the whole row with the end on the next line from its left edge; under
- *  32rem the heading stands on its own line and the end under it. These
+ *  32rem the heading stands on its own line and the end under it. One row reads which read the
+ *  card takes its values from: the tree's Decisions view. These
  *  rows need the real server: the decision's tie to the statement it shapes is the server's to
  *  index (`awaitDecisions` waits for it), and Dashboard draws the decision only because the
  *  server reads it as waiting on the reader's review, as the Decisions tab and the comments margin
@@ -26,21 +27,33 @@
 //   it is a sheet at the foot of the screen, which the button named "Open review panel (...)"
 //   opens.
 
+import type { IssueTreeNode, IssueTreeRead } from "@legion/contracts";
+
 import {
   DECISION_KIND_WORDS,
   DECISION_LINE_WORDS,
+  DECISION_LINK_WORDS,
+  DECISION_STATE_WORDS,
 } from "../web/src/features/decision-card/decision-card-words";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { MARGIN_WIDTH_STEP } from "../web/src/features/margin/margin-width";
-import { createIssue, createProject } from "./api";
+import {
+  answerAsk,
+  createAsk,
+  createIssue,
+  createProject,
+  editArtifact,
+  keepDecision,
+} from "./api";
 import { awaitDecisions, READER, writeDecision } from "./dashboard-seed";
-import { itemOf, mainOfThisRun, waitingOf } from "./dashboard-support";
+import { itemOf, literal, mainOfThisRun, waitingOf } from "./dashboard-support";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { gotoIssue, issuePage, marginResizeHandle, viewportAt } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
+import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 
 const CARD = "[data-decision-card]";
 const LOG = "decision-card-first-line";
@@ -607,4 +620,274 @@ test("on a phone the decision card on Dashboard keeps the heading on its own lin
     step.layout,
     `phone dashboard-phone window=${PHONE_WIDTH} (card=${px(step.card)}): the card is not under ${WIDE_CARD} px`
   ).toBe("narrow");
+});
+
+// =============================================================================================
+// Which read the card takes its values from
+// =============================================================================================
+
+/** The decision the reader keeps, which settles the question she answered (`from_ask`), and the
+ *  decision that waits for her review: each a `decision` block of the spec, written as `WRITER`
+ *  and tied to the one statement. */
+const TREE_KEPT = {
+  heading: "Read every decision from the tree",
+  id: "d-tree-kept",
+  words: "Chosen so each card reads one query of the issue's tree.",
+} as const;
+const TREE_WAITING = {
+  heading: "Name who decided on each card",
+  id: "d-tree-waiting",
+  words: "Chosen so a reader sees whose decision waits on them.",
+} as const;
+
+/** The question the kept decision settles, and the answer the store holds for it. */
+const TREE_QUESTION = "Which read does a decision card take its values from?";
+const STORED_ANSWER = "The answer as the store holds it.";
+
+/** What the row's answer of the tree's Decisions view holds in place of the store's: who decided
+ *  both decisions, a session no write of the row names; each decision's level of uncertainty and
+ *  its reason, of which the store holds none; who kept the kept one; and the person's answer. No
+ *  other read of the issue holds any of them. */
+const FROM_TREE = {
+  answer: "The answer as the tree's Decisions view gives it.",
+  decider: { id: "tree-view-decider", title: "Decider named by the tree's Decisions view" },
+  keeper: "tree-view-keeper",
+  kept: {
+    reason: "The kept decision's reason, as the tree's Decisions view gives it.",
+    uncertainty: "high",
+  },
+  waiting: {
+    reason: "The waiting decision's reason, as the tree's Decisions view gives it.",
+    uncertainty: "medium",
+  },
+} as const;
+
+interface TreeSeeded {
+  /** The question the kept decision settles, which the reader answered. */
+  readonly ask: string;
+  readonly key: string;
+}
+
+/** An issue of its own whose spec holds the one statement: a question `WRITER` asks and the
+ *  reader answers, `TREE_KEPT`, which settles it and which the reader keeps, and `TREE_WAITING`,
+ *  which waits for her review and so stands on Dashboard. The seed waits until the server reads
+ *  both decisions with their ties and the kept one as kept. */
+async function seedTreeDecisions(): Promise<TreeSeeded> {
+  const holds = thisMain();
+  await createProject({ key: PROJECT, name: "Decision card first line" });
+  const issue = await createIssue({
+    project: PROJECT,
+    spec: `:::requirement{#r1}\n${STATEMENT}\n:::\n`,
+    title: "The card reads the tree's Decisions view",
+  });
+  const spec = issue.primary_artifact_id ?? "";
+  const shaped = specBlockRef(issue.key, "r1");
+  const ask = await createAsk(issue.key, { question: TREE_QUESTION }, WRITER);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: STORED_ANSWER });
+  await editArtifact(
+    spec,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: [
+            `:::decision{#${TREE_KEPT.id} shaped="${shaped}" from_ask="dispatch://${issue.key}/ask/${ask.id}"}`,
+            `### ${TREE_KEPT.heading}`,
+            "",
+            `${TREE_KEPT.words} Shapes ${shaped}.`,
+            ":::",
+          ].join("\n"),
+          op: "insert",
+        },
+      ],
+    },
+    WRITER
+  );
+  await writeDecision(
+    issue.key,
+    { spec },
+    holds,
+    { ...TREE_WAITING, shaped, words: `${TREE_WAITING.words} Shapes ${shaped}.` },
+    WRITER
+  );
+  const written = await awaitDecisions(issue.key, holds, "both decisions with their ties", (read) =>
+    [TREE_KEPT.id, TREE_WAITING.id].every((id) => read.some((decision) => decision.id === id))
+  );
+  const kept = written.find((decision) => decision.id === TREE_KEPT.id);
+  await keepDecision(spec, TREE_KEPT.id, kept?.textSha256 ?? "");
+  await awaitDecisions(issue.key, holds, "the first decision kept", (read) =>
+    read.some((decision) => decision.id === TREE_KEPT.id && decision.kept && !decision.waiting)
+  );
+  return { ask: ask.id, key: issue.key };
+}
+
+/** The session `FROM_TREE` names as the decider, as a tree read answers a context node. */
+const TREE_DECIDER: IssueTreeNode = {
+  attributes: {},
+  author: [],
+  id: FROM_TREE.decider.id,
+  kind: "session",
+  made_at: null,
+  parent: null,
+  rank: null,
+  role: "context",
+  state: "live",
+  supertag: "session",
+  text: "",
+  title: FROM_TREE.decider.title,
+  visibility: "project",
+};
+
+/** `read`, the server's answer of the tree's Decisions view, with `FROM_TREE`'s values in place of
+ *  the store's: the two decisions decided by `TREE_DECIDER` through their `decided_by` tuples, each
+ *  one's level and reason, the kept one's keeper, and the answer of the question `ask`, without
+ *  the server's reading of the stored answer, so the card draws the words given here. */
+function withTreeValues(read: IssueTreeRead, ask: string): IssueTreeRead {
+  const ours = new Set<string | undefined>([TREE_KEPT.id, TREE_WAITING.id]);
+  const given = read.nodes ?? [];
+  const decisions = given.filter((node) => node.decision !== undefined && ours.has(node.block_id));
+  const decided = new Set(decisions.map((node) => `${node.kind}:${node.id}`));
+  const nodes = given.map((node): IssueTreeNode => {
+    if (node.kind === "ask" && node.id === ask && node.ask !== undefined) {
+      const { answer_tree: _, ...asked } = node.ask;
+      return { ...node, ask: { ...asked, answer: FROM_TREE.answer } };
+    }
+    if (node.decision === undefined || !ours.has(node.block_id)) return node;
+    const own = node.block_id === TREE_KEPT.id ? FROM_TREE.kept : FROM_TREE.waiting;
+    const kept = node.decision.kept;
+    return {
+      ...node,
+      decision: {
+        ...node.decision,
+        kept: kept === null ? null : { ...kept, kept_by: FROM_TREE.keeper },
+        uncertainty: own.uncertainty,
+        uncertainty_reason: own.reason,
+      },
+    };
+  });
+  const tuples = [
+    ...(read.tuples ?? []).filter(
+      (tuple) => tuple.kind !== "decided_by" || !decided.has(`${tuple.from.kind}:${tuple.from.id}`)
+    ),
+    ...decisions.map((node) => ({
+      from: { id: node.id, kind: node.kind },
+      kind: "decided_by",
+      to: { id: TREE_DECIDER.id, kind: TREE_DECIDER.kind },
+    })),
+  ];
+  return { ...read, nodes: [...nodes, TREE_DECIDER], tuples };
+}
+
+/** Answers every read of the tree's Decisions view of `seeded`'s issue with `withTreeValues` of
+ *  the server's own answer. The read goes to the server with no validator, so the server answers
+ *  it whole, and the answer comes back with none and without the transport headers of the body
+ *  the server compressed (`strip-trees.ts`), so the browser keeps no copy to ask after. */
+async function answerTreeDecisions(page: Page, seeded: TreeSeeded): Promise<void> {
+  await page.route(
+    (url) =>
+      url.pathname === `/api/v1/issues/${seeded.key}/tree` &&
+      url.searchParams.get("view") === "decisions",
+    async (route) => {
+      const sent = { ...(await route.request().allHeaders()) };
+      delete sent["if-none-match"];
+      delete sent["if-modified-since"];
+      const response = await route.fetch({ headers: sent });
+      const read: IssueTreeRead = await response.json();
+      const headers: Record<string, string> = {
+        ...response.headers(),
+        "cache-control": "no-store",
+      };
+      for (const name of ["content-encoding", "content-length", "etag", "last-modified"]) {
+        delete headers[name];
+      }
+      await route.fulfill({
+        body: JSON.stringify(withTreeValues(read, seeded.ask)),
+        headers,
+        status: response.status(),
+      });
+    }
+  );
+}
+
+/** The reads of the issue's decisions among the GETs `traffic` holds: the old Decisions read, and
+ *  the tree's Decisions view, each by the address it was sent to. */
+function decisionReads(
+  traffic: ApiRequests,
+  key: string
+): { readonly old: readonly string[]; readonly tree: readonly string[] } {
+  const sent = traffic.requests
+    .filter(({ method }) => method === "GET")
+    .map(({ path }) => ({ path, url: new URL(path, "http://decision-card.test") }));
+  const tree = `/api/v1/issues/${key}/tree`;
+  return {
+    old: sent
+      .filter(({ url }) => url.pathname === `/api/v1/issues/${key}/decisions`)
+      .map(({ path }) => path),
+    tree: sent
+      .filter(({ url }) => url.pathname === tree && url.searchParams.get("view") === "decisions")
+      .map(({ path }) => path),
+  };
+}
+
+// The card takes its values from the tree's Decisions view, `GET /api/v1/issues/{key}/tree?view=
+// decisions` (R8 of dispatch://INFRA-1253's spec), and the old Decisions read supplies none: the
+// row answers that view with the server's own answer holding values no other read of the issue
+// holds (`FROM_TREE`), and reads each of them on the card that draws it. Today's Decisions tab
+// draws the kept decision and the question it settles under "Your decisions", with its author
+// line off: the keeper, "Unsure" for a high level, the reason, and the person's answer. Dashboard
+// draws the author line, on the decision of the same decider that waits for the reader's review:
+// the decider and the level as the read holds it, beside the reason.
+// SLOW(>=2s): seed two decisions the server indexes, an answer and a Keep, then load today's
+// Decisions tab and Dashboard, each until the page is quiet.
+test("the decision card reads the tree's Decisions view", async ({ page }) => {
+  const seeded = await seedTreeDecisions();
+  const traffic = watchApiRequests(page);
+  await answerTreeDecisions(page, seeded);
+  await page.setViewportSize(viewportAt(1440));
+
+  await page.goto(`/issues/${seeded.key}/decisions`);
+  const panel = page.locator("#issue-decisions-panel");
+  await expect(panel, "today's page draws no Decisions panel").toBeVisible();
+  const kept = panel.locator(`[data-decision="${TREE_KEPT.id}"]`).locator(CARD);
+  await expect(
+    kept.locator("[data-decision-state]"),
+    "the kept decision's card names no keeper the tree's Decisions view gives"
+  ).toHaveText(`${DECISION_STATE_WORDS.kept_by} ${FROM_TREE.keeper}`);
+  await expect(
+    kept.locator("[data-decision-level] > span"),
+    "the kept decision's card draws no level and reason the tree's Decisions view gives"
+  ).toHaveText([DECISION_LINE_WORDS.unsure, FROM_TREE.kept.reason]);
+  await expect(
+    kept.getByRole("link", { exact: true, name: DECISION_LINK_WORDS.the_ask }),
+    "the kept decision's card links no question it settles"
+  ).toHaveAttribute("href", new RegExp(literal(seeded.ask)));
+  const answered = panel.locator(`[data-decision="${seeded.ask}"]`).locator(CARD);
+  await expect(
+    answered.locator("[data-decision-text]"),
+    "the answered question's card draws no answer the tree's Decisions view gives"
+  ).toContainText(FROM_TREE.answer);
+  await expect(answered.locator("[data-decision-text]")).not.toContainText(STORED_ANSWER);
+  await expectLoadSettled(traffic);
+  const tab = decisionReads(traffic, seeded.key);
+  expect(tab.old, "today's Decisions tab read the old Decisions read").toEqual([]);
+  expect(tab.tree, "today's Decisions tab never read the tree's Decisions view").not.toEqual([]);
+
+  traffic.reset();
+  await page.goto(`/issues/${seeded.key}/dashboard`);
+  const waiting = itemOf(waitingOf(page.locator("#issue-dashboard-panel")), {
+    id: TREE_WAITING.id,
+    kind: "decision",
+  }).locator(CARD);
+  await expect(
+    waiting.locator("h3 + p"),
+    "the waiting decision's card on Dashboard names no decider the tree's Decisions view gives"
+  ).toContainText(FROM_TREE.decider.title);
+  await expect(
+    waiting.locator("[data-decision-level] > span"),
+    "the waiting decision's card on Dashboard draws no level and reason the tree's Decisions view gives"
+  ).toHaveText([FROM_TREE.waiting.uncertainty, FROM_TREE.waiting.reason]);
+  await expectLoadSettled(traffic);
+  const dashboard = decisionReads(traffic, seeded.key);
+  expect(dashboard.old, "Dashboard read the old Decisions read").toEqual([]);
+  expect(dashboard.tree, "Dashboard never read the tree's Decisions view").not.toEqual([]);
 });

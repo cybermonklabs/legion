@@ -89,8 +89,9 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
 /**
  * The opened record (dispatch://INFRA-5704/spec#b-r-open, R9), in the main column: its kind as
- * its row names it, the words a record on text quotes above its root and the link to its node
- * where a view draws that node (R8, `nodeLink`), then each entry whole in R9's order
+ * its row names it, the words a record on text quotes above its root, the words for a deleted
+ * node on a comment thread whose node was deleted in Graph (R8), and the link to its node where a
+ * view draws that node (R8, `nodeLink`), then each entry whole in R9's order
  * (`placedEntries`), siblings at their depths, then the box at its foot.
  *
  * An ask is drawn by the ask body (`DashboardAskBody`, `rowText` as its renderer and its writes
@@ -281,6 +282,11 @@ export function OpenedRecord({
           {/* anchor-quote */}
           {record.quote}
         </blockquote>
+      ) : null}
+      {record.gone ? (
+        <p className={`text-sm ${pageQuietText}`} data-thread-gone="" {...pageChrome}>
+          {THREADS_WORDS.gone_node}
+        </p>
       ) : null}
       {link === undefined ? null : (
         <p>

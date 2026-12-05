@@ -335,3 +335,47 @@ test("under a question a quoting reply's record links to the entry it answers, a
     kind: "comment",
   });
 });
+
+// R7, R8: a comment thread whose node anchor names a node links to it where it stands, and stays a
+// record on that node, with no link, where the node was deleted in Graph.
+
+/** `row` as the comments read sent with `node_anchor=true` answers it, its first comment's node
+ *  anchor naming a block in `state`. */
+function anchoredIn(row: CommentThreadRow, state: "gone" | "live"): CommentThreadRow {
+  return {
+    ...row,
+    comment: {
+      ...row.comment,
+      node_anchor: {
+        node: { id: `${KEY}/spec#r1`, kind: "block", state },
+        occurrence: null,
+        orphaned: state === "gone",
+        quote: row.comment.anchor?.quote ?? "",
+      },
+    },
+  };
+}
+
+test("a comment thread on a node deleted in Graph is a record on a gone node, which links to no node", () => {
+  const onText = commentRow("c1d04870");
+  const gone = recordOf(threadRecords(anchoredIn(onText, "gone")), "c1d04870");
+  expect(gone.gone).toBe(true);
+  expect(gone.node).toBeUndefined();
+  expect(nodeLink(gone, KEY)).toBeUndefined();
+  expect(threadRecords(anchoredIn(onText, "live")).map((record) => record.gone)).toEqual([false]);
+  expect(threadRecords(onText).map((record) => record.gone)).toEqual([false]);
+});
+
+test("a comment thread whose node anchor names a node that stands links to its first comment, in Conversation", () => {
+  const onText = commentRow("c1d04870");
+  const standing = recordOf(threadRecords(anchoredIn(onText, "live")), "c1d04870");
+  expect(standing.node).toEqual({ id: onText.comment.id, kind: "comment" });
+  expect(nodeLink(standing, KEY)).toBe(`/issues/${KEY}/comments/${onText.comment.id}`);
+  // Read with no node anchor, as the read of one thread by its id answers it, it links nowhere.
+  expect(recordOf(threadRecords(onText), "c1d04870").node).toBeUndefined();
+  // A post whose first comment holds a node anchor is on text, so the planner's reply with a
+  // quote of it joins the post's record rather than beginning one (R8).
+  const post = threadRecords(anchoredIn(commentRow("18ddeb81"), "live"));
+  expect(post.map((record) => record.id.slice(0, 8))).toEqual(["18ddeb81"]);
+  expect(post[0]?.onText).toBe(true);
+});

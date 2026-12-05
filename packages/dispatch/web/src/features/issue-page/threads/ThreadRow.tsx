@@ -60,8 +60,8 @@ function FirstLine({
  * page's one line of a node (`FirstLine`), so no `text-overflow` and no line clamp stands here.
  *
  * Its groups, in this order, each on a line of its own:
- * 1. The record's kind, its last activity and its mark, which wrap as words where the list is
- *    narrow.
+ * 1. The record's kind, its last activity, its mark, and for a comment thread on a node deleted in
+ *    Graph the words for a deleted node (R7, R8), which wrap as words where the list is narrow.
  * 2. The record's first line, which wraps inside its own line and breaks a long word anywhere.
  * 3. Who is in it, each name a whole element, which wrap as names.
  *
@@ -113,6 +113,11 @@ export function ThreadRow({
                 {mark}
               </span>
             )}
+            {record.gone ? (
+              <span className={pageQuietText} data-thread-gone="" {...pageChrome}>
+                {THREADS_WORDS.gone_node}
+              </span>
+            ) : null}
           </span>
           <FirstLine issueKey={issueKey} record={record} />
           <span className="flex min-w-0 flex-wrap gap-x-2 text-xs">

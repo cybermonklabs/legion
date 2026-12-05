@@ -24,9 +24,9 @@
 import { freeze } from "./page-structure";
 import type { PartWords } from "./page-words-parts";
 
-/** Threads' own words outside the text of an entry (R2, R7, R10): the choices over the list, the
- *  control under it, the kind of each record, who the Legion daemon is, and New thread's chooser
- *  and box. */
+/** Threads' own words outside the text of an entry (R2, R7, R8, R10): the choices over the list,
+ *  the control under it, the kind of each record, who the Legion daemon is, the words for a node
+ *  deleted in Graph, and New thread's chooser and box. */
 export const THREADS_WORDS = freeze({
   /** The four choices over the list, drawn in the order Mine, Waiting on me, All and Agents
    *  (R2). */
@@ -58,9 +58,13 @@ export const THREADS_WORDS = freeze({
    *  with the project's key after it (R7). */
   daemon: "Legion daemon",
   /** Under the words a record on text quotes: the link to its node where a view draws that node
-   *  (R8). A record that a reply with a quote begins links to the post that reply answers, which
-   *  Conversation draws. */
+   *  (R8). A record that a reply with a quote begins links to the post that reply answers, and a
+   *  comment thread whose node anchor names a node that stands links to its first comment, which
+   *  Conversation draws under the node it quotes. */
   open_in_conversation: "Open in Conversation",
+  /** On a row and on an opened record of a comment thread whose node anchor names a node deleted
+   *  in Graph (R7, R8): the words for a deleted node, in `[data-thread-gone]`. */
+  gone_node: "On text deleted in Graph",
   /** New thread's chooser of the agent, and the placeholder of the field that filters it
    *  (R10). */
   chooser: "Agent",

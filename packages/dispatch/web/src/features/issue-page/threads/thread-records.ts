@@ -11,6 +11,7 @@
  */
 import type {
   AskThreadRow,
+  CommentNodeAnchor,
   CommentRead,
   CommentThreadRow,
   MessageRead,
@@ -48,9 +49,11 @@ export interface RecordWrite {
 }
 
 /** The node a record on text is on, where a view draws that node (R8): the entry that the reply
- *  with a quote that begins the record answers, which Conversation's outline draws as the ask,
- *  the comment or the message it is, unless it is an approval request, or no person wrote in its
- *  thread (`agents-only.ts`). */
+ *  with a quote that begins the record answers, or, for a comment thread whose node anchor names a
+ *  node that stands, its first comment, a node of its own under the node it quotes (R31 of
+ *  dispatch://INFRA-1253's spec). Conversation's outline draws each as the ask, the comment or
+ *  the message it is, unless it is an approval request, or no person wrote in its thread
+ *  (`agents-only.ts`). */
 export interface RecordNode {
   readonly kind: "ask" | "comment" | "message";
   readonly id: string;
@@ -68,18 +71,22 @@ interface RecordFields {
   /** The newest time of the record's own writes, a deleted entry's included, and for a record
    *  that is the whole thread the thread's `last_activity_at` where the route gave one (R7). */
   readonly lastActivity: string;
-  /** Whether the record is on text: its root holds an anchor, or a reply with a quote begins it
-   *  (R8). */
+  /** Whether the record is on text: its root holds an anchor or a node anchor, or a reply with a
+   *  quote begins it (R8). */
   readonly onText: boolean;
   /** The words a record on text quotes above its root: its anchor's quote, or the quote of the
    *  reply that begins it. */
   readonly quote: string | undefined;
   /** The node the record is on, where a view draws it, which the opened record links to
    *  (`nodeLink`). Undefined for a record on no text, for one whose reply with a quote names an
-   *  entry its thread does not hold, for one whose node no view draws, and for one whose root
-   *  holds an anchor, whose link is owed until dispatch://INFRA-1253's node anchor is on the
-   *  base. */
+   *  entry its thread does not hold, for one whose node no view draws, for a comment on text the
+   *  read answered no node anchor for, and for one on a node deleted in Graph (`gone`). */
   readonly node: RecordNode | undefined;
+  /** Whether the record is a comment thread on a node deleted in Graph: its first comment's
+   *  `node_anchor.node.state` is `gone` (R7, R8), which only the comments read sent with
+   *  `node_anchor=true` carries. A record that a reply with a quote begins in that thread is on
+   *  the post it quotes, and is on no deleted node. */
+  readonly gone: boolean;
   /** Every write of the record, oldest first. */
   readonly writes: readonly RecordWrite[];
   /** Each person the server keeps a read mark of the record's thread for, once, in the order of
@@ -128,10 +135,14 @@ interface Part<P extends Post> {
   readonly posts: P[];
   readonly onText: boolean;
   readonly quote: string | undefined;
-  /** The entry that the reply with a quote that begins the part answers. Undefined for the root's
-   *  part, and for a part whose reply names an entry the thread does not hold, which is on no
-   *  node. */
-  readonly answers: string | undefined;
+  /** Whether the part is the root of a comment thread on a node deleted in Graph
+   *  (`RecordFields.gone`). */
+  readonly gone: boolean;
+  /** The entry whose node the part is on (`nodeOf`): for a part a reply with a quote begins, the
+   *  entry that reply answers; for the root's part of a comment thread whose node anchor names a
+   *  node that stands, the first comment itself. Undefined for every other root's part, and for a
+   *  part whose reply names an entry the thread does not hold, which is on no node. */
+  readonly on: string | undefined;
 }
 
 /** The words a reply quotes of the block it answers, or undefined where it quotes none. */
@@ -149,8 +160,8 @@ export function quoteOf(post: {
  * quote is in that reply's part, and no entry is in two. A reply is read after the entry it
  * answers, so the replies are read oldest first, and one that answers an entry this thread does
  * not hold is placed as if it answered the root: it joins the root's part, or, where it quotes
- * while the root's part is on no text, begins a part of its own that answers no entry
- * (`Part.answers`), so that part is on no node.
+ * while the root's part is on no text, begins a part of its own that is on no entry
+ * (`Part.on`), so that part is on no node.
  */
 function partsOf<P extends Post>(
   root: Part<P>,
@@ -169,8 +180,9 @@ function partsOf<P extends Post>(
     const quote = quoteOf(reply);
     if (quote !== undefined && !parent.onText) {
       const own: Part<P> = {
-        answers: held === undefined ? undefined : named,
+        gone: false,
         id: reply.id,
+        on: held === undefined ? undefined : named,
         onText: true,
         posts: [reply],
         quote,
@@ -215,16 +227,18 @@ interface ThreadFields {
 }
 
 /**
- * The node `part` is on where a view draws it (R8). A part that a reply with a quote begins is
- * on the entry that reply answers, which `entry` gives as its node, or as undefined where no view
- * draws that entry. The root's part is on no node, and neither is a part whose reply names an
- * entry the thread does not hold, since the thread holds no post that reply quotes.
+ * The node `part` is on where a view draws it (R8): the entry it is on (`Part.on`), which `entry`
+ * gives as its node, or as undefined where no view draws that entry. A part that a reply with a
+ * quote begins is on the entry that reply answers, and the root's part of a comment thread on a
+ * node that stands is on its first comment. Every other root's part is on no node, and neither is
+ * a part whose reply names an entry the thread does not hold, since the thread holds no post that
+ * reply quotes.
  */
 function nodeOf<P extends Post>(
   part: Part<P>,
   entry: (id: string) => RecordNode | undefined
 ): RecordNode | undefined {
-  return part.answers === undefined ? undefined : entry(part.answers);
+  return part.on === undefined ? undefined : entry(part.on);
 }
 
 /** An entry of `kind` as its node, or undefined where it is one of `history`, the turns the
@@ -247,6 +261,7 @@ function fieldsOf<P extends Post>(
     writes[0]?.at ?? ""
   );
   return {
+    gone: part.gone,
     id: part.id,
     lastActivity: shared.whole && shared.lastActivity !== undefined ? shared.lastActivity : newest,
     node: nodeOf(part, shared.entry),
@@ -281,8 +296,9 @@ function askRecords(
   const answerer: Actor | undefined =
     ask.answer === null ? undefined : { id: ask.answer.user, kind: "user" };
   const head: Part<CommentWithTrees> = {
-    answers: undefined,
+    gone: false,
     id: ask.id,
+    on: undefined,
     onText: ask.anchor !== null,
     posts: [],
     quote: ask.anchor?.quote,
@@ -327,18 +343,27 @@ function askRecords(
   return [record, ...quoted.map((part) => commentRecord(part, shared))];
 }
 
+/** A comment as the comments read sent with `node_anchor=true` answers it: with its node anchor
+ *  where its anchor names a node or a block. The read of one thread by its id carries none. */
+type AnchoredComment = CommentWithTrees & { readonly node_anchor?: CommentNodeAnchor };
+
 function commentRecords(
-  head: CommentWithTrees,
+  head: AnchoredComment,
   replies: readonly CommentWithTrees[],
   lastActivity: string | undefined
 ): ThreadRecord[] {
   const headQuote = quoteOf(head);
+  // A first comment whose node anchor names a node that stands is a node of its own under the node
+  // it quotes (R31), so its record links to it there; one whose node is gone links nowhere.
+  const gone = head.node_anchor?.node.state === "gone";
   const root: Part<CommentWithTrees> = {
-    answers: undefined,
+    gone,
     id: head.id,
-    onText: head.anchor !== null || headQuote !== undefined,
+    on: head.node_anchor === undefined || gone ? undefined : head.id,
+    // R8: a comment thread is on text where its first comment has an anchor or a node anchor.
+    onText: head.anchor !== null || head.node_anchor !== undefined || headQuote !== undefined,
     posts: [head],
-    quote: head.anchor?.quote ?? headQuote,
+    quote: head.anchor?.quote ?? head.node_anchor?.quote ?? headQuote,
   };
   // A reply stores its thread's head in `reply_to` and the comment it answers in `answers`.
   const parts = partsOf(root, replies, (reply) => reply.answers ?? head.id);
@@ -367,8 +392,9 @@ function messageRecords(
   lastActivity: string | undefined
 ): ThreadRecord[] {
   const root: Part<MessageWithTrees> = {
-    answers: undefined,
+    gone: false,
     id: first.id,
+    on: undefined,
     onText: false,
     posts: [first],
     quote: undefined,
