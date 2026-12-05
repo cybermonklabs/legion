@@ -25,6 +25,8 @@ const modelMs = 90_000;
 const stopAnswerMs = 5_000;
 const stopLimitMs = 2_000;
 const quietMs = 3_000;
+// slow.sh sleeps 30 times for 1 s between writing slow-started and slow-finished.
+const slowMs = 30_000;
 const interrupted = ["aborted_streaming", "aborted_tools", "stop_hook_prevented"];
 const long =
   "Use the Bash tool to run exactly `sh ./slow.sh` in the foreground (not in the background; it takes 30 seconds). After it finishes, reply with the single word DONE.";
@@ -66,6 +68,7 @@ type Observation = TraceRow & { index: number; frame: Frame };
 type Arm = "head" | "base";
 type Step = { input: Observation; result: Observation; stream: Observation[] };
 type Identity = { pid: number; exe: string; started: string; session: string };
+type Shell = { pid: number; started: string; seenAtMs: number };
 type Timing = {
   ms: number;
   answerMs: number;
@@ -553,6 +556,21 @@ function isInterrupt(row: Observation): boolean {
   );
 }
 
+// The state and start time (clock ticks after boot) in /proc/<pid>/stat: together they tell a
+// running process from one that exited (Z, X) and from a later process given the same PID.
+function procStat(pid: number): { state: string; started: string } | undefined {
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ESRCH") return undefined;
+    throw error;
+  }
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  return { state: fields[0], started: fields[19] };
+}
+
 function processIdentity(step: Step, session: Session): Identity {
   const init = step.stream.find(isInit);
   const pid = init?.pid;
@@ -566,8 +584,7 @@ function processIdentity(step: Step, session: Session): Identity {
   );
   const exe = claudeExecutable(pid);
   assert(exe, `Claude's reported PID ${pid} is not a live native Claude executable`);
-  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-  const started = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  const started = procStat(pid)?.started;
   assert(started, `could not read the start time of Claude PID ${pid}`);
   return { pid, exe, started, session: session.id };
 }
@@ -825,7 +842,7 @@ async function early(mode: "fresh" | "resumed" | "later") {
   );
 }
 
-async function toolStarted(bridge: Bridge, from: number) {
+async function toolStarted(bridge: Bridge, from: number): Promise<Shell> {
   const call = await until(
     () =>
       bridge
@@ -845,22 +862,76 @@ async function toolStarted(bridge: Bridge, from: number) {
     modelMs,
     "Claude's foreground Bash call"
   );
-  await until(
-    () => (existsSync(join(bridge.session.cwd, "slow-started")) ? true : undefined),
+  const marker = join(bridge.session.cwd, "slow-started");
+  // The shell creates the file before printf writes its PID, so wait for the whole line.
+  const line = await until(
+    () => {
+      if (!existsSync(marker)) return undefined;
+      const written = readFileSync(marker, "utf8");
+      return written.endsWith("\n") ? written : undefined;
+    },
     stopAnswerMs,
     "the Bash script's start marker"
   );
+  const seenAtMs = Date.now();
   assert(
     !existsSync(join(bridge.session.cwd, "slow-finished")),
     "the Bash script had already finished"
   );
+  const pid = Number(line);
+  const stat = Number.isSafeInteger(pid) && pid > 0 ? procStat(pid) : undefined;
+  assert(
+    stat && stat.state !== "Z" && stat.state !== "X",
+    `slow-started holds ${JSON.stringify(line)}, not a running PID (${stat ? `state ${stat.state}` : "no such process"})`
+  );
   record(
     bridge.trace,
     "tool.running",
+    JSON.stringify({ toolUseAtMs: call.ms, shellPid: pid, shellStarted: stat.started })
+  );
+  return { pid, started: stat.started, seenAtMs };
+}
+
+// slow.sh writes slow-finished after its 30 sleeps of 1 s from slow-started. Look once that time,
+// and quietMs more for the script's forks, has passed: a tool still running then, in the
+// foreground or the background, has written slow-finished or still holds its PID.
+async function toolStopped(bridge: Bridge, shell: Shell, terminalReason: string) {
+  const finished = join(bridge.session.cwd, "slow-finished");
+  const end = shell.seenAtMs + slowMs + quietMs;
+  // null when the script's time passed without slow-finished. The read answers at `end`;
+  // stopAnswerMs is only slack past it.
+  const finishedAfterMs = await until(
+    () => {
+      if (existsSync(finished)) return Date.now() - shell.seenAtMs;
+      if (Date.now() >= end) return null;
+    },
+    end - Date.now() + stopAnswerMs,
+    `${slowMs + quietMs} ms after slow-started`
+  );
+  const afterMs = Date.now() - shell.seenAtMs;
+  const stat = procStat(shell.pid);
+  // null when no process, or a later one, holds the PID.
+  const state = stat?.started === shell.started ? stat.state : null;
+  const running = state !== null && state !== "Z" && state !== "X";
+  record(
+    bridge.trace,
+    "tool.stopped",
     JSON.stringify({
-      toolUseAtMs: call.ms,
-      shellPid: readFileSync(join(bridge.session.cwd, "slow-started"), "utf8").trim(),
+      terminalReason,
+      shellPid: shell.pid,
+      shellState: state,
+      shellRunning: running,
+      finishedAfterMs,
+      afterMs,
     })
+  );
+  assert(
+    finishedAfterMs === null,
+    `slow.sh wrote slow-finished ${finishedAfterMs} ms after slow-started: the tool was not stopped`
+  );
+  assert(
+    !running,
+    `slow.sh's PID ${shell.pid} was still running (state ${state}) ${afterMs} ms after slow-started`
   );
 }
 
@@ -885,7 +956,7 @@ async function stopDuringTool(queue: boolean) {
       turnFrom
     );
     assert(turn.turn, "tool turn did not have a bridge turn ID");
-    await toolStarted(bridge, from);
+    const shell = await toolStarted(bridge, from);
     const pending: Delivery[] = [];
     if (person) {
       assert(
@@ -965,11 +1036,14 @@ async function stopDuringTool(queue: boolean) {
       );
     }
     stopped(answer, measured);
+    // The pin can end a turn stopped after slow.sh started aborted_streaming as well as
+    // aborted_tools, so the reason does not show that the tool stopped; toolStopped does.
+    const reason = step.result.frame.terminal_reason;
     assert(
-      step.result.frame.terminal_reason === "aborted_tools" &&
-        !existsSync(join(session.cwd, "slow-finished")),
-      "the foreground tool was not interrupted"
+      reason === "aborted_streaming" || reason === "aborted_tools",
+      `Claude ended ${reason}, not aborted_streaming or aborted_tools`
     );
+    await toolStopped(bridge, shell, reason);
     await interruptedTranscript(bridge, before, step);
     await bridge.idle(watch, turnFrom);
     const frames = bridge.rpc.values.slice(rpcFrom);
