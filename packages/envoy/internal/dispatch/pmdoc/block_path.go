@@ -208,7 +208,7 @@ func (d ValidDocument) TableRows() (map[string][]TableRow, error) {
 			}
 			return true
 		}
-		layout := layoutTable(&renderer{spanBudget: maxSpanCells}, node)
+		layout := layoutTable(spans, node)
 		cells, heads := make([][]string, len(node.Children)), make([][]int, len(node.Children))
 		for rowIndex, row := range node.Children {
 			cells[rowIndex], heads[rowIndex] = cellOpenings(row), layout.cellHeaders(node, rowIndex)
@@ -296,7 +296,7 @@ func (w *blockPathWalker) record(node *Node, id string, hasID bool, table *Table
 
 func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
 	w.record(table, id, hasID, &TablePosition{ID: id})
-	layout := layoutTable(&renderer{spanBudget: maxSpanCells}, table)
+	layout := layoutTable(w.spans, table)
 	headers := make([]string, len(table.Children[0].Children))
 	for index, cell := range table.Children[0].Children {
 		headers[index] = oneLineText(cell)
