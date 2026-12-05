@@ -7,7 +7,7 @@ import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 
 /**
  * Where the shell places the margin, and where the margin's own code is fetched: after the first
- * paint, not before it, save on the two pages that draw it as they land.
+ * paint, not before it, save on an issue page, which draws it as it lands.
  *
  * The margin is mounted on every route, and draws nothing on most of them - it returns null on a
  * desktop route that has no margin (`Margin.tsx`) - but it carries the comment composer, the

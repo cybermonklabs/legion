@@ -1,8 +1,8 @@
 /**
  * A row over one cold landing of a project's document page holding an ask, a comment and
- * Referenced by rows, with the margin's chunk held 400 ms after the landing has answered. It
- * requires the page to draw in at most two waves of reads. It measures a cold landing against the
- * real server, whose answers decide when each read can start, which a recording cannot answer for.
+ * Referenced by rows, with the margin's chunk held 400 ms after the page asks for it, which a
+ * document page does only once the landing has answered and the page has drawn. It requires the
+ * page to draw in at most two waves of reads.
  *
  * Why the row exists. R9 of dispatch://INFRA-6276 binds every chunk the page draws with: a
  * late chunk delays a wave and adds none. The margin's cards read what they show as they mount:
@@ -62,7 +62,8 @@ import { issueReferenceName } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-/** How long after the landing's answer the row holds the margin's chunk. */
+/** How long the row holds the margin's chunk once the page has asked for it and the landing has
+ *  answered. */
 const MARGIN_HOLD_MS = 400;
 
 /** The page the row drives. */
@@ -134,13 +135,13 @@ async function seedHub(): Promise<Hub> {
   };
 }
 
-/** A time or a span as the rows print it (`stamp`), or "never" where it never came. */
+/** A time or a span as the row prints it (`stamp`), or "never" where it never came. */
 function when(ms: number | undefined): string {
   return ms === undefined ? "never" : stamp(ms);
 }
 
 // SLOW(>=2s): a cold landing in a Chromium context of its own, whose margin's chunk is held
-// 400 ms after the landing has answered. The cost is the measurement: a warm context would answer
+// 400 ms after the page asks for it. The cost is the measurement: a warm context would answer
 // reads from its query cache and count waves that a person opening the page never pays.
 test("a document page whose margin's chunk comes after the landing draws in at most two waves", async ({
   browser,
@@ -227,8 +228,8 @@ test("a document page whose margin's chunk comes after the landing draws in at m
       faults.push(`the ${PAGE} never asked for the margin's chunk, so nothing held it`);
     }
     printed =
-      `${PAGE} (${hub.address}), margin chunk held ${MARGIN_HOLD_MS} ms after the landing ` +
-      `answered: ${measured.length} reads in ${waves.length} wave(s)\n` +
+      `${PAGE} (${hub.address}), margin chunk held ${MARGIN_HOLD_MS} ms once the page asked for ` +
+      `it and the landing answered: ${measured.length} reads in ${waves.length} wave(s)\n` +
       `  landing answered ${stamp(landingAnswered)}; margin chunk asked ` +
       `${when(margin.asked)}, released ${when(margin.released)}\n` +
       `${[...cardLines, ...carriedLines].join("\n")}\n${waterfall(waves)}`;

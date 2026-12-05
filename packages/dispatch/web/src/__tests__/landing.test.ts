@@ -485,7 +485,8 @@ test("an issue landing seeds every key the issue page reads, so the page reads n
       document: null,
       open_questions: [],
     });
-    // What the Spec tab draws beside each requirement (`features/issue/SpecRequirements.tsx`).
+    // What the Spec tab draws in each requirement's block (`SpecDocument` in
+    // `features/issue/IssuePage.tsx`).
     expect(await client.fetchQuery(issueCoverageQuery("CORE-1"))).toEqual(coverage);
     // The sources of the issue's own project, which the components line reads
     // (`features/issue/IssueComponentsLine.tsx`): the issue this landing carries names CORE.

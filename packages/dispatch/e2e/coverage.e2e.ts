@@ -15,6 +15,7 @@ import {
   getIssueCoverage,
 } from "./api";
 import { placeCaret } from "./editor";
+import { issueLandingWithout } from "./landing";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -302,7 +303,12 @@ test("a coverage read that fails is said once on the Spec tab, and each requirem
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // Every coverage read fails, from the page's first load on.
+    // Every coverage read fails, from the page's first load on. A cold load reads the coverage
+    // inside its issue's landing, which seeds it under the key the Spec tab reads it by
+    // (`seedIssuePage`, `web/src/api/queries.ts`), so the landing here answers it null, as a
+    // Dispatch whose coverage read failed answers, and the page reads it on the route refused
+    // below (`issueLandingWithout`, `e2e/landing.ts`).
+    await issueLandingWithout(page, "coverage");
     await page.route(
       (url) => url.pathname === `/api/v1/issues/${issue.key}/coverage`,
       (route) =>

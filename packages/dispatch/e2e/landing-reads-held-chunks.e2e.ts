@@ -1,9 +1,7 @@
 /**
  * No read of a cold landing waits on a lazy chunk: each page and shape the landing row drives
  * (`e2e/landing-reads.e2e.ts`, `PAGES` of `e2e/landing-reads-seed.ts`) sends every read of its
- * first two waves before any lazy chunk has arrived. It measures the reads of cold landings
- * against the real server, whose answers decide when each read can start, which a recording
- * cannot answer for.
+ * first two waves before any lazy chunk has arrived.
  *
  * Why this row exists. R9 of dispatch://INFRA-6276 holds every page to two waves of reads, and a
  * read that waits on a lazy chunk breaks that wherever the chunk arrives after the landing has

@@ -1614,8 +1614,8 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
       client.setQueryData(artifactBlocksQuery(blocks.artifact_id).queryKey, blocks.blocks);
     }
   }
-  // What each requirement of the spec lacks, which the Spec tab draws beside the requirement
-  // (`features/issue/SpecRequirements.tsx`).
+  // What each requirement of the spec lacks, which the Spec tab draws in each requirement's own
+  // block (`SpecDocument` in `features/issue/IssuePage.tsx`).
   if (page.coverage !== null) {
     client.setQueryData(issueCoverageQuery(key).queryKey, page.coverage);
   }
