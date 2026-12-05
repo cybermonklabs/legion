@@ -1200,6 +1200,62 @@ describe("collection of shared Codex records", () => {
     expect(await readdir(join(run.state, "codex-sessions", String(run.pid)))).toEqual([])
   })
 
+  test("a crash after stale record deletion recovers orphan markers without deleting registration evidence", async () => {
+    const run = await fixture("collect-stale-crash")
+    const stale = { ...run.record, codex_started: "prior-app-server", generation: "prior-load" }
+    await writeCodexSessionRecord(run.file, stale)
+    const generations = [stale.generation, "earlier-load"]
+    for (const generation of generations) await markSharedCodexThreadEnded(run.file, generation)
+    const instance = "2".repeat(32)
+    const registration = `${run.file}.${instance}.registration`
+    await recordSharedCodexRegistration(run.file, stale.generation, instance)
+    let ownershipChecks = 0
+    const owns = async () => {
+      ownershipChecks++
+      return true
+    }
+    await expect(
+      run.collect(await run.scan(), {
+        owns,
+        removeRecord: async (file) => {
+          await rm(file)
+          throw new Error("killed after unlink")
+        },
+      }),
+    ).rejects.toThrow("killed after unlink")
+    expect(ownershipChecks).toBe(1)
+    expect(existsSync(run.file)).toBe(false)
+    for (const generation of generations)
+      expect(existsSync(sharedCodexEndedFile(run.file, generation))).toBe(true)
+    expect(readFileSync(registration, "utf8")).toBe(stale.generation)
+    const successor = await run.scan()
+    expect(successor.live.size).toBe(0)
+    expect(successor.staleRecords).toEqual([])
+    expect(successor.orphanMarkers).toHaveLength(generations.length)
+    await run.collect(successor, { owns })
+    expect(ownershipChecks).toBe(2)
+    const recordsDirectory = join(run.state, "codex-sessions", String(run.pid))
+    expect(await readdir(recordsDirectory)).toEqual([
+      registration.slice(recordsDirectory.length + 1),
+    ])
+    expect(readFileSync(registration, "utf8")).toBe(stale.generation)
+    const followup = await run.scan()
+    expect(followup.orphanMarkers).toEqual([])
+    await run.collect(followup, { owns })
+    expect(ownershipChecks).toBe(2)
+    await markSharedCodexThreadEnded(run.file, stale.generation)
+    const late = await run.scan()
+    expect(late.orphanMarkers).toEqual([{ thread: stale.session_id, generation: stale.generation }])
+    await run.collect(late, { owns })
+    expect(ownershipChecks).toBe(3)
+    expect(await readdir(recordsDirectory)).toEqual([
+      registration.slice(recordsDirectory.length + 1),
+    ])
+    expect(readFileSync(registration, "utf8")).toBe(stale.generation)
+    await run.collect(await run.scan(), { owns })
+    expect(ownershipChecks).toBe(3)
+  })
+
   test("an end never recreates a missing state directory and safely encodes its generation", async () => {
     const run = await fixture("collect-no-resurrection")
     const generation = "../load/with % separators"

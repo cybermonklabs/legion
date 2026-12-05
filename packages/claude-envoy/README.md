@@ -367,6 +367,7 @@ and does not register.
   The owner also removes records and end markers from a prior app-server incarnation at the same PID.
   It rechecks those records under the current incarnation's gate, so a replacement survives a stale scan.
   Prior-incarnation registration files remain as local evidence. The scan does not queue remote deregistration for them.
+  If a record is already absent, collection removes its orphan end markers even when registration evidence remains.
   Record replacement, final registration publication and collection share a short cross-process gate for that app-server incarnation.
   Dead ticket holders, including Linux zombies, cannot block the gate.
   A live temporary publisher prevents incomplete tickets from being ignored, regardless of their age.

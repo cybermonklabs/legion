@@ -312,6 +312,7 @@ export async function reclaimEndedSharedCodexRecords(
           return
         const prefix = `${basename(file)}.`
         if (
+          record !== undefined &&
           !stale &&
           names.some((name) => name.startsWith(prefix) && name.endsWith(".registration"))
         )
