@@ -43,7 +43,7 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 	})
 	natsClient := intakeTestClient(t)
 
-	stopFirst := runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	stopFirst := runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	stopFirst()
 
@@ -59,7 +59,7 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 
 	cache := newSettingsCache(pool, nil, tuningFor(t).log)
 	runSettingsCache(t, cache)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), cache, unrenamed()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), cache, NewAttributor()))
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42",
 		"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",

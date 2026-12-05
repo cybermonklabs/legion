@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -304,38 +303,10 @@ func repoName(repo *string) string {
 	return *repo
 }
 
-// A repository given under the name a rename pair renames away is stored under its new name, so
-// no write of the route stores an old name. A name that only begins like the old one is no name
-// of the pair and is stored as it is given.
-func TestADefaultRepositoryUnderARenamedNameIsStoredUnderItsNewName(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{
-		renames: refs.NewRenames([]store.RepoRename{{From: "sjawhar/legion", To: "cybermonklabs/legion"}}),
-	})
-	createTestProject(t, handler, "INFRA", "SMOKE")
-
-	if answer := setDefaultRepository(t, handler, "INFRA", "SJawhar/Legion"); answer.Repo == nil || *answer.Repo != "cybermonklabs/legion" {
-		t.Fatalf("the write of sjawhar/legion answered %+v, want cybermonklabs/legion", answer)
-	}
-	if answer := setDefaultRepository(t, handler, "SMOKE", "sjawhar/legion-smoke"); answer.Repo == nil || *answer.Repo != "sjawhar/legion-smoke" {
-		t.Fatalf("the write of sjawhar/legion-smoke answered %+v, want it as given", answer)
-	}
-	for project, want := range map[string]string{"INFRA": "cybermonklabs/legion", "SMOKE": "sjawhar/legion-smoke"} {
-		var stored string
-		if err := database.Pool.QueryRow(context.Background(),
-			`select default_repo from projects where key = $1`, project).Scan(&stored); err != nil {
-			t.Fatalf("read %s's stored default: %v", project, err)
-		}
-		if stored != want {
-			t.Fatalf("%s stores default_repo %q, want %q", project, stored, want)
-		}
-	}
-}
-
-// dispatch://INFRA-4411 drops repo_projects. Nothing this test drives reads the table: the
-// route writes the project's own column, the issue reads resolve the default from it, and a
-// results read resolves the check's issue to it, compares at that repository and answers 200.
-func TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped(t *testing.T) {
+// A results read resolves the check's issue to its project's default repository: the route writes
+// the project's own column, the issue reads resolve the default from it, and a results read
+// resolves the check's issue to it, compares at that repository and answers 200.
+func TestAResultsReadResolvesTheProjectsDefaultRepository(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
 		if base == "main" && head == mergeCommit {
@@ -343,13 +314,10 @@ func TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped(t *test
 		}
 		return "diverged"
 	})
-	if _, err := database.Pool.Exec(context.Background(), `drop table repo_projects`); err != nil {
-		t.Fatalf("drop repo_projects: %v", err)
-	}
 	createTestProject(t, handler, "RESX")
 	setDefaultRepository(t, handler, "RESX", "acme/widgets")
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "RESX", "title": "Resolved with repo_projects gone", "spec": "A spec\n"}, "alice")
+		map[string]any{"project": "RESX", "title": "Resolved to the project's default repository", "spec": "A spec\n"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -368,22 +336,16 @@ func TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped(t *test
 		"a result at a default-branch commit of the default repository", model.CommitAtBasis, false)
 }
 
-// An issue read at a cut resolves its project's default repository without the repository mapping
-// table. With the table dropped, a cut before migration 20261119000230's applied_at answers 200
-// with resolved_repo null because the default is unknown there. A cut at the present time answers
-// 200 with the project's present default.
+// An issue read at a cut resolves its project's default repository with no repository mapping
+// table, which the store's migrations drop. A cut before migration 20261119000230's applied_at
+// answers 200 with resolved_repo null because the default is unknown there. A cut at the present
+// time answers 200 with the project's present default.
 func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx := t.Context()
 	createTestProject(t, handler, "RESY")
 	setDefaultRepository(t, handler, "RESY", "acme/widgets")
-	if _, err := database.Pool.Exec(ctx, `
-		insert into repo_projects (repo, project, is_default, created_by)
-		values ('acme/mapped', 'RESY', true, '{"kind":"user","id":"alice"}'::jsonb)
-	`); err != nil {
-		t.Fatalf("insert RESY's mapping: %v", err)
-	}
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "RESY", "title": "An issue with no repository of its own"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -396,9 +358,6 @@ func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing
 		update schema_migrations set applied_at = clock_timestamp() where version = 20261119000230 returning applied_at
 	`).Scan(&appliedAt); err != nil {
 		t.Fatalf("move the migration's applied_at: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `drop table repo_projects`); err != nil {
-		t.Fatalf("drop repo_projects: %v", err)
 	}
 
 	for _, row := range []struct {

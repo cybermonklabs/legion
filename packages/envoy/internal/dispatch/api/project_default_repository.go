@@ -41,8 +41,7 @@ type projectDefaultRepositoryInput struct {
 
 // putProjectDefaultRepository sets or clears a project's default repository. The value is read by
 // the rule an issue's own repository is read by (parseIssueRepo), so the column holds only an
-// `owner/name` GitHub could hold, in lower case and with no `.git`. A name a rename pair renames
-// away is stored under its new name (refs.Renames.Canonical), so no write stores an old name.
+// `owner/name` GitHub could hold, in lower case and with no `.git`.
 func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Request) {
 	var input projectDefaultRepositoryInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -70,7 +69,7 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer tx.Rollback(r.Context())
-	project, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, r.PathValue("key"), s.renamedRepo(repo))
+	project, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, r.PathValue("key"), repo)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -97,7 +96,7 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 // event. A change appends project.updated with the project row, as the gated steps' publish does.
 // The row is read in the transaction that wrote it, so the event carries the row as this write
 // left it, and a key no project carries is 404 PROJECT_NOT_FOUND. repo is the value parseIssueRepo
-// read, under the name renamedRepo gives it.
+// read.
 func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {
 	// The project's owner lock before its row's update, as every projects writer takes them
 	// (createIssue, writeProjectGatedSteps, lockEventOwner): taking the row first and the lock at

@@ -1026,7 +1026,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Where it does, the pass stamps the row read at that commit: the record settles, or the listener holds it and asks Dispatch to read it (read requests, below).
   Where it does not -- no record, one of commit statuses or finished suites alone, or one no webhook has marked -- the pass reads the head from GitHub whole, records what it read, and asks the bucket again.
   So a pass costs GitHub the heads whose record no webhook has marked and nothing for the rest.
-  The pass keys every record by the name GitHub gives the repository, which each check suite of the read carries as its `full_name`, and remembers it for the row's later heads: a row a rename pair maps is stored lower-cased, while the listener keys a webhook's record by GitHub's own case.
+  The pass keys every record by the name GitHub gives the repository, which each check suite of the read carries as its `full_name`, and remembers it for the row's later heads: a row can be stored lower-cased, since a read-through keys its rows by the repository a check's issue resolves to, which Dispatch stores lower-cased, while the listener keys a webhook's record by GitHub's own case.
   A head whose record now carries it is stamped, and its record carries it on from there, a restart of Dispatch included: a run GitHub has not finished is the listener's read requests' to read, as is a workflow run waiting for approval.
   The stamp is written only where the row still holds the head the pass read, so a head an event moved meanwhile stays unread.
   Migration `20261130021129` adds the column null on every row, so the first passes of this release take up every open head once, and each costs a read of 2 or 3 requests, 500ms apart, since no record written before this release carries the webhook mark: some 200 of them fill a pass, and those passes end on their bound.
@@ -2241,10 +2241,7 @@ Beside the previous release it holds the stored priority membership (`TestTwoBui
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
-The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
-That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and the CI job fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT`).
-The same CI job then runs the browser suite's `cross-build.multiprocess` beside each of the two builds, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
-In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` holds the run to that build's commit and to a registry that reads version 0 while that build is live, so a build of another commit, or a build that registers its schema numbers, fails the run.
+The same CI job then runs the browser suite's `cross-build.multiprocess` beside the previous release, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 
 Generations and holds protect from the release after the first one that carries them.
 The build before them compares stream and consumer settings with no generation, binds its delivery durable by lookup with no hold, and refuses a request member it does not declare.
@@ -3946,7 +3943,7 @@ Migration `20261201131239_spec_check_run_reads` creates `spec_check_run_reads`, 
 A row names the run's repository (`owner/name` in lower case), the run and its attempt, which are its primary key, the project whose default repository the run is of, the path of the run's workflow file and its event as GitHub names them, the commit the run ran at, the outcome (`recorded`, the read wrote the run's results, or `refused`, the run failed a condition of the read and it wrote none), a refusal's code and words (null on a recorded read, and a table check holds the pair to the outcome), how many results the read wrote (0 on a refusal) and `read_at`.
 The one writer (`specresults.RecordRead` and `specresults.RefuseRead`) inserts the row first in the transaction that writes the read's results, with `on conflict (repository, run_id, attempt) do nothing`: a second read of the same run and attempt finds the row and writes nothing, and of two readers at once the second's insert waits on the first's uncommitted row and writes nothing once the first commits.
 A result such a read writes names the read as its recorder (`specresults.ReadSession`, the principal of the run's workflow, and the run and attempt read, `model.SpecCheckRecorder.Read`), a member a release before it does not know and a reader of the session and the principal alone reads past.
-Only the boot's repository-rename pass writes a row after its insert: it moves a row to its repository's new name, and deletes one whose key the new name already holds (below), so a run listed under the new name finds its read; the table has no foreign key.
+Until the release of `20261204012630_drop_repo_projects` (below), the boot's repository-rename pass also wrote a row after its insert, moving it to its repository's new name; no statement writes a row after its insert now, and the table has no foreign key.
 A new table: nothing existing is read, locked or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
 Rolling back past it is an image rollback alone.
 By hand, `20261201131239_spec_check_run_reads.down.sql` refuses while the table holds a row, saying why, and changes nothing: the results those reads wrote stay in `spec_check_results`, and without the reads' record a release that carries the migration would read each run GitHub still holds the report of again and write its results a second time.
@@ -4004,7 +4001,6 @@ They determine which open issues receive deploy events, not the check verdict.
 `check_results_live` indexes rows naming a subject.
 This build refuses writes introducing either attribute to a document without it.
 It backfills nothing.
-The rename pass writes `commit_holds.repo` and `deploys.repo` (below).
 New columns have constant defaults or none, so they rewrite no rows.
 Each ALTER takes ACCESS EXCLUSIVE and each index on an existing table SHARE while it reads the table, and the migration transaction holds both until it commits.
 The previous release names insert columns and ignores these fields, so both builds can run together.
@@ -4037,10 +4033,10 @@ The release before this one keeps working across the drop: its unread term is `s
 The new index is not built first under a name of its own: that order holds `SHARE` and then asks for `ACCESS EXCLUSIVE`, and a head write that records an attribution move holds `ROW SHARE` from its `for no key update` read while its insert waits behind the `SHARE`, which is a deadlock Postgres breaks by aborting one side, and the runner does not retry a migration aborted that way.
 Its census answers `0`.
 
-`pull_request_link_reads` holds one pending attribution per pull request, keyed by lowercase canonical `repo` and `number`.
+`pull_request_link_reads` holds one pending attribution per pull request, keyed by lowercase `repo` and `number`.
 An issue link change or an incomplete head repair writes a generation from `pull_request_link_read_generations`.
 The window settles a read only when the selected generation still matches.
-The rename pass moves the entry to the new name and folds it into any entry already present.
+Until the release of `20261204012630_drop_repo_projects` (below), the boot's repository-rename pass moved an entry to its repository's new name and folded it into any entry already present; no statement moves an entry to another name now.
 An index on `(repo, due_at)` serves the window's selection of due reads.
 A new table and sequence: nothing existing is read, locked or rewritten, and the release before this one neither reads nor writes them, so both builds can run together; a link a process of that release writes owes the window no read, and the delivery reconcile's pass reads that pull request's head row.
 Its census answers `0`.
@@ -4157,7 +4153,7 @@ It is built `concurrently` and non-transactional, as `20261111002444_events_pers
 Migration `20261102122300_pull_request_heads` creates `pull_request_heads`, the newest head Dispatch holds of every pull request it has seen an event for, so a recorded result can say whether it ran at the commit the work stands at.
 This is not `delivery_pull_requests`, which keeps the merged pull requests of the delivery population and no head commit:
 this table holds open ones too, by any author and in any repository, one row per pull request.
-A row names the `repo` and `number`, the repository under the canonical name it is called today (`refs.Renames.Canonical`, over the rename pairs the server read at boot), so one repository stored under two names keeps one row and one attribution (`20261105075455_repo_projects_renamed_to`, below);
+A row names the `repo` and `number`, the repository as the writer of the row names it;
 then the `head_sha` (on a merge, the final head of the merged work), the `head_ref` and `base_ref`, the `state` (`open`, `closed` or `merged`), the `issue_key` Dispatch's attribution picks and which of its five sources named it, the title and URL, the pull request's `updated_at` as the event reported it, and when the reconcile or a read-through last read it through the App.
 That key comes from the first of the five sources that names an issue Dispatch holds: of that source's issues, the first that resolves to the repository the pull request is in (`attributionCandidates`, which answers that source's issues alone, `firstHeldCandidate` and `attributionHeld` in `delivery/attribution.go`).
 A key that names no issue Dispatch holds names nothing, so the walk goes on past it to the next source.
@@ -4169,7 +4165,7 @@ A GitHub issue the body cites is no naming source where the issue that links it 
 A pull request whose head branch is in another repository is attributed to nobody as well (`headInOwnRepository`).
 The hold is the server's own repository-resolution rule spliced into the statement that reads the candidates (`refs.IssueRepoTerms`, `attributionCandidatesQuery`), so the attribution and the issue page cannot disagree, and of a pull request's first naming source the best 25 candidates are the ones read (`attributionCandidateBound`).
 One rule picks both attributions: this row's `issue_key` (`headAttribution`) and the issue of a `delivery_pull_requests` row, which the reconcile resolves again from the database alone (`AttributePullRequests`).
-That row's inputs are read from GitHub at the merge, and again after each `edited` envelope of the merged pull request, which marks them stale for the attribution backfill (`delivery.ForgetAttributionInputs`, before the head write and under the repository's canonical name, so a failure of it hands the envelope back as a failed head write does): an edit of a merged pull request's title or body moves both rows, where it moved the head row alone before.
+That row's inputs are read from GitHub at the merge, and again after each `edited` envelope of the merged pull request, which marks them stale for the attribution backfill (`delivery.ForgetAttributionInputs`, before the head write and under the name the envelope gives the repository, so a failure of it hands the envelope back as a failed head write does): an edit of a merged pull request's title or body moves both rows, where it moved the head row alone before.
 Raising `delivery.AttributionRuleVersion` is how a change to that rule reaches the open and merged head rows already stored, as rule 10's stop at the first naming source does.
 An older event arriving after a newer one leaves the row as it is.
 The reconcile reads an open or merged row only while no read of GitHub has decided it, and once per rule version (`delivery.ListStalePullRequestHeads`); it reads no row a read has stamped on a timer.
@@ -4275,18 +4271,17 @@ Its census answers `0`.
 
 Migration `20261105075455_repo_projects_renamed_to` gives `repo_projects` a nullable `renamed_to`, the full `owner/name` that mapping's repository is called today, null for one that was never renamed, which is every row the migration leaves.
 One GitHub repository under two names was two repositories to Dispatch:
-`sjawhar/legion` was renamed to `cybermonklabs/legion`, both names map to project INFRA, and an issue recorded under the old name was held to no pull request on the new one (`attributionHeld`) while the App, asked about the old name, answered 404 for its installation, so Dispatch could say of no `before_merge` result of such an issue where its commit stood.
-The pair lives on this row because this row is where Dispatch already held the old name, the operator set it through the settings route of the release that added it, under the authority that set a mapping, and Dispatch asks GitHub nothing:
-a name a repository was renamed away from cannot be read at all, so a rename is declared, never discovered.
-The canonical name of a repository is the new name of its pair, else the name itself, compared case-insensitively (`refs.Renames.Canonical`, and `refs.CanonicalRepoSQL` inside a statement), over the pairs the server reads once at boot (below), and these sites read it:
-both sides of the attribution's hold (`attributionHeld`) and its link sources, which compare a URL under both names of a pair (`attributionCandidates`); the repository the results route asks GitHub about (`checkIssueRepository`) and a result's linked repository (`commitRepositoryOf`, `linkedPullRequestTerms`); the key every writer of a `pull_request_heads` row uses (`Attributor.RefreshPullRequestHead`, `Attributor.ReadCommitPulls` under `ReadThroughCommitPulls`, and `Intake.recordPullRequestHead`), which re-keys a row stored under an old name and drops that row (`upsertHeadUnderCanonicalName`); the issue reference read, which finds a link under either name (`GET /api/v1/issues/resolve`, `resolveIssueRef`); and the CI reconcile, which reads every repository it covers under the name it has now, so no pass asks GitHub about a name it cannot read (`cireconcile`, `Reconciler.covered`).
-A column check refuses a repository renamed to itself, and the route that wrote the pairs refused a pair whose target was itself renamed and a rename of a repository another mapping already pointed at, so the canonical name is one step away and no cycle exists.
-The listener holds the other half of a rename:
-`ENVOY_GITHUB_REPOSITORY_RENAMES` publishes every GitHub envelope of the current repository a second time under its former name, so the operator configures there each pair the rows hold (`packages/envoy/deploy/README.md`, "Listener configuration").
+`sjawhar/legion` was renamed to `cybermonklabs/legion`, the mapping gave both names to project INFRA, and an issue recorded under the old name was held to no pull request on the new one (`attributionHeld`) while the App, asked about the old name, answered 404 for its installation, so Dispatch could say of no `before_merge` result of such an issue where its commit stood.
+The pair lived on this row because this row was where Dispatch already held the old name, the operator set it through the settings route of the release that added it, under the authority that set a mapping, and Dispatch asked GitHub nothing:
+a name a repository was renamed away from cannot be read at all, so a rename was declared, never discovered.
+Until the release of `20261204012630_drop_repo_projects` (below), the canonical name of a repository was the new name of its pair, else the name itself, compared case-insensitively, over the pairs the server read once at boot (below), and the attribution of pull requests, the results read, the writers of `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile read it.
+A column check refused a repository renamed to itself, and the route that wrote the pairs refused a pair whose target was itself renamed and a rename of a repository another mapping already pointed at, so the canonical name was one step away and no cycle existed.
+The listener held the other half of a rename:
+`ENVOY_GITHUB_REPOSITORY_RENAMES` publishes every GitHub envelope of the current repository a second time under its former name, and the operator configured there each pair the rows held (`packages/envoy/deploy/README.md`, "Listener configuration").
 Adding a nullable column with no default writes the catalog alone, so it holds `repo_projects` in `ACCESS EXCLUSIVE` for milliseconds and rewrites no row;
 the release before it neither reads nor writes the column and names its columns in every insert, so it keeps writing mappings while it still serves.
 Its census answers `0`.
-From the release of `20261119000230_projects_default_repo` (below) on, no route writes the column, and the server reads it once, at boot.
+From the release of `20261119000230_projects_default_repo` (below) on, no route wrote the column, and the server read it once, at boot, until the release of `20261204012630_drop_repo_projects` (below) dropped it with its table.
 
 Migration `20261119000230_projects_default_repo` gives `projects` a nullable `default_repo`, the project's default repository:
 the `owner/name` an issue of the project resolves to when neither the issue nor an issue above it names a repository (`refs.IssueRepoResolved`), and null for a project with none.
@@ -4302,42 +4297,10 @@ The `ALTER` holds `projects` in `ACCESS EXCLUSIVE` to commit, the copy included,
 Its census counts the defaults the column's check would refuse, an empty name or one not in lower case, because the copy of one fails the migration and the boot with it.
 The copy itself counts for nothing, by the rule `0133` states: it fills a column only this release reads and changes no value any reader had.
 
-The same release ends every write of a rename pair, the `renamed_to` of a `repo_projects` row.
-The server reads the pairs once, at boot, after it migrates (`store.ReadRepoRenames`), with both names of each pair in lower case, and it reads no pair once the table is gone.
-It gives that one value, which nothing changes after the read (`refs.Renames`), to every reader of a repository name, so no other statement names `repo_projects` for a rename.
-A read that fails is logged at ERROR and counted as a failure of the pass below, and the server then serves with no pairs.
-
-Before it serves, the boot writes the new name of each pair in place of the old name in every stored repository field of Dispatch (`store.RewriteRenamedRepositories`, a boot task bounded at 30 s), but for the fields it never writes (below).
-It writes twenty-three lines of fields in this order, each line in one transaction:
-`issues.repo`, `projects.default_repo`, `issue_facts.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_closes.repo`, `pull_request_reads_owed.repo`, `pull_request_link_reads.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
-A `pull_request_texts` row names its head row by a foreign key with `on update cascade` and `on delete cascade`, so it follows that row's new name, and goes with a head row the pass deletes.
-A name matches when its lower case is the pair's old name.
-A URL matches when its host is `github.com` or `www.github.com` and its first two path segments are the old `owner/name` in any case, and the pass writes the new `owner/name` there and keeps every other character.
-A scope of the delivery reconcile's progress matches where it holds the old name as a token.
-The transaction of each line takes the pass's one advisory lock (`repoRenameLockNamespace`, `0`) and a five-second `lock_timeout`, so two processes that boot at once take turns on each line, and the second finds nothing left to write.
-Where the new name gives a row the key of another row, the row under the new name stays, and the pass deletes the row under the old name and logs it at WARN with its table and key.
-For pending window attributions, the pass instead keeps one entry with the earlier due time and a new generation.
-This prevents a read that began before the rename from settling the combined entry.
-The lines of `delivery_pull_requests` and `delivery_runs` move each row to the new name as a copy, in one statement for every pair that is the line's first to log a delivery change: a row a webhook write stores under the new name while the line runs is then a collision like any other, and the line waits for that write before it takes the change log's lock, so the two neither deadlock nor fail on the duplicate key.
-The lines of `delivery_pull_requests`, `delivery_runs` and `delivery_settings` write only the rows they locked when they began, and the lines of `delivery_pull_requests` and `delivery_runs` the copies they make of those rows under the new name: a row another writer, such as the release before during a roll, stores naming an old name after those locks stays as it is, a run with its jobs, among the rows left that the pass counts below, and the next boot rewrites it.
-The pass logs each field it writes at INFO with `field`, `from`, `to` and `rows`, and each line that fails at ERROR with its field, and it then goes on to the next line.
-Except for that fold, it writes no other column, including `updated_at`.
-It appends no event.
-It never writes `repo_projects`, the event log, or the text of documents, comments, asks and messages, which keep their words.
-Nor does it write `spec_check_results`: each row records one CI run with its repository as the run's results token named it, which the row's in-toto statement holds too, nothing updates or deletes a row, and no read selects or compares by that column.
-Nor does it write `pull_request_texts.head_repo` or `.cited_issues`: no statement of the server writes a texts row, and the table's trigger `pull_request_texts_keys` sets `cited_issues` from the row's body again at each insert and update, so a write of that column would not hold.
-It does write `spec_check_run_reads.repository`, the record of Dispatch's own read of a CI-results run, since the repository is part of the record's key: a read recorded under the old name is the read of the run that GitHub lists under the new one, and left behind, the run would be read again and its results written twice.
-After its writes it counts the rows of those fields that still name an old name.
-It also counts them before its writes, and where that count finds none, it runs no line.
-A failure of that first count is not a failure of the pass, which then runs every line.
-Every boot logs one summary line, `dispatch: rewrote renamed repositories' old names`, with `pairs`, `rows`, `deleted`, `failures` and `left`:
-at INFO when `failures` and `left` are `0`, and at ERROR otherwise, with `left=unknown` where nothing counted the rows.
-A failure, a time-out included, does not stop the boot, and the next boot writes what is left.
-
-From the same release on, every write of such a field stores the new name (`refs.Renames.Canonical` and `CanonicalURL`):
-an issue's own repository and its external link URLs on a create and a patch, a project's default repository, the delivery settings' repositories, an architecture source's repository, and the issue URLs a pull request's body cites.
-The attribution of pull requests, the results read, the writers of `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile still read the pairs (`refs.Renames`, `refs.CanonicalRepoSQL`).
-So a row that a failed pass left on an old name still attaches its pull requests.
+The same release ended every write of `renamed_to`.
+Until the release of `20261204012630_drop_repo_projects` (below), the server read the pairs once, at boot, and a boot task wrote the new name of each pair in place of the old name in the repository fields of Dispatch before the server served.
+Until then, every write of such a field also stored the new name, and the readers of a repository name read each name under the new name of its pair.
+From that release on, the server reads no pair, and no write or read puts a new name in place of an old one: a stored name stays as it was stored.
 
 Migration `20261105112616_pull_request_heads_repo_head` creates `pull_request_heads_repo_head` on `pull_request_heads (lower(repo), head_sha)`, the index behind the question the results read asks before it reads GitHub about a commit:
 has any open or merged stored pull request this commit of this repository as its head, whatever issue it is attributed to (`delivery.HeadStoredAt`)?
@@ -4348,7 +4311,7 @@ So the read asks this first, and a child's result on its parent's tab
 — costs no GitHub call at all (`api/results_comparison.go`, `comparisonReader.readThroughHead`).
 A closed-unmerged row counts for nothing there:
 it is a basis for no result, no pass of Dispatch's reads it again, and a pull request closed at a commit does not stop another being opened from the same head, so counting one would leave every result at that commit standing at no basis for good.
-The key is `lower(repo)` because that read compares the repository without case, as every other comparison of a repository does (`refs.CanonicalRepoSQL`):
+The key is `lower(repo)` because that read compares the repository without case, as every other comparison of a repository does:
 a row written from a `pull_request` envelope carries GitHub's own spelling (`Acme/Widgets`) while the read is passed the lowercased spelling an issue's repository is stored in (`issues.repo`, or its project's `projects.default_repo`).
 No index served that lookup: `pull_request_heads_issue_head` is keyed `(issue_key, head_sha)` and partial on `issue_key is not null`, which answers the heads of one issue and no lookup by repository and head commit, and the primary key is `(repo, number)`, so every results read of such a commit scanned the table.
 `create index` takes `SHARE` on `pull_request_heads` while it builds, holding that table's writes for one read of a table that holds a row per pull request Dispatch has seen an event for;
@@ -4422,6 +4385,28 @@ Migration `20261130120654_search_records` creates the two tables of the search r
 its results are two parallel arrays of each result's kind and id in rank order, and `search_records_searched_at` on `(searched_at, id)` serves the read route's pages and the sweep's oldest-first delete.
 `search_opened_hits` holds one row for each hit a person opened from a search in the command bar, at its rank, which the opened-hit route writes, the read route reads by its search through `search_opened_hits_search`, and its search's delete deletes (`on delete cascade`).
 It is a new-table migration: the release before it neither reads nor writes either table, so it serves beside this one while the release rolls, its searches storing no record and its answers carrying no `search_id`, and its census answers `0`.
+
+Migration `20261204012630_drop_repo_projects` drops `repo_projects`, the repository mapping (`0005`): the project of each repository, a project's default repository (`0113`'s `is_default`) and the new name of a renamed repository (`20261105075455`'s `renamed_to`).
+A project's default repository is `projects.default_repo` (`20261119000230`), no route serves the mapping, and a read at a cut reads no mapping.
+From `legion-envoy-v35.80.0` (dispatch://INFRA-6783's merge, `886c7663`) up to this release, a build reads the table only at boot, and only where `to_regclass` finds it, so such a build serves on this schema and reads no pair.
+A build of this release reads the table nowhere.
+`legion-envoy-v35.80.0` kept the table only because it added no migration, so the drop ships in a later release, as the expand-then-contract rule (above) requires.
+A build before `886c7663` reads the table in its mapping routes and in its reads at a cut, and each of those reads fails on this schema: that is the rollback cost of this contracting drop, as `0141` has one.
+Each project's `default_repo` and every stored `settings.repo_project.updated` event stay as they are: the migration reads no row of any table and writes or rewrites none.
+`drop table` takes `ACCESS EXCLUSIVE` on `repo_projects`, and on `projects` too, because the table's foreign key `repo_projects_project_fkey` (`0005`) puts its triggers there, as `0141` measured of its own foreign key.
+Since `20261112004945`, no foreign key of another table, no view and no trigger depends on `repo_projects`, so the drop, `RESTRICT` by default, takes the table with its own indexes, constraints and TOAST and nothing else.
+It takes no lock on `events`, so it closes no lock cycle with a writer that locks a project row and then appends an event.
+It sets `lock_timeout` to `120s` for its own transaction, for `20261120222733`'s reasons: a read of `projects` the stopped pod left can still run when the drop asks for its lock, and under the runner's 5 s bound a read that outlasts about 19 s would make the boot exit and start again.
+So the drop waits up to 120 s on each of `store.Migrate`'s 3 tries, and where two builds serve at once its queued lock holds off the earlier build's reads and writes of `projects` for as long as it waits.
+Its census answers `0`: a plain `drop table` is one of the census's catalog-only shapes (`catalogOnlyDrop`), and the census report still names `repo_projects` and `projects`, so a deployment sees what the drop locks.
+
+Migration `20261204012632_drop_events_repo_project` drops `events_repo_project`, `events (created_at)` over `settings.repo_project.updated` (`20261120140005`).
+The index was built for the as-of shadow of the mapping, which `legion-envoy-v35.80.0` removed, so no read of that release or of a later one names its predicate, and it was write cost on each such event.
+A build before `886c7663` reads at a cut through it, and loses only a plan choice here, since its read at a cut already fails on the table that `20261204012630` drops.
+The drop is a migration of its own, in its own transaction, so it holds no lock on `events` while `20261204012630` waits for `projects`, and none on `projects` while it waits for `events`.
+`drop index` takes `ACCESS EXCLUSIVE` on `events` for the instant it unlinks the index, inside the runner's transaction, and reads no row of the table.
+It sets `lock_timeout` to `120s` for the reasons `20261204012630` gives, so it waits up to 120 s on each of `store.Migrate`'s 3 tries, and where two builds serve at once its queued lock holds off the earlier build's reads and writes of `events` for as long as it waits.
+Its census answers `0`: a plain `drop index` is one of the census's catalog-only shapes (`catalogOnlyDrop`), and the census report still names `events`, the table behind the index, so a deployment sees what the drop locks.
 
 Migration `0009_project_artifacts` deletes malformed derived artifact references, reports their count, and re-derives them from source text on the next write.
 It aborts server boot before a migration record or schema change only when an existing artifact has no owning issue.
@@ -6887,7 +6872,7 @@ Each item below names a path with its method and identity, then its purpose.
   Set or clear a project's default repository: `{"repo": "owner/name"}` sets it, and `{"repo": null}` clears it.
   A bearer names its session in an optional `actor`.
   An issue of the project resolves to the default when neither the issue nor an issue above it names a repository.
-  `repo` is read by the rule that reads an issue's own repository, and stored in lower case with no `.git`, under its new name where a rename pair renames it away.
+  `repo` is read by the rule that reads an issue's own repository, and stored in lower case with no `.git`.
   The answer is `{project, repo}`, where `repo` is the default the project holds now, or `null` for none.
   A write of the value the project holds already changes nothing and appends no event, and a change appends `project.updated` with the project row.
   A body without `repo`, or a `repo` that is not a repository GitHub could hold, is `400 INVALID_PROJECT` naming `repo`, and an unknown project is `404 PROJECT_NOT_FOUND`.
@@ -7972,7 +7957,7 @@ Each item below names a path with its method and identity, then its purpose.
   Of the runs named exactly as `ci_check` says, the one of the highest id decides.
   An issue holding no such check makes no read of check runs at all.
 
-  - A check that carries `ci_repo` is read at the heads of the issue's pull requests in that repository alone, their names compared without case, one trailing `.git` trimmed off the name as GitHub strips it (`refs.ExternalRepo`), and an old name of a renamed repository read as its new name (`refs.Renames.Canonical`), under which every row is stored (`api/results_ci.go`, `ciHeadsOf`, `ciRepoScopeOf`).
+  - A check that carries `ci_repo` is read at the heads of the issue's pull requests in that repository alone, their names compared without case, one trailing `.git` trimmed off the name as GitHub strips it (`refs.ExternalRepo`; `api/results_ci.go`, `ciHeadsOf`, `ciRepoScopeOf`).
     Each choice above is made among those pull requests alone: the open heads there, or with none open there the final head of the one that merged last there (`delivery.AttributedHead.NewestMergedInRepo`), and `read_failed` where those merges cannot be ordered.
     Those heads alone are the check's bases and its required heads, and no check run of another repository is read for it.
     A check that carries no `ci_repo` reads the heads of every repository, as above.
@@ -9185,9 +9170,8 @@ Each needs `DISPATCH_TEST_DATABASE_URL`.
 go test -tags memory -count=1 -timeout 60m ./cmd/dispatch        # resident memory of real servers
 go test -tags multiprocess -count=1 -timeout 30m ./cmd/dispatch  # two servers, one database
 bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
-bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
-DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
-  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside earlier ones
+DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" \
+  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside the previous release
 ```
 
-"Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
+"Two builds at once", above, says what the two-build test runs.

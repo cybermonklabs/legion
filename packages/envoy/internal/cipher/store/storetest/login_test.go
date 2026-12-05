@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -38,6 +39,7 @@ func TestASecondLoginGetsADatabaseWhereAnotherLoginMadeTheTemplate(t *testing.T)
 	second := newLogin(t, *server, "broker_login_test")
 	raw = second.String()
 	dsn := testdb.DatabaseOn(t, raw, template(t, raw), "broker_test", "search_path="+testSchema)
+	dropCopyUnforced(t, raw, dsn)
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatalf("connect as the second login to its test database: %v", err)
@@ -50,4 +52,40 @@ func TestASecondLoginGetsADatabaseWhereAnotherLoginMadeTheTemplate(t *testing.T)
 	if recorded != want {
 		t.Fatalf("the second login's copy records %d migrations, want the %d the store embeds", recorded, want)
 	}
+}
+
+// dropCopyUnforced registers a cleanup that drops the database dsn names as login, the URL of the
+// login that made it on another database of the server: it ends the copy's client sessions, then
+// runs a plain drop, as newLogin's cleanup drops what a login owns. It runs before the forced drop
+// of testdb.DatabaseOn's cleanup, registered before it, which then finds no database to drop. A
+// forced drop ends every backend, an autovacuum worker too, and Postgres refuses that to a login
+// that is not a superuser ("permission denied to terminate process", SQLSTATE 42501), while a
+// plain drop sends each autovacuum worker in the database SIGTERM itself. testdb's own drop stays
+// forced, since a drop of two statements there leaves a pool that reconnects between them a way to
+// hold the database.
+func dropCopyUnforced(t *testing.T, login, dsn string) {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the URL of the second login's copy does not parse")
+	}
+	name := strings.TrimPrefix(parsed.Path, "/")
+	t.Cleanup(func() {
+		ctx := context.Background()
+		conn, err := pgx.Connect(ctx, login)
+		if err != nil {
+			t.Errorf("connect as the second login to drop its copy %s: %v", name, err)
+			return
+		}
+		defer conn.Close(ctx)
+		const terminate = "select pg_terminate_backend(pid) from pg_stat_activity where datname = $1 and pid <> pg_backend_pid() and backend_type = 'client backend'"
+		if _, err := conn.Exec(ctx, terminate, name); err != nil {
+			t.Errorf("end the client sessions of the second login's copy %s: %v", name, err)
+		}
+		statement := "drop database if exists " + pgx.Identifier{name}.Sanitize()
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Errorf("%s: %v", statement, err)
+		}
+	})
 }

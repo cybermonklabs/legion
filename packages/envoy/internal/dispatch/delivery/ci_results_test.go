@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -352,7 +351,7 @@ func newCIResultsRig(t *testing.T) *ciResultsRig {
 	pool, ctx := deliveryTestPool(t)
 	seedProjectRepository(t, ctx, pool, ciResultsProject, "CI results", deliveryRepo)
 	github := newCIResultsGitHub(t)
-	return &ciResultsRig{github: github, pool: pool, reader: NewCIResults(pool, github.client, refs.Renames{})}
+	return &ciResultsRig{github: github, pool: pool, reader: NewCIResults(pool, github.client)}
 }
 
 // read is the read of attempt 1 of run 7001, failing the test on an error.

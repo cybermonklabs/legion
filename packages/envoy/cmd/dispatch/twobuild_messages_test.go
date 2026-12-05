@@ -234,13 +234,19 @@ func seedPullRequestSettings(t *testing.T, builds *twoBuilds) {
 // every merged row stored under an older rule. That re-read is the reconcile's refresh, which
 // makes no read of the first commit, so pullRequestFake counts no handling for it, and the one
 // repeat the row can see is a NATS redelivery.
-func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number int, delivery string) uint64 {
+//
+// A row whose pull request names its issue gives its head branch (head_ref) and its body in
+// fields (TestAnEarlierBuildServesTheSchemaWithNoMappingTable), which are put over the payload's
+// own members, by name; nil fields leave the payload as above.
+func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number int, delivery string, fields map[string]string) uint64 {
 	t.Helper()
-	payload, err := json.Marshal(map[string]string{
+	members := map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true",
 		"repo": "acme/deploy", "number": strconv.Itoa(number), "author": "octocat",
 		"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", number),
-	})
+	}
+	maps.Copy(members, fields)
+	payload, err := json.Marshal(members)
 	if err != nil {
 		t.Fatalf("encode the payload: %v", err)
 	}
@@ -370,7 +376,7 @@ func publishAcrossStop(t *testing.T, builds *twoBuilds, js natsgo.JetStreamConte
 	}
 	sequences := make(map[int]uint64, len(numbers))
 	for _, number := range numbers {
-		sequences[number] = publishMergedPullRequest(t, js, number, fmt.Sprintf("twobuild-delivery-%d-%s", number, strings.ToLower(uniqueProjectKey(t, ""))))
+		sequences[number] = publishMergedPullRequest(t, js, number, fmt.Sprintf("twobuild-delivery-%d-%s", number, strings.ToLower(uniqueProjectKey(t, ""))), nil)
 	}
 	// The holder stops with the messages part handled: past the first ten, well before the last,
 	// at 300 ms a message.
@@ -503,8 +509,8 @@ func pullRequestNumbers(first, count int) []int {
 // build delivers from the durable, a restarted process of this tree stands by rather than take
 // the durable from it. From legion-envoy-v30.21.0 on, the previous build holds the durable's
 // hold, and the restarted process stands by because takeHold refuses a live hold. A build before
-// holds, such as the first-rollout build, delivers under no hold, and the restarted process
-// stands by because it finds the durable bound to a subject no hold recorded (boundElsewhere).
+// holds delivers under no hold, and the restarted process stands by because it finds the durable
+// bound to a subject no hold recorded (boundElsewhere).
 func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	builds := newTwoBuilds(t)
 	seedPullRequestSettings(t, builds)

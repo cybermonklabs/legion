@@ -79,24 +79,22 @@ type CIRunRead struct {
 }
 
 // CIResults reads CI-results runs with Dispatch's own GitHub App and records each one's results
-// once (Read). It holds the pool it records through, the App's client, the rename pairs the boot
-// read, which a project's stored default repository is read under, and the reads of GitHub that
-// do not change, held for the life of the process (specresults.Reads). Its zero value is not
+// once (Read). It holds the pool it records through, the App's client, and the reads of GitHub
+// that do not change, held for the life of the process (specresults.Reads). Its zero value is not
 // usable: NewCIResults makes one.
 type CIResults struct {
-	pool    *store.Pool
-	github  *githubapp.Client
-	renames refs.Renames
-	reads   specresults.Reads
+	pool   *store.Pool
+	github *githubapp.Client
+	reads  specresults.Reads
 	// ignoreCallerShape turns the test of the caller's shape (callerShape) off: the negative
 	// control of the test that holds that rule sets it, and nothing else does.
 	ignoreCallerShape bool
 }
 
 // NewCIResults is the reader of CI-results runs that records through pool and reads GitHub with
-// github, reading each project's default repository under renames.
-func NewCIResults(pool *store.Pool, github *githubapp.Client, renames refs.Renames) *CIResults {
-	return &CIResults{pool: pool, github: github, renames: renames}
+// github.
+func NewCIResults(pool *store.Pool, github *githubapp.Client) *CIResults {
+	return &CIResults{pool: pool, github: github}
 }
 
 // ciRunRefusal is the first condition of the read a run fails: its code and its words, which name
@@ -121,11 +119,11 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 // these conditions in this order, and the first it fails is its refusal (specresults.RefuseRead):
 //
 //  1. the repository GitHub names the run by is the one read, and it is project's default
-//     repository under the name it has now, and no other project's
-//     (specresults.DefaultRepositoryProjects): REPOSITORY_NOT_THE_PROJECTS. The record of a read
-//     is one for each run and attempt, whatever its project, so a run of a repository two projects
-//     default to is refused, its words naming each of them, rather than recorded for one of them;
-//     a person mends it by giving one of the projects another default;
+//     repository, and no other project's (specresults.DefaultRepositoryProjects):
+//     REPOSITORY_NOT_THE_PROJECTS. The record of a read is one for each run and attempt, whatever
+//     its project, so a run of a repository two projects default to is refused, its words naming
+//     each of them, rather than recorded for one of them; a person mends it by giving one of the
+//     projects another default;
 //  2. its path and event are one of the two pairs: CIResultsPushPath on a push, or CIResultsPath
 //     on a schedule at the branch main: RUN_NOT_THE_PAIRS;
 //  3. a push run's referenced workflows name a call of the run's repository's CIResultsPath at
@@ -163,7 +161,6 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 // GitHub refuses with its 403 or that storage does not answer; a timeout; and Postgres not
 // answering.
 func (c *CIResults) Read(ctx context.Context, project string, key specresults.RunKey) (CIRunRead, error) {
-	key.Repository = c.renames.Canonical(key.Repository)
 	owner, name, err := refs.SplitGitHubRepo(key.Repository)
 	if err != nil {
 		return CIRunRead{}, fmt.Errorf("read CI-results run %d attempt %d: %w", key.RunID, key.Attempt, err)
@@ -234,7 +231,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 			"GitHub names %q as the repository of run %d, which was read as a run of %s: a run's results are recorded as a run of its own repository alone, which must be the default repository of project %s",
 			githubapp.ShownBody(run.Repository), key.RunID, key.Repository, project), nil
 	}
-	projects, err := specresults.DefaultRepositoryProjects(ctx, c.pool, c.renames, run.Repository)
+	projects, err := specresults.DefaultRepositoryProjects(ctx, c.pool, run.Repository)
 	if err != nil {
 		return nil, nil, err
 	}

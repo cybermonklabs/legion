@@ -161,7 +161,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {
 			attributes := docs.CheckAttributesOfBlock(checks[index])
-			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: s.ciRepoScopeOf(attributes.CIRepo)})
+			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: ciRepoScopeOf(attributes.CIRepo)})
 			names[attributes.CICheck] = struct{}{}
 		}
 	}
@@ -311,7 +311,7 @@ type ciHeadSet struct {
 
 // ciHeadSetsOf is the heads each scope of proved is read at, by the scope (ciRepoScopeOf): "" for
 // the checks that name no repository in `ci_repo`, whose heads are of every repository (R4), and
-// the repository's canonical name, lower-cased, for the checks that name one, whose heads are of
+// the repository, lower-cased, for the checks that name one, whose heads are of
 // that repository alone (R3). Each scope's heads are read once (ciHeadsOf), at a generation of
 // the read's fill its own read ended at. A refresh one scope's fill makes can move another
 // scope's rows, so where a later scope's read ended at another generation than an earlier one's,
@@ -507,45 +507,44 @@ type provedCI struct {
 // and "" for every other check. The read sets check.CI for exactly the checks CI proves
 // (deriveCIResults), so the `ci_repo` of an ordinary check, one whose `ci_check` is missing or
 // breaks a rule of a check CI proves, scopes nothing.
-func (s *server) ciRepoScope(check model.CheckBlock) string {
+func ciRepoScope(check model.CheckBlock) string {
 	if check.CI == nil {
 		return ""
 	}
-	return s.ciRepoScopeOf(docs.CheckAttributesOfBlock(check).CIRepo)
+	return ciRepoScopeOf(docs.CheckAttributesOfBlock(check).CIRepo)
 }
 
 // ciRepoScopeOf is the scope a `ci_repo`, trimmed as the rules read it, names: the repository in
 // the form Dispatch stores one it reads (refs.ParseExternalRepo: lower-cased, one trailing `.git`
-// trimmed off the name, as GitHub strips it and as the rules take it, refs.SplitGitHubRepo), under
-// its canonical name under this deployment's rename pairs (refs.Renames.Canonical), since every
-// pull request row is stored under the canonical name, lower-cased, since rows are compared with
-// it without case (repositoryHeads); and "" where it names none. A value refs.ParseExternalRepo
-// refuses, such as one with a second `/`, whitespace inside or a `#` in its name, breaks the
-// repository rule of `ci_repo`, and reaches here all the same: validCICheck holds a check CI
-// proves to the rules of `ci_check` alone, and a write from the browser keeps such a `ci_repo`
-// until settlement deletes it. It keeps its trimmed form, under its canonical name and
-// lower-cased, so it names no stored row and the check reads no head (ciCaseNoHead). It never
-// scopes to "", which is every repository (R4). Every key of a scope's heads and comparison is
-// made here, so a check is read at the heads its comparison names.
-func (s *server) ciRepoScopeOf(repo string) string {
+// trimmed off the name, as GitHub strips it and as the rules take it, refs.SplitGitHubRepo), since
+// rows are compared with it without case (repositoryHeads); and "" where it names none. A value
+// refs.ParseExternalRepo refuses, such as one with a second `/`, whitespace inside or a `#` in its
+// name, breaks the repository rule of `ci_repo`, and reaches here all the same: validCICheck holds
+// a check CI proves to the rules of `ci_check` alone, and a write from the browser keeps such a
+// `ci_repo` until settlement deletes it. It keeps its trimmed form, lower-cased, so it names no
+// stored row and the check reads no head (ciCaseNoHead). It never scopes to "", which is every
+// repository (R4). Every key of a scope's heads and comparison is made here, so a check is read at
+// the heads its comparison names.
+func ciRepoScopeOf(repo string) string {
 	if repo == "" {
 		return ""
 	}
 	if parsed, ok := refs.ParseExternalRepo(repo); ok {
 		repo = parsed
 	}
-	return strings.ToLower(s.deps.Renames.Canonical(repo))
+	return strings.ToLower(repo)
 }
 
 // readCIRuns reads every page of the check runs of head's commit, in head's own repository,
 // under one ciReadDeadline, and answers the run of the highest id of each name in names: GitHub
 // keeps every attempt of a run, and the newest decides (classify.mergeAttemptSets in the daemon
 // keeps one name's run the same way). A row whose repository is no name GitHub allows
-// (refs.SplitGitHubRepo) is the error before any GitHub call: a rename stored before the routes
-// held names to that rule can make `acme/..` the canonical name of a row, and its halves would go
-// into the paths as they are. A deployment holding no App key, a token GitHub would not mint, an
-// HTTP error, a rate limit and the deadline are each the error, worded as GitHub answered it. The
-// token never reaches it: it is sent in a header, and no answer names it.
+// (refs.SplitGitHubRepo) is the error before any GitHub call: an earlier release could key a row
+// by `acme/..`, the name a repository rename stored before the routes held names to that rule
+// gave it, and its halves would go into the paths as they are. A deployment holding no App key, a
+// token GitHub would not mint, an HTTP error, a rate limit and the deadline are each the error,
+// worded as GitHub answered it. The token never reaches it: it is sent in a header, and no answer
+// names it.
 func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*ciRun, error) {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {

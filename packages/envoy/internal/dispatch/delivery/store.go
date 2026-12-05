@@ -377,9 +377,8 @@ func nonNil(list []string) []string {
 // seen, voids this store, and the row stays listed for a later pass, whose read begins after it.
 // A new writer of the stale mark, or of inputs read from the text, must move updated_at the same
 // way. No other write of the row writes either, and updated_at is no version of the whole row:
-// MarkPullRequestUnfetchable, RecordDeployedEvents and the rename pass leave it as it is (the
-// rename pass rewrites the stored cited issues to a repository's new name, which is no read of
-// the text), and AttributePullRequests moves it only where it moves the issue.
+// MarkPullRequestUnfetchable and RecordDeployedEvents leave it as it is, and AttributePullRequests
+// moves it only where it moves the issue.
 //
 // The backfill also stores a row's own inputs back where GitHub answers its pull request or
 // repository gone (readAttributionInputs): the row keeps the inputs, sessions and issue it has, a
@@ -754,10 +753,8 @@ func ScanJob(row pgx.Row) (DeliveryRunJob, error) {
 	return job, nil
 }
 
-// ErrRunGone is UpsertRunJobs' answer when no delivery_runs row has the run's repository and id,
-// as when the repository rename pass moves the run to the new name and commits while the write
-// waits on the run's row. The write then stores nothing, so its caller reports the listing as
-// lost rather than stored.
+// ErrRunGone is UpsertRunJobs' answer when no delivery_runs row has the run's repository and id.
+// The write then stores nothing, so its caller reports the listing as lost rather than stored.
 var ErrRunGone = errors.New("the run is not stored")
 
 // UpsertRunJobs writes every job of one run, keyed on (repo, run_id, name): a job's own identity
@@ -778,7 +775,7 @@ var ErrRunGone = errors.New("the run is not stored")
 // the change log's advisory lock in its triggers (lockChangesStatement). Its primary query, which
 // answers whether it found the run, reads the locked run, and Postgres runs it before the writes
 // of its WITH list. The insert reads the locked run too, so it cannot reach a job row first.
-// Taking the run first keeps the order of the previous release and of the repository rename pass.
+// Taking the run first keeps the order of the previous release.
 // Sorting by name also keeps this write from cycling with a transaction that locks job rows alone.
 func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, complete bool) error {
 	if complete {

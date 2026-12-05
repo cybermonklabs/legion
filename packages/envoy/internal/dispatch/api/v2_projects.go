@@ -292,7 +292,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	// The default repository last: its write reads the project row back in tx, so its event
 	// carries the row as every field of this patch left it.
 	if repoNamed {
-		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, s.renamedRepo(repo))
+		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

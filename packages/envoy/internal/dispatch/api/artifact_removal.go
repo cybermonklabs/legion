@@ -220,9 +220,8 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 // document stands as it was, and the removal sent again once the holder lets go removes it.
 //
 // It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
-// turn for that lock, and its holder writes and commits. It is five seconds, the bound the store's
-// rename pass gives a statement that waits on a row a request holds (repoRenameLockTimeout) and
-// the migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a
+// turn for that lock, and its holder writes and commits. It is five seconds, the bound the
+// migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a
 // search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do
 // without. The removal waits on purpose for a room's own writer - a batch of browser updates, a
 // compaction, a snapshot - to let the room's lock go, so that it reads what that writer stored

@@ -36,9 +36,13 @@ func embeddedMigrations(t *testing.T) int {
 // prefix, an underscore and 16 random hex digits, and returns server's URL as that login. No
 // template of the login is on the server until something asks for one (template). When t ends it
 // drops, as the login, which owns them, every database the login still owns: its template and
-// every copy or build of it that no other cleanup dropped. Then it drops the login. Its cleanup is
-// registered before the login makes anything, so it runs after the drop of each database the
-// login makes (testdb.DatabaseOn's cleanup).
+// every copy or build of it that no other cleanup dropped. Each drop first ends that database's
+// client sessions and is then a plain drop, never a forced one, as makeTemplate finishes a build:
+// a forced drop ends every backend, an autovacuum worker too, and Postgres refuses that to a login
+// that is not a superuser ("permission denied to terminate process", SQLSTATE 42501), while a
+// plain drop sends each autovacuum worker in the database SIGTERM itself. Then it drops the login.
+// Its cleanup is registered before the login makes anything, so it runs after the drop of each
+// database the login makes (testdb.DatabaseOn's cleanup).
 //
 // Its own statements, as server's login and as the new one, run in an empty database of the test's
 // own (prefix_admin_<hex>, testdb.DatabaseOn) that it makes before the login, never in the
@@ -89,8 +93,12 @@ func newLogin(t *testing.T, server url.URL, prefix string) url.URL {
 			if err != nil {
 				t.Errorf("list the databases the login %s owns: %v", role, err)
 			}
+			const terminate = "select pg_terminate_backend(pid) from pg_stat_activity where datname = $1 and pid <> pg_backend_pid() and backend_type = 'client backend'"
 			for _, name := range owned {
-				statement := "drop database if exists " + pgx.Identifier{name}.Sanitize() + " with (force)"
+				if _, err := owner.Exec(ctx, terminate, name); err != nil {
+					t.Errorf("end the client sessions of database %q: %v", name, err)
+				}
+				statement := "drop database if exists " + pgx.Identifier{name}.Sanitize()
 				if _, err := owner.Exec(ctx, statement); err != nil {
 					t.Errorf("%s: %v", statement, err)
 				}

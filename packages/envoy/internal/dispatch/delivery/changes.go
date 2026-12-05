@@ -86,19 +86,6 @@ const ChangesChannel = "delivery_changes"
 //   - Last, in the statement that ends its transaction: the issue.deployed write
 //     (recordDeployedEvent), which appends the event and then marks its pull request's row, in
 //     the update that locks the row.
-//   - After its row locks, in the repository rename pass (store.RewriteRenamedRepositories):
-//     the pass locks the rows each delivery line finds naming an old name, which it then updates
-//     or deletes, before any of its triggers can run. It locks runs before jobs and locks a run's
-//     jobs in name order. The rows it writes under a new key, each run and each pull request
-//     under its new name, are rows it cannot lock first: one statement of its line inserts them
-//     all, its first that fires a change trigger, and a statement's triggers run at its end, so
-//     the pass waits for a row another writer holds under the new name before it takes the
-//     lock, and a row stored there meanwhile is a collision, whose row under the old name it
-//     deletes. Its other writes are of rows it already holds: the settings' one row, whose key no
-//     write changes, and the jobs it points at its copy of their run, which no other writer can
-//     store a job of. Each delivery line writes no row but those it locked and those it wrote
-//     since: a row stored naming an old name after its locks stays as it is for the next boot's
-//     pass, so the line never waits on it while it holds the lock.
 //   - First, with this statement queued ahead of its writes (queueLockChanges): every write of
 //     the session groups (writeSessionGroup, after the reads that decide it).
 //   - First, in SQL: the drain (DrainPending), whose function delivery_changes_drain takes it
@@ -110,8 +97,7 @@ const ChangesChannel = "delivery_changes"
 // the rows they reference after row 1's trigger took the lock (AttributePullRequests' issues, and
 // the fixtures' inserts of many pull requests or jobs). No cycle follows: FOR KEY SHARE waits only
 // for FOR UPDATE, a delete or a change of the row's key. Intake takes no such lock on an issue,
-// project or run. The rename pass locks the runs it will delete before locking the jobs and
-// before taking the change log's lock.
+// project or run.
 //
 // A path that takes it last holds it for its last statement and its commit; one that takes it
 // first, for the rest of its transaction, so those transactions are short and do their reads

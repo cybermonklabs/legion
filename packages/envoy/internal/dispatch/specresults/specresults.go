@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
@@ -714,21 +713,14 @@ func Insert(ctx context.Context, q RowQueryer, row Row) (model.SpecCheckResult, 
 // IsProjectsDefaultRepository answers whether repository, the repository GitHub names a run by,
 // is the default repository of project (projects.default_repo), the one repository Dispatch gives
 // a project: a project has one or none (package api's project_default_repository.go), so a project
-// with none is the project of no run. The stored default is read under the name its repository is
-// called today (refs.CanonicalRepoSQL over the column and renames, the pairs the boot read), as PUT
-// /api/v1/projects/{key}/default-repository stores the default, so a default that a build before
-// this one stored under a name its repository was renamed away from is still the run's
-// repository. The run's repository is compared as GitHub names it, in the broker's token of the
-// run or in GitHub's answer for the run, and never renamed: GitHub names a renamed repository's
-// runs by its new name, so a run named by an old name is a run of a repository made under that
-// name since the rename, which is not the project's. GitHub spells a repository as its owner does
-// and Dispatch stores the default lowercased, so both sides are compared lowercased, as every
-// comparison of a repository is (defaultRepositoryIs). The results route asks it of the run its
-// token names; Dispatch's read of a CI-results run asks DefaultRepositoryProjects, by the same test.
-func IsProjectsDefaultRepository(ctx context.Context, q RowQueryer, renames refs.Renames, project, repository string) (bool, error) {
+// with none is the project of no run. GitHub spells a repository as its owner does and Dispatch
+// stores the default lowercased, so both sides are compared lowercased, as every comparison of a
+// repository is (defaultRepositoryIs). The results route asks it of the run its token names;
+// Dispatch's read of a CI-results run asks DefaultRepositoryProjects, by the same test.
+func IsProjectsDefaultRepository(ctx context.Context, q RowQueryer, project, repository string) (bool, error) {
 	var isDefault bool
 	if err := q.QueryRow(ctx, `
-		select exists (select 1 from projects where key = $1 and `+defaultRepositoryIs(renames, "$2")+`)`,
+		select exists (select 1 from projects where key = $1 and `+defaultRepositoryIs("$2")+`)`,
 		project, repository).Scan(&isDefault); err != nil {
 		return false, fmt.Errorf("read whether %s is the default repository of %s: %w", repository, project, err)
 	}
@@ -738,12 +730,11 @@ func IsProjectsDefaultRepository(ctx context.Context, q RowQueryer, renames refs
 // DefaultRepositoryProjects is every project whose default repository is repository, by key, as
 // IsProjectsDefaultRepository compares the two (defaultRepositoryIs), and none for a repository no
 // project defaults to. The schema lets two projects default to one repository (projects.default_repo
-// carries no unique index), and a rename can make two stored defaults one repository, so a caller
-// is given every such project rather than one: Dispatch's intake and its CI reconcile pass ask it
-// which project a CI-results run of the repository is read for, and the read refuses a run of a
-// repository two projects default to.
-func DefaultRepositoryProjects(ctx context.Context, q Queryer, renames refs.Renames, repository string) ([]string, error) {
-	rows, err := q.Query(ctx, `select key from projects where `+defaultRepositoryIs(renames, "$1")+` order by key`, repository)
+// carries no unique index), so a caller is given every such project rather than one: Dispatch's
+// intake and its CI reconcile pass ask it which project a CI-results run of the repository is read
+// for, and the read refuses a run of a repository two projects default to.
+func DefaultRepositoryProjects(ctx context.Context, q Queryer, repository string) ([]string, error) {
+	rows, err := q.Query(ctx, `select key from projects where `+defaultRepositoryIs("$1")+` order by key`, repository)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
 	}
@@ -755,11 +746,10 @@ func DefaultRepositoryProjects(ctx context.Context, q Queryer, renames refs.Rena
 }
 
 // defaultRepositoryIs is the SQL test that a row of projects defaults to the repository the
-// parameter repository names: the stored default under the name its repository is called today
-// (refs.CanonicalRepoSQL over renames) and the repository as GitHub names it, never renamed, each
+// parameter repository names: the stored default and the repository as GitHub names it, each
 // lowercased (IsProjectsDefaultRepository).
-func defaultRepositoryIs(renames refs.Renames, repository string) string {
-	return `lower(` + refs.CanonicalRepoSQL(renames, "default_repo") + `) = lower(` + repository + `)`
+func defaultRepositoryIs(repository string) string {
+	return `lower(default_repo) = lower(` + repository + `)`
 }
 
 // Queryer is what Results reads rows through: a transaction (pgx.Tx) or a pool.
