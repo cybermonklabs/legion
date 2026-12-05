@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Excerpt reconciliation keeps a document's freshness behind while a mention remains owed.
+  Its block-index pass can then replace an older excerpt that the previous build recorded during a rolling upgrade.
+custom:
+    Issue: pr7285
