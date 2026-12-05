@@ -172,8 +172,11 @@ The second paths:
       rather than on a guard's `cut == 'true'`; on a guard that does not run on the first step's
       `outcome != 'success'`, or whose display name or minutes are not its first step's; on a
       guarded first step whose display name another step of its job has; on a guard in a job with
-      a `container:` that does not mount the runner's home read-only at the same path; and on a
-      first step or second path with no limit of its own, which prints `none`.
+      a `container:` that does not mount the runner's home read-only at the same path; on a
+      first step or second path with no limit of its own, which prints `none`; and on a step that
+      holds a timed install to the bound of a limit not the install's own `timeout-minutes`:
+      `ci-tools-proof.sh report`'s --limit-minutes, or the env entry <NAME>_LIMIT_MINUTES beside
+      the <NAME> that reads the install's outcome in tool-fallback-nowhere-controls.sh's step.
 
 TSV format for `check --limits <tsv>` (written by `limits`):
   Tab-separated, no quoting, with a header row naming at least `key` and `limit_minutes`; a line
@@ -282,24 +285,39 @@ class BoundSpec:
     note: str
     min_seconds: int  # the least bound that keeps a second attempt, which `limits` makes the bound no smaller than
     attempt_bound: int | None = None  # install-frozen-bun.sh's B, the bound `limits` makes smaller when it must
+    one_fetch: int | None = None  # the bound of one fetch's attempts, its longest ladder: a step's least (D15)
 
     @property
     def min_minutes(self) -> int:
         return max(2, math.ceil(self.bound_seconds / 60))
+
+    def least_minutes(self, job_minutes: int) -> int:
+        """The least limit the step is held to: its bound's minutes; or, where neither its bound nor the least that
+        keeps a second attempt fits below its job's limit less 1, one fetch's (D15), at most the job's limit less 1."""
+        if self.one_fetch is None or min(self.min_minutes, math.ceil(self.min_seconds / 60)) <= job_minutes - 1:
+            return self.min_minutes
+        return min(job_minutes - 1, max(2, math.ceil(self.one_fetch / 60)))
 
 
 # ci_tools_curl's ladder: curl 8.14.1 under `--retry 7 --retry-all-errors --retry-max-time 120` started its last
 # attempt at about 127 s against a local server that refused at once (measured 2026-12-05), so a ladder's new
 # attempts take 130 s, then that last attempt runs to the call's `--max-time`.
 LADDER_NEW_ATTEMPTS = 130
+# ci_tools_curl's window when the step sets no CI_TOOLS_RETRY_WINDOW, and the bounds that variable takes.
+RETRY_WINDOW, RETRY_WINDOW_LEAST = 120, 30
 # The max_time of every row of .github/ci-tools.yaml, each ci_tools_fetch ladder's `--max-time`.
 CI_TOOLS_MAX_TIME = 60
 
 
-def _ladders(*max_times: int) -> int:
-    """The seconds of ci_tools_curl ladders, one for each `--max-time` given: 130 s of new attempts, then a last
-    attempt of that max-time."""
-    return sum(LADDER_NEW_ATTEMPTS + t for t in max_times)
+def ladder(max_time: int, window: int = RETRY_WINDOW) -> int:
+    """The seconds of one ci_tools_curl ladder: new attempts for the window (CI_TOOLS_RETRY_WINDOW, 120 s by
+    default) and the 10 s past it in which curl still starts the last one, then that attempt's `--max-time`."""
+    return window + LADDER_NEW_ATTEMPTS - RETRY_WINDOW + max_time
+
+
+def _ladders(*max_times: int, window: int = RETRY_WINDOW) -> int:
+    """The seconds of ci_tools_curl ladders, one for each `--max-time` given, each under `window`."""
+    return sum(ladder(t, window) for t in max_times)
 
 
 def _second_attempts(*max_times: int) -> int:
@@ -307,8 +325,17 @@ def _second_attempts(*max_times: int) -> int:
     return sum(2 * t for t in max_times)
 
 
-_FETCH_ROW = _ladders(CI_TOOLS_MAX_TIME, CI_TOOLS_MAX_TIME)  # ci_tools_fetch of a row: its primary, then its second
-_FETCH_ROW_LEAST = _second_attempts(CI_TOOLS_MAX_TIME, CI_TOOLS_MAX_TIME)
+def step_window(env: Any) -> int | None:
+    """The CI_TOOLS_RETRY_WINDOW a step's `env:` sets, where it is a whole number of seconds ci_tools_curl takes;
+    None for a step that sets none, or one ci_tools_curl would refuse."""
+    value = env.get("CI_TOOLS_RETRY_WINDOW") if isinstance(env, dict) else None
+    window = _parse_int(value) if value is not None and not str(value).startswith("0") else None
+    return window if window is not None and RETRY_WINDOW_LEAST <= window <= RETRY_WINDOW else None
+
+
+_ROW_LADDERS = (CI_TOOLS_MAX_TIME, CI_TOOLS_MAX_TIME)  # ci_tools_fetch of a row: its primary, then its second
+_FETCH_ROW = _ladders(*_ROW_LADDERS)
+_FETCH_ROW_LEAST = _second_attempts(*_ROW_LADDERS)
 _ONE_SOURCE = _ladders(CI_TOOLS_MAX_TIME)  # ci_tools_fetch_fallback, or ci_tools_fetch_primary: one source
 _ONE_SOURCE_LEAST = _second_attempts(CI_TOOLS_MAX_TIME)
 
@@ -316,13 +343,15 @@ _ONE_SOURCE_LEAST = _second_attempts(CI_TOOLS_MAX_TIME)
 def _fetch_row_action(what: str) -> dict[str, Any]:
     """The row of an action that runs one ci_tools_fetch of a row whose primary and second source it can try."""
     return {"kind": "action", "bound_seconds": _FETCH_ROW, "min_seconds": _FETCH_ROW_LEAST, "case": "other work",
+            "ladders": _ROW_LADDERS,
             "note": f"{what}: ci_tools_fetch of one row, its primary and its second source, each (130 s of new "
                     f"attempts + {CI_TOOLS_MAX_TIME} s last attempt) + the unpack"}
 
 
 # BOUNDS: each action or command that bounds its own attempts, with its bound in seconds, the least bound that
 # keeps a second attempt, and its case: "alone" where the step runs it and nothing else, "other work" where the
-# step does more.
+# step does more. A row whose bound is ci_tools_curl ladders alone names their `--max-time`s as "ladders", and a
+# step that sets CI_TOOLS_RETRY_WINDOW takes those ladders under its own window (match_bound).
 BOUNDS: dict[str, dict[str, Any]] = {
     "install-frozen-bun.sh": {
         "kind": "command",
@@ -343,6 +372,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
     "install-omp": {
         "kind": "action",
         "bound_seconds": _ladders(60),
+        "ladders": (60,),
         "min_seconds": _second_attempts(60),
         "case": "other work",
         "note": "install-omp.sh (ci_tools_curl): 130 s of new attempts + 60 s last attempt + sha256/tar unpack",
@@ -351,7 +381,8 @@ BOUNDS: dict[str, dict[str, Any]] = {
     # libutempter0, tmux), each on ci_tools_curl's whole ladder with 10 s per attempt.
     "install-tmux": {
         "kind": "action",
-        "bound_seconds": 3 * (130 + 10),
+        "bound_seconds": _ladders(10, 10, 10),
+        "ladders": (10, 10, 10),
         "min_seconds": _second_attempts(10, 10, 10),
         "case": "other work",
         "note": ("install-noble-packages.sh tmux (ci_tools_curl): 3 packages x (130 s of new attempts + 10 s last "
@@ -360,6 +391,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
     "install-pgdg-key.sh": {
         "kind": "command",
         "bound_seconds": _ladders(30),
+        "ladders": (30,),
         "min_seconds": _second_attempts(30),
         "case": "other work",
         "note": "install-pgdg-key.sh (ci_tools_curl): 130 s of new attempts + 30 s last attempt + sha256/apt",
@@ -367,6 +399,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
     "go-install-archive.sh": {
         "kind": "command",
         "bound_seconds": _ladders(15, 45),
+        "ladders": (15, 45),
         "min_seconds": _second_attempts(15, 45),
         "case": "other work",
         "note": "go-install-archive.sh (ci_tools_curl): listing (130 + 15 s) + archive (130 + 45 s) + sha256/tar unpack",
@@ -409,6 +442,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
     "install-jj": {
         "kind": "action",
         "bound_seconds": _FETCH_ROW + _ONE_SOURCE,
+        "ladders": (*_ROW_LADDERS, CI_TOOLS_MAX_TIME),
         "min_seconds": _FETCH_ROW_LEAST + _ONE_SOURCE_LEAST,
         "case": "other work",
         "note": ("install-jj: ci_tools_fetch of the mise row (primary and second source) + ci_tools_fetch_fallback of "
@@ -418,6 +452,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
     "install-model-tools": {
         "kind": "action",
         "bound_seconds": 2 * _FETCH_ROW,
+        "ladders": 2 * _ROW_LADDERS,
         "min_seconds": 2 * _FETCH_ROW_LEAST,
         "case": "other work",
         "note": ("install-model-tools/install.sh: ci_tools_fetch of quint and quint-evaluator, each its primary and "
@@ -426,6 +461,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
     "install-model-tools java": {
         "kind": "action",
         "bound_seconds": 4 * _FETCH_ROW,
+        "ladders": 4 * _ROW_LADDERS,
         "min_seconds": 4 * _FETCH_ROW_LEAST,
         "case": "other work",
         "note": ("install-model-tools/install.sh with java: ci_tools_fetch of quint, quint-evaluator, temurin-jre and "
@@ -437,6 +473,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
     "setup-bun": {
         "kind": "action",
         "bound_seconds": _ONE_SOURCE,
+        "ladders": (CI_TOOLS_MAX_TIME,),
         "min_seconds": _ONE_SOURCE_LEAST,
         "case": "other work",
         "note": ("setup-bun: ci_tools_fetch_fallback from npm (130 s of new attempts + 60 s last attempt), + "
@@ -449,6 +486,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
     "ci-tools-proof.sh stage": {
         "kind": "command",
         "bound_seconds": 8 * _FETCH_ROW + 3 * _ONE_SOURCE,
+        "ladders": 8 * _ROW_LADDERS + 3 * (CI_TOOLS_MAX_TIME,),
         "min_seconds": 8 * _FETCH_ROW_LEAST + 3 * _ONE_SOURCE_LEAST,
         "case": "other work",
         "note": ("ci-tools-proof.sh stage: 19 ladders of 130 s of new attempts + 60 s last attempt over its 11 "
@@ -501,9 +539,10 @@ def _frozen_bun_bound(b: int, case: str, note: str = "") -> BoundSpec:
                      attempt_bound=b)
 
 
-def match_bound(uses: str, run: str, inputs: dict[str, Any] | None = None) -> BoundSpec | None:
+def match_bound(uses: str, run: str, inputs: dict[str, Any] | None = None, env: Any = None) -> BoundSpec | None:
     """The BoundSpec of a step that uses a BOUNDS action (with `inputs`, its `with:` map) or runs a BOUNDS command;
-    None for any other step."""
+    None for any other step. A row of ladders alone takes them under the CI_TOOLS_RETRY_WINDOW `env`, its `env:`
+    map, sets (step_window)."""
     m_local = LOCAL_ACTION.match(uses.strip())
     name: str | None = None
     if m_local:
@@ -527,8 +566,43 @@ def match_bound(uses: str, run: str, inputs: dict[str, Any] | None = None) -> Bo
     if name is None:
         return None
     entry = BOUNDS[name]
+    window = step_window(env) or RETRY_WINDOW
+    fetches = entry.get("ladders")
+    # One fetch's attempts: the longest of the step's ladders, under its window (D15).
+    one_fetch = ladder(max(fetches), window) if fetches else None
+    if fetches and window != RETRY_WINDOW:
+        return BoundSpec(name=name, bound_seconds=_ladders(*fetches, window=window), case=entry["case"],
+                         note=f"{entry['note']}, each ladder's new attempts in a CI_TOOLS_RETRY_WINDOW of {window} s",
+                         min_seconds=int(entry["min_seconds"]), one_fetch=one_fetch)
+    reads = registry_reads(run) if name == "registry-read" else None
+    if reads:
+        # Reads that name their own window take that, and each attempt its own --bound, so the least of them is
+        # the bound itself.
+        return BoundSpec(name=name, bound_seconds=sum(reads), case=entry["case"], min_seconds=sum(reads),
+                         note=f"{len(reads)} registry read(s), each started within its window "
+                              f"({' + '.join(f'{w} s' for w in reads)}) + surrounding step work")
     return BoundSpec(name=name, bound_seconds=int(entry["bound_seconds"]), case=entry["case"], note=entry["note"],
-                     min_seconds=int(entry["min_seconds"]))
+                     min_seconds=int(entry["min_seconds"]), one_fetch=one_fetch)
+
+
+_REGISTRY_CALL_RE = re.compile(r"\bregistry_read\b(.*)")
+_WINDOW_ARG_RE = re.compile(r"--window\s+(\d+)\b")
+
+
+def registry_reads(run: str) -> list[int] | None:
+    """The window of each registry_read call of a step's run text, where any names one with --window (gh-read.sh's
+    gh_read starts no new attempt past it); a call that names none, GH_READ_WINDOW's 120 s. None where no call
+    names a window: the row's own bound stands."""
+    windows: list[int] = []
+    named = False
+    for line in shell_lines(run):
+        for m in _REGISTRY_CALL_RE.finditer(line):
+            w = _WINDOW_ARG_RE.search(m.group(1))
+            named = named or w is not None
+            windows.append(int(w.group(1)) if w else RETRY_WINDOW)
+    return windows if named else None
+
+
 # ---------------------------------------------------------------------------
 # NETWORK_CLIENTS and the fetch classification tables
 # ---------------------------------------------------------------------------
@@ -1112,6 +1186,7 @@ class StepRecord:
     uses: str = ""  # the step's `uses`, for the reading's step kind and same-command rules
     run: str = ""  # the step's `run` text, for the same
     after_cut: bool = False  # a second path: it runs only on a guard's `cut == 'true'` (pairs), after a cut
+    shares: str | None = None  # the mapping it is in its file: a YAML anchor's steps of several jobs share one
 
 
 _JS_FETCH_RE = re.compile(r"\bfetch\(")
@@ -1317,7 +1392,7 @@ def inventory_steps(root: Path) -> list[StepRecord]:
                     job_lims = [360]
 
                 with_map = step.get("with")
-                bound = match_bound(uses, run, with_map if isinstance(with_map, dict) else None)
+                bound = match_bound(uses, run, with_map if isinstance(with_map, dict) else None, step.get("env"))
                 raw_step_timeout = step.get("timeout-minutes")
                 step_lims, step_status = _resolve_timeout(raw_step_timeout, app_legs)
                 if step_status == "resolved" and step_lims:
@@ -1351,6 +1426,7 @@ def inventory_steps(root: Path) -> list[StepRecord]:
                         uses=uses,
                         run=run,
                         after_cut=bool(_CUT_IF_RE.match(_condition(step))),
+                        shares=f"{rel_wf}#{id(step)}",
                     )
                 )
     return records
@@ -1471,10 +1547,11 @@ def cmd_check(args: argparse.Namespace) -> int:
             failures.append(
                 f"{where}: limit {r.own_limit}m is not at least 1 minute below smallest applicable job limit {min_job}m"
             )
-        if r.bound is not None and r.own_limit < r.bound.min_minutes:
+        least = r.bound.least_minutes(min_job) if r.bound is not None else 0
+        if r.bound is not None and r.own_limit < least:
             failures.append(
                 f"{where}: limit {r.own_limit}m is below bound {r.bound.name} "
-                f"({r.bound.bound_seconds}s -> min {r.bound.min_minutes}m)"
+                f"({r.bound.bound_seconds}s -> min {least}m)"
             )
         if expected is not None:
             if r.key not in expected:
@@ -2054,11 +2131,18 @@ def cmd_pairs(args: argparse.Namespace) -> int:
                     continue
                 installs += 1
                 step_id = str(step.get("id") or "").strip()
+                own = _parse_int(step.get("timeout-minutes"))
                 readers = []
                 if step_id:
                     read = re.compile(rf"\bsteps\.{re.escape(step_id)}\.(?:outcome|conclusion)\b")
                     readers = [f"step {n + 1} ({step_display_name(s)})" for n, s in enumerate(steps)
                                if n > k and read.search(json.dumps(s, default=str))]
+                    for n in range(k + 1, len(steps)):
+                        given = _given_limit(steps[n], read)
+                        if given is not None and (_parse_int(given[1]) is None or _parse_int(given[1]) != own):
+                            failures.append(f"{label(n)}: holds {label(k)} to the bound of a limit of {given[1]} "
+                                            f"minutes ({given[0]}), and that install's own limit is {_minutes(own)}: "
+                                            f"the bound a timed install is read against follows its own limit")
                 if readers:
                     read_by = "; ".join(readers)
                 elif _continues_on_error(step):
@@ -2073,6 +2157,31 @@ def cmd_pairs(args: argparse.Namespace) -> int:
     print(f"# {pairs} pair(s) of a first step and a second path to its source, {installs} tool-fallback install(s), "
           f"{len(failures)} failure(s)")
     return 1 if failures else 0
+
+
+# The two readers of a timed install of ci-job-tool-fallback.yaml that hold it to a bound derived from its own limit
+# (`.github/scripts/ci-tools-proof.sh#install_bound`): `report`, given the limit as --limit-minutes, and the control
+# over the installs with nowhere to go, given it as the env entry <NAME>_LIMIT_MINUTES beside the <NAME> that reads
+# the install's outcome.
+_REPORT_RE = re.compile(r"\bci-tools-proof\.sh\s+report\b")
+_NOWHERE_RE = re.compile(r"\btool-fallback-nowhere-controls\.sh\b")
+_LIMIT_ARG_RE = re.compile(r"--limit-minutes[= ](\S+)")
+
+
+def _given_limit(step: dict[str, Any], read: re.Pattern[str]) -> tuple[str, str] | None:
+    """Where a step that holds an install to the bound of its limit names that limit, and the limit it names: `report`'s
+    --limit-minutes, or the control's env entry <NAME>_LIMIT_MINUTES beside the <NAME> that reads the install's outcome
+    (`missing` where it names none); None for any other step."""
+    run = str(step.get("run") or "")
+    if _REPORT_RE.search(run) and read.search(run):
+        m = _LIMIT_ARG_RE.search(run)
+        return "its --limit-minutes", m.group(1) if m else "missing"
+    env = step.get("env") if isinstance(step.get("env"), dict) else {}
+    if _NOWHERE_RE.search(run):
+        for name, value in env.items():
+            if read.search(str(value)):
+                return f"its env's {name}_LIMIT_MINUTES", str(env.get(f"{name}_LIMIT_MINUTES", "missing"))
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -3322,6 +3431,12 @@ ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
     _by_name("release.yaml", "worker_image_release", "Tag the worker image with the legion version",
              "be299c5aa put the tag's read-back behind release-push.sh registry-read, and 0dceb4f2e reads it again on "
              "manifest unknown after the write"),
+    # Each report step passes its install's own limit as --limit-minutes, so its case's bound follows that limit.
+    *(_by_name("ci-job-tool-fallback.yaml", "tool-fallback", f"Read the {case} case",
+               "INFRA-7846 passes the install's own limit to ci-tools-proof.sh report as --limit-minutes")
+      for case in (f"{tool}-{source}" for tool in ("jj", "crane", "changie", "bun", "elan", "uv", "pulumi-docker",
+                                                   "pulumi-cli", "helm", "gotestsum")
+                   for source in ("primary", "second-source"))),
 )
 _ALIAS_MAP = {(f".github/workflows/{file}", job, old): (new, why) for file, job, old, new, why in ALIASES}
 
@@ -3930,7 +4045,7 @@ def rule_limit(longest: float, job_minutes: int | None) -> LimitCalc:
 
 def bounded_limit(bound: int, case: str, longest: float | None, job_minutes: int | None,
                   attempt_bound: int | None = None, other: float | None = None,
-                  minimum: int | None = None) -> LimitCalc:
+                  minimum: int | None = None, one_fetch: int | None = None) -> LimitCalc:
     """A step that bounds its own attempts: ceil(bound / 60) minutes where it runs its bounded command alone, and
     ceil((bound + 1.5 x longest) / 60) where it does other work too (`other` seconds in place of 1.5 x longest where
     the step has no successful run); both at least 2. Where that does not fit below the job's limit less 1, the job's
@@ -3938,7 +4053,10 @@ def bounded_limit(bound: int, case: str, longest: float | None, job_minutes: int
     step takes smaller bounds that fit, named with its bounds before and after (a smaller B for install-frozen-bun.sh
     <B>, whose bound is 2 x (B + 5) + 10 s), down to `minimum`, the least bound that keeps a second attempt (by
     default 2 x (90 + 5) + 10 s for install-frozen-bun.sh, 90 s being the B its controls proved, and the bound itself
-    for any other). Where only a bound below that least fits, the step goes to the architect. The calc's
+    for any other). Where only a bound below that least fits, a step whose fetches name `one_fetch`, the bound of
+    one fetch's attempts, takes ceil((one_fetch + 1.5 x longest) / 60), at least 2 and at most the job's limit less 1,
+    its fetches trying again only within that limit (D15,
+    dispatch://INFRA-7846/comment/963d6675-4fec-45a2-b52e-862aa83d874f); any other goes to the architect. The calc's
     attempt_bound is the B the step takes: `attempt_bound`, or the smaller one that fits."""
     frozen = BOUNDS["install-frozen-bun.sh"]
     if minimum is None:
@@ -3966,6 +4084,12 @@ def bounded_limit(bound: int, case: str, longest: float | None, job_minutes: int
         before, after, least = f"bounds of {bound} s", f"bounds of at most {new} s", f"{minimum} s"
     where = f"does not fit below the job's limit less 1 ({job_minutes - 1} min)"
     stays = f"the job's limit stays {job_minutes}, since no job's limit rises"
+    if new < minimum and one_fetch is not None:
+        one = _limit(one_fetch + second, job_minutes, f"{one_fetch} s (one fetch) + " + (
+            f"{other:g} s" if other is not None else f"1.5 × {longest or 0:g} s"))
+        one.note = (f"{before} {where}, and a bound below {least} keeps no second attempt: it takes the bound of one "
+                    f"fetch's attempts, {one_fetch} s, and its fetches try again only within its limit (D15); {stays}")
+        return one
     if new < minimum:
         calc.note = (f"{before} {where}, and a bound below {least} keeps no second attempt: it goes to the "
                      f"architect before it changes; {stays}")
@@ -4269,7 +4393,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
             # A step whose runs give no other work (no_sample) takes its bounds alone.
             calc = bounded_limit(bound, "alone" if ns else r.bound.case, sample.seconds if sample else None,
                                  job_limit, fb.b if fb else r.bound.attempt_bound,
-                                 None if sample is not None else other, r.bound.min_seconds)
+                                 None if sample is not None else other, r.bound.min_seconds, r.bound.one_fetch)
         elif sample is not None:
             rule, calc = "1.5x", rule_limit(sample.seconds, job_limit)
         else:
@@ -4298,6 +4422,31 @@ def cmd_limits(args: argparse.Namespace) -> int:
             named.append((fallback.split(" ", 1)[0], said))
         if r.bound is not None:
             named.append(("bounded", said + (f"; {calc.note}" if calc.note else "")))
+
+    # A step a YAML anchor shares between jobs (release-envoy-listener.yaml's twin jobs) is one mapping in the file,
+    # so it carries one limit: the largest of its jobs', where that fits below each of their limits less 1.
+    shared: dict[str, list[int]] = {}
+    for n, r in enumerate(records):
+        if r.shares is not None and str(rows[n].get("limit_minutes")).isdigit():
+            shared.setdefault(r.shares, []).append(n)
+    for members in shared.values():
+        if len(members) < 2:
+            continue
+        top = max(members, key=lambda n: rows[n]["limit_minutes"])
+        names = ", ".join(_step_name(records[n]) for n in members)
+        for n in members:
+            row, job_limit = rows[n], rows[n]["job_limit"]
+            if isinstance(job_limit, int) and rows[top]["limit_minutes"] > job_limit - 1:
+                row["note"] = "; ".join(x for x in (row.get("note"), f"one mapping, through a YAML anchor, with "
+                                        f"{names}, whose largest limit does not fit below this job's less 1") if x)
+                status = 1
+                continue
+            if n != top:
+                row.update(limit_minutes=rows[top]["limit_minutes"], arithmetic=rows[top]["arithmetic"])
+            row["note"] = "; ".join(x for x in (row.get("note"), f"one mapping, through a YAML anchor, with {names}: "
+                                    f"it carries the largest of their limits, {rows[top]['limit_minutes']} min") if x)
+        named.append(("shared", f"{names}: one mapping through a YAML anchor, limit {rows[top]['limit_minutes']} min "
+                                f"({rows[top]['arithmetic']})"))
 
     print("\t".join(LIMITS_COLUMNS))
     for row in rows:

@@ -51,14 +51,17 @@ jobs:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 45 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 5 # 190 s + 1.5 × 56 s
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 32 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -67,6 +70,7 @@ jobs:
       # go-envoy: the listener and natsd e2e-local.sh builds.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 17 s
         with:
           path: |
             ~/go/pkg/mod
@@ -112,10 +116,12 @@ jobs:
     timeout-minutes: 46
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 74 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 34 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -124,6 +130,7 @@ jobs:
       # go-envoy: the listener and natsd e2e-refill.sh builds, as envoy-e2e-local's e2e-local.sh
       # does.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 13 s
         with:
           path: |
             ~/go/pkg/mod

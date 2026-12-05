@@ -1039,8 +1039,12 @@ done
 for read in $browser_reads; do
   job=${read%%:*}
   what=${read#*:}
-  check "the $what read of $job, the guard that looks for its name and limit, and the second read, each 2 minutes" \
-    "$(contains "$out" "^pair	$browser::$job	first=step [0-9]* (Download the $what, first read) limit=2m	guard=step [0-9]* (.*) looks for 'Download the $what, first read' after 2m	second=step [0-9]* (Download the $what again, after a first attempt that did not complete) limit=2m$")"
+  # The first read's limit is the reading's (the binaries' are 3 minutes, 1.5 x 117 s), so the
+  # guard is held to that limit, whatever it is.
+  line=$(grep "^pair	$browser::$job	first=step [0-9]* (Download the $what, first read) " <<<"$out" || true)
+  first=$(sed -n 's/.* limit=\([0-9]*\)m	guard=.*/\1/p' <<<"$line")
+  check "the $what read of $job, the guard that looks for its name and limit, and the second read" \
+    "$(contains "$line" "^pair	$browser::$job	first=step [0-9]* (Download the $what, first read) limit=${first}m	guard=step [0-9]* (.*) looks for 'Download the $what, first read' after ${first}m	second=step [0-9]* (Download the $what again, after a first attempt that did not complete) limit=[0-9]*m$")"
 done
 
 echo "case: pairs lists each tool-fallback install with what reads its outcome"
@@ -1052,15 +1056,41 @@ for file in ci-job-tool-fallback.yaml ci-job-tool-fallback-arm.yaml; do
 done
 fallback='\.github/workflows/ci-job-tool-fallback\.yaml::tool-fallback'
 check "jj-primary is read by its own report step" \
-  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./\.github/actions/install-jj) id=jj-primary	limit=11m	read by: step [0-9]* (Read the jj-primary case)$")"
+  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./\.github/actions/install-jj) id=jj-primary	limit=[0-9][0-9]*m	read by: step [0-9]* (Read the jj-primary case)$")"
 check "crane-second-source is read by its own report step" \
-  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./\.github/actions/install-crane) id=crane-second-source	limit=11m	read by: step [0-9]* (Read the crane-second-source case)$")"
+  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./\.github/actions/install-crane) id=crane-second-source	limit=[0-9][0-9]*m	read by: step [0-9]* (Read the crane-second-source case)$")"
 check "the merge base's crane install, with nowhere to go, is read by the step that reads the nine together" \
-  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./base/\.github/actions/install-crane) id=base-crane	limit=11m	read by: step [0-9]* (Check all nine installs with nowhere to go failed, and failed in their own time)$")"
+  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./base/\.github/actions/install-crane) id=base-crane	limit=[0-9][0-9]*m	read by: step [0-9]* (Check all nine installs with nowhere to go failed, and failed in their own time)$")"
 check "the head's helm install, which must pass, is read by nothing and fails the job when it fails" \
-  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./\.github/actions/install-helm)	limit=11m	read by: nothing: it does not continue on error, so the job fails when it fails$")"
+  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./\.github/actions/install-helm)	limit=[0-9][0-9]*m	read by: nothing: it does not continue on error, so the job fails when it fails$")"
 check "the arm file's setup-bun installs are read by nothing and fail the job when they fail" \
-  "$(is "$(grep -c '^install	\.github/workflows/ci-job-tool-fallback-arm\.yaml::tool-fallback-arm	step [0-9]* (Run \./\.github/actions/setup-bun)	limit=11m	read by: nothing: it does not continue on error, so the job fails when it fails$' <<<"$real_pairs" || true)" 2)"
+  "$(is "$(grep -c '^install	\.github/workflows/ci-job-tool-fallback-arm\.yaml::tool-fallback-arm	step [0-9]* (Run \./\.github/actions/setup-bun)	limit=[0-9][0-9]*m	read by: nothing: it does not continue on error, so the job fails when it fails$' <<<"$real_pairs" || true)" 2)"
+check "every report step and the control hold each timed install to the bound of its own limit" \
+  "$(is "$(grep -c 'the bound a timed install is read against follows its own limit' <<<"$real_pairs" || true)" 0)"
+
+echo "case: a reader that holds a timed install to another limit than its own fails pairs"
+# The head's tool-fallback job with two installs' own limits raised by one minute: one a case
+# `report` reads, one the control reads among the nine with nowhere to go.
+root=$(fixture reader-limits)
+python3 - "$repo_root/.github/workflows/ci-job-tool-fallback.yaml" "$root/.github/workflows/ci-job-tool-fallback.yaml" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+for step_id in ("crane-second-source", "base-bun"):
+    pattern = re.compile(rf"(      - id: {step_id}\n(?:        [^\n]*\n)*?        timeout-minutes: )(\d+)")
+    text, n = pattern.subn(lambda m: f"{m.group(1)}{int(m.group(2)) + 1}", text, count=1)
+    if n != 1:
+        sys.exit(f"no timeout-minutes of the step {step_id}")
+open(sys.argv[2], "w").write(text)
+PY
+run_tool "$root" pairs
+check "pairs exits 1" "$(is "$status" 1)"
+check "names the report step that reads crane-second-source against the limit it no longer has" \
+  "$(contains "$out" "^FAIL: $fallback step [0-9]* (Read the crane-second-source case): holds $fallback step [0-9]* (Run \./\.github/actions/install-crane) to the bound of a limit of [0-9]* minutes (its --limit-minutes), and that install's own limit is [0-9]*m: ")"
+check "names the control, through BUN_LIMIT_MINUTES" \
+  "$(contains "$out" "^FAIL: $fallback step [0-9]* (Check all nine installs with nowhere to go failed, and failed in their own time): holds $fallback step [0-9]* (Run \./base/\.github/actions/setup-bun) to the bound of a limit of [0-9]* minutes (its env's BUN_LIMIT_MINUTES), and that install's own limit is [0-9]*m: ")"
+check "and nothing else" "$(is "$(grep -c '^FAIL: ' <<<"$out" || true)" 2)"
 
 echo "case: a second path on outcome alone fails pairs"
 run_tool "$parent_root" pairs
@@ -1796,6 +1826,41 @@ echo "case: a bounded step with other work adds 1.5 times its longest run"
 check "install-omp, 120 + 60 s and 31 s, gives 4" "$(is "$(calc 'sl.bounded_limit(180, "other work", 31, 360).final')" 4)"
 check "install-zsh, 2 x 22 s and 34 s, gives 2" "$(is "$(calc 'sl.bounded_limit(44, "other work", 34, 360).final')" 2)"
 check "the arithmetic it prints" "$(is "$(calc 'sl.bounded_limit(44, "other work", 34, 360).arithmetic')" "44 s + 1.5 × 34 s")"
+
+echo "case: a step that sets CI_TOOLS_RETRY_WINDOW is sized from its ladders under that window"
+jj_bound() { calc "sl.match_bound('./.github/actions/install-jj', '', None, $1).bound_seconds"; }
+check "install-jj's three ladders under the whole window: 3 x (120 + 10 + 60 s) = 570 s" "$(is "$(jj_bound None)" 570)"
+check "under a window of 105 s: 3 x (105 + 10 + 60 s) = 525 s" "$(is "$(jj_bound "{'CI_TOOLS_RETRY_WINDOW': 105}")" 525)"
+check "a window ci_tools_curl refuses sizes nothing of its own: 570 s" \
+  "$(is "$(jj_bound "{'CI_TOOLS_RETRY_WINDOW': 121}") $(jj_bound "{'CI_TOOLS_RETRY_WINDOW': '045'}")" "570 570")"
+check "a row that is no ladder keeps its bound: a registry read's 120 s" \
+  "$(is "$(calc "sl.match_bound('', 'release-push.sh registry-read x', None, {'CI_TOOLS_RETRY_WINDOW': 60}).bound_seconds")" 120)"
+check "the real tree's contracts install-jj sets 105 s, and is bounded at 525 s" \
+  "$(is "$(calc "[r.bound.bound_seconds for r in sl.inventory_steps(sl.Path('$repo_root')) if r.key == '.github/workflows/ci-job-contracts.yaml::contracts::uses:./.github/actions/install-jj::1']")" "[525]")"
+
+echo "case: a step whose bound keeps no second attempt below its job's limit less 1 takes one fetch's bound (D15)"
+# The step is 1.5 times its longest run plus the bound of one fetch's attempts (a ci_tools ladder,
+# 130 s of new attempts and a last one of 60 s), at least 2 minutes and at most its job's less 1.
+check "install-crane's two ladders, 380 s, under a 3-minute job: 190 s + 1.5 x 2 s -> 2 minutes" \
+  "$(is "$(calc 'sl.bounded_limit(380, "other work", 2, 3, None, None, 240, 190).final')" 2)"
+check "the stage step's 3610 s under a 22-minute job: 190 s + 1.5 x 73 s -> 5 minutes, not 21" \
+  "$(is "$(calc 'sl.bounded_limit(3610, "other work", 73, 22, None, None, 2280, 190).final')" 5)"
+check "and its arithmetic and note name the one fetch" \
+  "$(contains "$(calc 'sl.bounded_limit(3610, "other work", 73, 22, None, None, 2280, 190)')" "190 s (one fetch) + 1.5 × 73 s.*one fetch's attempts, 190 s.*D15")"
+check "one fetch's bound is held to the job's limit less 1" \
+  "$(is "$(calc 'sl.bounded_limit(3610, "other work", 400, 5, None, None, 2280, 190).final')" 4)"
+check "a step with no fetch bound still goes to the architect" \
+  "$(contains "$(calc 'sl.bounded_limit(380, "other work", 2, 3, None, None, 240).note')" "goes to the architect")"
+check "check holds such a step to one fetch's minutes, not its whole bound's" \
+  "$(is "$(calc "sl.match_bound('./.github/actions/install-crane', '', None, None).least_minutes(3)") $(calc "sl.match_bound('./.github/actions/install-crane', '', None, None).least_minutes(10)")" "2 7")"
+
+echo "case: registry reads that name a window are sized from those windows"
+check "one read of 60 s" \
+  "$(is "$(calc "sl.match_bound('', 'registry_read --bound 20 --window 60 crane config x', None, None).bound_seconds")" 60)"
+check "two reads of 40 s" \
+  "$(is "$(calc "sl.match_bound('', 'a=\$(registry_read --bound 20 --window 40 crane manifest x)\nb=\$(registry_read --window 40 crane manifest y)', None, None).bound_seconds")" 80)"
+check "a read that names none beside one that does takes GH_READ_WINDOW's 120 s" \
+  "$(is "$(calc "sl.match_bound('', 'registry_read --window 40 crane manifest x\nregistry_read crane manifest y', None, None).bound_seconds")" 160)"
 
 echo "case: a step whose bound does not fit below its job's limit less 1 takes smaller bounds that fit"
 check "install-frozen-bun.sh 150 in a 6-minute job takes 5" "$(is "$(calc 'sl.bounded_limit(320, "alone", None, 6, 150).final')" 5)"

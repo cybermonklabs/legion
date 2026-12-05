@@ -29,6 +29,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   broker-multiprocess:
     runs-on: ubuntu-24.04-arm
@@ -55,9 +56,11 @@ jobs:
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 72 s
         with:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 3 # 1.5 × 95 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -65,10 +68,11 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 7 # 380 s + 1.5 × 10 s
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 5 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}

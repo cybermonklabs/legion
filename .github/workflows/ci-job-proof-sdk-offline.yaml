@@ -58,9 +58,11 @@ jobs:
       FAULT_HOSTS: api.github.com,codeload.github.com,objects.githubusercontent.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 43 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 28 s
 
       # .github/scripts/ci-fault-proxy.py is Python 3 from the runner image and installs nothing.
       # `--port 0` takes a free port from the kernel and `--port-file` is written, whole and by

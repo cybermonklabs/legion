@@ -58,6 +58,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   private-names-port:
     runs-on: ubuntu-24.04-arm
@@ -71,12 +72,14 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 9 # 1.5 × 341 s
         with:
           persist-credentials: false
 
       # The Go the build runs under, from the module it builds in. No cache: the header says why,
       # and setup-go caches nothing in any job of ci.yaml.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 39 s
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl

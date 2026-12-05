@@ -190,21 +190,21 @@ jobs:
       # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        timeout-minutes: 3
+        timeout-minutes: 2
         with:
           path: .git
           key: changes-git-${{ runner.os }}-${{ runner.arch }}
       # why: .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 3
+        timeout-minutes: 2
         with:
           persist-credentials: false
       # why: .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs (no Go cache)
       - name: Install the Go packages/daemon/go.mod names
-        timeout-minutes: 3
+        timeout-minutes: 7
         run: .github/scripts/go-install-archive.sh packages/daemon/go.mod
       - name: Setup Bun
-        timeout-minutes: 3
+        timeout-minutes: 5
         uses: ./.github/actions/setup-bun
       - name: Install dependencies
         timeout-minutes: 4
@@ -213,9 +213,9 @@ jobs:
       - name: Find the commit this run's change is measured against
         id: base
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
-        timeout-minutes: 3
+        timeout-minutes: 2
         env:
-          STEP_TIMEOUT_MINUTES: 3
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -224,15 +224,15 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
       - if: github.event.merge_group.base_sha || steps.base.outputs.sha
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        timeout-minutes: 3
+        timeout-minutes: 2
         with:
           path: ${{ runner.temp }}/ci-filters-base
           key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
       - name: Compute every filter from what each job reads
         id: generate
-        timeout-minutes: 9
+        timeout-minutes: 3
         env:
-          STEP_TIMEOUT_MINUTES: 9
+          STEP_TIMEOUT_MINUTES: 3
           CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
           CI_FILTERS_BASE_COMPUTED: ${{ runner.temp }}/ci-filters-base
         run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
@@ -300,11 +300,14 @@ jobs:
       # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources and
       # the ci-ok-report action, so the .github cone is the whole checkout it needs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           sparse-checkout: .github
           persist-credentials: false
       - name: Check this change against every approved or queued priority pull request
+        timeout-minutes: 2
         env:
+          STEP_TIMEOUT_MINUTES: 2
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/priority-conflicts.sh
       - name: Report ci-ok when this job decides a merge-group run
@@ -1004,6 +1007,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -1012,7 +1016,9 @@ jobs:
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
         if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
+        timeout-minutes: 2
         env:
+          STEP_TIMEOUT_MINUTES: 2
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
@@ -1030,6 +1036,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           persist-credentials: false
 
@@ -1049,10 +1056,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           sparse-checkout: .github
           persist-credentials: false
       - name: Warn about added changelog fragments
+        timeout-minutes: 2
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
           .github/scripts/check-changelog-fragments.py "$base" HEAD
@@ -1070,10 +1081,13 @@ jobs:
     steps:
       # why: .github/ci-notes/ci.md#what-the-cancel-started-job-checks-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           sparse-checkout: .github
           persist-credentials: false
-      - env:
+      - timeout-minutes: 2
+        env:
+          STEP_TIMEOUT_MINUTES: 2
           GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
@@ -1151,6 +1165,7 @@ jobs:
     steps:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -1195,9 +1210,9 @@ jobs:
       # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
       - name: Hold a failing verdict until this group is the front of the queue
         if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
-        timeout-minutes: 175
+        timeout-minutes: 91
         env:
-          STEP_TIMEOUT_MINUTES: 175 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 91 # this step's timeout-minutes, for gh-read.sh's wait
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
           BASE_REF: ${{ github.event.merge_group.base_ref }}

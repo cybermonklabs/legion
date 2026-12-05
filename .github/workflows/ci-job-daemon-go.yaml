@@ -90,6 +90,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # The plain step's legs, each over its share of .github/go-legs.yaml's daemon-go packages; the
   # last also runs the steps no leg splits.
@@ -155,11 +156,13 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 79 s
         with:
           persist-credentials: false
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 3 # 1.5 × 102 s
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -167,10 +170,12 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 7 # 380 s + 1.5 × 16 s
 
       # go-daemon, shared with typecheck, plugin-pack, step-models-chain and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 9 # 1.5 × 321 s
         with:
           path: |
             ~/go/pkg/mod
@@ -183,24 +188,27 @@ jobs:
       # proof's boot needs (`scripts/e2e/stage1-skeleton.sh#tmux is required`).
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
-        timeout-minutes: 5
+        timeout-minutes: 9 # 420 s + 1.5 × 54 s
         uses: ./.github/actions/install-tmux
 
       # The workspace and boundary tests drive a real jj, the one the worker image ships (its
       # working-copy filters are among what they plant), and the daemon resolves jj at boot and
       # refuses to start without it.
       - uses: ./.github/actions/install-jj
+        timeout-minutes: 12 # 570 s + 1.5 × 67 s
 
       # internal/podsafety's baseline test and the pod agent's argv test run the Oh My Pi the worker
       # image ships, and refuse on GitHub Actions without one. The pin is read from
       # .omp-pin, the repository's one copy of it (.github/actions/install-omp).
       - uses: ./.github/actions/install-omp
+        timeout-minutes: 4 # 190 s + 1.5 × 31 s
 
       # internal/runtime/sandbox's uv link-mode test installs a wheel with the uv the worker image
       # ships, and refuses on GitHub Actions without one (.github/actions/install-uv). The action
       # takes that uv from the `uv` row of .github/ci-tools.yaml, which check-ci-tools.sh holds to
       # the image's own ARG UV_VERSION; main's #3280 moved the address and the checksum there.
       - uses: ./.github/actions/install-uv
+        timeout-minutes: 7 # 380 s + 1.5 × 13 s
 
       # The NATS tests of the plain step's packages (internal/admit, internal/natsauth,
       # internal/workflow and the testnats package itself) start testnats.Image, the clustered
@@ -211,6 +219,7 @@ jobs:
       # starts it.
       - name: Pull the NATS and PgBouncer test container images
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 8 # 120 s + 1.5 × 214 s
         with:
           consts: |
             packages/daemon/internal/testnats/nats.go Image
@@ -219,7 +228,7 @@ jobs:
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
@@ -261,6 +270,7 @@ jobs:
       - name: Pull the PostgreSQL 16 test container image
         if: matrix.leg == 2
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 6 # 120 s + 1.5 × 125 s
         with:
           consts: |
             packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
@@ -305,6 +315,9 @@ jobs:
       - name: Stamp HEAD's contract entries in main's merge order
         if: matrix.leg == 3
         id: contract-order
+        timeout-minutes: 2 # 1.5 × 25 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           head=$(git rev-parse HEAD)
           source ../../.github/scripts/gh-read.sh
@@ -348,9 +361,11 @@ jobs:
       # the wall time there.
       - name: Forced-order tests of the daemon on the hooked nats-server the module links
         if: matrix.leg == 2
+        timeout-minutes: 2 # 1.5 × 46 s
         run: packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/
       - name: Forced-order tests of the daemon on the hooked nats-server v2.15.3
         if: matrix.leg == 2
+        timeout-minutes: 2 # 1.5 × 43 s
         run: packages/envoy/scripts/forced-order.sh -C packages/daemon -server 2.15.3 ./internal/testnats/
 
       # The proof builds the daemon's ./cmd/legion and boots it against the Postgres above, so it
@@ -359,6 +374,7 @@ jobs:
       # this split exists to shrink.
       - name: Stage 1 live proof
         if: matrix.leg == 2
+        timeout-minutes: 2 # 1.5 × 27 s
         run: bash scripts/e2e/stage1-skeleton.sh
 
       # Keep each Go run's test2json events, including on failure.
@@ -441,11 +457,13 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3 # 1.5 × 102 s
         with:
           persist-credentials: false
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 3 # 1.5 × 90 s
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -453,10 +471,12 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 8 # 380 s + 1.5 × 64 s
 
       # go-daemon, which holds the race build of these five packages too (ci-caches.yaml).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 7 # 1.5 × 280 s
         with:
           path: |
             ~/go/pkg/mod
@@ -467,7 +487,7 @@ jobs:
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 5 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
@@ -489,7 +509,7 @@ jobs:
       # internal/daemon's tests boot the daemon on the tmux runtime, which resolves tmux.
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
-        timeout-minutes: 5
+        timeout-minutes: 9 # 420 s + 1.5 × 53 s
         uses: ./.github/actions/install-tmux
 
       # internal/launcher's TestPGDisk tests run the worker image's real legion-testpg, each on a
@@ -511,7 +531,7 @@ jobs:
       # and the install.
       - name: Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)
         if: matrix.leg == 4
-        timeout-minutes: 5
+        timeout-minutes: 9 # 160 s + 1.5 × 253 s
         run: |
           .github/scripts/install-pgdg-key.sh
           echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
@@ -523,16 +543,19 @@ jobs:
       # internal/launcher's workspace-bundle and git-lock tests drive the real jj and its
       # working-copy filters (testbin.RequireJJFilters).
       - uses: ./.github/actions/install-jj
+        timeout-minutes: 12 # 570 s + 1.5 × 67 s
 
       # internal/daemon's TestThePromptReferenceProbeOnTheRealOhMyPi runs the pinned Oh My Pi
       # (testbin.OMP), and refuses on GitHub Actions without one.
       - uses: ./.github/actions/install-omp
+        timeout-minutes: 4 # 190 s + 1.5 × 17 s
 
       # internal/daemon's and internal/intake's NATS tests start testnats.Image, internal/intake's
       # refusal test SkippingImage (nats:2.10), and internal/daemon's grant test Envoy's Image and
       # HubImage (packages/envoy/testnatsimages), pulled first for the reason the action gives.
       - name: Pull the NATS test container images
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 6 # 120 s + 1.5 × 135 s
         with:
           consts: |
             packages/daemon/internal/testnats/nats.go Image

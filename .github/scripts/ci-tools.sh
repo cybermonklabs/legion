@@ -604,6 +604,10 @@ ci_tools__tempfile() {
 # started its last attempt at about 127 s (`.github/scripts/step-limits.py#LADDER_NEW_ATTEMPTS`),
 # and that attempt runs to its `--max-time`. Self-contained so `export -f ci_tools_curl` needs no
 # second helper.
+# The window is 120 s unless the step sets CI_TOOLS_RETRY_WINDOW, a whole number of seconds from
+# 30 to 120, which a step whose job's limit leaves no room for the whole window sets shorter
+# (`.github/ci-notes/step-limits.md#the-reading`); `.github/scripts/step-limits.py#ladder` sizes
+# the step from the same window. Any other value makes no request and returns 2, naming it.
 ci_tools_curl() {
   local file=$1 max_time=$2 url=$3
   shift 3
@@ -611,7 +615,14 @@ ci_tools_curl() {
   if [ -n "$held" ]; then
     IFS= read -r -d '' body_in || true
   fi
-  local window=120 waits=(5 10 20 40) retry=0 elapsed=0 wait before
+  local window=${CI_TOOLS_RETRY_WINDOW:-120} waits=(5 10 20 40) retry=0 elapsed=0 wait before
+  case $window in
+    '' | *[!0-9]* | 0*) window=invalid ;;
+  esac
+  if [ "$window" = invalid ] || [ "$window" -lt 30 ] || [ "$window" -gt 120 ]; then
+    echo "ci-tools: CI_TOOLS_RETRY_WINDOW is '${CI_TOOLS_RETRY_WINDOW-}', and the window a ladder may start a new attempt in is a whole number of seconds from 30 to 120, so no request was made" >&2
+    return 2
+  fi
   local answer status code
   while :; do
     before=$SECONDS

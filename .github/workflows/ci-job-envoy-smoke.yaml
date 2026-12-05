@@ -29,6 +29,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   envoy-smoke:
     runs-on: ubuntu-24.04
@@ -45,10 +46,12 @@ jobs:
       ENVOY_SMOKE_HELD_PORT_IMAGE: legion-envoy-smoke-heldport:${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 47 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 51 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -56,6 +59,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 7 # 380 s + 1.5 × 15 s
       # go-envoy-smoke holds what this job's three go commands compile: the smoke test in
       # packages/envoy's own workspace, and envoy-infra's host live tests and plugin in the infra
       # module's go.work, whose dependencies (the Pulumi SDKs among them) took 182 s of the live
@@ -64,6 +68,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5 # 1.5 × 163 s
         with:
           path: |
             ~/go/pkg/mod
@@ -89,6 +94,7 @@ jobs:
         working-directory: packages/envoy
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 8 # 120 s + 1.5 × 214 s
         with:
           consts: packages/envoy/internal/testnats/nats.go HubImage
           images: ${{ steps.base-images.outputs.images }}
@@ -160,6 +166,7 @@ jobs:
       # installed.
       - name: Install the Pulumi CLI
         uses: ./.github/actions/install-pulumi
+        timeout-minutes: 8 # 380 s + 1.5 × 65 s
       # The `pulumi-docker` row of .github/ci-tools.yaml pins the version and the sha256 of that
       # tarball, and .github/scripts/check-ci-tools.sh holds the row's version to
       # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live
@@ -171,6 +178,7 @@ jobs:
       - name: Download the docker provider plugin the live tests install
         id: docker-plugin
         uses: ./.github/actions/install-docker-plugin
+        timeout-minutes: 7 # 380 s + 1.5 × 3 s
       # The live tests build container images on this runner's disk, and a job that runs out of
       # space says only that it did. The pair around the step measures it, and measures the two
       # readings beside it: `start` prints what each file system the job writes to has free and

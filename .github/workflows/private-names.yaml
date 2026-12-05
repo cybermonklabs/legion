@@ -15,6 +15,7 @@ concurrency:
 # The job declares what it needs; nothing runs under this default.
 permissions: {}
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
   private-names:
@@ -37,12 +38,14 @@ jobs:
     steps:
       - name: Check out main's commit, whose scripts run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3 # 1.5 × 85 s
         with:
           path: trusted
           persist-credentials: false
 
       - name: Check out the pull request's head, which is read and never run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3 # 1.5 × 88 s
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: candidate
@@ -57,7 +60,9 @@ jobs:
 
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
+        timeout-minutes: 2 # 1.5 × 23 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
         run: |

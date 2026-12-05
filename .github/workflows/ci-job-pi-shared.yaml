@@ -29,9 +29,11 @@ jobs:
       JOB_TIMEOUT_MINUTES: 11 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 62 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 8 s
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
@@ -41,6 +43,9 @@ jobs:
       # src/jj-attribution.test.ts runs the real jj in scratch repositories for two cases, and
       # refuses on GitHub Actions without one.
       - uses: ./.github/actions/install-jj
+        timeout-minutes: 10 # 555 s + 1.5 × 23 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 115 # 3 ladders × (115 + 10 + 60 s) = 555 s, so with its run it fits the job's 11 min less 1
       # test/skills-partition.test.ts stages each plugin's skills with scripts/pi-plugin-prepack.sh
       # --stage-skills and holds the two lists to a partition of skills/.
       # The wrapper records one bun test command per run. Run the two scripts separately and

@@ -65,6 +65,7 @@ on:
 
 permissions: {}
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   ci-ok:
     # GitHub leaves a skipped job's name unevaluated, so a review that tests nothing leaves the
@@ -84,6 +85,7 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 16 s
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -121,6 +123,7 @@ jobs:
       run: ${{ steps.lead.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 4 s
         with:
           sparse-checkout: .github
           persist-credentials: false

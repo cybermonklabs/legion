@@ -95,6 +95,7 @@ permissions:
   actions: read
   checks: write
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   build:
     # An attest-only call (attest_digest) attests what the caller's earlier call built, so it skips
@@ -146,6 +147,7 @@ jobs:
       digest: ${{ steps.record.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 6 # 1.5 × 228 s
         with:
           ref: ${{ env.BUILT_SHA }}
           # This job never pushes with git.
@@ -215,6 +217,9 @@ jobs:
       # plumbing, and reads the script as an input computed into the build.
       - name: Read the contract entries' merge order
         id: contract_order
+        timeout-minutes: 2 # 1.5 × 32 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then
             echo "stamp=" >> "$GITHUB_OUTPUT"
@@ -229,6 +234,7 @@ jobs:
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        timeout-minutes: 3 # 1.5 × 120 s
         with:
           # provenance-add-gha (true by default on the docker-container driver) stages
           # $GITHUB_EVENT_PATH's full JSON into any provenance predicate a build below computes —
@@ -337,6 +343,7 @@ jobs:
       # pushed by now, so nothing reads the build's tree.
       - if: always() && github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4 # 1.5 × 149 s
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github

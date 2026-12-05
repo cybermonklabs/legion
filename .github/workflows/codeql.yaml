@@ -63,6 +63,7 @@ concurrency:
 
 permissions: {}
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # One job for all four languages, where there was one job for each. Every CodeQL job pays the
   # action's own REST requests to this repository's GITHUB_TOKEN budget whatever it analyses:
@@ -87,6 +88,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3 # 1.5 × 83 s
         with:
           persist-credentials: false
       # Before init, as the starter workflow's comment says setup steps go: go.work asks for a Go
@@ -94,6 +96,7 @@ jobs:
       # `go` is on the PATH. cache: false, as in every other Go job here: this workflow fills no
       # Actions cache entry, whose budget the repository keeps for its CI jobs.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 37 s
         with:
           go-version-file: go.work
           go-download-base-url: https://go.dev/dl
@@ -104,6 +107,7 @@ jobs:
       # `none` extracts them, and go is extracted by the step after this one.
       - name: Initialize CodeQL
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        timeout-minutes: 2 # 1.5 × 73 s
         with:
           languages: actions, go, javascript-typescript, python
       # Go is extracted once a module. As autobuild did, the step runs the extractor once for

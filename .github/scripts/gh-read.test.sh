@@ -1061,6 +1061,28 @@ for scale in 0 1 10; do
     "$(is "$status|$(calls /repos/o/r/pulls/1)|$(pauses)" "1|6|$want")"
 done
 
+echo "case: gh_read --window 40 makes the attempts of a 503 that never ends that start within 40 s"
+# The waits 5, 10 and 20 s start attempts at 5, 15 and 35 s; the next, after 40 s, would start
+# past the window. registry_read passes the option on as it is.
+for reader in gh_read registry_read; do
+  github never
+  freeze_clock
+  plan /repos/o/r/pulls/1 503
+  drive_on_clock GH_RETRY_SECONDS=10 -- "$reader --window 40 --bound 20 gh api repos/o/r/pulls/1"
+  check "$reader: fails after 4 requests (made $(calls /repos/o/r/pulls/1)), sleeping '5 10 20 '" \
+    "$(is "$status|$(calls /repos/o/r/pulls/1)|$(pauses)" "1|4|5 10 20 ")"
+done
+
+echo "case: a --window or --bound gh_read cannot take is refused by name and makes no request"
+for option in '--window 29' '--window 121' '--window 4m' '--bound 0' '--bound 2s'; do
+  github never
+  plan /repos/o/r/pulls/1 503
+  drive -- "gh_read $option gh api repos/o/r/pulls/1"
+  check "$option: exits 1 having made no request" "$(is "$status|$(calls /repos/o/r/pulls/1)" "1|0")"
+  check "$option: names the option and the value" \
+    "$(contains "$err" "^::error::gh-read.sh: gh_read ${option%% *} '${option#* }': ")"
+done
+
 echo "case: a 502 that never ends stops within 2 stand-in minutes"
 github never
 freeze_clock
