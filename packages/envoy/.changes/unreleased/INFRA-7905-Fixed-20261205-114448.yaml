@@ -7,7 +7,8 @@ body: |-
   (`graphql:installation:<id>` in `github_rate_limits`), as GitHub counts GraphQL points per
   installation; a limit met with a token that names no installation still holds every query
   (`graphql`). Past its hourly cap the window posts failures first and new runs before summary
-  patches, as before, then merge groups, then the verdicts of the highest delivery rank, so a burst
+  patches, as before, then merge groups, then the verdicts of the highest delivery rank, in one
+  order across every repository on an App installation, which share its caps, so a burst
   delays lower-ranked new runs only. Every GitHub call of the window made with an installation
   token, the reads that confirm the conflict worker's token mints included, is counted in the
   GitHub rate reading under the caller `merge_window`. The window gives way when the last completed

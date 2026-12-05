@@ -86,6 +86,65 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 	}
 }
 
+// The repositories of one installation share its bounds, so post makes their plans in one order
+// (installationOrder), with no GitHub and no database: planPosts' order across both, the
+// repository's name breaking a tie before the head. o/r is the pass's first repository and o/q its
+// second. Every failure of either comes before a success of either, a merge group's commit before
+// a pull request's head, the higher delivery rank first whichever repository it is of, and a patch
+// after every create; two posts of one rank in the two repositories go by the repository, though
+// o/q's head sorts after o/r's, and so do the two repositories' merge groups at one head.
+// Negative control: making each repository's plan in turn puts o/r's successes before o/q's
+// failures, and the test fails.
+func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
+	t.Parallel()
+	verdict := func(head, conclusion string, rank DeliveryRank) HeadVerdict {
+		return HeadVerdict{Head: head, Conclusion: conclusion, Title: conclusion + " of " + head, Summary: "the lines of " + head, Rank: rank}
+	}
+	planOf := func(repo string, rows map[string]verdictRow, verdicts ...HeadVerdict) *repositoryPass {
+		plan, _, _ := planPosts(verdicts, rows, nil, nil)
+		return &repositoryPass{repo: repo, plan: plan}
+	}
+	patched := verdict("b-p0-patch", "success", plannedRank(0, "ACME", "A"))
+	first := planOf("o/r", map[string]verdictRow{
+		patched.Head: {id: 7, conclusion: patched.Conclusion, title: patched.Title, summary: summarySHA("an older summary"), confirmed: true},
+	},
+		verdict("a-p3", "success", plannedRank(3, "ACME", "A")),
+		patched,
+		verdict("c-p2", "success", plannedRank(2, "ACME", "M")),
+		mergeGroupVerdict("g-group"),
+	)
+	second := planOf("o/q", nil,
+		verdict("d-p2", "success", plannedRank(2, "ACME", "M")),
+		verdict("e-p1", "success", plannedRank(1, "ACME", "A")),
+		mergeGroupVerdict("g-group"),
+		verdict("h-held", "failure", plannedRank(3, "ACME", "A")),
+		verdict("i-unread", "failure", DeliveryRank{Unread: "the Dispatch issue of #9"}),
+	)
+
+	var got []string
+	for _, p := range installationOrder([]*repositoryPass{first, second}) {
+		kind := "patch"
+		if p.post.create {
+			kind = "create"
+		}
+		got = append(got, kind+" "+p.post.verdict.Conclusion+" "+p.repository.repo+" "+p.post.verdict.Head)
+	}
+	want := []string{
+		"create failure o/q h-held",
+		"create failure o/q i-unread",
+		"create success o/q g-group",
+		"create success o/r g-group",
+		"create success o/q e-p1",
+		"create success o/q d-p2",
+		"create success o/r c-p2",
+		"create success o/r a-p3",
+		"patch success o/r b-p0-patch",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the installation's order is\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
 // postOrder keeps every order CompareRank gives, and orders the pairs CompareRank leaves equal,
 // so a sort by it is total: a read rank before one not read, and two projects at one priority by
 // board rank and then project. Each pair is compared both ways.
