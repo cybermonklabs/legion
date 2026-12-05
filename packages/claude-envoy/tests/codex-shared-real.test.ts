@@ -52,6 +52,8 @@ interface ModelRequest {
   readonly at: number
   readonly thread: string | null
   readonly turn: string | null
+  readonly headers: Readonly<Record<string, string | null>>
+  readonly context: Readonly<Item>
   readonly input: readonly Item[]
   readonly whole: string
 }
@@ -621,7 +623,13 @@ async function carrying(id: string, message: string, sentAt: number, timeout = b
       return first
     },
   ).catch((cause: unknown) => {
-    console.error(`${message} observation failed after ${elapsed(sentAt)} s since acceptance`)
+    console.error(
+      `${message} observation for thread ${id} failed after ${elapsed(sentAt)} s since acceptance`,
+    )
+    for (const { whole, ...request } of requests) {
+      if (!whole.includes(message)) continue
+      console.error(`model request carrying ${message}: ${JSON.stringify(request)}`)
+    }
     throw cause
   })
   expect(row.at - sentAt).toBeLessThanOrEqual(timeout)
@@ -781,8 +789,10 @@ async function setup() {
     async fetch(request) {
       if (!request.url.endsWith("/responses") || request.method !== "POST")
         return Response.json({ data: [] })
-      const body = (await request.json()) as { tools?: unknown; input?: Item[] }
-      const input = body.input ?? []
+      const { tools, input = [], ...context } = (await request.json()) as Item & {
+        tools?: unknown
+        input?: Item[]
+      }
       const whole = JSON.stringify(input)
       const number = requests.length + 1
       const latestUser = JSON.stringify(
@@ -798,6 +808,19 @@ async function setup() {
         at,
         thread,
         turn: metadata.turn_id ?? request.headers.get("turn-id"),
+        headers: Object.fromEntries(
+          [
+            "originator",
+            "session-id",
+            "thread-id",
+            "turn-id",
+            "x-client-request-id",
+            "x-codex-turn-metadata",
+            "x-codex-parent-thread-id",
+            "x-openai-subagent",
+          ].map((name) => [name, request.headers.get(name)]),
+        ),
+        context,
         input,
         whole,
       })
@@ -806,7 +829,7 @@ async function setup() {
       if (plan?.waitForRegistration === true && thread !== null) {
         await listenerRegistration(thread, at + bound, "the standalone tool turn")
       }
-      return responseEvents(number, modelAnswer(input, body.tools, number))
+      return responseEvents(number, modelAnswer(input, tools, number))
     },
   })
   market = join(work, "market")
@@ -1323,18 +1346,18 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
     ].find(([caption]) => caption !== undefined && screenText.includes(caption))
     if (menu?.[0] && menu[1]) {
       await choose(home, target, menu[0], menu[1], deadline)
-      if (agents) typedAt = undefined
     } else if (agents && /\bn\s+new\b/i.test(screenText)) {
       if (Date.now() - newAgentAt > 750) {
         await keys(home, target, "n")
         newAgentAt = Date.now()
       }
     } else if (
-      newAgentAt > 0 &&
+      agents &&
       typedAt === undefined &&
       !/model:\s+loading/.test(screenText) &&
       /Ask Codex|›[ \t]*$/m.test(screenText)
     ) {
+      // Embedded agents can open the composer without showing the overview.
       await keys(home, target, "-l", prompt)
       // Codex's paste detection consumes a newline sent in the same input frame.
       await Bun.sleep(300)
