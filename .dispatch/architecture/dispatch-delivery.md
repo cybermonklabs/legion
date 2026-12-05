@@ -64,10 +64,10 @@ It reads `pull_request_heads` without writing to it.
 
 `mergewindow` imports no Dispatch delivery code.
 It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).
-`Evaluate` holds a pull request whose merge would add a conflict to a ready pull request of higher delivery rank, and a pull request not in the merge queue whose merge would add a conflict to an entry already in the queue, whatever that entry's rank, until the entry leaves the queue.
-`Needed` lists the conflict questions the evaluator (`Evaluator.ask`) asks of the conflict worker for each queue entry, and each pull request whose queue place was not read, at any rank, including both the pull request's head and the last-read queue head where they differ.
-A conflict with either, or a question with no answer, about an entry whose queue place was not read gives no new success.
-An entry with no head commit gives no new success to any pull request outside its stack.
+`Evaluate` holds a pull request whose merge would add a conflict to a ready pull request of higher delivery rank, and a pull request not in the merge queue whose merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until the entry leaves the queue.
+`Needed` lists the conflict questions the evaluator (`Evaluator.ask`) asks of the conflict worker for each queue entry and each pull request whose queue place was not read, at any rank, where that pull request may land on the default branch, including both the pull request's head and the last-read queue head where they differ and the queued head is not the head of the asking pull request or of a layer it lands.
+A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success.
+An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
 `Evaluator` runs under the `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
 It loads a snapshot through `LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
 Each pass counts every GitHub request it makes for a repository, by endpoint, repository, installation and answer, through the same observer the reconcile uses (`githubapp.WithRequestObserver`), and logs the counts as `requests`: its token mints, its App identity read, its check-run reads and its check-run writes, refused ones included.

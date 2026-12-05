@@ -35,8 +35,8 @@ func answered(a conflicts.Answer) bool {
 type VerdictKind int
 
 const (
-	// Free: no ready pull request of higher delivery rank, and no pull request in the merge queue
-	// outside its stack, conflicts with it.
+	// Free: no ready pull request of higher delivery rank, and no merge-queue entry confirmed at its
+	// head on the default branch outside its stack, conflicts with it.
 	Free VerdictKind = iota
 	// Queued: it is in the merge queue, and queued work lands.
 	Queued
@@ -45,8 +45,8 @@ const (
 	ConflictsWithBase
 	// MergeGroup: a merge group's commit, whose queued pull requests land.
 	MergeGroup
-	// Held: its merge would add a conflict to a ready pull request of higher rank or to a pull
-	// request already in the merge queue.
+	// Held: its merge would add a conflict to a ready pull request of higher rank or to a
+	// merge-queue entry confirmed at its head on the default branch (queueHolder).
 	Held
 	// NotJudged: a fact the verdict needs was not read.
 	NotJudged
@@ -278,7 +278,7 @@ func (w *window) unread(i int) bool {
 
 // queueHolder is whether pull request i is an entry of the merge queue by a queue read that found
 // it at its head, landing on the default branch: it holds a conflicting pull request outside the
-// queue at any rank.
+// queue and outside its stack at any rank.
 func (w *window) queueHolder(i int) bool {
 	return w.queued(i) && w.holder(i)
 }
@@ -380,7 +380,8 @@ func (w *window) askQueueHead(i, x, q int) bool {
 
 // questions reads every layer a merge lands at the effective ranks of the run's ready layers
 // (runRanks), and against every entry of the merge queue, and every pull request whose queue place
-// was not read, at any rank (ask). With no ready layer, each change keeps its own effective rank.
+// was not read, that may land on the default branch, at any rank (ask, queueEntry). With no ready
+// layer, each change keeps its own effective rank.
 // A queued or broken landing run asks nothing, and no pull request in the run's stack, or in the
 // stack of another pull request at its head, is asked about. A pull request with no head commit
 // emits a noHead entry instead of a conflict question, so Needed skips it and judge reads its

@@ -1,7 +1,7 @@
 // Package mergewindow judges whether a pull request may merge now or must wait for a ready pull
-// request of higher delivery rank, or a pull request already in the merge queue, whose merge it
-// would conflict with. This file holds the model the verdict reads; ready.go holds the readiness
-// rule.
+// request of higher delivery rank, or for a merge-queue entry that a queue read found at its head
+// on the default branch, whose merge it would conflict with. This file holds the model the verdict
+// reads; ready.go holds the readiness rule.
 package mergewindow
 
 // CheckRunName is the name of the check run the window posts, and its one home: delivery never
