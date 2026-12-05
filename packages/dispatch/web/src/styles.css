@@ -1262,7 +1262,7 @@ html:has([data-issue-page])
 }
 /* Only compact code uses a light surface. Every pre keeps its existing dark palette. */
 @media (prefers-color-scheme: light) {
-  .dispatch-markdown code[data-language]:not(pre code) .proof-code-token {
+  .dispatch-markdown code[data-language]:not(:where(pre code)) .proof-code-token {
     color: var(--code-light);
   }
 }

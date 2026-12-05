@@ -104,8 +104,8 @@ export function drawCodeHighlights(root: HTMLElement): () => void {
     "pre[data-language] > code, code[data-language]"
   )) {
     const source = code.parentElement?.tagName === "PRE" ? code.parentElement : code;
-    const language = codeLanguage(code.dataset.language ?? source.dataset.language);
-    if (language === undefined || drawnSources.has(source)) continue;
+    if (drawnSources.has(source)) continue;
+    const language = code.dataset.language ?? source.dataset.language ?? "";
     const text = code.textContent ?? "";
     cancels.push(
       requestCodeHighlighting(text, language, (tokens) => {

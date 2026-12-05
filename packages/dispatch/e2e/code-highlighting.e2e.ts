@@ -1,6 +1,5 @@
 /** These rows read real code colours and clipboard text, document-room updates, indexed
  * search hits and streamed agent turns. A stub cannot prove these browser/process effects. */
-import { setTimeout as sleep } from "node:timers/promises";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -255,6 +254,7 @@ test("typing in a highlighted block keeps its colours at every write to the page
 
 // SLOW(>=2s): a comment found through the search palette, and its hit's code highlighted.
 test("a search hit keeps the matched word marked inside highlighted code", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Search in code", spec: "Spec." });
   const comment = await createComment(issue.key, {
@@ -273,6 +273,17 @@ test("a search hit keeps the matched word marked inside highlighted code", async
   await expect(code.locator(".proof-code-token").first()).toBeAttached();
   await expect(code).toHaveText("zebrawombat = 42  # value");
   await expect(code.locator("mark[data-search-highlight]")).toHaveText("zebrawombat");
+  const markedToken = code.locator("mark[data-search-highlight] .proof-code-token").first();
+  await expect(markedToken).toBeAttached();
+  const foregrounds = await markedToken.evaluate((token) => {
+    const mark = token.closest("mark[data-search-highlight]");
+    if (mark === null) throw new Error("the coloured token has no containing search mark");
+    return {
+      token: getComputedStyle(token).color,
+      mark: getComputedStyle(mark).color,
+    };
+  });
+  expect(foregrounds.token).toBe(foregrounds.mark);
 });
 
 // SLOW(>=2s): a live view opened on a streaming turn, then four more snapshots of that turn.
@@ -359,32 +370,44 @@ test("a document opened from search keeps the term marked inside code once its c
 /** The highlighter's lazily loaded chunks: its engine, its themes and the two grammars below. */
 const HIGHLIGHTER_CHUNK = /\/assets\/(wasm|github-[a-z-]+|python|c)-[A-Za-z0-9_-]{8}\.js$/;
 
-// SLOW(>=2s): an ask whose two code blocks wait on a highlighter whose first load takes six seconds.
+// SLOW(>=2s): opens an ask, holds a highlighter chunk until both blocks are plain, then checks their colours.
 test("every known block is coloured when the highlighter's first load is slow", async ({
   page,
   context,
 }) => {
-  let slowed = false;
+  const { promise: chunkHeld, resolve: releaseChunk } = Promise.withResolvers<void>();
+  let held = false;
   await context.route(HIGHLIGHTER_CHUNK, async (route) => {
-    if (!slowed) {
-      slowed = true;
-      await sleep(6000);
+    if (!held) {
+      held = true;
+      await chunkHeld;
     }
     await route.continue();
   });
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Slow first load", spec: "Spec." });
-  const ask = await createAsk(issue.key, {
-    question: `Which?\n\n\`\`\`python\n${samples[5][1]}\n\`\`\`\n\n\`\`\`c\n${samples[1][1]}\n\`\`\``,
-  });
-  await page.goto(`/issues/${issue.key}/asks/${ask.id}`);
-  const scope = page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
-  await expect(scope).toContainText("def answer");
-  await expect.poll(() => slowed).toBe(true);
-  for (const language of ["python", "c"]) {
-    await expect(
-      scope.locator(`pre[data-language="${language}"] .proof-code-token`).first(),
-      `${language} coloured`
-    ).toBeAttached({ timeout: 20_000 });
+  try {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Slow first load", spec: "Spec." });
+    const ask = await createAsk(issue.key, {
+      question: `Which?\n\n\`\`\`python\n${samples[5][1]}\n\`\`\`\n\n\`\`\`c\n${samples[1][1]}\n\`\`\``,
+    });
+    await page.goto(`/issues/${issue.key}/asks/${ask.id}`);
+    const scope = page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
+    await expect(scope).toContainText("def answer");
+    await expect.poll(() => held).toBe(true);
+    for (const [language, text] of [samples[5], samples[1]]) {
+      const code = scope.locator(`pre[data-language="${language}"] > code`);
+      await expect(code).toBeVisible();
+      await expect(code).toHaveText(text);
+      await expect(code.locator(".proof-code-token")).toHaveCount(0);
+    }
+    releaseChunk();
+    for (const language of ["python", "c"]) {
+      await expect(
+        scope.locator(`pre[data-language="${language}"] .proof-code-token`).first(),
+        `${language} coloured`
+      ).toBeAttached({ timeout: 20_000 });
+    }
+  } finally {
+    releaseChunk();
   }
 });

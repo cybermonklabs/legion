@@ -58,6 +58,7 @@ The editor takes the host's optional `highlightCode` callback and applies token 
 Without that callback it adds no colours, and highlighting writes no document text or collaboration updates.
 Existing editor colours stay mapped through edits until fresh tokens arrive.
 Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
+Read-only code tokens inside search hits inherit the search mark's foreground colour.
 Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
 
 ## Development
