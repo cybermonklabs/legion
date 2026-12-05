@@ -6881,8 +6881,11 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/projects` (GET; cookie, trusted header, or bearer)
 
-  List projects (`key`, `name`, `open_asks`, `gated_steps`, `proven_sessions`, `created_at`, and `default_repo` for a project with a default repository), ordered by key.
+  List projects (`key`, `name`, `open_asks`, `gated_steps`, `proven_sessions`, `rank_order`, `created_at`, and `default_repo` for a project with a default repository), ordered by key.
   `proven_sessions` is `true` while the project's proven-sessions setting is on (`/api/v1/projects/{key}/proven-sessions`, below).
+  `rank_order` is `priority_first` (resolved priority, then board rank) or `board_rank_alone` (board rank only).
+  A project with no stored value reports `priority_first`, and no route writes this setting in this release.
+  Treat an older response with no `rank_order` as `priority_first`.
   A project's default assignee is not listed: `GET /api/v1/settings/project-default-assignees`, which needs the `person` scope, is the one read of it.
 
 - `/api/v1/projects` (POST; cookie, trusted header, or bearer)
@@ -6933,6 +6936,19 @@ Each item below names a path with its method and identity, then its purpose.
   A body without `repo`, or a `repo` that is not a repository GitHub could hold, is `400 INVALID_PROJECT` naming `repo`, and an unknown project is `404 PROJECT_NOT_FOUND`.
   The default belongs to the deployment, so a project-scoped credential is refused it with `403 PROJECT_SCOPE_DEPLOYMENT`, the project this path names included.
   It needs no `person` scope: the credential the deployment configured writes it, and so does a person.
+
+- `/api/v2/projects/{key}/delivery-rank` and `/api/v1/projects/{key}/delivery-rank` (POST; cookie, trusted header, or bearer)
+
+  Read the delivery rank for the exact `returned` and `starting` issue keys, and the `holding` keys of the issues that hold the project's slots, from one snapshot.
+  `returned` and `starting` are required, and a key can appear only once across them; `holding` defaults to an empty array, and a holding key can also stand in the line, once.
+  `waiting` defaults to an empty array and names the keys of `returned` and `starting` that wait for a slot, each once; a key outside the line is refused.
+  More than 2,000 keys across `returned`, `starting` and `holding` answers `400 CAP_EXCEEDED`; `waiting` is not counted, because it names only keys of the line.
+  The answer gives the setting, ordered bands, `first`, the visible issues and project sequences read, `hidden_inputs`, and `read_at`.
+  Returned issues keep the caller's order and precede starting issues in their band.
+  `first` is the first `waiting` key in the decision's line, or `null` when `waiting` is empty, and `holders` gives each holding key with `below_first`, whether `first` ranks above it.
+  An incomplete read answers `200` with `unread` (`RANK_BOUND` or `RANK_INPUT_MISSING`) instead of a partial decision.
+  A project-scoped credential that requests another project gets `403 PROJECT_SCOPE`.
+  The route does not store a decision, append an event, or use `Idempotency-Key`.
 
 - `/api/v1/projects/{key}/results` (GET, POST; cookie, trusted header, or bearer)
 
@@ -7007,6 +7023,13 @@ Each item below names a path with its method and identity, then its purpose.
   The cursor age is of the deployment's one consumer and not of the project, so it says how fresh the facts are and is null on a deployment whose consumer has never run.
   While the consumer holds an observation stamped after its pass's moment, which a daemon whose clock leads Dispatch's writes, `facts_cursor_age_seconds` is the time since its last pass that held none, so it grows with the hold until a pass reads that observation.
   `404 LEGION_NOT_CONFIGURED` when the project names no daemon, `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for a project that does not exist.
+
+- `/api/v2/legion/admission-blocks` (GET; cookie, trusted header, or bearer)
+
+  List the projects that name a Legion daemon, by project key, as `{projects: [{project, admission, observed_at}]}`.
+  Each entry holds the newest admission block Dispatch stored and its observation time, or `null` for both where it has no block.
+  If the daemon supplied a `rank`, the block includes it.
+  A project-scoped credential gets `403 PROJECT_SCOPE`.
 
 - `/api/v1/issues/{key}/legion` (GET; cookie, trusted header, or bearer)
 

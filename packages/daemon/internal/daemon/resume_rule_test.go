@@ -405,17 +405,13 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	}
 	readmit = func() {
 		t.Helper()
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
-			Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
-			t.Fatalf("apply the todo: %v", err)
-		}
+		applyFact(t, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
+			Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
 		// The re-admission writes the mid-phase child's start owing a slot (admit's
 		// startMidPhaseMembers through workflow.StartOrOwe), and that row is written after this
 		// pass read its waiting line, so the slot it waits for is the next pass's to grant. Every
 		// fact and every tick makes such a pass; here the controller's tick is it.
-		if _, err := intake.ApplyFact(ctx, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission); err != nil {
-			t.Fatalf("apply the tick that gives the child its slot: %v", err)
-		}
+		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
 		// The first run creates the branches the starts wait for; the second runs the starts.
 		tick(0)
 		tick(0)

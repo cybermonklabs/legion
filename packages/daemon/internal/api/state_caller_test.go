@@ -1374,6 +1374,7 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // served as this contract writes it, since no reader types it (answers.go's typedSettings). One
 // contract decides the stand-ins, because the two sides of a caller's shaping part only below
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
+// Below deliveryRankContract the caller sees no admission.rank and sees the root's board place as rootRank.
 func servedShape(want map[string]any, contract int) {
 	settings := want["settings"].(map[string]any)
 	if contract < entryNumber(p0BoundContract) {
@@ -1388,11 +1389,21 @@ func servedShape(want map[string]any, contract int) {
 			}
 		}
 	}
+	if contract < entryNumber(deliveryRankContract) {
+		if admission, carries := want["admission"].(map[string]any); carries {
+			delete(admission, "rank")
+		}
+	}
 	if contract < fixAttemptsContract {
 		settings["max_fix_attempts"] = float64(3)
 	}
 	for _, issue := range want["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
+		if contract < entryNumber(deliveryRankContract) {
+			if line, ok := issue["waitingLine"].(map[string]any); ok && line["rootKey"] == issue["key"] && line["ownRank"] != nil {
+				line["rootRank"] = line["ownRank"]
+			}
+		}
 		if pull, carries := issue["pullRequest"].(map[string]any); carries {
 			if contract < fixAttemptsContract {
 				pull["fixAttempts"] = float64(0)

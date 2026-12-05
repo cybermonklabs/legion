@@ -3931,6 +3931,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       if (isJsonObject(line)) {
         const { priority: _placed, ...placed } = line;
         narrowed.waitingLine = placed;
+        if (placed.rootKey === key && typeof placed.ownRank === "string") {
+          narrowed.waitingLine = { ...placed, rootRank: placed.ownRank };
+        }
       }
       if (kept.assignments !== undefined) {
         narrowed.assignments = (kept.assignments as Record<string, unknown>[]).map(
@@ -3967,6 +3970,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   const {
     p0Holders: _p0Holders,
     p0Bound: _p0Bound,
+    rank: _rank,
     ...admission
   } = z.record(z.string(), z.unknown()).parse(rest.admission);
   expect(narrowedRest).toEqual(
@@ -3989,6 +3993,47 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     "owners",
     "refused",
   ]);
+});
+
+test("the state reader preserves current and unread delivery rank decisions", () => {
+  expect(LegionStateResponse.parse(fixture("state.json")).admission?.rank).toEqual({
+    setting: "priority_first",
+    order: ["LEGION-212", "LEGION-211", "LEGION-216"],
+    readAt: "2126-09-22T09:17:30Z",
+    unread: null,
+  });
+  // No rank row is stored under that seed and no decision dates the wait, so the daemon serves
+  // the zero time rather than its own clock: two reads of the same records answer the same.
+  expect(LegionStateResponse.parse(fixture("state-operator-claim.json")).admission?.rank).toEqual({
+    order: [],
+    readAt: null,
+    unread: {
+      reason: "No delivery rank decision has been read since the daemon started.",
+      since: "0001-01-01T00:00:00Z",
+    },
+  });
+});
+
+// `admission.slots.belowFirstWaiting` is the current decision's: the state whose line a current
+// decision orders carries it, and the state with no current decision carries no such key, its
+// line saying the count waits for Dispatch's decision (the delivery-rank entry, 20261204042728).
+test("the state reader reads belowFirstWaiting under a current decision and its absence without one", () => {
+  expect(
+    LegionStateResponse.parse(fixture("state.json")).admission?.slots?.belowFirstWaiting
+  ).toEqual({
+    count: 6,
+    first: "LEGION-211",
+  });
+  const served = fixtureBody("state-operator-claim.json").admission;
+  if (!isJsonObject(served) || !isJsonObject(served.slots)) {
+    throw new Error("state-operator-claim.json lacks its slots reading");
+  }
+  expect("belowFirstWaiting" in served.slots).toBeFalse();
+  const slots = LegionStateResponse.parse(fixture("state-operator-claim.json")).admission?.slots;
+  expect(slots?.belowFirstWaiting).toBeUndefined();
+  expect(slots?.line).toEndWith(
+    "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+  );
 });
 
 /** `state` as the state route serves it to a caller below the roles of a deployment (the

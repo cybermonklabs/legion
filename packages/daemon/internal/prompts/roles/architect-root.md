@@ -126,11 +126,9 @@ and comes however full the cap is. An answered root stands in the admission line
 that resumes it, and nothing is sent to you about that wait: your
 record's `waitingLine` gives the live place in the line and the line's length, and the daemon
 starts you again by itself on that pass. Beside the place, `waitingLine` gives the line's own
-fields: `priority`, the priority it waits at, `part` and `kind`, `partPlace` of `partLength`
-inside its priority and part, `holdsSlot`, true for your root, which holds its slot already,
-`since` for an issue whose work came back or
-`rootRank`, `ownRank` and `rootKey` for one that has not started, and `reason`, the daemon's
-own sentence for that place. `why` on any issue of your tree that is not working now says the
+fields: `priority` for a priority-first band, `part` and `kind`, `partPlace` of `partLength`
+within its band and part, `holdsSlot`, `since` for returned work or `ownRank` and `rootKey` for
+a new start, and `reason`. `why` on any issue of your tree that is not working now says the
 same in one word and one sentence: `claim_stopped`, a claim nothing will wake; `waiting`, this
 line, or a next change whose roles' start waits for the head its last pull request merged;
 `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record

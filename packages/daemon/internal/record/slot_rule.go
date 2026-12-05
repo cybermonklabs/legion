@@ -56,9 +56,8 @@ type SlotRule struct {
 type LineOrder string
 
 const (
-	// LineReturnedOldestFirst is the daemon's own order: first the issues whose work came back,
-	// oldest first, then the issues that have not started, by their tree root's Dispatch rank
-	// (Waiting, WaitingLineBand).
+	// LineReturnedOldestFirst puts returned work first within each band, oldest first.
+	// New starts follow in Dispatch's decision order.
 	LineReturnedOldestFirst LineOrder = "returned_oldest_first"
 	// LineReturnedByRank places an issue whose work came back by its board rank (RankLess over
 	// its tree root's record and then its own) rather than by the moment its work came back.
@@ -67,10 +66,10 @@ const (
 
 // MainRule is the daemon's own rule, the one it is built with: a slot is kept from the start
 // through the review and in held, and none past the review nor in awaiting_children; a link wait
-// gives the slot back at the pass that finds it; the line stands by priority first and, within
-// one priority, work that came back goes first, oldest first, then the line by rank; a P0 issue
-// starts outside the cap, under the P0 bound in force (StartsNow), and every other start takes a
-// slot of the cap; and below P0 the pass admits by signals only once its caller supplies a
+// gives the slot back at the pass that finds it; the line follows Dispatch's decision, with
+// returned work first and oldest first within each band; a P0 issue starts outside the cap,
+// under the P0 bound in force (StartsNow), and every other start takes a slot of the cap;
+// and below P0 the pass admits by signals only once its caller supplies a
 // snapshot that names a mode (Signals).
 var MainRule = SlotRule{
 	Name: "main",

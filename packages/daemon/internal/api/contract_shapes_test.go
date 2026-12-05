@@ -289,7 +289,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 		Person:             record.StateCount{Count: 1, Oldest: &since},
 		WaitOnlyForSlot:    record.StateCount{Count: 1, Oldest: &declinedAt},
 		StartedWithoutSlot: record.StateCount{Count: 1, Oldest: &declinedAt},
-		BelowFirstWaiting:  record.BelowFirstWaiting{Count: 1, First: "SHAPES-2"},
+		BelowFirstWaiting:  &record.BelowFirstWaiting{Count: 1, First: "SHAPES-2"},
 	}
 	slotsReading.Line = record.SlotsLine(slotsReading)
 	return State{

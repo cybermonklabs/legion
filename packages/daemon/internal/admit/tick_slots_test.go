@@ -85,6 +85,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	// A root waiting for its tree to be opened, ranked below ACME-1 and above the other three
 	// holders, while the cap is full.
 	seedWaitingForProject(t, pool, acmeProject, "ACME-4", "b")
+	seedFixtureRank(t, pool, admission)
 
 	tick(t, pool, admission, "tick-slots")
 
@@ -98,7 +99,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 		Stopped:           record.StateCount{Count: 1},
 		Person:            record.StateCount{Count: 1, Oldest: &personSince},
 		Idle:              record.StateCount{Count: 2, Oldest: &fixedNow},
-		BelowFirstWaiting: record.BelowFirstWaiting{Count: 3, First: "ACME-4"},
+		BelowFirstWaiting: &record.BelowFirstWaiting{Count: 3, First: "ACME-4"},
 	}
 	want.Line = record.SlotsLine(want)
 	if got, wanted := slotsReadingSaid(t, *notice.Slots), slotsReadingSaid(t, want); got != wanted {
@@ -187,6 +188,7 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 	seedWaiting(t, pool, "LEGION-211", "B")
 	seedMirror(t, pool, "LEGION-211", "todo", "LEGION-301")
 	seedWaiting(t, pool, "LEGION-212", "D")
+	seedFixtureRank(t, pool, admission)
 
 	if _, err := intake.ApplyFact(context.Background(), pool, "controller", "tick-unread", intake.ControllerTick{}, engineStub{}, admission); err != nil {
 		t.Fatalf("the tick whose slots reading failed = %v, want its fact to commit as it would without the reading", err)
