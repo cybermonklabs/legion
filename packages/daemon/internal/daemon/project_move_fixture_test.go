@@ -137,6 +137,9 @@ func newProjectMove(t *testing.T) *projectMove {
 		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByOperator)
 	})
 	rig.stopLaunchers(rig.kube, m.restarting)
+	// The wakes the setup owes run before the resumes below, which stay the setup's last acts: an
+	// operator's request is no wake the pacing holds, so they leave nothing for it to owe.
+	m.awaitSettled(t)
 	m.resumeInFlight(t, m.restarting)
 	m.resumeInFlight(t, m.unstarted)
 	return m
@@ -224,6 +227,35 @@ func (m *projectMove) awaitController(t *testing.T) {
 	idleRigEventually(t, "the daemon's controller running, registered and ready", func() bool {
 		c, ok := r.claimsByToken()[m.controllerToken()]
 		return ok && idleRigWorking(c.State) && r.agents.role(idleRigControllerPod, string(claim.RoleController)).Registered > 0
+	})
+}
+
+// awaitSettled waits until every wake the setup owes has run: the daemon's wake pacing holds none
+// (api.State.WakesWaiting), the outbox holds no supervise row of an issue of the move, and no claim
+// holds a pending delivery but the one in its turn at the bound (turn), which holds it on purpose.
+// The pacing lets one wake out a second (moveConfiguration), so a task owed at the end of the setup
+// can still reach its role after newProjectMove returns, and the role's turn then moves its claim
+// from ready to idle. A subtest's snapshot of the claims taken before that turn (dryRun's, which
+// asserts that the dry run moved no claim) would read the turn as the dry run's.
+func (m *projectMove) awaitSettled(t *testing.T) {
+	t.Helper()
+	r := m.rig
+	turn := r.token(m.turn)
+	idleRigEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's", func() bool {
+		if waiting := r.api.state().WakesWaiting; len(waiting) != 0 {
+			return false
+		}
+		for _, issue := range m.issues() {
+			if len(r.outboxRowsOf(issue.key, record.OutboxKindSupervise)) != 0 {
+				return false
+			}
+		}
+		for token, c := range r.claimsByToken() {
+			if token != turn && c.Pending != nil {
+				return false
+			}
+		}
+		return true
 	})
 }
 
