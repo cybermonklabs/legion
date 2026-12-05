@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -11,8 +12,14 @@ import (
 // dispatchMembers is the group rule the Cognito tests sign in under.
 var dispatchMembers = GroupRule{Group: "dispatch-members"}
 
+// person is rule's Person of claims, the email it names and its refusal.
+func person(rule SignInRule, claims oidc.Claims) (string, error) {
+	admission, err := rule.Person(context.Background(), claims)
+	return admission.Email, err
+}
+
 func TestPersonIsTheLowercasedEmailTheProviderUsernameCarries(t *testing.T) {
-	email, err := dispatchMembers.Person(oidc.Claims{
+	email, err := person(dispatchMembers, oidc.Claims{
 		Username:  "ExampleIdP_A.B+C@D.example",
 		Groups:    []string{"other-group", "dispatch-members"},
 		Providers: []string{"ExampleIdP"},
@@ -26,7 +33,7 @@ func TestPersonIsTheLowercasedEmailTheProviderUsernameCarries(t *testing.T) {
 }
 
 func TestPersonOutsideTheGroupIsRefusedByName(t *testing.T) {
-	email, err := dispatchMembers.Person(oidc.Claims{
+	email, err := person(dispatchMembers, oidc.Claims{
 		Username:  "ExampleIdP_contractor@d.example",
 		Groups:    []string{"other-group"},
 		Providers: []string{"ExampleIdP"},
@@ -37,7 +44,7 @@ func TestPersonOutsideTheGroupIsRefusedByName(t *testing.T) {
 	if email != "contractor@d.example" {
 		t.Fatalf("refused person = %q, want the email, so the refusal can name them", email)
 	}
-	if _, err := dispatchMembers.Person(oidc.Claims{Username: "ExampleIdP_x@d.example", Providers: []string{"ExampleIdP"}}); !errors.Is(err, ErrNotMember) {
+	if _, err := person(dispatchMembers, oidc.Claims{Username: "ExampleIdP_x@d.example", Providers: []string{"ExampleIdP"}}); !errors.Is(err, ErrNotMember) {
 		t.Fatalf("Person in no group: err = %v, want ErrNotMember", err)
 	}
 }
@@ -53,14 +60,14 @@ func TestPersonRefusesAUsernameNoProviderIssued(t *testing.T) {
 		{Username: "ExampleIdP_two@at@d.example", Groups: []string{"dispatch-members"}, Providers: []string{"ExampleIdP"}},
 		{Username: "_sami@d.example", Groups: []string{"dispatch-members"}, Providers: []string{""}},
 	} {
-		if email, err := dispatchMembers.Person(claims); !errors.Is(err, ErrNoPerson) {
+		if email, err := person(dispatchMembers, claims); !errors.Is(err, ErrNoPerson) {
 			t.Errorf("Person(%+v) = %q, %v; want ErrNoPerson", claims, email, err)
 		}
 	}
 }
 
-// workspace is the domain rule the Google tests sign in under.
-var workspace = DomainRule{Domain: "example.com"}
+// workspace is the Workspace rule the Google tests sign in under.
+var workspace = WorkspaceRule{Domain: "example.com"}
 
 // googleAccount is a verified Google ID token's claims, as a domain-mode code flow reads them, for
 // an account of the Workspace domain example.com.
@@ -68,10 +75,10 @@ func googleAccount() oidc.Claims {
 	return oidc.Claims{Subject: "110169484474386276334", Email: "A.Person@example.com", EmailVerified: true, HostedDomain: "example.com"}
 }
 
-// Under the domain rule a person is the lowercased email of a token whose hd is the domain and
+// Under the Workspace rule a person is the lowercased email of a token whose hd is the domain and
 // whose email Google has verified.
 func TestPersonUnderTheDomainIsTheVerifiedEmailOfTheDomain(t *testing.T) {
-	email, err := workspace.Person(googleAccount())
+	email, err := person(workspace, googleAccount())
 	if err != nil || email != "a.person@example.com" {
 		t.Fatalf("Person = %q, %v; want a.person@example.com", email, err)
 	}
@@ -97,7 +104,7 @@ func TestPersonUnderTheDomainRefusesEachWayWithItsReason(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			claims := googleAccount()
 			tc.change(&claims)
-			email, err := workspace.Person(claims)
+			email, err := person(workspace, claims)
 			if !errors.Is(err, tc.want) || email != tc.email {
 				t.Errorf("Person = %q, %v; want %q, %v", email, err, tc.email, tc.want)
 			}
@@ -110,14 +117,14 @@ func TestPersonUnderTheDomainRefusesEachWayWithItsReason(t *testing.T) {
 	}
 }
 
-// The domain rule reads none of a Cognito token's claims: a username and groups a pool issued sign
-// nobody in, and the group rule reads none of the Workspace claims.
+// The Workspace rule reads none of a Cognito token's claims: a username and groups a pool issued
+// sign nobody in, and the group rule reads none of the Workspace claims.
 func TestEachRuleReadsOnlyItsOwnClaims(t *testing.T) {
 	cognito := oidc.Claims{Username: "ExampleIdP_a@example.com", Groups: []string{"dispatch-members"}, Providers: []string{"ExampleIdP"}, Subject: "pool-subject"}
-	if _, err := workspace.Person(cognito); !errors.Is(err, ErrNoEmail) {
-		t.Errorf("a Cognito token under the domain rule: err = %v, want ErrNoEmail", err)
+	if _, err := person(workspace, cognito); !errors.Is(err, ErrNoEmail) {
+		t.Errorf("a Cognito token under the Workspace rule: err = %v, want ErrNoEmail", err)
 	}
-	if _, err := dispatchMembers.Person(googleAccount()); !errors.Is(err, ErrNoPerson) {
+	if _, err := person(dispatchMembers, googleAccount()); !errors.Is(err, ErrNoPerson) {
 		t.Errorf("a Google token under the group rule: err = %v, want ErrNoPerson", err)
 	}
 }

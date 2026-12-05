@@ -188,11 +188,10 @@ type DispatchSettings struct {
 	AppEphemeral       string
 	ProxyEphemeral     string
 	PprofPort          int
-	// ServerURL is DISPATCH_SERVER_URL and the url output (serverURL), and OutsideOrigin the
-	// second origin as rendered, "" when unset. SignInDomain and SignInWorkspaceDomains are
-	// DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
+	// ServerURL is DISPATCH_SERVER_URL and the url output (serverURL). SignInDomain and
+	// SignInWorkspaceDomains are DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS'
+	// entries as rendered.
 	ServerURL              string
-	OutsideOrigin          string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
 }
@@ -222,7 +221,6 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		ProxyEphemeral:         s.appResources.proxyEphemeralStorage,
 		PprofPort:              s.pprofPort,
 		ServerURL:              s.serverURL(),
-		OutsideOrigin:          s.outsideOrigin,
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
 	}

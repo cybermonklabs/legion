@@ -94,6 +94,44 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, member)
 }
 
+// deleteMember removes an administrator's registration of a person, even one who owns projects the
+// admin cannot see. A signed-in person keeps their row with the kind a sign-in gives them with no
+// registration (Deps.RegistrationKind); a row no sign-in stamped goes.
+func (s *server) deleteMember(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	login, err := access.PersonPrincipal(r.PathValue("email"))
+	if err != nil {
+		writeError(w, r, apicode.MemberInput, err.Error())
+		return
+	}
+	kind := model.MemberFull
+	if s.deps.RegistrationKind != nil {
+		kind = s.deps.RegistrationKind(login)
+	}
+	ctx := r.Context()
+	err = access.WriteWithBucket(ctx, s.begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			return access.RemoveRegistration(ctx, tx, bucket, login, kind)
+		})
+	})
+	if errors.Is(err, access.ErrNotRegistered) {
+		writeError(w, r, apicode.MemberNotRegistered, err.Error())
+		return
+	}
+	var owned *access.MemberOwns
+	if errors.As(err, &owned) {
+		writeMemberOwns(w, r, owned)
+		return
+	}
+	if err != nil {
+		s.writeAccessError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 type memberOwnsBody struct {
 	Code     string   `json:"code"`
 	Error    string   `json:"error"`

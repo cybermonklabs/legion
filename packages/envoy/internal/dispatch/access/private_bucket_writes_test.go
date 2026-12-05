@@ -519,6 +519,53 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 			},
 			committed: priv, during: wantProject(t, "PRIV", []string{"C0PRIV0002"}, carol, dave, olga), after: wantProject(t, "PRIV", []string{"C0PRIV0002"}, carol, dave, olga),
 		},
+		{
+			// An invitation's first sign-in makes a restricted row: limited-members names nora.
+			name: "invited_first_sign_in", key: privatebucket.LimitedMembersKey,
+			setup: `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'nora@outside.example', ` + byOlga + `);`,
+			write: func(r *bucketRig, tx pgx.Tx, w *BucketWrite) error {
+				_, err := r.invitations().signIn(r.ctx, tx, w, "nora@outside.example", "subject-nora", "refresh-nora")
+				return err
+			},
+			committed: wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}}),
+			during:    wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}, "nora@outside.example": {"PRIV"}}),
+			after:     wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}, "nora@outside.example": {"PRIV"}}),
+		},
+		{
+			// erin's full row holds no registration, so the invitation's sign-in restricts it.
+			name: "invited_sign_in_restricts_a_full_row", key: privatebucket.LimitedMembersKey,
+			setup: `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'erin@example.com', ` + byOlga + `);`,
+			write: func(r *bucketRig, tx pgx.Tx, w *BucketWrite) error {
+				_, err := r.invitations().signIn(r.ctx, tx, w, erin, "subject-erin", "refresh-erin")
+				return err
+			},
+			committed: wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}}),
+			during:    wantLimited(t, map[string][]string{bob: {"OTHER"}, erin: {"PRIV"}, lena: {}}),
+			after:     wantLimited(t, map[string][]string{bob: {"OTHER"}, erin: {"PRIV"}, lena: {}}),
+		},
+		{
+			// lena, signed in and registered limited, loses the registration and takes the kind
+			// the removal names.
+			name: "remove_registration_changes_the_kind", key: privatebucket.LimitedMembersKey,
+			setup: `update people set registered_at = now() where email = 'lena@example.com';`,
+			write: func(r *bucketRig, tx pgx.Tx, w *BucketWrite) error {
+				return RemoveRegistration(r.ctx, tx, w, lena, model.MemberFull)
+			},
+			committed: wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}}),
+			during:    wantLimited(t, map[string][]string{bob: {"OTHER"}}),
+			after:     wantLimited(t, map[string][]string{bob: {"OTHER"}}),
+		},
+		{
+			// pia, registered limited and never signed in, goes with her registration.
+			name: "remove_registration_deletes_an_unsigned_row", key: privatebucket.LimitedMembersKey,
+			setup: `insert into people (email, member_kind, signed_in_at, registered_at) values ('pia@outside.example', 'restricted', null, now());`,
+			write: func(r *bucketRig, tx pgx.Tx, w *BucketWrite) error {
+				return RemoveRegistration(r.ctx, tx, w, "pia@outside.example", model.MemberRestricted)
+			},
+			committed: wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}, "pia@outside.example": {}}),
+			during:    wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}}),
+			after:     wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}}),
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := hub.rig(t)

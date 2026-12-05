@@ -45,8 +45,12 @@ The Agents entry shows a count when an agent has replied to you and you have not
 
 ## Your first ten minutes
 
-1. **Sign in.** Open Dispatch in your browser, choose **Sign in with Google**, and sign in with your
-   Google Workspace account; you must be in the group the server admits. You land on the Inbox.
+1. **Sign in.** Open Dispatch in your browser and choose **Sign in with Google**.
+   Use your Workspace account, or a Google-verified email outside the Workspace that a project owner or an admin invited.
+   An invited person starts limited unless an admin registered them as full.
+   A deployment using a Cognito sign-in pool still requires its configured group.
+   [Running Dispatch](/legion/dispatch/running-dispatch/#signing-people-in) explains the sign-in rules.
+   You land on the Inbox.
 2. **Answer one ask.** Read the top question. Pick an option, or type an answer, and choose
    **Answer**. If the question is unclear, type what you need to know and choose
    **Ask back** instead. [The Inbox and asks](/legion/dispatch/inbox-and-asks/) explains both.

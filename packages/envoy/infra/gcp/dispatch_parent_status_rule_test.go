@@ -24,7 +24,7 @@ var dispatchSwitchModes = []struct {
 // requireSwitchInputRendersOn holds an on-or-off input of gcp:Dispatch to one rule, in each mode
 // of dispatchSwitchModes. Unset, the app carries no variable, so a deployment that leaves it unset
 // renders the pod it always had: each committed golden of the app's pod renders byte for byte
-// (TestDispatchPodWithoutOutsideInputsIsUnchanged). Set (set turns it on), it renders variable=on
+// (TestDispatchWithNoNewInputRendersTheBaseGoldens). Set (set turns it on), it renders variable=on
 // on the app's container, right after DISPATCH_SERVER_URL. Only envoy-dispatch reads the setting,
 // so the listener's and the front door's pods are the defaults' own.
 func requireSwitchInputRendersOn(t *testing.T, variable string, set func(*gcp.DispatchArgs)) {

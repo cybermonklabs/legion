@@ -2,6 +2,7 @@ package identity
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -37,7 +38,7 @@ func newIAPRig(t *testing.T) iapRig {
 	fake := clocktest.New(time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC))
 	return iapRig{keys: keys, signing: signing, people: people, clock: fake, identity: IAPIdentity{
 		Verifier: oidc.NewIAPVerifierOn(iapAudience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
-		Rule:     DomainRule{Domain: "example.com"},
+		Rule:     WorkspaceRule{Domain: "example.com"},
 		People:   people,
 	}}
 }
@@ -83,6 +84,39 @@ func TestIAPIdentityAdmitsAMemberAndRecordsThem(t *testing.T) {
 	}
 	if _, found := rig.people.get("a.person@example.com"); !found {
 		t.Errorf("the member was not recorded: %#v", rig.people.people)
+	}
+}
+
+// IAP admits by the Workspace rule alone and never by an invitation: an assertion IAP signed for a
+// Google account outside the Workspace whose email an access list names and an administrator
+// registered (the invitations below answer invited for every email) is refused as no identity and
+// records nobody, whether the account is a personal one (no hd) or of another Workspace. The
+// control: the domain rule a Google sign-in runs, over the same invitations, admits each of those
+// verified claims as invited.
+func TestIAPIdentityRefusesAnInvitedEmailOutsideTheWorkspace(t *testing.T) {
+	rig := newIAPRig(t)
+	invitations := &stubInvitations{invited: true}
+	domain, err := NewDomainRule("example.com", nil, invitations)
+	if err != nil {
+		t.Fatalf("NewDomainRule: %v", err)
+	}
+	for name, assertion := range map[string]string{
+		"a personal account":              rig.assertion(t, rig.signing, "outside.example", func(c map[string]any) { delete(c, "hd") }),
+		"an account of another Workspace": rig.assertion(t, rig.signing, "partner.example", nil),
+	} {
+		claims, err := rig.identity.Verifier.Verify(context.Background(), assertion)
+		if err != nil {
+			t.Fatalf("%s: verify the assertion: %v", name, err)
+		}
+		if admission, err := domain.Person(context.Background(), claims); err != nil || !admission.Invited {
+			t.Fatalf("control: %s: the domain rule over the invitations admits %+v, %v; want an invited person", name, admission, err)
+		}
+		if email, err := rig.login(assertion, nil); !errors.Is(err, ErrNoIdentity) || email != "" {
+			t.Errorf("%s: Login = %q, %v; want ErrNoIdentity", name, email, err)
+		}
+	}
+	if len(rig.people.people) != 0 {
+		t.Errorf("IAP recorded people it refused: %#v", rig.people.people)
 	}
 }
 

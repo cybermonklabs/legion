@@ -11,8 +11,10 @@ import (
 )
 
 // This file names only what the router held before DISPATCH_SERVED_ORIGINS and
-// DISPATCH_FORMER_ORIGINS existed, so TestAServerWithNoListsAnswersAsTheBaseDoes also builds and
-// runs against the base commit's router, beside host_origins_test.go's constants alone.
+// DISPATCH_FORMER_ORIGINS existed, but for the Workspace rule's name: identity.WorkspaceRule{Domain}
+// was that router's identity.DomainRule{Domain}. With that one name written back,
+// TestAServerWithNoListsAnswersAsTheBaseDoes also builds and runs against the base commit's router,
+// beside host_origins_test.go's constants alone.
 
 // signedInWrite is POST /auth/logout to host from a browser signed in afresh on rig, carrying
 // origin as its Origin ("" for none) and header: the browser write the cookie origin check judges.
@@ -50,12 +52,19 @@ func requireWrite(t *testing.T, what string, response *httptest.ResponseRecorder
 	}
 }
 
-// signInAt runs the Google sign-in a browser starts at host on rig: GET /auth/start there, the
-// issuer's sign-in, and the callback at the redirect_uri the start sent the issuer, where the
-// browser follows it. It answers that redirect_uri and the session cookie the callback set.
+// signInAt is signInAtAs as the Workspace person googleClaims names under google-subject.
 func signInAt(t *testing.T, rig *signInRig, host string) (string, *http.Cookie) {
 	t.Helper()
-	rig.issuer.SignInAs(googleClaims("google-subject"))
+	return signInAtAs(t, rig, host, googleClaims("google-subject"))
+}
+
+// signInAtAs runs the Google sign-in a browser starts at host on rig as the person claims names:
+// GET /auth/start there, the issuer's sign-in, and the callback at the redirect_uri the start sent
+// the issuer, where the browser follows it. It answers that redirect_uri and the session cookie the
+// callback set.
+func signInAtAs(t *testing.T, rig *signInRig, host string, claims map[string]any) (string, *http.Cookie) {
+	t.Helper()
+	rig.issuer.SignInAs(claims)
 	location, state := rig.start(t, "https://"+host+"/auth/start")
 	redirectURI := location.Query().Get("redirect_uri")
 	code, returned := rig.issuer.Authorize(t, location.String())
@@ -79,10 +88,10 @@ func signInAt(t *testing.T, rig *signInRig, host string) (string, *http.Cookie) 
 // a browser write at another Host is judged as the canonical origin's, whatever its Host and
 // X-Forwarded-Host say, and a sign-in started at another Host comes back to the canonical
 // callback, where its session cookie is the canonical one's, host-only. It names nothing the base
-// lacks, so it runs against the base commit's router unchanged.
+// lacks but the Workspace rule's name (above), so it runs against the base commit's router.
 func TestAServerWithNoListsAnswersAsTheBaseDoes(t *testing.T) {
 	t.Parallel()
-	rig := newSignInRigFor(t, tableCanonical, identity.DomainRule{Domain: rigDomain}, rigDomain)
+	rig := newSignInRigFor(t, tableCanonical, identity.WorkspaceRule{Domain: rigDomain}, rigDomain)
 	for _, write := range []struct {
 		host, origin string
 		header       http.Header
