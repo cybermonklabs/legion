@@ -126,7 +126,11 @@ fi
 
 verdict=0
 for version in "${versions[@]}"; do
-  binary=$(install_codex "$version")
+  if ! binary=$(install_codex "$version"); then
+    echo "UNKNOWN Codex $version $case_name"
+    if (( verdict == 0 )); then verdict=2; fi
+    continue
+  fi
   log=$scratch/$version.log
   result=0
   (
@@ -143,13 +147,13 @@ for version in "${versions[@]}"; do
   sed "s/^/Codex $version | /" "$log"
   if grep -qE 'CODEX_SHARED_SETUP_FAILED|^[[:space:]]*[1-9][0-9]* skip' "$log"; then
     echo "UNKNOWN Codex $version $case_name"
-    verdict=2
+    if (( verdict == 0 )); then verdict=2; fi
   elif (( result == 0 )) && grep -qE '^[[:space:]]*1 pass[[:space:]]*$' "$log" && \
     grep -qE '^[[:space:]]*0 fail[[:space:]]*$' "$log"; then
     echo "Codex $version completed $case_name"
   else
     echo "FAIL Codex $version $case_name"
-    if (( verdict == 0 )); then verdict=1; fi
+    verdict=1
   fi
 done
 if (( verdict == 0 )); then

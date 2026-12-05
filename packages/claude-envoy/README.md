@@ -347,6 +347,8 @@ and does not register.
   messages if Codex stops that MCP process. The trusted startup hook also starts an owner if
   a first prompt arrives with no MCP process. The standby exits when the last thread unloads
   or Codex stops the app server.
+  This also applies when an ephemeral first thread started the MCP process: unloading that
+  thread leaves every recorded, loaded thread registered and receiving messages.
 - In a process of its own, `/new` moves the registration at the new thread's first prompt.
   The new thread can receive messages and call `dispatch` while its MCP server waits for ownership.
   Its Envoy tools become available when its MCP server takes over.
@@ -376,19 +378,30 @@ stand-in model; it skips without one, and nothing in CI installs Codex.
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
 Set `LEGION_TEST_PG_DSN` to a test Postgres server.
 The check creates and drops its own database through the shared Dispatch fixture.
-The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt` and `own-process`
+It exits 1 if any version fails, even if another version is unknown.
+With no failures, a missing prerequisite or skipped case exits 2 (`UNKNOWN`).
+It exits 0 only when all versions pass.
+The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first` and `own-process`
 run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0 and 0.173.0.
 The `first-prompt` case waits for A's MCP server and all earlier standbys to stop before B's first prompt.
 The `single-mcp` case runs on 0.172.0 and 0.173.0, with B's first prompt after A's first turn ends.
-It requires exactly one plugin MCP server and checks delivery after that server stops.
+It requires exactly one plugin MCP server and observes a standby start.
+After A unloads, A must leave both rosters while B stays listed and receives its nonce.
+No plugin MCP child of that shared app server may still be alive when B's model request arrives.
+After B unloads, B must leave both rosters and every observed standby must exit.
 The `concurrent-start` case runs on the same two versions, with both first prompts at once.
 It prints the plugin MCP server count without asserting it, requires exactly one row per thread in both rosters,
 checks concurrent nonce delivery only to each target, and checks B's listing and delivery after A unloads.
+The `ephemeral-first` case starts an ephemeral thread E before the recorded thread A.
+It checks that E never appears in either roster, including during E's initial turn.
+When E unloads and its MCP server exits, A must stay listed once in both rosters and receive its nonce.
 On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.
 The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
 and checks the other three launches.
 The `own-process` case also checks interactive Codex 0.154.0.
+Every own-process launch must receive its nonce in the original tool turn's first request
+containing the completed `sleep 4` tool output, including interactive launches.
 For `codex agents`, the terminal check waits for the active composer to show the complete prompt before it presses Enter.
 
 Terminals can create hidden title threads that copy user messages, including nonces.
@@ -404,6 +417,8 @@ A request leaves the conversation checks only when all three conditions hold:
 Later roster reads and the final guard reject any exempted title thread that becomes a case thread or appears in either roster.
 All other requests stay in the conversation checks, with the same nonce assertions and time bounds.
 Before success, the case closes model intake and awaits every callback, including its guard and logging failures.
+Permission-only fault tests report skipped when run as root, which can read mode-000 files.
+The missing-record and invalid-JSON assertions still run independently.
 
 Use `--no-trust` as a negative control: registration-dependent cases must fail when Codex does not trust the hooks.
 Use `--plugin-ref <commit>` to build the plugin from that commit instead of the working copy.

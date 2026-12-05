@@ -55,6 +55,7 @@ interface ModelRequest {
   readonly metadata: Readonly<Item>
   readonly input: readonly Item[]
   readonly whole: string
+  readonly liveMcp?: readonly ServerStart[]
 }
 interface ModelPlan {
   readonly tool?: string
@@ -76,6 +77,7 @@ interface SessionRow {
 const requests: ModelRequest[] = []
 const titleRequests: ModelRequest[] = []
 const caseThreads = new Set<string>()
+const ephemeralThreads = new Set<string>()
 const pendingModelRequests = new Set<Promise<Response>>()
 let requestNumber = 0
 let modelFailure: Error | undefined
@@ -236,7 +238,10 @@ async function modelResponse(request: Request, number: number): Promise<Response
     metadata,
     input,
     whole: JSON.stringify(input),
+    // Observe MCP liveness when the request arrives, not after carrying() polls it.
+    ...(activeCase === "single-mcp" ? { liveMcp: liveMcpLaunches() } : {}),
   }
+  if (ephemeralThreads.has(thread ?? "")) await roster()
   if (await auxiliaryTitleRequest(row)) {
     titleRequests.push(row)
     appendFileSync(
@@ -442,6 +447,8 @@ class ControlClient {
     if (method === "thread/start" || method === "thread/resume") {
       const result = reply.result as { thread: { id: string } }
       caseThreads.add(result.thread.id)
+      if (method === "thread/start" && params["ephemeral"] === true)
+        ephemeralThreads.add(result.thread.id)
     }
     return reply.result as T
   }
@@ -554,6 +561,16 @@ function processCommand(pid: number) {
   return readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ")
 }
 
+function liveMcpLaunches() {
+  return launches().filter(({ pid }) => {
+    try {
+      return processCommand(pid).includes("envoy-channel.js")
+    } catch {
+      return false
+    }
+  })
+}
+
 async function jsonRows(url: string, token?: string): Promise<SessionRow[]> {
   const response = await fetch(url, {
     ...(token === undefined ? {} : { headers: { Authorization: `Bearer ${token}` } }),
@@ -570,6 +587,16 @@ async function roster() {
     jsonRows(`${envoy.envoyUrl}/v1/sessions`),
     jsonRows(`${dispatch.url}/api/v1/agents`, dispatch.token),
   ])
+  for (const id of ephemeralThreads) {
+    expect(
+      listener.some((row) => row.session_id === id),
+      `ephemeral thread ${id} is in GET /v1/sessions`,
+    ).toBe(false)
+    expect(
+      agents.some((row) => row.session_id === id),
+      `ephemeral thread ${id} is in GET /api/v1/agents`,
+    ).toBe(false)
+  }
   for (const request of titleRequests) {
     const evidence = `title request ${request.number}, thread ${request.thread}, thread_source ${request.metadata["thread_source"]}`
     expect(caseThreads.has(request.thread ?? ""), `${evidence} is a case thread`).toBe(false)
@@ -710,6 +737,7 @@ async function idle(thread: Thread, prompt = marker("ready")) {
     started.at + bound,
     () => completed(thread, started.id) || undefined,
   )
+  if (ephemeralThreads.has(thread.id)) await roster()
   return started
 }
 
@@ -1280,7 +1308,14 @@ scenario("single-mcp", () =>
 
     const endedAt = await ended(home, a)
     await absent(a.id, endedAt, b.id)
-    await delivery(b.id, "sibling-without-mcp")
+    const standbys = launches(true)
+    expect(standbys.length, "a standby process started before B's delivery").toBeGreaterThan(0)
+    console.log(`standby processes ${standbys.map(({ pid }) => pid).join(", ")} started`)
+    const received = await delivery(b.id, "sibling-without-mcp")
+    expect(
+      received.liveMcp?.filter(({ parent }) => parent === appServer),
+      `live plugin MCP children of shared app server ${appServer} at request ${received.number}`,
+    ).toEqual([])
     await absent(b.id, await ended(home, b))
     await until(
       "the standby process to exit",
@@ -1672,9 +1707,22 @@ scenario("own-process", async () => {
     )
     if (opened !== undefined) expect(opened.id).toBe(record.session_id)
     await started()
+    const running = requests.find(
+      (request) => request.thread === record.session_id && request.whole.includes(prompt),
+    )
+    if (running === undefined || running.turn === null)
+      throw new Error(`Codex did not name the tool turn for ${label}`)
     const listing = listed(record.session_id, opened?.at ?? at)
     const row = await delivery(record.session_id, label)
     await listing
+    expect(row.turn, `${label} delivery turn after request ${running.number}`).toBe(running.turn)
+    const next = requests.find(
+      (request) =>
+        request.thread === record.session_id &&
+        request.turn === running.turn &&
+        toolOutput(request, prompt) !== undefined,
+    )
+    expect(next?.number, `${label} next request after the sleep-4 tool call`).toBe(row.number)
     expect(JSON.stringify(toolOutput(row, prompt))).toContain(`finished-${prompt}`)
     if (process !== undefined) {
       expect(await process.exited).toBe(0)
@@ -1718,7 +1766,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
           await model?.stop()
           await Promise.all(pendingModelRequests)
           if (modelFailure !== undefined) throw modelFailure
-          if (titleRequests.length > 0) {
+          if (titleRequests.length > 0 || ephemeralThreads.size > 0) {
             await observeCaseThreads()
             await roster()
           }

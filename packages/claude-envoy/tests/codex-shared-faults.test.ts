@@ -40,32 +40,36 @@ const root = temporaryDirectory("codex-shared-faults")
 const readsAnything = process.getuid?.() === 0
 
 describe("a thread's record that cannot be read", () => {
-  test("is no record when it is missing or not JSON, and an error otherwise", async () => {
+  test("is no record when it is missing or not JSON", async () => {
     const directory = join(root, "record")
     mkdirSync(directory, { recursive: true })
     expect(await readCodexSessionRecord(join(directory, "missing.json"))).toBeUndefined()
     const garbled = join(directory, "garbled.json")
     writeFileSync(garbled, "{not json")
     expect(await readCodexSessionRecord(garbled)).toBeUndefined()
-    if (readsAnything) return
-    const unreadable = join(directory, "unreadable.json")
+  })
+
+  test.skipIf(readsAnything)("throws when a record exists but cannot be read", async () => {
+    const unreadable = join(root, "unreadable.json")
     writeFileSync(unreadable, "{}")
     chmodSync(unreadable, 0o000)
     // Read as "no record", it would end that thread's live session.
     await expect(readCodexSessionRecord(unreadable)).rejects.toThrow()
   })
 
-  test("fails the shared app server's whole read, so the owner keeps every runtime for that look", async () => {
-    if (readsAnything) return
-    const state = join(root, "state")
-    const pid = 424242
-    const threads = join(state, "codex-sessions", String(pid))
-    mkdirSync(threads, { recursive: true })
-    const file = join(threads, "01a1-thread.json")
-    writeFileSync(file, "{}")
-    chmodSync(file, 0o000)
-    await expect(readSharedCodexState(state, pid, "start")).rejects.toThrow()
-  })
+  test.skipIf(readsAnything)(
+    "fails the shared app server's whole read, so the owner keeps every runtime for that look",
+    async () => {
+      const state = join(root, "state")
+      const pid = 424242
+      const threads = join(state, "codex-sessions", String(pid))
+      mkdirSync(threads, { recursive: true })
+      const file = join(threads, "01a1-thread.json")
+      writeFileSync(file, "{}")
+      chmodSync(file, 0o000)
+      await expect(readSharedCodexState(state, pid, "start")).rejects.toThrow()
+    },
+  )
 })
 
 describe("an Envoy tool call under the shared app server", () => {
