@@ -97,7 +97,8 @@ readonly census_sql
 # The three documents of an issue that move into its room: the spec, and the documents a role
 # predicate names verification-md and plan-md (documentRolePredicate in api/artifacts.go).
 readonly role_documents_sql="select a.id, a.issue_key, a.slug, a.ref_key from artifacts a
-  where a.issue_key is not null and a.kind = 'doc' and a.retired_at is null
+  where a.issue_key is not null and a.kind = 'doc'
+    and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
     and (a.is_primary or a.role in ('verification', 'plan')
          or (a.role is null and a.slug in ('verification-md', 'plan-md')))"
 

@@ -450,7 +450,8 @@ query "$section" "read the issues left with some of their three documents conver
              count(*) filter (where exists (select 1 from document_rooms d where d.artifact_id = a.id)) as joined,
              count(*) as held
       from artifacts a
-      where a.kind = 'doc' and a.retired_at is null and (a.is_primary or a.slug in ('verification-md', 'plan-md'))
+      where a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+        and (a.is_primary or a.slug in ('verification-md', 'plan-md'))
       group by a.issue_key
     ) split
     where joined > 0 and joined < held"

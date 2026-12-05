@@ -767,8 +767,8 @@ unread() {
     fail "$1" "$2" "no line saying GitHub could not be read: $(<"$work/out")"
   [[ "$said" == *"$3"* ]] || fail "$1" "$2" "the line does not carry \"$3\": $said"
   pass "$1" "$2: $said"
-  line "$1" "c-ci says it is not known whether a pass stands, since the read failed" \
-    "  A pass stands: not known."
+  line "$1" "c-ci says it is not known whether a pass stands, since the read of pull request 301's head failed" \
+    "  A pass stands: not known, as this head is not known: github_unreadable at $k3_sha ($driven_repo#301)."
   line "$1" "c-ci's pull-request body line says its run has no result (github_unreadable)" \
     "  Pull request line: - Check c-ci (before_merge): CI run contracts has no result (github_unreadable)"
   no_line "$1" "c-ci prints neither a pass nor a fail" " by ci (CI run "

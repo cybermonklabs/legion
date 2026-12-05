@@ -1038,7 +1038,8 @@ tree_send POST "/api/v1/issues/$last/artifacts/plan-md/premortem-convert" \
     "$fixture")"
 tree_want 200 "$section" "convert $last's plan"
 with_vars "$section" "read the retirement of $last's plan" "
-  select (select retired_at is not null from artifacts where id = :'p') || '|'
+  select (select exists (select 1 from artifact_retirements retirement where retirement.artifact_id = a.id)
+          from artifacts a where a.id = :'p') || '|'
          || coalesce((select room::text from document_rooms where artifact_id = :'p'), 'none') || '|'
          || (select count(*) from artifacts a where a.kind = 'doc'
              and not exists (select 1 from document_rooms r where r.artifact_id = a.id))" "p=$last_plan"

@@ -580,7 +580,7 @@ issue_tree_graph_census() {
            case when exists (select 1 from issue_trees t where t.artifact_id = a.id) then 'tree' else a.kind end || '|' || a.issue_key
     from artifacts a
     where a.issue_key = any($keys_sql) and (a.kind = 'doc' or exists (select 1 from issue_trees t where t.artifact_id = a.id))
-      and a.retired_at is null
+      and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
       and not exists (select 1 from graph_nodes q where q.kind = 'artifact' and q.id = a.ref_key and q.supertag = 'query'
                       and q.attributes->>'query' = 'decisions')
     order by a.issue_key, a.created_at, a.id"
@@ -659,11 +659,12 @@ issue_tree_graph_projections() {
   issue_tree_graph_sides "$section" "$half" issue_links \
     "select issue_key || '>' || target_key from issue_links where kind = 'blocked_by' and issue_key = any($keys_sql)" "$links_sql"
   issue_tree_graph_sides "$section" "$half" artifacts \
-    "select ref_key from artifacts where issue_key = any($keys_sql) and retired_at is null" "
+    "select ref_key from artifacts where issue_key = any($keys_sql)
+       and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)" "
       select id from graph_nodes where kind = 'artifact' and state <> 'gone' and split_part(id, '/', 1) = any($keys_sql)"
   issue_tree_graph_sides "$section" "$half" artifact_versions "
       select a.ref_key || '@v' || v.number from artifact_versions v join artifacts a on a.id = v.artifact_id
-      where a.issue_key = any($keys_sql) and a.retired_at is null" "
+      where a.issue_key = any($keys_sql) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)" "
       select id from graph_nodes where kind = 'version' and state <> 'gone' and split_part(id, '/', 1) = any($keys_sql)"
   issue_tree_graph_links issue affects component "t.from_id = any($keys_sql)"
   issue_tree_graph_sides "$section" "$half" issue_component_members \
@@ -698,7 +699,8 @@ issue_tree_graph_projections() {
     "select node_address from node_search where node_kind = 'artifact' and split_part(node_address, '/', 1) = any($keys_sql)" "
       select a.ref_key from artifacts a
       join graph_nodes n on n.kind = 'artifact' and n.id = a.ref_key and n.state <> 'gone'
-      where a.kind = 'doc' and a.retired_at is null and a.issue_key = any($keys_sql)
+      where a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+        and a.issue_key = any($keys_sql)
         and (select v.search from artifact_versions v
              where v.artifact_id = a.id and v.markdown is not null order by v.number desc limit 1) is not null" held
 }
@@ -720,7 +722,7 @@ issue_tree_graph_classes() {
         select i.key,
                (select count(*) from artifacts a
                 where a.issue_key = i.key and (a.kind = 'doc' or exists (select 1 from issue_trees t where t.artifact_id = a.id))
-                  and a.retired_at is null) as documents,
+                  and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)) as documents,
                (select count(*) from document_blocks d join artifacts a on a.id = d.artifact_id
                 where a.issue_key = i.key) as block_rows
         from issues i
@@ -986,7 +988,7 @@ issue_tree_graph_sides "$section" store node_search.documents \
   "select node_address from node_search where node_kind = 'artifact'" "
     select a.ref_key from artifacts a
     join graph_nodes n on n.kind = 'artifact' and n.id = a.ref_key and n.state <> 'gone'
-    where a.kind = 'doc' and a.retired_at is null
+    where a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
       and (select v.search from artifact_versions v
            where v.artifact_id = a.id and v.markdown is not null order by v.number desc limit 1) is not null"
 sections=$((sections + 1))
