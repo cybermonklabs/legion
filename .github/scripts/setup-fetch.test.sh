@@ -17,6 +17,11 @@
 #   - install-frozen-bun.sh (a stalled first attempt cut at its bound and tried again, an
 #     out-of-date frozen lockfile and a 404 one attempt, a 503 tried again, the extra arguments
 #     passed on) with captured Bun stderr, under a stand-in bun
+#   - first-try-cut.sh (a cut only on the runner's timeout line of its own first step and limit, in
+#     the trace of a stand-in runner found through its Runner.Worker or through the runner's home;
+#     a refusal that names what it could not read), and the guards and the dashboard's second read
+#     of `.github/workflows/dispatch-browser.yaml#shard` after a binaries read that timed out and
+#     recovered, under a stand-in API
 #
 # The two 60-s real-curl cases (install-omp and the PostgreSQL key) run at the same time so the
 # harness completes in about 65 s rather than 130 s.
@@ -752,6 +757,181 @@ check "bun gets the frozen install and each argument after the seconds, in order
   "$(is "$(cut -f 3 "$d/state/bun.log")" 'install --frozen-lockfile --ignore-scripts --filter ./ --filter ./packages/contracts')"
 check "bun runs in the directory the wrapper was started in" \
   "$(is "$(cut -f 2 "$d/state/bun.log")" "$(cd "$d/project" && pwd)")"
+
+# first-try-cut.sh, and the dashboard's guard and second read of dispatch-browser.yaml's shard job,
+# against a stand-in runner: a runner directory with a bin/Runner.Worker and a trace
+# _diag/Worker_20261204-163610-utc.log whose lines take the shapes job 145183092049's trace held
+# (its lines 189 and 3066): a step's script text as a JSON string, the two guards' own here, and
+# the timeout of the step `Sleep past its limit, first try`, verbatim, beside the timeout lines a
+# case adds in that shape. The script finds the trace as on a runner, through a stand-in /proc whose
+# <pid>/exe links to bin/Runner.Worker (FIRST_TRY_CUT_PROC), or as in a container job, which sees
+# none of the runner's processes, through the runner's home alone (FIRST_TRY_CUT_RUNNER_HOME).
+browser_wf="$repo_root/.github/workflows/dispatch-browser.yaml"
+# step_field <job> <step id or name> <field>: that field of a step of dispatch-browser.yaml, with
+# dispatch-browser, a calling job's id, for ${{ inputs.job }}.
+step_field() {
+  python3 - "$browser_wf" "$1" "$2" "$3" <<'PY'
+import sys
+import yaml
+
+wf, job, which, field = sys.argv[1:5]
+for step in yaml.safe_load(open(wf, encoding="utf-8"))["jobs"][job]["steps"]:
+    if which in (step.get("id"), step.get("name")):
+        print(str(step.get(field, "")).replace("${{ inputs.job }}", "dispatch-browser"))
+        sys.exit(0)
+sys.exit(f"no step {which!r} in {wf}#{job}")
+PY
+}
+binaries_guard=$(step_field shard binaries-cut run)
+dashboard_guard=$(step_field shard dashboard-cut run)
+dashboard_second_if=$(step_field shard "Download the dashboard again, after a first attempt that did not complete" if)
+dashboard_second=$(step_field shard "Download the dashboard again, after a first attempt that did not complete" run)
+binaries_line="The action 'Download the binaries, first read' has timed out after 2 minutes."
+dashboard_line="The action 'Download the dashboard, first read' has timed out after 2 minutes."
+
+# cut_runner <dir> <timeout line>...: the stand-in runner of a case, its directory under <dir>/home
+# and its Runner.Listener and Runner.Worker in <dir>/proc, its trace holding each line given, and
+# <dir>/output the guard's empty output file.
+cut_runner() {
+  local d=$1 runner="$1/home/cached/2.338.2" text line
+  shift
+  mkdir -p "$runner/bin" "$runner/_diag" "$d/proc/1957" "$d/proc/1976" "$d/no-home" "$d/no-proc"
+  : > "$runner/bin/Runner.Worker"
+  ln -s "$runner/bin/Runner.Listener" "$d/proc/1957/exe"
+  ln -s "$runner/bin/Runner.Worker" "$d/proc/1976/exe"
+  {
+    for text in "$binaries_guard" "$dashboard_guard"; do
+      printf '              "lit": %s\n' "$(jq -n --arg s "$text" '$s')"
+    done
+    printf '%s\n' "    \"The action 'Sleep past its limit, first try' has timed out after 1 minutes.\""
+    for line in "$@"; do
+      printf '    %s\n' "$(jq -n --arg s "$line" '$s')"
+    done
+  } > "$runner/_diag/Worker_20261204-163610-utc.log"
+  : > "$d/output"
+}
+# run_cut <dir> <display name> <minutes> [<proc> <runner home>]: first-try-cut.sh against the case's
+# stand-in runner, found through <dir>/proc unless named; sets out and rc.
+run_cut() {
+  set +e
+  out=$(FIRST_TRY_CUT_PROC="${4:-$1/proc}" FIRST_TRY_CUT_RUNNER_HOME="${5:-$1/no-home}" GITHUB_OUTPUT="$1/output" \
+    "$script_dir/first-try-cut.sh" "$2" "$3" 2>&1)
+  rc=$?
+  set -e
+}
+trace_of() { printf '%s' "$1/home/cached/2\.338\.2/_diag/Worker_20261204-163610-utc\.log"; }
+
+echo "case: first-try-cut.sh writes cut only on the timeout line of its own first step"
+d="$work/cut-other-step"
+cut_runner "$d" "$binaries_line"
+run_cut "$d" 'Download the dashboard, first read' 2
+check "the timeout line of another step gives no cut, and the step fails" "$(is "$rc|$(cat "$d/output")" '1|')"
+check "it says the first step ended on an answer that a second read cannot change, and names the trace" \
+  "$(contains "$out" "^::error::'Download the dashboard, first read' ended on an answer that a second read of the same source cannot change: the runner's trace $(trace_of "$d") holds no line saying its 2-minute limit cut it\.")"
+d="$work/cut-other-limit"
+cut_runner "$d" "The action 'Download the dashboard, first read' has timed out after 3 minutes."
+run_cut "$d" 'Download the dashboard, first read' 2
+check "the timeout line of its step at another limit gives no cut, and the step fails" "$(is "$rc|$(cat "$d/output")" '1|')"
+d="$work/cut-no-line"
+cut_runner "$d"
+run_cut "$d" 'Download the dashboard, first read' 2
+check "a trace with no timeout line of its step gives no cut, and the step fails" "$(is "$rc|$(cat "$d/output")" '1|')"
+d="$work/cut-own-line"
+cut_runner "$d" "$dashboard_line"
+run_cut "$d" 'Download the dashboard, first read' 2
+check "its own line, in the trace of the directory its Runner.Worker runs from, gives cut=true" \
+  "$(is "$rc|$(cat "$d/output")" '0|cut=true')"
+check "it names the trace that says so" \
+  "$(contains "$out" "^The runner's trace $(trace_of "$d") says its 2-minute limit cut 'Download the dashboard, first read', so the second read runs\.$")"
+# A container job: no Runner.Worker among its processes, and the runner's home mounted, where an
+# older runner version's trace that holds no timeout line sits beside the newest, which holds it.
+d="$work/cut-own-line-container"
+cut_runner "$d" "$dashboard_line"
+mkdir -p "$d/home/cached/2.330.0/_diag"
+printf '    "%s"\n' 'Job completed.' > "$d/home/cached/2.330.0/_diag/Worker_20261203-090000-utc.log"
+touch -d '2026-12-03 09:00:00' "$d/home/cached/2.330.0/_diag/Worker_20261203-090000-utc.log"
+run_cut "$d" 'Download the dashboard, first read' 2 "$d/no-proc" "$d/home"
+check "its own line, in the newest trace under the runner's home in a container job, gives cut=true" \
+  "$(is "$rc|$(cat "$d/output")" '0|cut=true')"
+
+echo "case: first-try-cut.sh fails naming what it could not read when it finds no runner directory"
+d="$work/cut-no-runner"
+mkdir -p "$d/proc/1957" "$d/home"
+ln -s /usr/lib/systemd/systemd "$d/proc/1957/exe"
+: > "$d/output"
+run_cut "$d" 'Download the dashboard, first read' 2 "$d/proc" "$d/home"
+check "no Runner.Worker and no trace under the runner's home give no cut, and the step fails" \
+  "$(is "$rc|$(cat "$d/output")" '1|')"
+check "it names the process it found none of and the traces it found none of" \
+  "$(contains "$out" "^::error::first-try-cut.sh read no trace of this job: no Runner.Worker process runs in $d/proc, and $d/home/cached/\*/_diag/Worker_\*\.log matches no file\.")"
+d="$work/cut-no-trace"
+cut_runner "$d"
+rm "$d/home/cached/2.338.2/_diag/Worker_20261204-163610-utc.log"
+run_cut "$d" 'Download the dashboard, first read' 2
+check "a Runner.Worker whose directory holds no trace gives no cut, and the step fails" \
+  "$(is "$rc|$(cat "$d/output")" '1|')"
+check "it names the traces of that directory it found none of" \
+  "$(contains "$out" "^::error::first-try-cut.sh read no trace of this job: $d/home/cached/2\.338\.2/_diag/Worker_\*\.log, the trace of the Runner\.Worker of $d/home/cached/2\.338\.2, matches no file\.")"
+
+# if_holds <if> <step id> <output file>: whether a step's `if:` of the form
+# steps.<id>.outputs.<name> == '<value>' holds against that step's outputs. Any other form stops the
+# harness, so that no case reads a condition it cannot evaluate as one that is false.
+if_holds() {
+  local cond=$1 id=$2 file=$3
+  if ! [[ $cond =~ ^steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\ ==\ \'([^\']*)\'$ ]]; then
+    echo "setup-fetch.test.sh reads an if: of the form steps.<id>.outputs.<name> == '<value>', and was given: $cond" >&2
+    exit 1
+  fi
+  [ "${BASH_REMATCH[1]}" = "$id" ] && [ "$(sed -n "s/^${BASH_REMATCH[2]}=//p" "$file" | tail -n 1)" = "${BASH_REMATCH[3]}" ]
+}
+# shard_reads <dir>: the shard job's steps after both its first reads did not succeed, as the runner
+# runs them, in a workspace that holds .github: each guard's own text, then the dashboard's second
+# read only after a guard that passed and only where its `if:` holds against that guard's outputs,
+# its requests going to a stand-in for the API. Sets binaries_rc, dashboard_rc, dashboard_out and
+# second_ran.
+shard_reads() {
+  local d=$1
+  mkdir -p "$d/workspace"
+  ln -s "$repo_root/.github" "$d/workspace/.github"
+  start_server "$d/srv"
+  : > "$d/binaries-output"
+  set +e
+  (cd "$d/workspace" && FIRST_TRY_CUT_PROC="$d/proc" FIRST_TRY_CUT_RUNNER_HOME="$d/no-home" \
+    GITHUB_OUTPUT="$d/binaries-output" bash -e -c "$binaries_guard") > "$d/binaries.out" 2>&1
+  binaries_rc=$?
+  dashboard_out=$(cd "$d/workspace" && FIRST_TRY_CUT_PROC="$d/proc" FIRST_TRY_CUT_RUNNER_HOME="$d/no-home" \
+    GITHUB_OUTPUT="$d/output" bash -e -c "$dashboard_guard" 2>&1)
+  dashboard_rc=$?
+  set -e
+  second_ran=false
+  if [ "$dashboard_rc" -eq 0 ] && if_holds "$dashboard_second_if" dashboard-cut "$d/output"; then
+    second_ran=true
+    set +e
+    (cd "$d/workspace" && GH_TOKEN=t GITHUB_API_URL="http://127.0.0.1:$server_port" \
+      GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_RUN_ID=47373701722 bash -e -c "$dashboard_second") > "$d/second.out" 2>&1
+    set -e
+  fi
+}
+
+echo "case: a binaries read that timed out and recovered gives the dashboard's permanent refusal no cut"
+d="$work/recovered-binaries"
+cut_runner "$d" "$binaries_line"
+shard_reads "$d"
+check "the binaries' guard reads its own first read's timeout and writes cut=true" \
+  "$(is "$binaries_rc|$(cat "$d/binaries-output")" '0|cut=true')"
+check "the dashboard's guard writes no cut and fails the job" "$(is "$dashboard_rc|$(cat "$d/output")" '1|')"
+check "it says the dashboard's first read ended on an answer that a second read cannot change" \
+  "$(contains "$dashboard_out" "^::error::'Download the dashboard, first read' ended on an answer that a second read of the same source cannot change")"
+check "the dashboard's second read does not run and makes zero requests" \
+  "$(is "$second_ran|$(wc -l < "$d/srv/log" | tr -d ' ')" 'false|0')"
+# The control: the same steps after the dashboard's own limit cut its first read.
+d="$work/cut-dashboard"
+cut_runner "$d" "$binaries_line" "$dashboard_line"
+shard_reads "$d"
+check "after its own timeout the dashboard's guard writes cut=true and its second read runs" \
+  "$(is "$dashboard_rc|$(cat "$d/output")|$second_ran" '0|cut=true|true')"
+check "and the second read asks the stand-in API for the run's artifacts of the dashboard's name" \
+  "$(contains "$(cat "$d/srv/log")" ' GET /repos/cybermonklabs/legion/actions/runs/47373701722/artifacts?name=dispatch-browser-dashboard&per_page=100$')"
 
 # Collect the two parallel 60-s real-curl cases.
 wait "$omp60_pid" "$pgdg60_pid" || true

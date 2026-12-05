@@ -246,15 +246,16 @@ instead of running `bun run build:web`. The action writes to
 `dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
 `packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
 
-The first read uses `actions/download-artifact` and has a two-minute limit. In
-[run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),
-the thirteen reads took 0–3 seconds each. That run does not measure the rate of stalled reads.
-If the first read fails, the job has two minutes to read the same caller's artifact from the
-same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`. The first attempt writes
-outside the served directory: a process that outlives its timeout cannot alter the fallback's
-files. The job moves only the successful attempt's directory into `web/dist`. Its budget
-allows one second for the move, using the shard census's binary placement as a reference.
-No fallback rebuilds the dashboard. If neither read completes, the job fails before the tests.
+The first read uses `actions/download-artifact` and has a two-minute limit.
+In [run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205), the thirteen reads took 0–3 seconds each.
+That run does not measure the rate of stalled reads.
+If the first read's own limit cuts it, the job has two minutes to read the same caller's artifact from the same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`.
+A first read that ends in any other way fails the job, since a second read of the same artifact would get the same answer (the section on why a second read runs only after its limit cut the first read).
+The first attempt writes outside the served directory: a process that outlives its timeout cannot alter the fallback's files.
+The job moves only the successful attempt's directory into `web/dist`.
+Its budget allows one second for the move, using the shard census's binary placement as a reference.
+No fallback rebuilds the dashboard.
+If neither read completes, the job fails before the tests.
 
 ## The shard job, its stacks and its container
 
@@ -538,9 +539,10 @@ reading again rather than by waiting. Each attempt carries this file's floor of 
 minutes, twenty times the longest of the other reads. That is not this file's rule of
 the measured maximum plus 15 per cent, which the 428 s read would put at 9 minutes: those
 9 minutes are the wait this bound is here to cut, since the same bytes took seconds on
-every other leg. The second attempt runs only when the first did not end in success, and
-a second failure fails the job there, by name. The second attempt is a script and not the
-action again; the section after this one says why.
+every other leg. The second attempt runs only when the first attempt's own limit cut it (the
+section on why a second read runs only after its limit cut the first read), and a second failure
+fails the job there, by name. The second attempt is a script and not the action again; the
+section after this one says why.
 
 EACH ATTEMPT INTO A DIRECTORY OF ITS OWN. A step that runs past its budget in a
 `container:` job ends the `docker exec` that started it, and the action's process inside
@@ -583,6 +585,35 @@ own build's binaries. A re-run uploads them again under the same name, and the a
 of the run's artifacts of that name (run 45306887784 held three by its attempt 3, and the highest
 id was not the newest by `created_at`), so the script takes that same one and reads its address,
 size and digest from it.
+
+## Why a second read runs only after its limit cut the first read
+
+Each first read that a second read follows carries `continue-on-error` and a limit of its own: the binaries in the shard and alone jobs, and the dashboard in the shard, alone, two-process, embedder and visual jobs.
+The second read goes to the same source, the same caller's artifact of the same run.
+It can change the outcome of a first read that its limit cut, whose connection stalled, and it cannot change an answer, such as an artifact the run does not hold or a refused token, which a read of the same source gets again.
+So the second read does not run on the first read's outcome alone.
+A step between them, `.github/scripts/first-try-cut.sh <the first read's display name> <its timeout-minutes>`, runs when the first read did not succeed, and writes `cut=true` to its outputs only when the runner's own record of the job says that the first read's limit cut it; the second read runs on that output and on nothing else.
+Any other end of the first read fails the job at that step, by name, and the second read sends no request.
+The two jobs of `.github/workflows/ci-job-dispatch-two-builds.yaml` hold their second checkout to the same rule, written in a step of their own, since there the step runs before any checkout.
+
+The record is the runner's trace, `<runner directory>/_diag/Worker_*.log`, which the runner keeps until the job ends.
+When the runner's limit cuts a step, the trace holds, as a JSON string, the line the job's log shows as that step's error: the words "The action", the step's display name in single quotes, the words "has timed out after", its `timeout-minutes`, and the word "minutes" with a full stop.
+The guard matches that whole string for the first read's display name and its limit, so the timeout of another step, or one of another limit, is no cut.
+Each first read carries a display name no other step of its job has (`Download the binaries, first read`, `Download the dashboard, first read`, and the two-builds jobs' `Check out the change, first try`), because the binaries and dashboard reads of one job, unnamed, had one display name and one limit, so a binaries read that timed out and recovered would have read as a cut of the dashboard's.
+The trace also holds the text of every step of the job, so the guard builds the string at run time from its two arguments, and no step's text holds it whole.
+
+Measured on run 47373701722 of cybermonklabs/legion#7139 (runner 2.338.2 on `ubuntu-24.04`), with a first step of `continue-on-error`, `timeout-minutes: 1` and `sleep 100`: in job 145183092049 the step timed out at 16:37:23.811Z, and at 16:37:23.887Z the next step found the line in the trace `/home/runner/actions-runner/cached/2.338.2/_diag/Worker_20261204-163610-utc.log`.
+GitHub's annotations hold the same line, but GitHub publishes a job's annotations only when the job ends, so no step of the job can read them.
+The page files under `_diag/pages/` hold the line too, but the runner uploads each and then deletes it, so the guard does not read them.
+
+The runner directory is that of the running `Runner.Worker` process, whose `/proc/<pid>/exe` is `<runner directory>/bin/Runner.Worker`, and no runner version is written here.
+A job in a container sees none of the runner's processes, since Docker gives the container a process namespace of its own.
+So the shard and alone jobs, which run in the browser image, mount the runner's home read-only at the same path, `/home/runner/actions-runner:/home/runner/actions-runner:ro` in their `container.volumes`, and in them the guard reads the newest of `/home/runner/actions-runner/cached/*/_diag/Worker_*.log`.
+In job 145183091846 of the same run, a job in an `ubuntu:24.04` container that mounted `/home/runner` read-only, the next step found the same line under the mount within half a second of the cut.
+Where the guard finds no trace, or more than one `Runner.Worker`, it names what it could not read and fails the job, and writes no cut.
+
+`.github/scripts/step-limits.py pairs` lists each such pair with its two limits and its guard.
+It fails on a second path to the same source that runs on the first step's outcome alone, on a guard whose name or limit is not its first step's, on a guarded first step whose display name another step of its job has, and on a guard in a job with a `container:` that does not mount the runner's home.
 
 ## What the shard job places, and what its budget leaves for it
 

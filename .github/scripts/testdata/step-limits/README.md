@@ -12,7 +12,9 @@ Each file was captured on 2026-12-04 from the local git store with `git show c49
 
 - `c49a397a/.github/workflows/ci-job-envoy-go.yaml`: from `git show c49a397a:.github/workflows/ci-job-envoy-go.yaml`, trimmed to jobs `envoy-go-legs`, `envoy-go-alone`, and `envoy-go-natslive` (the `Pull test container images` steps with no step limit).
 
-- `c49a397a/.github/workflows/dispatch-browser.yaml`: from `git show c49a397a:.github/workflows/dispatch-browser.yaml`, trimmed to job `multiprocess` (direct `docker pull` step).
+- `c49a397a/.github/workflows/dispatch-browser.yaml`: from `git show c49a397a:.github/workflows/dispatch-browser.yaml`, trimmed to jobs `shard`, `alone`, `multiprocess`, `embedder` and `visual`, each with the lines below its key up to the next job's key (job `multiprocess` holds the direct `docker pull` step; the five hold the 7 first reads of an artifact whose second reads run on the first read's outcome alone, which the `pairs` cases read).
+
+- `c49a397a/.github/workflows/ci-job-dispatch-two-builds.yaml`: from `git show c49a397a:.github/workflows/ci-job-dispatch-two-builds.yaml`, trimmed to jobs `dispatch-two-builds` and `dispatch-two-builds-same`, each with the lines below its key up to the next job's key (the two checkouts whose second attempts run on the first attempt's outcome alone, which the `pairs` cases read).
 
 - `c49a397a/.github/workflows/ci-job-daemon-go.yaml`: from `git show c49a397a:.github/workflows/ci-job-daemon-go.yaml`, trimmed to job `daemon-go-race-legs` (PostgreSQL signing key `curl` step).
 

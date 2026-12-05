@@ -115,28 +115,62 @@ jobs:
       # commits as a full clone's, its archive of each release wrote the same bytes, and without
       # the history step each of the three refused.
       #
-      # Each attempt still carries 2 minutes, and a second attempt follows a first that did not
-      # end in success: two of the 755 checkouts of 2026-11-16 to 18 hung, for 44 and 25 minutes,
-      # and a hang is not a matter of size. A step cut at its budget can leave its git running:
-      # the runner signals the action's own process, not the git processes it started
-      # (actions/runner, ProcessInvoker.cs). A git killed while it wrote refs or config can also
-      # leave a lock (.git/config.lock, packed-refs.lock, a ref's .lock) that actions/checkout
-      # does not delete before it reuses a directory: it deletes index.lock and shallow.lock alone
-      # (src/git-directory-helper.ts). So the step between the two attempts ends every git
-      # process on the runner, which runs this one job, and then empties the workspace, and the
-      # second attempt is a fresh clone. The history step fetches through gh-read.sh's gh_read,
-      # each of whose attempts does the same first and is bounded at 30 s; it stops at once on a
-      # permanent answer. With the checkout this small, the job's last step finds
+      # Each attempt still carries 2 minutes, and a second attempt follows a first that its 2
+      # minutes cut, and no other: two of the 755 checkouts of 2026-11-16 to 18 hung, for 44 and
+      # 25 minutes, and a hang is not a matter of size, while a first attempt that ended on an
+      # answer (a ref that is gone, a refusal) would get the same answer again. So the step after
+      # the first attempt reads the runner's own record of the job, its trace
+      # <runner directory>/_diag/Worker_*.log, the directory being that of the running
+      # Runner.Worker, and writes cut=true only where the trace holds, as a whole JSON string, the
+      # line the runner writes when it cuts a step at its limit: The action '<the first attempt's
+      # display name>' has timed out after <its timeout-minutes> minutes. It builds that line from
+      # its env, since the trace holds every step's own text too, and it fails the job on any other
+      # end of the first attempt and on a trace it cannot find. The first attempt carries a display
+      # name no other step of the job has, which the match needs. This is the rule of
+      # .github/scripts/first-try-cut.sh, written in the step because no checkout has run yet; why
+      # the trace and not GitHub's annotations, which GitHub publishes only when the job ends:
+      # .github/ci-notes/dispatch-browser.md#why-a-second-read-runs-only-after-its-limit-cut-the-first-read
+      #
+      # A step cut at its budget can leave its git running: the runner signals the action's own
+      # process, not the git processes it started (actions/runner, ProcessInvoker.cs). A git
+      # killed while it wrote refs or config can also leave a lock (.git/config.lock,
+      # packed-refs.lock, a ref's .lock) that actions/checkout does not delete before it reuses a
+      # directory: it deletes index.lock and shallow.lock alone (src/git-directory-helper.ts). So
+      # the step before the second attempt ends every git process on the runner, which runs this
+      # one job, and then empties the workspace, and the second attempt is a fresh clone; both run
+      # on the cut alone. The history step fetches through gh-read.sh's gh_read, each of whose
+      # attempts does the same first and is bounded at 30 s; it stops at once on a permanent
+      # answer. With the checkout this small, the job's last step finds
       # ./.github/actions/ci-ok-report in it even when the history fetch fails, so a failing
       # merge group is reported at once.
       - id: checkout
+        name: Check out the change, first try
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2
         continue-on-error: true
         with:
           persist-credentials: false
-      - name: End the git processes and the workspace a first attempt cut at its budget leaves
+      - id: checkout-cut
+        name: Read whether the first checkout was cut at its limit
         if: steps.checkout.outcome != 'success'
+        env:
+          FIRST_STEP: Check out the change, first try
+          FIRST_STEP_MINUTES: 2
+        run: |
+          exe=$(readlink "/proc/$(pgrep -x Runner.Worker)/exe") || exe=''
+          trace=$(ls -t "${exe%/bin/Runner.Worker}"/_diag/Worker_*.log 2>/dev/null | head -n 1)
+          if [[ $exe != */bin/Runner.Worker || ! -f $trace ]]; then
+            echo "::error::No trace of this job was read: the one Runner.Worker's executable is '$exe', and its _diag/Worker_*.log is '$trace'. Whether '$FIRST_STEP' was cut at its $FIRST_STEP_MINUTES-minute limit is not known: no cut, and the change is not checked out again."
+            exit 1
+          fi
+          if ! grep -qF -- "\"The action '$FIRST_STEP' has timed out after $FIRST_STEP_MINUTES minutes.\"" "$trace"; then
+            echo "::error::'$FIRST_STEP' ended on an answer that a second checkout of the same commit cannot change: the runner's trace $trace holds no line saying its $FIRST_STEP_MINUTES-minute limit cut it. No cut, and the change is not checked out again."
+            exit 1
+          fi
+          echo "cut=true" >> "$GITHUB_OUTPUT"
+          echo "The runner's trace $trace says its $FIRST_STEP_MINUTES-minute limit cut '$FIRST_STEP', so the change is checked out again."
+      - name: End the git processes and the workspace a first attempt cut at its budget leaves
+        if: steps.checkout-cut.outputs.cut == 'true'
         timeout-minutes: 2
         run: |
           pgrep -a git || true
@@ -146,7 +180,7 @@ jobs:
           pgrep -a git || echo "no git process is left"
           find "$GITHUB_WORKSPACE" -mindepth 1 -delete
       - name: Check out again, after a first attempt that did not complete
-        if: steps.checkout.outcome != 'success'
+        if: steps.checkout-cut.outputs.cut == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2
         with:
@@ -435,16 +469,37 @@ jobs:
     steps:
       # This commit alone, then main's history and the release tags, as the job above takes them:
       # build-dispatch-build.sh refuses a commit older than its floor release, which it reads by
-      # its tag. Bounded and tried again as the job above's checkout and history are, for the
-      # reasons its comment gives.
+      # its tag. Bounded, and checked out again only after its limit cut the first attempt, as
+      # the job above's checkout is, by the same step and for the reasons its comment gives; the
+      # history is fetched as the job above fetches it.
       - id: checkout
+        name: Check out the change, first try
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2
         continue-on-error: true
         with:
           persist-credentials: false
-      - name: End the git processes and the workspace a first attempt cut at its budget leaves
+      - id: checkout-cut
+        name: Read whether the first checkout was cut at its limit
         if: steps.checkout.outcome != 'success'
+        env:
+          FIRST_STEP: Check out the change, first try
+          FIRST_STEP_MINUTES: 2
+        run: |
+          exe=$(readlink "/proc/$(pgrep -x Runner.Worker)/exe") || exe=''
+          trace=$(ls -t "${exe%/bin/Runner.Worker}"/_diag/Worker_*.log 2>/dev/null | head -n 1)
+          if [[ $exe != */bin/Runner.Worker || ! -f $trace ]]; then
+            echo "::error::No trace of this job was read: the one Runner.Worker's executable is '$exe', and its _diag/Worker_*.log is '$trace'. Whether '$FIRST_STEP' was cut at its $FIRST_STEP_MINUTES-minute limit is not known: no cut, and the change is not checked out again."
+            exit 1
+          fi
+          if ! grep -qF -- "\"The action '$FIRST_STEP' has timed out after $FIRST_STEP_MINUTES minutes.\"" "$trace"; then
+            echo "::error::'$FIRST_STEP' ended on an answer that a second checkout of the same commit cannot change: the runner's trace $trace holds no line saying its $FIRST_STEP_MINUTES-minute limit cut it. No cut, and the change is not checked out again."
+            exit 1
+          fi
+          echo "cut=true" >> "$GITHUB_OUTPUT"
+          echo "The runner's trace $trace says its $FIRST_STEP_MINUTES-minute limit cut '$FIRST_STEP', so the change is checked out again."
+      - name: End the git processes and the workspace a first attempt cut at its budget leaves
+        if: steps.checkout-cut.outputs.cut == 'true'
         timeout-minutes: 2
         run: |
           pgrep -a git || true
@@ -454,7 +509,7 @@ jobs:
           pgrep -a git || echo "no git process is left"
           find "$GITHUB_WORKSPACE" -mindepth 1 -delete
       - name: Check out again, after a first attempt that did not complete
-        if: steps.checkout.outcome != 'success'
+        if: steps.checkout-cut.outputs.cut == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2
         with:

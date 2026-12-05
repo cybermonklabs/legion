@@ -2757,6 +2757,9 @@ BROWSER_STORE_CHECK_STEP = "Check that no write grew the file store"
 # One name, two steps: the shard job's and the alone job's second read of the binaries artifact.
 BROWSER_FETCH_STEP = "Download the binaries again, after a first attempt that did not complete"
 BROWSER_DASHBOARD_FETCH_STEP = "Download the dashboard again, after a first attempt that did not complete"
+# The guards before those second reads, each by one name in every job that holds it.
+BROWSER_BINARIES_CUT_STEP = "Read whether the binaries' first read was cut at its limit"
+BROWSER_DASHBOARD_CUT_STEP = "Read whether the dashboard's first read was cut at its limit"
 # One name, two steps: the shard job's and the alone job's, each running a script of its own,
 # since the shard job's machine also runs the file store whose log that job collects.
 BROWSER_RECORD_STEP = "What the run left behind"
@@ -3040,7 +3043,13 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_FETCH_STEP)} and {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} retry the binaries; "
          + ", ".join(at_browser(BROWSER_DASHBOARD_FETCH_STEP, job) for job in
                      (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))
-         + " retry the dashboard when the first download did not complete"),
+         + " retry the dashboard when its first download's limit cut it"),
+        (".github/scripts/first-try-cut.sh",
+         f"{at_browser(BROWSER_BINARIES_CUT_STEP)} and {at_browser(BROWSER_BINARIES_CUT_STEP, BROWSER_ALONE)} read "
+         "whether the binaries' first download was cut at its limit, and "
+         + ", ".join(at_browser(BROWSER_DASHBOARD_CUT_STEP, job) for job in
+                     (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))
+         + " the dashboard's, from the runner's trace of the job"),
         (".github/scripts/dispatch-browser-run-reads.sh",
          f"{at_browser(BROWSER_READ_ONE_STEP, BROWSER_MERGE)} runs its jobs mode over this run's "
          f"own attempt's jobs, and {at_browser(BROWSER_BLOBS_REFUSED_STEP, BROWSER_MERGE)} its "

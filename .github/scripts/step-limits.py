@@ -134,8 +134,26 @@ Subcommands (W2), what a reading's cache gives, read from the cache alone (but f
       many ran past its limit, then a `#` line for each run past it and for each such step that
       ran in none. It exits 1 where any ran past its limit or a file is unread.
 
+Subcommand (W8a), the second paths:
+  pairs
+      Each step that continues on error and reads a source a second read can read again (this
+      repository's checkout, or an artifact of the run by name, through actions/download-artifact or
+      dispatch-browser-fetch-artifact.sh), with the next step of its job that reads the same source:
+      a line with the first step's display name and limit, the guard between them (the step whose
+      `cut` output the second path runs on) with the display name and the minutes it looks for in
+      the runner's trace (first-try-cut.sh's two arguments, or its env's FIRST_STEP and
+      FIRST_STEP_MINUTES), and the second path's limit. Then each install step of
+      ci-job-tool-fallback.yaml and ci-job-tool-fallback-arm.yaml (each `install-*` action or
+      setup-bun, from either checkout) with its limit and the later steps that read its outcome.
+      It exits 1 on a second path, or a step before it, that runs on the first step's outcome
+      rather than on a guard's `cut == 'true'`; on a guard that does not run on the first step's
+      `outcome != 'success'`, or whose display name or minutes are not its first step's; on a
+      guarded first step whose display name another step of its job has; on a guard in a job with
+      a `container:` that does not mount the runner's home read-only at the same path; and on a
+      first step or second path with no limit of its own, which prints `none`.
+
 Extension points for later work items:
-  W8a adds `pairs`. Later items add rows to BOUNDS and ALIASES as the workflows change.
+  Later items add rows to BOUNDS and ALIASES as the workflows change.
 
 TSV format for `check --limits <tsv>` (written by `limits`):
   Tab-separated, no quoting, with a header row naming at least `key` and `limit_minutes`; a line
@@ -162,6 +180,7 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -1736,6 +1755,198 @@ def cmd_retries(args: argparse.Namespace) -> int:
         return 1
     print(f"# 0 retries around tests ({len(found)} retry construct(s) checked)")
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: pairs (W8a), the second paths
+# ---------------------------------------------------------------------------
+
+# A guard reads the runner's trace of its own job (.github/scripts/first-try-cut.sh), which a job in a container
+# reaches only through this directory, mounted read-only at the same path.
+RUNNER_HOME = "/home/runner/actions-runner"
+GUARD_SCRIPT = "first-try-cut.sh"
+# The env of a guard written in its own step, in a job where no checkout has run yet (ci-job-dispatch-two-builds.yaml).
+GUARD_ENV = ("FIRST_STEP", "FIRST_STEP_MINUTES")
+TOOL_FALLBACK_FILES = ("ci-job-tool-fallback.yaml", "ci-job-tool-fallback-arm.yaml")
+_WRAPPED_EXPR_RE = re.compile(r"^\$\{\{(.*)\}\}$", re.S)
+_GUARD_IF_RE = re.compile(r"^steps\.([A-Za-z0-9_-]+)\.outcome != 'success'$")
+_CUT_IF_RE = re.compile(r"^steps\.([A-Za-z0-9_-]+)\.outputs\.cut == 'true'$")
+_FETCH_ARTIFACT_RE = re.compile(r"\bdispatch-browser-fetch-artifact\.sh\b")
+
+
+def _condition(step: dict[str, Any]) -> str:
+    """A step's `if:`, with any ${{ }} around it taken off and its white space folded; "" for none."""
+    raw = step.get("if")
+    if raw is None:
+        return ""
+    text = str(raw).strip()
+    m = _WRAPPED_EXPR_RE.match(text)
+    return _fold(m.group(1) if m else text)
+
+
+def _continues_on_error(step: dict[str, Any]) -> bool:
+    coe = step.get("continue-on-error")
+    return coe is not None and coe is not False and str(coe).strip().lower() != "false"
+
+
+def _step_source(step: dict[str, Any]) -> str | None:
+    """What a step reads where a second read can read the same: this repository's checkout at a repository, ref and
+    path, or an artifact of this run by its name, through actions/download-artifact or dispatch-browser-fetch-artifact.sh
+    <out-dir> <artifact-name>. None for any other step."""
+    uses = str(step.get("uses") or "").strip().split("@", 1)[0]
+    with_map = step.get("with") if isinstance(step.get("with"), dict) else {}
+    if uses == "actions/checkout":
+        return "checkout " + json.dumps([str(with_map.get(k) or "") for k in ("repository", "ref", "path")])
+    if uses == "actions/download-artifact":
+        return f"artifact {with_map['name']}" if with_map.get("name") else None
+    for line in shell_lines(str(step.get("run") or "")):
+        if not _FETCH_ARTIFACT_RE.search(line):
+            continue
+        try:
+            words = shlex.split(line)
+        except ValueError:
+            return None
+        for k, word in enumerate(words):
+            if Path(word).name == "dispatch-browser-fetch-artifact.sh" and len(words) > k + 2:
+                return f"artifact {words[k + 2]}"
+    return None
+
+
+def _guard_target(step: dict[str, Any]) -> tuple[str, str] | None:
+    """The display name and the minutes a guard looks for in the runner's trace: the two arguments of first-try-cut.sh
+    in its `run:`, or its env's FIRST_STEP and FIRST_STEP_MINUTES where it makes the read in its own text."""
+    for line in shell_lines(str(step.get("run") or "")):
+        try:
+            words = shlex.split(line)
+        except ValueError:
+            continue
+        for k, word in enumerate(words):
+            if Path(word).name == GUARD_SCRIPT:
+                given = words[k + 1:k + 3]
+                return (given[0], given[1]) if len(given) == 2 else None
+    env = step.get("env") if isinstance(step.get("env"), dict) else {}
+    if all(name in env for name in GUARD_ENV):
+        return str(env[GUARD_ENV[0]]), str(env[GUARD_ENV[1]])
+    return None
+
+
+def _mounts_runner_home(job: dict[str, Any]) -> bool:
+    """Whether a job's container mounts the runner's home read-only at the same path."""
+    container = job.get("container")
+    volumes = container.get("volumes") if isinstance(container, dict) else None
+    for volume in volumes if isinstance(volumes, list) else []:
+        parts = str(volume).strip().split(":")
+        if len(parts) == 3 and parts[0] == RUNNER_HOME and parts[1] == RUNNER_HOME and "ro" in parts[2].split(","):
+            return True
+    return False
+
+
+def _minutes(limit: int | None) -> str:
+    return f"{limit}m" if limit is not None else "none"
+
+
+def cmd_pairs(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    wf_dir = root / ".github/workflows"
+    wf_files = sorted(p for p in wf_dir.iterdir() if p.is_file() and p.suffix in {".yaml", ".yml"}) if wf_dir.is_dir() else []
+    failures: list[str] = []
+    pairs = installs = 0
+    for wf in wf_files:
+        rel = wf.relative_to(root).as_posix()
+        doc = _load_yaml_file(wf)
+        jobs = doc.get("jobs") if isinstance(doc, dict) else None
+        for job_id_raw, job in jobs.items() if isinstance(jobs, dict) else []:
+            steps = job.get("steps") if isinstance(job, dict) else None
+            if not isinstance(steps, list):
+                continue
+            steps = [s if isinstance(s, dict) else {} for s in steps]
+            where = f"{rel}::{job_id_raw}"
+
+            def label(k: int) -> str:
+                return f"{where} step {k + 1} ({step_display_name(steps[k])})"
+
+            for i, first in enumerate(steps):
+                source = _step_source(first) if _continues_on_error(first) else None
+                j = next((j for j in range(i + 1, len(steps)) if source and _step_source(steps[j]) == source), None)
+                if j is None:
+                    continue
+                pairs += 1
+                second = steps[j]
+                name = step_display_name(first)
+                first_id = str(first.get("id") or "").strip()
+                limit = _parse_int(first.get("timeout-minutes"))
+                second_limit = _parse_int(second.get("timeout-minutes"))
+                outcome = re.compile(rf"\bsteps\.{re.escape(first_id)}\.(?:outcome|conclusion)\b") if first_id else None
+                cut = _CUT_IF_RE.match(_condition(second))
+                guard = next((k for k in range(i + 1, j) if cut and str(steps[k].get("id") or "").strip() == cut.group(1)),
+                             None)
+                target = _guard_target(steps[guard]) if guard is not None else None
+                if cut is None:
+                    failures.append(f"{label(j)}: a second path to the source of {label(i)}, run on "
+                                    f"{_condition(second) or 'no condition'!r}: the first step's outcome alone, not a "
+                                    "guard's cut")
+                elif guard is None:
+                    failures.append(f"{label(j)}: runs on the cut of {cut.group(1)}, which is no step between it and "
+                                    f"{label(i)}")
+                else:
+                    guard_if = _GUARD_IF_RE.match(_condition(steps[guard]))
+                    if guard_if is None or guard_if.group(1) != first_id:
+                        failures.append(f"{label(guard)}: the guard runs on "
+                                        f"{_condition(steps[guard]) or 'no condition'!r}, not on "
+                                        f"steps.{first_id}.outcome != 'success'")
+                    if target is None:
+                        failures.append(f"{label(guard)}: the guard names no display name and limit to look for "
+                                        f"({GUARD_SCRIPT} <name> <minutes>, or env {' and '.join(GUARD_ENV)})")
+                    elif target[0] != name or _parse_int(target[1]) is None or _parse_int(target[1]) != limit:
+                        failures.append(f"{label(guard)}: the guard looks for {target[0]!r} after {target[1]} minutes, "
+                                        f"and its first step is {name!r} with a limit of {_minutes(limit)}")
+                    same_name = [k for k, s in enumerate(steps) if k != i and step_display_name(s) == name]
+                    if same_name:
+                        failures.append(f"{label(i)}: a guarded first step whose display name is also that of step(s) "
+                                        f"{', '.join(str(k + 1) for k in same_name)} of its job, whose timeout its "
+                                        "guard cannot tell from its own")
+                    if job.get("container") is not None and not _mounts_runner_home(job):
+                        failures.append(f"{label(guard)}: a guard in a job with a container: that does not mount the "
+                                        f"runner's home ({RUNNER_HOME}:{RUNNER_HOME}:ro), so it finds no trace")
+                for k in range(i + 1, j):
+                    if k != guard and outcome is not None and outcome.search(_condition(steps[k])):
+                        failures.append(f"{label(k)}: a step of the second path to the source of {label(i)}, run on "
+                                        f"{_condition(steps[k])!r}: the first step's outcome alone, not a guard's cut")
+                for k, what in ((i, "first step"), (j, "second path")):
+                    if _parse_int(steps[k].get("timeout-minutes")) is None:
+                        failures.append(f"{label(k)}: the {what} of a pair has no limit of its own")
+                looks = f"looks for {target[0]!r} after {target[1]}m" if target else "looks for nothing"
+                guard_text = f"step {guard + 1} ({step_display_name(steps[guard])}) {looks}" if guard is not None else "none"
+                print(f"pair\t{where}\tfirst=step {i + 1} ({name}) limit={_minutes(limit)}\tguard={guard_text}\t"
+                      f"second=step {j + 1} ({step_display_name(second)}) limit={_minutes(second_limit)}")
+
+            if wf.name not in TOOL_FALLBACK_FILES:
+                continue
+            for k, step in enumerate(steps):
+                action = LOCAL_ACTION.match(str(step.get("uses") or "").strip())
+                if action is None or not (action.group(1).startswith("install-") or action.group(1) == "setup-bun"):
+                    continue
+                installs += 1
+                step_id = str(step.get("id") or "").strip()
+                readers = []
+                if step_id:
+                    read = re.compile(rf"\bsteps\.{re.escape(step_id)}\.(?:outcome|conclusion)\b")
+                    readers = [f"step {n + 1} ({step_display_name(s)})" for n, s in enumerate(steps)
+                               if n > k and read.search(json.dumps(s, default=str))]
+                if readers:
+                    read_by = "; ".join(readers)
+                elif _continues_on_error(step):
+                    read_by = "nothing, and it continues on error"
+                else:
+                    read_by = "nothing: it does not continue on error, so the job fails when it fails"
+                print(f"install\t{where}\tstep {k + 1} ({step_display_name(step)}){f' id={step_id}' if step_id else ''}\t"
+                      f"limit={_minutes(_parse_int(step.get('timeout-minutes')))}\tread by: {read_by}")
+
+    for line in failures:
+        print(f"FAIL: {line}")
+    print(f"# {pairs} pair(s) of a first step and a second path to its source, {installs} tool-fallback install(s), "
+          f"{len(failures)} failure(s)")
+    return 1 if failures else 0
 
 
 # ---------------------------------------------------------------------------
@@ -3869,6 +4080,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_retries = sub.add_parser("retries", parents=[root_parent], help="Check no retry construct wraps a test")
     p_retries.set_defaults(func=cmd_retries)
+
+    p_pairs = sub.add_parser("pairs", parents=[root_parent],
+                             help="List each first step and the second path to its source, with their limits and the "
+                                  "guard between them, and each tool-fallback install with what reads its outcome")
+    p_pairs.set_defaults(func=cmd_pairs)
 
     p_read = sub.add_parser("read", parents=[root_parent],
                             help="Read the runs, steps and workflow files of a window from the Actions API into a cache")
