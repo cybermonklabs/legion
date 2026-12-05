@@ -37,9 +37,9 @@ var emptyStores sync.Map
 // migratedTemplates are the databases this test binary migrated through one version each, by
 // version: migrateThrough clones one where each migration test used to apply migrations 1 to N to
 // its own empty database, the same work in every test. Each template is built once, as a file copy
-// of the nearest template below it moved forward by the migrations between (migratedTemplate), so
-// one run applies each migration about once. made is every template created, a failed build's
-// included, which TestMain drops after the run (dropMigratedTemplates).
+// of the nearest template below it moved forward by the migrations between (migratedTemplate).
+// Descending requests can apply the same migration while building more than one template.
+// made records every template created, failed builds included, for TestMain to drop (dropMigratedTemplates).
 var migratedTemplates = struct {
 	sync.Mutex
 	byVersion map[int]string

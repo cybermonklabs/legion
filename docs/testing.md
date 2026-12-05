@@ -1276,8 +1276,11 @@ clone would not let them do.
 `packages/daemon/internal/testpg/testdb.Template`, which migrates once, makes separate file-copy
 clones and waits for every drop: `testpg.Main` supplies the daemon's migration for the packages
 that clone through `testpg`, and `internal/store`'s own `TestMain` supplies it for the store's
-tests. The store's `migratedStore` takes a clone of that migrated schema. Its `emptyStore` makes an
-empty database and runs no migration, for the migration, upgrade and rollback tests.
+tests.
+The store's `migratedStore` takes a clone of that migrated schema for a test that only needs a migrated database.
+`TestEveryStoreTestThatOnlyNeedsAMigratedDatabaseClonesOne` rejects a test or helper that creates an empty store and runs `Migrate` only for setup.
+Tests of `Migrate` itself remain named as subjects in that inventory.
+`emptyStore` makes an empty database and runs no migration, for tests whose subject needs an empty or earlier schema.
 Most of those tests then call `migrateThrough(t, store, N)` to bring the database to migration N.
 At the first call on a store `emptyStore` made, while its database holds no relation outside the
 server's schemas, `migrateThrough` applies no migration. It drops the empty database and creates
