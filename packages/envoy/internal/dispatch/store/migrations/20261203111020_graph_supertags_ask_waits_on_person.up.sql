@@ -1,9 +1,9 @@
 -- The server installs its block schema from the store, not from blocks.json. Mark ask as the
 -- type that waits on a person's answer so the server opens, settles and carries it as an ask.
--- This is a server rule; no editor element changes, so the schema stays at version 13.
+-- This is a server rule; no editor element changes, so the schema stays at version 14.
 --
 -- Only a migration writes a type node. Set the ask node's full attributes as left by
--- 20261201075933_graph_supertags_plan_role with waits_on_person added, and append the tuple
+-- 20261201081635_graph_supertags_check_ci_repo with waits_on_person added, and append the tuple
 -- that states the new value. Both are bounded writes, by primary key and as a literal row,
 -- so the pre-deploy census can admit them after the graph store's backfill. As with the
 -- plan_role migration, apply legion-envoy-v35.69.0 first so the pending create sequence
@@ -17,7 +17,7 @@
 -- which strips :::ask{…} blocks from search text by name.
 
 update graph_nodes
-set attributes = '{"block_type": true, "content": "paragraph+ bullet_list?", "render": "host", "version": 13, "position": 1, "waits_on_person": true}'::jsonb
+set attributes = '{"block_type": true, "content": "paragraph+ bullet_list?", "render": "host", "version": 14, "position": 1, "waits_on_person": true}'::jsonb
 where kind = 'supertag' and id = 'ask';
 
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)

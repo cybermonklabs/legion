@@ -267,6 +267,25 @@ func (v CheckView) ClearCICheck() bool {
 	return present
 }
 
+func (v CheckView) CIRepo() (string, bool) {
+	value, ok := (*v.values)["ci_repo"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetCIRepo(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["ci_repo"] = value
+}
+
+// ClearCIRepo removes the attribute and reports whether it was present.
+func (v CheckView) ClearCIRepo() bool {
+	_, present := (*v.values)["ci_repo"]
+	delete(*v.values, "ci_repo")
+	return present
+}
+
 func (v CheckView) NegativeControl() (string, bool) {
 	value, ok := (*v.values)["negative_control"].(string)
 	return value, ok
