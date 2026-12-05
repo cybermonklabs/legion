@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -101,6 +102,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 		return wait.Until(readAt.Add(delay), fmt.Sprintf("the merge-queue read of %s's pull request #%d reads GitHub again in %s, after the read of attempt %d of %d failed: %v",
 			row.Issue, payload.Number, delay, attempt, mergeStateLadderReads, failed))
 	default:
+		appauth.TellStopped(ctx, failed)
 		r.log.Error("outbox merge-queue read: the read of the last attempt failed; the merger is told that no read succeeded",
 			append(attributes, "attempts", mergeStateLadderReads, "error", failed)...)
 	}

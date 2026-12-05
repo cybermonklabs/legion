@@ -1,0 +1,4 @@
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+
+{"code":"ISSUE_NOT_FOUND","error":"no issue ACME-2147483647"}

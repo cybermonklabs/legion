@@ -266,7 +266,7 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 // on (InstalledOwners: GitHub asked under the App's JWT, the token_command's release of every
 // installation in token mode), records them in installed for the drift check (Installed), and
 // describes the bundle those owners make for repo (bundleDirs). A read that fails fails the
-// bundle, naming the App and role, the role the bundle is for.
+// bundle, naming the App and role. The caller decides whether the failure stops its operation.
 func installedLayout(ctx context.Context, installations OwnerInstallations, appRole AppRole, role claim.Role,
 	served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, repo ghrepo.Repository) (bundleLayout, error) {
 	owners, err := installations.InstalledOwners(ctx, appRole)
@@ -832,6 +832,8 @@ func leaveOutReason(err error) string {
 // mint answers: a bundle that fails was served to nobody, so it leaves no directory out of
 // anything, and the one line a directory gets for the life of the process (sayLeftOut) is not
 // spent on it.
+//
+// Only a caller that stops on a bundle error reports a permanent refusal to the controller.
 //
 // Every directory of the layout is recorded in left as this mint found it, minted or left out
 // (LeftOut), so the drift check's own answer (GitHubDirs) names what a bundle built now holds and

@@ -1,0 +1,5 @@
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+X-Fixture-Source: https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#validation-failed
+
+{"message":"Validation Failed","errors":[{"resource":"Reference","code":"invalid","field":"ref"}],"documentation_url":"https://docs.github.com/rest/git/refs#create-a-reference","status":"422"}
