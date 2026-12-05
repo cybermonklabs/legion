@@ -77,7 +77,7 @@ func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 		if len(kept) != 1 || kept[0].Ref != turn.ref || kept[0].HeldBy.Delivery != turn.sent {
 			t.Fatalf("the root keeps %+v inside the window, want %s held by the unconfirmed task %s", kept, turn.ref, turn.sent)
 		}
-		if starts := startRequestsOf(t, r.pool, heldTaskRoot); len(starts) != 1 || strings.Contains(starts[0].Task, turn.ref) {
+		if starts := startRequestsOf(t, r.pool, heldTaskRoot, "start"); len(starts) != 1 || strings.Contains(starts[0].Task, turn.ref) {
 			t.Fatalf("the starts queued inside the window = %+v, want one that does not name %s, which the unconfirmed task holds", starts, turn.ref)
 		}
 
@@ -85,7 +85,7 @@ func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 		// generation's next start names it.
 		turn.repairAfterTheWindow(t)
 		second := r.enqueueStart()
-		starts := startRequestsOf(t, r.pool, heldTaskRoot)
+		starts := startRequestsOf(t, r.pool, heldTaskRoot, "start")
 		if len(starts) != 2 || !strings.Contains(starts[1].Task, turn.ref) {
 			t.Fatalf("the starts of generation %d = %+v, want the second, composed once the repair retired the unconfirmed task, naming %s "+
 				"(kept now: %s)", r.root.Generation, starts, turn.ref, keptRefs(keptDecisions(t, r.pool, r.records, heldTaskRoot)))

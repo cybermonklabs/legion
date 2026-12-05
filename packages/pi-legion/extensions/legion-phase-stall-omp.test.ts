@@ -640,8 +640,8 @@ async function stallPane(
           }),
         });
       },
-      answer: (url, body) => {
-        const own = options.answer?.(url, body);
+      answer: (url, body, headers) => {
+        const own = options.answer?.(url, body, headers);
         if (own !== undefined) return own;
         // `handoff_complete` and `read_record` read one issue's record (dispatch://INFRA-2694), here
         // STALL-2's as the stand-in's record holds it now; nothing of this pane asks for the whole

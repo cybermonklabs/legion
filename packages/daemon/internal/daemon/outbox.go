@@ -24,7 +24,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -120,6 +120,15 @@ type outbox struct {
 	// builds the runner by hand and leaves it nil holds the list of a deployment that gates no
 	// step: the single step spec, which no person approves (record.RequiredSteps).
 	gatedSteps []record.DesignStep
+	// gateHold is what a closed standing design gate holds of its tree (`gates.hold`,
+	// config.Gates.Holds), set by attach after newOutbox: config.HoldStart, under which the gate
+	// holds the first phase of each issue that has not started (at admission, and at its start,
+	// designGateHoldsStart) and every row of each merger not at work (workflow.MergerAtWork,
+	// mergerWaitsForTheDesignGate) alone, or config.HoldWork, every worker of the tree but the
+	// architects and the merger as well, a role the deployment defines among them
+	// (claim.HeldByWorkHold, startWaitsForTheHold, the work hold). Under either value a merger at
+	// work goes on. The zero value, a runner a test builds by hand, is HoldStart.
+	gateHold config.Hold
 	// engine is the workflow engine, which attach sets: a hand-over of what a tree keeps writes its
 	// catch-up through it and tells the owner its owed acceptance after it (workflow's
 	// Engine.HandOverKept, Engine.CatchUpTheTreesOwed), in the settlement's own transaction. A runner
@@ -2478,16 +2487,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
 	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
-	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns). The Reason of one
-	// that runs is the whole task of the owner's acceptance as the workflow composed it (workflow's
-	// tellOwner), and a later version of the plan can change the text of its task's block while the
-	// row waits, so the Reason takes the text the plan in force gives now for the run's own task
-	// (record.NoticeStep.Task) in its owners part (withTextInForce) before Published, and the
-	// publish and the copy noticeAnswered holds again carry one text. A notice records no
-	// generation (record.Notice), so the read is held to the issue's generation as readNoticeTree
-	// read it at the start of this delivery, before ownerStepRuns' own read; a new generation ends
-	// the run, so a notice of an earlier generation is stopped by that run check. A failed read
-	// retries the row rather than publish the text the Reason was composed with.
+	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns).
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -2498,12 +2498,42 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
 		}
+	}
+	held := r.supervisedClaim(architect)
+	stopped := stoppedWithTree(tree.root.Lingers(), held)
+	// A notice that tells the architect its issue waits in its own acceptance
+	// (workflow.TellsOwnersAcceptance: a phase-finished notice, the notice of a return out of
+	// awaiting_children into accepting, or the owner-step of that acceptance, which the stale check
+	// above let through, from each path that queues one) waits while the tree holds its work,
+	// before any wake of a released architect, as a routine wait: the gate's opening ends it, and
+	// the attempt after the opening reads the issue's step again and publishes the notice, after
+	// the wake below of a released architect. Every later notice of the architect passes it
+	// meanwhile (earlierNoticeFor). A catch-up composed again above leaves out the clause that asks
+	// for that acceptance while the tree holds its work (readNoticeTree, workflow.TreeCatchUp). The
+	// wait reads the notice's kind and phase alone, so it comes before the read of the plan's text
+	// below, which a held owner-step would throw away at each retry. An architect that stopped with
+	// its finished tree is answered below, held or not.
+	if !stopped && tree.heldForTheOwner(issue, payload) {
+		return routineWaiting{err: wait.Errorf("%s's notice row %d (%s of %s) waits for the work hold of %s to end: no architect is told to start its own acceptance while the tree's design gate is closed",
+			architect, row.ID, payload.Kind, row.Issue, tree.root.Key)}
+	}
+	// The Reason of an owner-step that runs is the whole task of the owner's acceptance as the
+	// workflow composed it (workflow's tellOwner), and a later version of the plan can change the
+	// text of its task's block while the row waits, so the Reason takes the text the plan in force
+	// gives now for the run's own task (record.NoticeStep.Task) in its owners part
+	// (withTextInForce) before Published, and the publish and the copy noticeAnswered holds again
+	// carry one text. A notice records no generation (record.Notice), so the read is held to the
+	// issue's generation as readNoticeTree read it at the start of this delivery, before
+	// ownerStepRuns' own read; a new generation ends the run, so a notice of an earlier generation
+	// is stopped by that run check. A failed read retries the row rather than publish the text the
+	// Reason was composed with.
+	if payload.OwnerStep != nil {
 		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
 	notice, key := payload.Published(row.ID)
-	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
+	if stopped {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
@@ -2588,7 +2618,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // time (notify.ErrNotDelivered) is retried on the row's backoff as any failed publish is. So is a
 // holder the listener calls only unresponsive (notify.ErrHolderUnresponsive): its session is past
 // the listener's live window but still holds the role, so the message is kept for it rather than
-// dropped as a message to a role nobody holds (dispatch://INFRA-392).
+// dropped as a message to a role nobody holds (dispatch://INFRA-392). The one exception is the
+// work hold's close message that carries a stop: at a holder the listener calls unresponsive, that
+// row ends and posts its stop (see below).
 //
 // A role whose claim is released ends the row before the publish, with no wake (record.RoleMessage
 // says why). The claim is read from its machine's View, as wakeForDelivery reads it. One window is
@@ -2620,41 +2652,137 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // woken. A row whose debt has ended takes the path above unchanged.
 //
 // A conflict notice instead waits for the assigned owner's session and can wake its released
-// claim while the conflict still applies (conflictRoleMessage and deliverHeld).
+// claim while the conflict still applies (conflictRoleMessage and deliverHeld). It is no close
+// message and carries no stop.
+//
+// The work hold's close message carries the stop of the phase worker it tells to end its turn
+// (record.RoleMessage.Stop), which the row queues once it ends (postHoldStop), its deadline the
+// hold's grace after that moment (workflow.HoldStopGrace). The row ends where the message reached
+// the claim, or met no session that holds the role, a holder the listener calls unresponsive, a
+// holder that refuses the delivery mode or a denied forward: the stop does not wait for that
+// session. A claim released since the close, which the message is not worth a wake to, is stopped
+// at once, as the close stops a released worker. No close message wakes its role: a live merger,
+// which no value of the hold stops, carries no stop, told "Your phase goes on." where it is at work
+// (workflow.MergerAtWork) and the close of the other phase workers where it is not, and a released
+// merger is told nothing, as a released role is told no other message (workflow's tellGateMoved
+// and workHoldClose).
+//
+// A close message (record.RoleMessage.Close: every message of the gate's close, the architect's
+// among them) reads its tree's standing design gate at the head of each attempt, just before it
+// publishes, and finishes unpublished, with one log line and no stop, where the gate no longer
+// stands closed, where a newer close of the gate stands, or, for a worker's message that carries a
+// stop, where its issue's work no longer runs again, out of the workflow or waiting in verifying
+// for a look of its production check (closeOutrun). Its row can wait for minutes on the backoff of
+// a publish the holder did not confirm, and the gate can open in that time, a carried approval with
+// no person in the loop. Role messages run as they come due, not in the order they were queued, so
+// the open message can go first: a close published then would be the role's last word, and the
+// open message that went first, or that met no holder, would never follow it.
+//
+// What each delivery came to is deliverRoleMessage's one outcome, and this posts the stop on that
+// outcome alone, so no exit of the delivery can forget the stop or post one it must not.
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
+	outcome, err := r.deliverRoleMessage(ctx, row, payload)
+	if err != nil {
+		return err
+	}
+	switch outcome {
+	case messageReached:
+		return r.postHoldStop(ctx, row, payload, true)
+	case messageNotReached:
+		return r.postHoldStop(ctx, row, payload, false)
+	case messageEnded:
+		return nil
+	default:
+		return fmt.Errorf("the delivery of %s's role message for %s answered no outcome", row.Issue, payload.Role)
+	}
+}
+
+// roleMessageOutcome is how a role message's row ended (deliverRoleMessage), which says what is
+// done with the stop a work hold's close message carries (roleMessage, postHoldStop). A row that
+// waits, or whose attempt failed, ends nothing and has no outcome: deliverRoleMessage answers it
+// messageNoOutcome and an error.
+type roleMessageOutcome int
+
+const (
+	// messageNoOutcome is the zero value: a row that did not end. deliverRoleMessage answers it with
+	// each wait and failure, and roleMessage posts no stop for it: with no error beside it, it is an
+	// error itself, and the row is asked again.
+	messageNoOutcome roleMessageOutcome = iota
+	// messageReached is a row that ended at its claim: the message was published, or met no session
+	// that holds the role, a holder that refuses the delivery mode or a denied forward. A close
+	// message that carries a stop ends here too at a holder the listener calls unresponsive. A stop
+	// it carries names its deadline from now.
+	messageReached
+	// messageNotReached is a row that ended before its publish at a claim released since the close,
+	// which the message is not worth a wake to. A stop it carries takes the claim over at once.
+	messageNotReached
+	// messageEnded is a row that ended with no stop: a close message that closeOutrun finds outrun
+	// before its publish, its tree's gate open again, a newer close of the gate standing, or a
+	// worker's issue whose work no longer runs again, and a conflict notice, which carries none
+	// (conflictRoleMessage).
+	messageEnded
+)
+
+// deliverRoleMessage is roleMessage's delivery of payload, and answers how its row ended, or the
+// wait or the failure of this attempt as an error.
+func (r *outbox) deliverRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) (roleMessageOutcome, error) {
 	if r.notices == nil {
-		return errors.New("role message executor has no Envoy publisher")
+		return messageNoOutcome, errors.New("role message executor has no Envoy publisher")
 	}
 	if payload.Conflict != nil {
-		return r.conflictRoleMessage(ctx, row, payload)
+		if err := r.conflictRoleMessage(ctx, row, payload); err != nil {
+			return messageNoOutcome, err
+		}
+		return messageEnded, nil
 	}
+	if payload.Close {
+		outrun, err := r.closeOutrun(ctx, row, payload)
+		if err != nil {
+			return messageNoOutcome, err
+		}
+		if outrun {
+			return messageEnded, nil
+		}
+	}
+	token := claim.Token(payload.Role)
 	// stopped is the pause of the stop under which the row is owed to its role, and 0 for a row
 	// not owed.
 	var stopped int64
 	if r.supervisor != nil {
-		held := r.supervisedClaim(claim.Token(payload.Role))
+		held := r.supervisedClaim(token)
 		var err error
 		if stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
-			return err
+			return messageNoOutcome, err
 		}
-		if stopped != 0 {
+		switch {
+		case stopped != 0:
 			if turn, parked := parkedLaunch(held); parked {
-				return r.parkedWait(turn, fmt.Sprintf("%s's role message for %s, owed to the role since pause %d stopped it, waits for the role's launch, which the wake pacing holds until %s",
+				return messageNoOutcome, r.parkedWait(turn, fmt.Sprintf("%s's role message for %s, owed to the role since pause %d stopped it, waits for the role's launch, which the wake pacing holds until %s",
 					row.Issue, payload.Role, stopped, turn.UTC().Format(time.RFC3339)))
 			}
-		} else if held.Released() {
+		case held.Released():
 			r.log.Info("outbox role message finished undelivered: its role's pod is released, and the message is not worth a wake",
 				"row", row.ID, "issue", row.Issue, "role", payload.Role)
-			return nil
+			return messageNotReached, nil
 		}
 	}
 	err := r.publish(ctx, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxKey(row.ID))
-	if errors.Is(err, notify.ErrHolderUnresponsive) {
+	if errors.Is(err, notify.ErrHolderUnresponsive) && payload.Stop == nil {
 		// A wait, not a failure: settle logs a wait.ErrWaiting at INFO, then DEBUG, and at WARN
 		// from attempt waitWarnAttempts on, rather than ERROR on every attempt, as the notice
 		// executor's own unresponsive branch does (notice_exceptions.go).
-		return wait.Errorf("%s's role message for %s waits for its holder, whose session the listener reports %s: %w",
+		return messageNoOutcome, wait.Errorf("%s's role message for %s waits for its holder, whose session the listener reports %s: %w",
 			row.Issue, payload.Role, notify.StateUnresponsive, err)
+	}
+	if errors.Is(err, notify.ErrHolderUnresponsive) {
+		// The listener has not heard from the holder inside its live window, but the session is
+		// not dead and can still be in a turn (notify.ErrHolderUnresponsive). The work hold's stop
+		// that a close message carries does not wait for that session: the row ends as at
+		// a role no session holds, and its stop names its deadline from now (roleMessage), so a
+		// turn still running is cut then.
+		r.log.Info("outbox role message finished undelivered: its role's holder is unresponsive, and the work hold's stop it carries is posted",
+			"row", row.ID, "issue", row.Issue, "role", payload.Role)
+		return messageReached, nil
 	}
 	if stopped != 0 && errors.Is(err, notify.ErrNoHolder) {
 		// A wait as well: the role is coming back for the row, the listener reporting its wake
@@ -2663,7 +2791,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		// (heldMessageOwed) does, so nobody has to act on it, and a return that outlasts the
 		// backoff's climb to its cap, about two minutes, would otherwise be logged as a warning at
 		// every attempt from the seventh (waitWarnAttempts).
-		return routineWaiting{err: wait.Errorf("%s's role message for %s waits for the role's session to hold its topic: pause %d stopped the role, which is coming back or has not claimed its topic yet: %w",
+		return messageNoOutcome, routineWaiting{err: wait.Errorf("%s's role message for %s waits for the role's session to hold its topic: pause %d stopped the role, which is coming back or has not claimed its topic yet: %w",
 			row.Issue, payload.Role, stopped, err)}
 	}
 	var refused notify.ErrRefusedByHolder
@@ -2672,20 +2800,95 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	case errors.Is(err, notify.ErrNoHolder):
 		r.log.Info("outbox role message finished undelivered: its role has no live holder, or its claim records a session it does not hold",
 			"row", row.ID, "issue", row.Issue, "role", payload.Role, "error", err)
-		return nil
 	case errors.As(err, &refused):
 		r.log.Info("outbox role message finished undelivered: its role's holder does not advertise the delivery mode",
 			"row", row.ID, "issue", row.Issue, "role", payload.Role, "holder", refused.Holder)
-		return nil
 	case errors.As(err, &denied):
 		r.log.Error("outbox role message finished undelivered: the listener's own NATS grant denied the forward",
 			"row", row.ID, "issue", row.Issue, "role", payload.Role, "denial", denied.Message)
-		return nil
+	case err != nil:
+		return messageNoOutcome, fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
 	}
-	if err != nil {
-		return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
+	return messageReached, nil
+}
+
+// closeOutrun is whether a design gate's close message (record.RoleMessage.Close) is outrun at the
+// head of an attempt, before the attempt publishes (deliverRoleMessage). Then the
+// message is not published, and one line names the row, the issue, the role and the tree. A close
+// of either hold is read the same way: the standing gate is what both holds close on. The tree is
+// the one the message's stop names (record.HoldStop.Tree), the tree whose hold the close was, where
+// it carries one, and otherwise the tree of the row's issue (outbox.issue). An issue the record
+// does not hold is an error, and the row asks again on its backoff.
+//
+// One REPEATABLE READ transaction reads the tree's standing gate (treeGateTx) and, for a message
+// that carries a stop, the tree's record of its work hold (record.Store.TreeWorkHold) and the
+// message's issue (record.Store.Issue). So the reads come from one snapshot. The opening moves the
+// gate and the record in one transaction, so the two reads agree on it. The message is outrun
+// where:
+//
+//   - The standing gate no longer stands closed as the tree was last told it
+//     (record.TreeGate.StandingTold): the close and the opening are told from the told standing
+//     (workflow's standingGateTold), so a close message is outrun only by an opening that was told,
+//     never by a fill window that tells nothing.
+//   - It carries a stop, and its issue's work no longer runs again (record.RunsAgain): a person's
+//     close or a park took the issue out of the workflow, or it entered verifying, where its
+//     production check's looks run, while the message was on its way. The hold holds no work of
+//     such an issue, so the worker is not told to end its turn, the checking role at work on a look
+//     among them, and no stop is posted (postHoldStop). An architect's message, which carries no
+//     stop, is not outrun by it: every architect is told the close. An issue the record does not
+//     hold outruns nothing here.
+//   - A hold stands that names another step or another version than the message's stop
+//     (record.HoldStop.Step, HoldVersion): a newer close of the gate stands. Each step numbers
+//     the versions of its own document, so the step and the version together name one close.
+//
+// A record that holds no hold of the tree outruns no message. A hold that no longer stands while
+// the gate stays closed outruns no message either. The boot ends the hold that way where the
+// deployment moved to `start`. The message is published then, and postHoldStop makes no stop
+// under a hold other than `work`.
+func (r *outbox) closeOutrun(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) (bool, error) {
+	var tree string
+	if payload.Stop != nil {
+		tree = payload.Stop.Tree
+	} else {
+		issue, err := r.issue(ctx, row.Issue)
+		if err != nil {
+			return false, fmt.Errorf("%s's close message: %w", row.Issue, err)
+		}
+		tree = issue.Tree
 	}
-	return nil
+	var gate record.TreeGate
+	var hold *record.WorkHold
+	var issue *record.Issue
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if gate, err = r.treeGateTx(ctx, tx, tree); err != nil || payload.Stop == nil {
+			return err
+		}
+		if hold, err = r.records.TreeWorkHold(ctx, tx, tree); err != nil {
+			return err
+		}
+		issue, err = r.records.Issue(ctx, tx, row.Issue)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("%s's close message: read the design gate and the work hold of %s: %w", row.Issue, tree, err)
+	}
+	if _, closed := gate.StandingTold(); !closed {
+		r.log.Info("outbox role message finished unpublished: the design gate opened again before its close message was published",
+			"row", row.ID, "issue", row.Issue, "role", payload.Role, "tree", tree)
+		return true, nil
+	}
+	if payload.Stop != nil && issue != nil && !record.RunsAgain(*issue) {
+		r.log.Info("outbox role message finished unpublished: its issue's work stopped running again, out of the workflow or waiting in verifying, which the work hold does not hold",
+			"row", row.ID, "issue", row.Issue, "role", payload.Role, "tree", tree, "phase", issue.Phase, "status", issue.Status)
+		return true, nil
+	}
+	if hold == nil || !hold.Standing() || (hold.Step == payload.Stop.Step && hold.Version == payload.Stop.HoldVersion) {
+		return false, nil
+	}
+	r.log.Info("outbox role message finished unpublished: a newer close of the design gate stands",
+		"row", row.ID, "issue", row.Issue, "role", payload.Role, "tree", tree, "step", payload.Stop.Step, "version", payload.Stop.HoldVersion,
+		"standingStep", hold.Step, "standing", hold.Version)
+	return true, nil
 }
 
 // heldMessageOwed is the held role message's debt, and the one statement of it (R4 of
@@ -2915,11 +3118,11 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 //
 // It wakes nothing, where mergeQueueRemoval and mergeForwardMessage call wakeForDelivery first,
 // and phaseEnded and hookPrompt its body, deliveryWake, through publishKeptToRole. The round does
-// not ask a claim the daemon suspended (its own rule, a root's exit, an idle release, or an unknown
-// source), and does not wait for it (dispatch://INFRA-4109 R1, the sweep's roundAsks). A claim a
-// project's pause stopped is the one exception while the pause still keeps it (the sweep's
-// podHolds.owes, roundClock.passesOver): the pause suspends it as released, and the round waits
-// for it and the sweep asks it once its agent is ready.
+// not ask a claim the daemon suspended (its own rule, a root's exit, an idle release, the work
+// hold, or an unknown source), and does not wait for it (dispatch://INFRA-4109 R1, the sweep's
+// roundAsks). A claim a project's pause stopped is the one exception while the pause still keeps
+// it (the sweep's podHolds.owes, roundClock.passesOver): the pause suspends it as released, and
+// the round waits for it and the sweep asks it once its agent is ready.
 // A row the sweep queued before any such suspension still runs, so the machine refuses the ask of
 // every claim the daemon suspended, a claim the pause stopped included, before any publish
 // (supervise.Machine.PublishUpdateAsk answers UpdateAskSuspended), and the row finishes with one
@@ -3536,9 +3739,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
 	// tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
-	// roleRow is the role's phases row, read once for the entry fence below; the design gate's
-	// fence of a first phase reads its move from the same row (firstPhaseStart). A start the fence
-	// does not read it for keeps the zero row.
+	// roleRow is the role's phases row, read once for the entry fence below (entryFenced); the
+	// design gate's fence of a first phase reads its move from the same row (firstPhaseStart), and
+	// its fence of a merger the entry it stands on (startNewsOf, workflow.MergerAtWork). A start
+	// the fence does not read it for keeps the zero row.
 	var roleRow record.PhaseRow
 	retroStart := payload.RetroRun > 0 || payload.RetroWake
 	switch {
@@ -3572,14 +3776,35 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.Op == "retire_task" {
 			return r.retireStoppedTask(ctx, row, payload, issue, token)
 		}
+	}
+	// The machine that supervises the row's claim (the token read once above), found false where
+	// this daemon supervises none. It is read once, here: past the fences of a check start's look
+	// and of the generation, and past the retirement, none of which reads it, and above the phase
+	// fence, where a start of the work hold's opening reads that machine's claim
+	// (openingOfALeftPhase), so the fences below and every step after them read the one machine.
+	// The opening's start of a claim that holds no phase keeps the row's claim
+	// (openingOfALeftPhase), so the token stays that start's, and so does the slot it starts in.
+	machine, found := r.supervisor.Machine(token)
+	if payload.CheckLook == 0 {
 		// A start names the phase it was queued for, and one of a phase the issue has left is not
 		// its work (record.Issue.HoldsStart, which is record.PhaseHolds with the run left to the
 		// fence above). The supervisor asks record.PhaseHolds again under the machine's lock, with
 		// the run as well (supervise.StartWork, the machine's own judge below).
+		//
+		// A start of the work hold's opening of a claim the hold stopped is the one task that ends
+		// that claim's hold, so where the issue has left its phase it goes on as the opening's
+		// start of a claim that holds no phase (openingOfALeftPhase). Every other start of a phase
+		// the issue has left finishes here.
 		if payload.Phase != "" && !issue.HoldsStart(payload) {
-			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
-				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
-			return nil
+			left, goesOn := openingOfALeftPhase(row, payload, machine, found)
+			if !goesOn {
+				r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
+					"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
+				return nil
+			}
+			r.log.Info("outbox start of the work hold's opening serves a phase the issue has left; it goes on as the opening's start of a claim that holds no phase",
+				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
+			payload = left
 		}
 		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and the
 		// role's phases row names the entry its phase is on now (record.PhaseRow.Entry). A row
@@ -3597,7 +3822,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// stands in. What keeps one entry to one task for the architect is the claim's own rule:
 		// a delivery of an entry it was already queued a task of queues no second one
 		// (supervise.Claim.GivenEntry).
-		if payload.Entry > 0 && payload.Phase != "" {
+		if entryFenced(payload) {
 			if roleRow, err = r.phaseRow(ctx, row.Issue, payload.Role); err != nil {
 				return err
 			}
@@ -3611,21 +3836,25 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
-	machine, found := r.supervisor.Machine(token)
+
 	switch payload.Op {
 	case "start":
 		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
 		// moved phase took over while the row waited — the pause holds a wake's row for as long as
 		// it stands — is that path's to start again, not the wake's: the row finishes here, above
 		// StartedBy, so it records no start against the claim (decision 10 of dispatch://INFRA-3759).
+		// So does one the work hold took over (supervise.SuspendedByHold): the hold's end starts
+		// that role with its one task, and a wake's row left waiting would give it a second.
 		// A wake of the retro after a close (retroStart: its agent's, or the tree root's architect
-		// for a finding of it) is the one wake of a claim the daemon took over: the close or the
-		// linger suspended that claim, and the retro's open record, which fenced the row above, is
-		// what says it is wanted back.
-		if payload.WakeKind != "" && !retroStart && found {
-			if held := machine.Claim(); held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
+		// for a finding of it) is the one wake of a claim the daemon took over that goes on: the
+		// close or the linger suspended that claim, and the retro's open record, which fenced the row
+		// above, is what says it is wanted back. A retro's wake of a claim the work hold stopped
+		// finishes here all the same, as every other wake of such a claim does.
+		if payload.WakeKind != "" && found {
+			if held := machine.Claim(); held.StoppedByHold() ||
+				(!retroStart && held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon) {
 				r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
-					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause)
+					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause, "suspendedBy", held.SuspendedBy)
 				return nil
 			}
 		}
@@ -3646,11 +3875,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// back, which leaves the issue in the workflow and its start a start. It is the issue's own
 		// status and not its root's, because a child carried into a tree of its own stands in the
 		// workflow while the tree it left lingers, and the tree is what the guard below reads. A
-		// production check's look is exempt — it is a start an issue out of the workflow
-		// still runs — which the enclosing payload.CheckLook == 0 gives it, and so are the starts
-		// of the retro after a close (retroStart), which runs after the close too: its record, which
-		// fenced the row above, holds it to an issue out of the workflow.
-		if payload.CheckLook == 0 && !retroStart {
+		// production check's look is exempt — it is a start an issue out of the workflow still
+		// runs — and so are the starts of the retro after a close (retroStart: its agent's, and the
+		// tree root's architect's wake for a finding of it), which runs after the close too: its
+		// record, which fenced the row above, holds it to an issue out of the workflow. The look and
+		// the start of the retro's agent are the work of an issue that has left the workflow
+		// (leftWorkflowStart), and the architect's wake carries record.SuperviseRequest.RetroWake.
+		if !leftWorkflowStart(payload) && !payload.RetroWake {
 			if record.OutOfWorkflow(issue.Status) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
@@ -3710,9 +3941,38 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 		}
+		// A start that took the work hold's opening on (record.SuperviseRequest.TookOpening) asks
+		// once, on one read of the claim before its news, whether it goes on as a start of the
+		// opening (openingGoesOn), and decides on that one answer. It is written for work of its
+		// own: where that answer says it does not go on, an operator took the claim over from the
+		// hold, and it goes on with that work alone, before its news is read, as a start that
+		// carries no opening's sentences, and so goes on (openingTakenOff answers true once it
+		// takes them off). A second read after the news could answer otherwise after an operator's
+		// resume while the news is read, and a start that kept the sentences on the first read
+		// would then finish without acting, its own work lost. Every other start reads no claim
+		// here: one that carries no opening's sentences goes on, and the opening's own start reads
+		// the claim after its news, below.
+		openingClaim, goesOn := supervise.Claim{}, true
+		if payload.TookOpening {
+			openingClaim, goesOn = openingGoesOn(row, machine, found)
+		}
+		payload, goesOn = r.openingTakenOff(row, payload, issue, openingClaim, found, goesOn)
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRow, machine, found, token)
 		if err != nil || finished {
 			return err
+		}
+		// A start of the opening the opening wrote (record.SuperviseRequest.Opening, with no
+		// TookOpening) is the hold's end of the claim the hold stopped and is written for no work
+		// of its own, so it reads the claim once, after its news (openingGoesOn): where an
+		// operator's resume while the news is read took the claim over, its task, the opening's
+		// sentences in front of the claim's work, would be a second task to the worker the operator
+		// resumed, and the row finishes without acting (openingStartFindsNoHold). A start that took
+		// the opening on keeps its one answer, and one that carries no opening's sentences goes on.
+		if payload.Opening != "" && !payload.TookOpening {
+			openingClaim, goesOn = openingGoesOn(row, machine, found)
+		}
+		if r.openingStartFindsNoHold(row, payload, issue, openingClaim, found, goesOn) {
+			return nil
 		}
 		// A start whose claim's slot or step's role the issue's live pod was built before waits on
 		// this row, before it creates, retrees or hands anything to a claim: a launch into that pod
@@ -3868,7 +4128,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// behind any task that does, the one a running turn works among them, and the row waits on
 		// its backoff until that turn has ended. A task of news alone the worker has not taken
 		// gives way to a start of an entry, whose own task carries that same news (supervise's
-		// Machine.supersedes), so the start that StartedBy is told of below reads it too.
+		// Machine.supersedes), so the start that StartedBy is told of below reads it too. A start of
+		// the work hold's opening carries the opening's sentences apart (supervise.RequestDeliver.Opening),
+		// since the news it carries holds its work without them, and each send renders the news
+		// again behind them (renderNews).
 		// A retro wake of a closed, lingering tree's root architect (record.SuperviseRequest.RetroWake)
 		// names no run and holds no decisions: its delivery passes generation 0 (a task of no run)
 		// so supervise's asksRoot does not hold it behind Deps.RootHears while the tree lingers. Its
@@ -3896,8 +4159,39 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun),
-				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch,
-				StartAt: startAt}
+				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, Opening: payload.Opening,
+				PlanTask: payload.PlanTask, Branch: payload.Branch, StartAt: startAt}
+		}
+		// A claim the work hold holds (supervise.Claim.WorkHeld) — stopped by it, or with its stop
+		// held for the agent's turn — waits while its tree holds work, and once the tree no longer
+		// does the hold ends before this start goes on as an ordinary start (startOfAHeldClaim). A
+		// start of a production check's look or of the retro after a close ends the hold at once,
+		// with its own task alone, since the hold holds no work of an issue whose work does not run
+		// again (leftWorkflowStart). A start of the opening that reaches here with no hold is one
+		// that continues the start of the opening that ended the hold (continuesTheOpening: its own
+		// retry, or a start that took that start's place before its task reached the claim), or one
+		// whose read of the claim that it decides on found the hold holding it before an operator's
+		// resume took the claim over: the one read before its news for a start that took the
+		// opening on (openingTakenOff), the read after its news for a start of the opening the
+		// opening wrote (openingStartFindsNoHold). It builds the opening's sentences there again.
+		// Under `work`, any other start of a phase worker's claim that a start ran against before
+		// this row waits while that start is the opening's, still in flight behind an operator's
+		// task (openingMayBeInFlight, waitForOpeningInFlight); this costs that start one read
+		// transaction, and a `start` deployment pays nothing. A start of a production check's look
+		// or of the retro after a close (leftWorkflowStart) neither waits nor reads: it waits for no
+		// start of the opening, as it gives way to none where it ends the hold itself
+		// (startOfAHeldClaim).
+		if found {
+			switch held := machine.Claim(); {
+			case held.WorkHeld() || payload.Opening != "":
+				if done, err := r.startOfAHeldClaim(ctx, row, payload, issue, machine, held, task); done || err != nil {
+					return err
+				}
+			case !leftWorkflowStart(payload) && r.openingMayBeInFlight(held, row):
+				if err := r.waitForOpeningInFlight(ctx, payload, issue, held); err != nil {
+					return err
+				}
+			}
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
@@ -4161,6 +4455,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			r.log.Info("outbox "+string(payload.Op)+" superseded by a newer start; finished without acting",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
+		}
+		if payload.SuspendedBy == supervise.SuspendedByHold {
+			return r.holdStop(ctx, row, payload, issue, token, machine)
 		}
 		// The suspend of a left pod's close is fenced on the turn start its workspace check read
 		// (record.SuperviseRequest.TurnStart): a turn of the claim that started after it may have
@@ -5749,6 +6046,12 @@ func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload recor
 	return nil
 }
 
+// holdIsWork is whether the deployment's hold is `work` (config.HoldWork): a closed standing gate
+// holds every worker of its tree but the architects and the merger (claim.HeldByWorkHold), not
+// only the first phase of each issue that has not started and every row of each merger not at
+// work (workflow.MergerAtWork).
+func (r *outbox) holdIsWork() bool { return r.gateHold == config.HoldWork }
+
 // gateSnapshot is the design gate of an issue's tree as one read of the record holds it
 // (readGateSnapshot): the tree root's rows by step (gates), whether they hold the gate closed
 // (closed), and, where the read was asked for it and the rows hold the gate open, the tree's root
@@ -5760,26 +6063,22 @@ type gateSnapshot struct {
 	root   *record.Issue
 }
 
-// readGateSnapshot reads the design gate of the issue's tree in one read-only transaction. The
-// gate holds the merger's start (supervise): the gate is the tree root's, so every member of the
-// tree reads the same rows, and it is closed when a step the tree is gated on holds a row no
-// approval has opened (classify.StandingGate, the first such step in the configured order). The
-// steps are the deployment's and a criteria row the root's architect registered beside a
-// deployment of spec alone (record.TreeSteps), so a new version of that Verification document
-// holds the merger as a new spec version does. A tree with no row for a step — nothing registered
-// one, or the project's design gate is off, which registers it approved — holds nothing on that
-// step: nobody can be waiting on a document the record does not know. It is read just before the
-// row acts, as every other fence of a row is. withRoot reads the tree's root in the same
+// readGateSnapshot reads the design gate of the issue's tree in one read-only transaction, for the
+// fence of a row the gate holds (gateHoldsStart: a member's first phase and a merger's rows): the
+// gate treeGateTx reads, closed where it stands (record.TreeGate.Standing, treeGate's rule), so a
+// new version of a registered Verification document holds the first phase and every row of a
+// merger not at work (workflow.MergerAtWork) as a new spec version does. It is read just before
+// the row acts, as every other fence of a row is. withRoot reads the tree's root in the same
 // transaction where the rows hold the gate open, for a caller that reads Dispatch next.
 func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
 	var snapshot gateSnapshot
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if snapshot.gates, err = r.records.GatesOf(ctx, tx, issue.Tree); err != nil {
+		gate, err := r.treeGateTx(ctx, tx, issue.Tree)
+		if err != nil {
 			return err
 		}
-		_, snapshot.closed = classify.StandingGate(r.gatedSteps, snapshot.gates)
-		if snapshot.closed || !withRoot {
+		snapshot.gates = gate.Rows
+		if _, snapshot.closed = gate.Standing(); snapshot.closed || !withRoot {
 			return nil
 		}
 		snapshot.root, err = r.records.Issue(ctx, tx, issue.Tree)
@@ -5790,12 +6089,39 @@ func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue, withR
 	return snapshot, nil
 }
 
-// designGateClosed says whether the record shows the design gate of the issue's tree closed
-// (readGateSnapshot), for a caller that reads no Dispatch after it: a held message's wake of a
-// released role that is no merger (deliverHeld).
-func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool, error) {
-	snapshot, err := r.readGateSnapshot(ctx, issue, false)
-	return snapshot.closed, err
+// treeGate is the standing design gate of tree as the record holds it now: the steps the
+// deployment gates over the root's rows (record.TreeGate). The gate is the tree root's, so every
+// member of the tree reads the same rows, and it stands closed when a step the tree is gated on
+// holds a row no approval has opened (record.TreeGate.Standing, the first such step in the
+// configured order). The steps are the deployment's and a criteria row the root's architect
+// registered beside a deployment of spec alone (record.TreeSteps), so a new version of that
+// Verification document holds the tree as a new spec version does. A tree with no row for a step
+// — nothing registered one, or the project's design gate is off, which registers it approved —
+// holds nothing on that step: nobody can be waiting on a document the record does not know. It is
+// the one predicate every fence of the hold reads (startWaitsForTheHold, deliverHeld,
+// wakeReleasedFor), read just before the row acts, as every other fence of a row is, in a
+// transaction of its own. A row that writes what the gate decides, or reads the tree's work hold
+// record beside it, reads it in its own transaction instead (treeGateTx). The hold's stop reads no
+// gate: its decision reads whether the tree's work hold row stands (holdStop).
+func (r *outbox) treeGate(ctx context.Context, tree string) (record.TreeGate, error) {
+	var gate record.TreeGate
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		gate, err = r.treeGateTx(ctx, tx, tree)
+		return err
+	}); err != nil {
+		return record.TreeGate{}, fmt.Errorf("read the design gate of %s: %w", tree, err)
+	}
+	return gate, nil
+}
+
+// treeGateTx is treeGate read through tx, for a row that writes in the same transaction what the
+// gate decides (postHoldStop), for a close message that reads the tree's work hold record in the
+// same transaction (closeOutrun), and for a read that reads more of the record in the same
+// snapshot (readNoticeTree, readGateSnapshot).
+func (r *outbox) treeGateTx(ctx context.Context, tx pgx.Tx, tree string) (record.TreeGate, error) {
+	gates, err := r.records.GatesOf(ctx, tx, tree)
+	return record.TreeGate{Steps: r.gatedSteps, Rows: gates}, err
 }
 
 // startNewsOf is what a start carries of news of the approved design, or that the start finishes
@@ -5803,40 +6129,91 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 //
 //  1. A start queued for news alone (record.SuperviseRequest.News) reaches only a claim such a
 //     start may reach as the claim stands now (newsOnlyRefusal): one that exists and was given the
-//     entry its role's phases row names, has not ended, and that no suspension that holds (the
-//     operator's or the controller's) is over. A root's architect is read so too,
-//     since it holds a phases row that states the work it is owed, as a phase worker does
-//     (dispatch://INFRA-2614): an architect behind its row's entry is owed that entry's start,
-//     which carries its summary. It never creates a claim, revives one or resumes an agent such a
-//     suspension holds, and one it may not reach finishes it, since the start that brings that
-//     agent back carries the news. The generation, the phase, the workflow and the linger have
-//     fenced it before this, as they fence any start.
-//  2. A start the design gate holds waits while the gate reads closed, on the record or in a read
-//     of Dispatch (designGateHoldsStart), after the refusal, so a news-only start that reaches no
-//     claim finishes rather than waits: a merger's start waits too while its news is not recorded
-//     (mergerWaitsForTheDesignGate).
-//  3. Every phase start (an entry's work, the held phase's retry among them) and every news-only
-//     start carries the news its role is owed, read from the record as it stands now
-//     (newsForStart), with no Dispatch read: an item whose change set is not recorded is left
-//     owed. A news-only start the record owes nothing now finishes. Any other start carries its
-//     own text alone.
+//     entry its role's phases row names, has not ended, that no suspension that holds (the
+//     operator's or the controller's) is over, and that the work hold did not stop. A root's
+//     architect is read so too, since it holds a phases row that states the work it is owed, as a
+//     phase worker does (dispatch://INFRA-2614): an architect behind its row's entry is owed that
+//     entry's start, which carries its summary. It never creates a claim, revives one, resumes an
+//     agent such a suspension holds or ends the work hold of one, and one it may not reach
+//     finishes it, since the start that brings that agent back carries the news. The generation,
+//     the phase, the workflow and the linger have fenced it before this, as they fence any start.
+//  2. A start waits at the fence of its tree's closed standing design gate (startWaitsForTheHold):
+//     every worker's but the architects' and the merger's (claim.HeldByWorkHold) under `work`
+//     while the gate is closed, and a merger's, under either hold and whatever the gate, while its
+//     news is not recorded (mergerWaitsForItsNews). A production check's look and the retro after
+//     a close (record.SuperviseRequest.CheckLook and RetroRun) are work of an issue that has left
+//     the workflow, which the hold does not hold, so neither waits for the gate. Then, under
+//     either hold, a start the gate itself holds waits while the gate reads closed, on the record
+//     or in a read of Dispatch (designGateHoldsStart): every start of a merger not at work
+//     (workflow.MergerAtWork, mergerWaitsForTheDesignGate), whatever its kind, and a member's
+//     first phase. A start queued for news alone to a merger at work waits on the record alone.
+//     The fences come after the refusal, so a news-only start that reaches no claim finishes
+//     rather than waits.
+//  3. Every phase start (an entry's work, the held phase's retry among them), every start of the
+//     work hold's opening (record.SuperviseRequest.Opening) and every news-only start carries the
+//     news its role is owed, read from the record as it stands now (newsForStart), with no
+//     Dispatch read: an item whose change set is not recorded is left owed. The opening's start is
+//     the start that ends the hold of a claim the hold stopped, so it carries the news that no
+//     news-only start may hand that claim, behind the opening's sentences. Where the hold's end
+//     keeps the task the claim kept (supervise.OpeningKeeps), the news is rendered over that kept
+//     work, with its review round: the work the kept task's news carries (record.DeliveryNews.Task),
+//     else the kept task's work (supervise.Delivery.Work). So the one task the hold's end gives
+//     carries this news (supervise.Machine.EndHold). An operator's task the claim kept is no such
+//     task: the claim takes that task first, and the start's own work, behind the opening's
+//     sentences, follows it. A news-only start the record owes nothing now finishes. Any other
+//     start carries its own text alone.
+//  4. A start of work still in the workflow that finds its claim stopped by the hold gives the
+//     claim a task behind the opening's sentences, which carry today's open message where the
+//     tree's record of its last opening names it (workflow.OpeningTellsTheGate). That task is the
+//     holder's one delivery of the opening, so its holder row is settled as told first
+//     (heldClaimStartTask, settleHeldOpening), and the news the start carries, and every send of
+//     it, names no second opening. That holds for a start that carries no opening's sentences and
+//     finds the claim keeping an operator's task that no turn has taken
+//     (supervise.KeptOperatorTask) too. It waits while the claim's own start of the opening is
+//     queued (openingGoesFirst, waitForOpeningInFlight), and that start gives the sentences. Where
+//     no such start is queued, it ends the hold itself, and takes the opening on: its task follows
+//     the operator's task, behind the opening's sentences, and its row carries them from then on
+//     (startOfAHeldClaim). A start of the opening that goes on with no hold (continuesTheOpening:
+//     the retry of the row whose earlier attempt ended the hold, or a start that took that row's
+//     place) settles the holder row again before its news is read: it gives the opening's
+//     sentences (openingStartFindsNoHold), and the role it starts may hold its member's phase only
+//     now, after a move of the phase, so the earlier attempt settled nothing (settleHeldOpening).
+//     Any other start that finds no claim the hold stopped settles nothing: a later opening can
+//     owe its holder the opening, and such a start gives no opening's sentences. A start of a
+//     production check's look or of the retro after a close (leftWorkflowStart) is the exception:
+//     it neither waits for a start of the opening nor takes the opening on, and ends the hold of a
+//     claim the hold stopped with its own task alone, which an operator's task the claim kept
+//     still goes before. It settles nothing.
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	roleRow record.PhaseRow, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
-	if payload.News {
-		entry, err := r.phaseEntry(ctx, row.Issue, payload.Role)
-		if err != nil {
+	// entry is the entry the role's phases row names, for its two readers: a news-only start's
+	// refusal, and the merger's fence of the gate (designGateHoldsStart). It is roleRow's where the
+	// executor read that row (entryFenced), and read here once otherwise.
+	entry := roleRow.Entry
+	if (payload.News || payload.Role == claim.RoleMerger) && !entryFenced(payload) {
+		if entry, err = r.phaseEntry(ctx, row.Issue, payload.Role); err != nil {
 			return startNews{}, false, err
 		}
+	}
+	if payload.News {
 		if why := newsOnlyRefusal(machine, found, entry); why != "" {
 			r.log.Info("outbox news-only start reaches no claim; finished without acting", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "why", why)
 			return startNews{}, true, nil
 		}
 	}
-	if err := r.designGateHoldsStart(ctx, issue, payload, roleRow); err != nil {
+	if err := r.startWaitsForTheHold(ctx, issue, payload.Role, leftWorkflowStart(payload)); err != nil {
 		return startNews{}, false, err
 	}
-	if !payload.News && payload.Entry == 0 {
+	if err := r.designGateHoldsStart(ctx, issue, payload, roleRow, entry, machine, found); err != nil {
+		return startNews{}, false, err
+	}
+	if found {
+		if payload, err = r.heldClaimStartTask(ctx, row, issue, payload, machine); err != nil {
+			return startNews{}, false, err
+		}
+	}
+	if !startReadsNews(payload) {
 		return startNews{task: payload.Task, roundNamed: payload.RoundNamed}, false, nil
 	}
 	if news, err = r.newsForStart(ctx, issue, payload, token); err != nil {
@@ -5850,35 +6227,81 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	return news, false, nil
 }
 
-// designGateHoldsStart is the fence of a start the design gate holds (R4 of dispatch://INFRA-6065):
-// nil for every other start, and for one the gate lets act. Those starts are a merger's start,
-// which waits while its tree's gate is closed or its news unrecorded and then on Dispatch's
-// approval (mergerWaitsForTheDesignGate), and each member's first phase (firstPhaseStart, over
-// roleRow, the role's phases row the executor read), which the waiting line gives only while the
-// gate is open (record.Waiting), and which waits here while the record reads it closed
-// (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch). A merger's
-// start queued for news alone (record.SuperviseRequest.News) is a merger already at work, which
-// reads no Dispatch again (R3): it waits on the record alone (mergerHeldOnTheRecord). Of the work
-// in progress only the merge waits on a closed gate, so no other start reads the gate here.
-func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRow record.PhaseRow) error {
-	switch {
-	case payload.Role == claim.RoleMerger && payload.News:
-		_, err := r.mergerHeldOnTheRecord(ctx, issue, false)
-		return err
-	case payload.Role == claim.RoleMerger:
-		return r.mergerWaitsForTheDesignGate(ctx, issue, payload.Role)
+// startReadsNews is whether payload, a start, carries the news its role is owed (startNewsOf's
+// item 3): a start queued for news alone, a phase start of an entry, and a start of the work
+// hold's opening. Any other start carries its own text alone.
+func startReadsNews(payload record.SuperviseRequest) bool {
+	return payload.News || payload.Entry != 0 || payload.Opening != ""
+}
+
+// settleHeldOpening settles the opening of the holder row of issue as told (record.Store.
+// SettleOpening), on the record of the agent of the step the claim token of role works
+// (workflow.HeldStep, the step openHeldClaims settles by), where it works a step of issue that
+// takes work and the tree's record of its last opening says the gate opened
+// (workflow.OpeningTellsTheGate): the start that ends the hold gives the claim the opening's
+// sentences, today's open message among them. A record that shows a hold that stands, or no
+// opening that names the gate, settles nothing, so an opening the record cannot name stays owed to
+// the news. A tree root the record does not hold is an error, and the start asks again.
+func (r *outbox) settleHeldOpening(ctx context.Context, issue record.Issue, role claim.Role, token claim.Token) error {
+	step, holds := workflow.HeldStep(issue, role, token)
+	if !holds {
+		return nil
+	}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		root, err := r.records.Issue(ctx, tx, issue.Tree)
+		if err != nil {
+			return err
+		}
+		if root == nil {
+			return fmt.Errorf("the tree root %s is not recorded", issue.Tree)
+		}
+		hold, err := r.records.TreeWorkHold(ctx, tx, issue.Tree)
+		if err != nil || !workflow.OpeningTellsTheGate(hold, *root) {
+			return err
+		}
+		return r.records.SettleOpening(ctx, tx, issue.Key, record.AudienceHolder, step.Agent, false)
+	}); err != nil {
+		return fmt.Errorf("settle the opening the work hold's opening tells %s's %s: %w", issue.Key, role, err)
+	}
+	return nil
+}
+
+// designGateHoldsStart is the fence of a start the design gate holds (R4 of
+// dispatch://INFRA-6065), under either hold: nil for every other start, and for one the gate lets
+// act. Those starts are every start of a merger not at work (workflow.MergerAtWork, over entry, the
+// entry the merger's phases row stands on (phaseEntry), and the claim the executor found, which
+// found says this daemon supervises), which waits while its tree's gate is closed and then on
+// Dispatch's approval (mergerWaitsForTheDesignGate), and each member's first phase
+// (firstPhaseStart, over roleRow, the role's phases row the executor read), which the waiting line
+// gives only while the gate is open (record.Waiting), and which waits here while the record reads
+// the gate closed (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch).
+// A start's kind lets no start of a merger not at work through: a transition into merging, the
+// held phase's retry of that entry, the boot's, admission's and the cutover repair's start of a
+// merger behind its entry (workflow's sendOwedEntry), a start of no entry, a start queued for news
+// alone and a wake row (record.SuperviseRequest.WakeKind: a CI settlement's task, the release
+// backstop, a listener's wake) all wait. A merger at work goes on: its wake rows and its other
+// starts read no gate, and its start queued for news alone (record.SuperviseRequest.News), which
+// reads no Dispatch again (R3), waits on the record alone (mergerHeldOnTheRecord). Every other
+// start the gate holds is the work hold's (startWaitsForTheHold), which reads the record.
+func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRow record.PhaseRow,
+	entry int64, machine *supervise.Machine, found bool) error {
+	if payload.Role == claim.RoleMerger {
+		var held supervise.Claim
+		if found {
+			held = machine.Claim()
+		}
+		switch {
+		case !workflow.MergerAtWork(issue, entry, held, found):
+			return r.mergerWaitsForTheDesignGate(ctx, issue)
+		case payload.News:
+			return r.mergerHeldOnTheRecord(ctx, issue)
+		}
+		return nil
 	}
 	if !firstPhaseStart(payload, roleRow) {
 		return nil
 	}
-	snapshot, err := r.readGateSnapshot(ctx, issue, true)
-	if err != nil {
-		return err
-	}
-	if snapshot.closed {
-		return wait.Errorf("the first phase of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
-	}
-	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the first phase of "+issue.Key)
+	return r.gateHoldsStart(ctx, issue, "the first phase of "+issue.Key, true)
 }
 
 // firstPhaseStart says whether payload, a start of a role, is the start of its issue's first
@@ -5890,7 +6313,7 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 // alone makes. A later phase's start was raised from the phase before it, the return out of
 // awaiting_children from that wait, a re-admitted mid-phase member's start from no phase, and a
 // start of no entry raises none, so none of them is a first phase. The executor reads row for
-// every start that names a phase and an entry (its entry fence), so this reads nothing.
+// every start that names a phase and an entry (entryFenced), so this reads nothing.
 func firstPhaseStart(payload record.SuperviseRequest, row record.PhaseRow) bool {
 	if payload.Phase == "" || payload.Entry == 0 || payload.ResendEntry {
 		return false
@@ -5898,57 +6321,99 @@ func firstPhaseStart(payload record.SuperviseRequest, row record.PhaseRow) bool 
 	return row.Entry == payload.Entry && row.EntryFrom == phase.Admitted
 }
 
-// mergerWaitsForTheDesignGate is the one role fence a start carries: the merger merges nothing
-// while its tree's design gate is closed, because a new version of the spec is with its reviewer
-// and what may merge is what that review decides (dispatch://INFRA-714/spec R5). It answers a
-// wait error for a merger start the gate holds, which leaves the start on the row's backoff as a
-// check start waits on its look (checkLookHolds), and nil for every other role and an open gate.
-// The gate opening releases the row's next try, and tells every phase worker of the tree and the
-// root's architect as well (workflow's tellGateMoved). The record is read first
-// (mergerHeldOnTheRecord), and only a gate the record shows open is read in Dispatch too
-// (designGateStandsInDispatch): the merge is the merger's own act, so its start is the last moment
-// the daemon can hold it while Dispatch does not show the approval standing.
+// entryFenced is whether payload, a start, is held to its role's phases row at the executor's
+// entry fence, which reads that row (phaseRow): a start that carries an entry and names a phase.
+// A production check's look names no phase (record's validation), every start of no entry
+// (record.SuperviseRequest.Entry) carries none, and a root architect's start names no phase.
+func entryFenced(payload record.SuperviseRequest) bool {
+	return payload.Entry > 0 && payload.Phase != ""
+}
+
+// mergerWaitsForTheDesignGate is the fence of every row of a merger not at work
+// (workflow.MergerAtWork), under either hold: such a merger merges nothing while its tree's design
+// gate is closed, because a new version of the spec is with its reviewer and what may merge is
+// what that review decides (dispatch://INFRA-714/spec R5). Those rows are each of its starts,
+// whatever their kind (designGateHoldsStart), and each wake of it once released (deliveryWake): a
+// delivery's, and a held message's (deliverHeld: a merge-queue removal, a merge forward's message,
+// a conflict's). It answers a wait error for a row the gate holds, which leaves the row on its
+// backoff as a check start waits on its look (checkLookHolds), and nil for an open gate. The gate
+// opening releases the row's next try, within the outbox's backoff (64 seconds at most), and tells
+// every phase worker of the tree and the root's architect as well (workflow's tellGateMoved). It
+// reads the gate through gateHoldsStart, with Dispatch: the record first (readGateSnapshot), and
+// only a gate the record shows open in Dispatch too (designGateStandsInDispatch): the merge is the
+// merger's own act, so its row is the last moment the daemon can hold it while Dispatch does not
+// show the approval standing.
 //
-// Every held message to a released merger (deliverHeld: a merge-queue removal, and a merge
-// forward's hold and landed) reads this same rule before it wakes it, so no such message brings
-// back a merger that its own start would hold.
-func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.Issue, role claim.Role) error {
-	if role != claim.RoleMerger {
-		return nil
+// Its callers read workflow.MergerAtWork first, so no row of a merger at work waits here.
+func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.Issue) error {
+	return r.gateHoldsStart(ctx, issue, "the merger of "+issue.Key, true)
+}
+
+// releasedMergerWaitsForTheDesignGate is the gate's fence of a wake of held, the released merger
+// of issue (deliveryWake): nil for a merger at work (workflow.MergerAtWork, over the entry the
+// merger's phases row stands on, phaseEntry), and the wait of every row of a merger not at work
+// otherwise (mergerWaitsForTheDesignGate).
+func (r *outbox) releasedMergerWaitsForTheDesignGate(ctx context.Context, issue record.Issue, held supervise.Claim) error {
+	entry, err := r.phaseEntry(ctx, issue.Key, claim.RoleMerger)
+	if err != nil || workflow.MergerAtWork(issue, entry, held, true) {
+		return err
 	}
-	snapshot, err := r.mergerHeldOnTheRecord(ctx, issue, true)
+	return r.mergerWaitsForTheDesignGate(ctx, issue)
+}
+
+// mergerHeldOnTheRecord is the fence of the design gate, as the record reads it, of the start of
+// news alone of a merger at work (designGateHoldsStart): a wait while its tree's design gate is
+// closed (readGateSnapshot). The record's other hold of a merger's start, the news of the approved
+// design it is owed and no start can carry yet, is read just before it, at the first fence of
+// every start (startWaitsForTheHold, mergerWaitsForItsNews), so this reads the gate alone.
+func (r *outbox) mergerHeldOnTheRecord(ctx context.Context, issue record.Issue) error {
+	return r.gateHoldsStart(ctx, issue, "the merger of "+issue.Key, false)
+}
+
+// gateHoldsStart is the design-gate fence shared by a member's first phase and a merger's rows:
+// it reads the tree's gate from the record (readGateSnapshot), waits while it is closed, and,
+// where inDispatch is true, confirms the approval stands in Dispatch (designGateStandsInDispatch).
+func (r *outbox) gateHoldsStart(ctx context.Context, issue record.Issue, what string, inDispatch bool) error {
+	snapshot, err := r.readGateSnapshot(ctx, issue, inDispatch)
 	if err != nil {
 		return err
 	}
-	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the merger of "+issue.Key)
+	if snapshot.closed {
+		return wait.Errorf("%s waits for the design gate of %s to open", what, issue.Tree)
+	}
+	if !inDispatch {
+		return nil
+	}
+	return r.designGateStandsInDispatch(ctx, issue, snapshot, what)
 }
 
-// mergerHeldOnTheRecord is the merger's fence as the record reads it: a wait while its tree's
-// design gate is closed (readGateSnapshot), and while the merger's member is owed news of the
-// approved design that no start can carry yet, its change set not recorded, read or unavailable,
-// or its earlier version neither read nor recorded unread with no reconcile of the tree pending
-// (mergerNewsUnrecorded): a merger released without the change list could merge before it reads
-// what changed. That wait ends within the design_changes row's bounded attempts, since a pair
-// Dispatch cannot read is recorded unavailable, and a review history it cannot read is recorded
-// unread (designChangesAttempts), and the start then carries the news (newsForStart). It returns
-// the gate it read, with the tree's root where withRoot asks for it, for the read of Dispatch
-// that follows.
-func (r *outbox) mergerHeldOnTheRecord(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
-	snapshot, err := r.readGateSnapshot(ctx, issue, withRoot)
-	if err != nil {
-		return gateSnapshot{}, err
-	}
-	if snapshot.closed {
-		return gateSnapshot{}, wait.Errorf("the merger of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
+// mergerWaitsForItsNews is the merger's wait for its news at the fence of its start
+// (startWaitsForTheHold), under either hold and whatever the gate, and nil for every other role.
+// It reads no gate: every row of a merger not at work waits for the gate at its own fence
+// (workflow.MergerAtWork, mergerWaitsForTheDesignGate), and a merger at work is woken and merges
+// while its tree's standing gate is closed, as when no version waits.
+//
+// It waits while the merger's member is owed news of the approved design that no start can carry
+// yet, its change set not recorded, read or unavailable, or its earlier version neither read nor
+// recorded unread with no reconcile of the tree pending (mergerNewsUnrecorded): a merger released
+// without the change list could merge before it reads what changed. That wait reads the daemon's
+// own record and waits on no person. It ends within the design_changes row's bounded attempts,
+// since a pair Dispatch cannot read is recorded unavailable, and a review history it cannot read
+// is recorded unread (designChangesAttempts), and the start then carries the news (newsForStart).
+//
+// A merger's start reads this rule (startWaitsForTheHold), and so does every wake of a released
+// merger before it wakes it: a held message's (deliverHeld: a merge-queue removal, a merge
+// forward's message and a conflict's) and a delivery's (deliveryWake), so no such row brings back
+// a merger before its news is recorded.
+func (r *outbox) mergerWaitsForItsNews(ctx context.Context, issue record.Issue, role claim.Role) error {
+	if role != claim.RoleMerger {
+		return nil
 	}
 	unrecorded, err := r.mergerNewsUnrecorded(ctx, issue)
-	if err != nil {
-		return gateSnapshot{}, err
+	if err != nil || !unrecorded {
+		return err
 	}
-	if unrecorded {
-		return gateSnapshot{}, wait.Errorf("the merger of %s waits for what changed in the approved design of %s to be recorded", issue.Key, issue.Tree)
-	}
-	return snapshot, nil
+	return wait.Errorf("the merger of %s waits for what changed in the approved design of %s to be recorded", issue.Key, issue.Tree)
 }
 
 // designGateStandsInDispatch is the read of Dispatch a start the design gate holds makes once the
@@ -6235,6 +6700,710 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.
 		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
 	}
 	r.wake(issue, notice.OutboxKind())
+	return nil
+}
+
+// startWaitsForTheHold is the work hold's fence a start carries against its tree's closed standing
+// design gate, and the one a delivery's wake of a released role carries too (wakeReleasedFor). It
+// answers a wait, which leaves the row on its backoff as a check start waits on its look
+// (checkLookHolds), and nil for every start the gate does not hold. Under `work` it holds the start
+// of every role of the tree but the architect's, the controller's and the merger's
+// (claim.HeldByWorkHold), from the close, a role the deployment defines among them. It decides by
+// the role alone, not by the list of roles (claim.Roles), so a kind of step that a later change
+// adds, and that starts a worker through the outbox, is held with no new code here. No phase of
+// the tree starts while the gate is closed, so its member's first phase, the next phase of a
+// transition, a retry, an owed entry, a wake and every other start of such a role wait. A
+// production check's look and the retro Legion runs after a close (leftWorkflow: the start
+// carries record.SuperviseRequest.CheckLook or RetroRun, leftWorkflowStart, which no delivery's
+// wake carries) are not held: the work of each issue does not run again, out of the workflow or,
+// for a look, waiting in verifying (record.RunsAgain), and such a start ends the hold of a claim
+// the hold stopped (startOfAHeldClaim). Nor is any start or wake of a role of an issue whose work
+// does not run again: a member waiting in verifying holds no work the hold holds, so a wake of its
+// released checking role between the looks of its production check goes on. The gate it reads is
+// the record's (workflow.GateHoldsWork, the one rule of every reader that holds work on it). While
+// the hold stands, which the told standing closed (record.TreeGate.StandingTold), that wait is
+// routine (routineWaiting): the gate's opening ends it, and the state says why each held issue
+// waits. In a fill window (dispatch://INFRA-6065 R3) the record's gate is closed by a version that
+// owes Dispatch's digest while the standing told stays open, so no hold is recorded and no opening
+// will come: there the wait is a plain one that names the digest still owed, which the digest
+// ends, and which warns from its seventh attempt (waitWarnAttempts), as the first phase's wait at
+// designGateHoldsStart does, so a digest that never comes is seen. Under `start` it holds nothing
+// for the gate: the first phase of an issue that has not started waits at admission
+// (record.Waiting) and at the start's own fence of a first phase (designGateHoldsStart), which
+// reads the gate under either hold.
+//
+// This fence holds no merger for the gate: every row of a merger not at work
+// (workflow.MergerAtWork) waits for it at a fence of its own (mergerWaitsForTheDesignGate, which
+// designGateHoldsStart reads next for a start, and deliveryWake reads for a wake of a released
+// merger). Here a merger waits for its news alone (mergerWaitsForItsNews). An architect is never
+// held, nor is the controller. The gate's opening releases the row's next try, within the outbox's
+// backoff (64 seconds at most), and tells every phase worker of the tree and the root's architect
+// as well (workflow's tellGateMoved).
+func (r *outbox) startWaitsForTheHold(ctx context.Context, issue record.Issue, role claim.Role, leftWorkflow bool) error {
+	if !r.holdIsWork() || leftWorkflow || !claim.HeldByWorkHold(role) || !record.RunsAgain(issue) {
+		return r.mergerWaitsForItsNews(ctx, issue, role)
+	}
+	gate, err := r.treeGate(ctx, issue.Tree)
+	if err != nil {
+		return err
+	}
+	closed, holds := workflow.GateHoldsWork(r.gateHold, gate)
+	if !holds {
+		return nil
+	}
+	if _, told := gate.StandingTold(); !told {
+		return wait.Errorf("the %s of %s waits for Dispatch's digest of version %d of the %s document (%s) of %s: the design gate reads closed until the digest shows the approval standing for that version",
+			role, issue.Key, closed.LatestVersion, closed.Step.OrSpec(), closed.ArtifactID, issue.Tree)
+	}
+	return routineWaiting{err: wait.Errorf("the %s of %s waits for the work hold of its tree to end: version %d of the %s document (%s) of %s closed the design gate",
+		role, issue.Key, closed.LatestVersion, closed.Step.OrSpec(), closed.ArtifactID, issue.Tree)}
+}
+
+// leftWorkflowStart is whether payload, a start, is of work of an issue whose work does not run
+// again (record.RunsAgain), which the work hold does not hold: a production check's look
+// (record.SuperviseRequest.CheckLook), whose issue is out of the workflow or waits in verifying, or
+// the retro Legion runs after a close (RetroRun), as supervise.LeftWorkflow says, the rule the
+// claim's machine reads of the delivery too (supervise.Machine.EndHold). Neither waits at the
+// hold's fence (startWaitsForTheHold), and either ends the hold of a claim the hold stopped with
+// its own task alone (startOfAHeldClaim). No delivery's wake carries either mark.
+func leftWorkflowStart(payload record.SuperviseRequest) bool {
+	return supervise.LeftWorkflow(payload.CheckLook, supervise.RetroRun(payload.RetroRun))
+}
+
+// openingStartFindsNoHold is whether a start of the work hold's opening
+// (record.SuperviseRequest.Opening) finishes without acting, past the fence
+// (startWaitsForTheHold) and before the start creates or re-points the claim. held and goesOn are
+// the answer of openingGoesOn that the start decides on (the outbox's supervise), and found is
+// whether this daemon holds a claim of the role. A start that took the opening on
+// (record.SuperviseRequest.TookOpening) decides on its one answer, read before its news, as
+// openingTakenOff hands it on: it is written for work of its own, and a second read after an
+// operator's resume while the news is read would finish it here, that work lost. A start of the
+// opening the opening wrote decides on its one read, made after its news: it is written for no
+// work of its own, and an operator's resume while the news is read took the claim over. goesOn is
+// true for every start that carries no opening's sentences — the outbox's supervise reads no claim
+// for it and answers so, and openingTakenOff answers true once it takes the sentences off — so
+// goesOn alone decides.
+//
+// A start of the opening is the hold's end of a claim the hold stopped, and its task is that
+// claim's one task (startOfAHeldClaim). Where this daemon holds no claim of the role (found is
+// false), or the hold no longer held the claim at the read the start decides on
+// (supervise.Claim.WorkHeld), another start ended the hold already, one that carried the opening's
+// sentences, or an operator's resume, or another source took the claim over. The start's task, the
+// opening's sentences in front of the claim's work, would be a second task, so one line names the
+// row, the issue, the role and the claim, and the row finishes. A start of the opening goes on with
+// no hold where it continues the start of the opening that ended the hold (continuesTheOpening):
+// that start's own retry, or a start that took its row's place before its task reached the claim.
+// That start ended the hold of a claim that kept an operator's task, which the claim takes first,
+// and its own task waits behind it (supervise.Machine.EndHold). A start that took the opening on
+// reaches here with it only where its one answer says it goes on (openingTakenOff). Any other start
+// goes on.
+func (r *outbox) openingStartFindsNoHold(row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue,
+	held supervise.Claim, found, goesOn bool) bool {
+	if goesOn {
+		return false
+	}
+	r.log.Info("outbox start of the work hold's opening meets a claim the hold no longer holds; finished without acting",
+		"row", row.ID, "issue", issue.Key, "role", payload.Role, "found", found, "state", held.State, "suspendedBy", held.SuspendedBy)
+	return true
+}
+
+// openingTakenOff is payload with the work hold's opening's sentences taken off, and true, where
+// payload is a start that took the opening on (record.SuperviseRequest.TookOpening) and
+// openingGoesOn's one answer for it, held and goesOn, says it does not go on: it met no claim the
+// hold holds (supervise.Claim.WorkHeld) and no claim whose hold's end it continues
+// (continuesTheOpening). found is whether this daemon holds a claim of the role. Such a start was
+// written for work of its own — a transition's, a restart's — and took the opening's sentences on
+// beside it: it took the place of a start of the opening (record.Store.EnqueueStart), or it ended
+// the hold itself (startOfAHeldClaim). It reads the claim once, before its news (the outbox's
+// supervise), and decides on that one answer here and in openingStartFindsNoHold: a second read
+// after an operator's resume while the news is read would say it does not go on while it still
+// carries the sentences it kept on the first, and it would finish without acting, its own work
+// lost. Where the one answer says it does not go on, an operator's resume or retry took the claim
+// over before that read, and an operator's act overrides the hold, so the claim is owed no task of
+// the opening, and the start's own work is owed all the same. So it goes on as an ordinary start:
+// its task is that work alone (supervise.OpeningWork), with no opening's sentences and no mark, and
+// the true it answers lets it through openingStartFindsNoHold, which reads that answer alone. A
+// start of the opening the opening wrote is written for no work of its own: it reads the claim
+// once, after its news, and finishes without acting where an operator took the claim over
+// (openingStartFindsNoHold). One line names the row, the issue, the role and the claim. Every other
+// start is answered as it is, with goesOn.
+func (r *outbox) openingTakenOff(row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue,
+	held supervise.Claim, found, goesOn bool) (record.SuperviseRequest, bool) {
+	if !payload.TookOpening || goesOn {
+		return payload, goesOn
+	}
+	r.log.Info("outbox start that took the work hold's opening on meets a claim the hold no longer holds; it goes on with its own work, without the opening's sentences",
+		"row", row.ID, "issue", issue.Key, "role", payload.Role, "found", found, "state", held.State, "suspendedBy", held.SuspendedBy)
+	payload.Task, payload.Opening, payload.TookOpening = supervise.OpeningWork(payload.Task, payload.Opening), "", false
+	return payload, true
+}
+
+// openingOfALeftPhase is payload, a start of a phase the issue has left, as the start of the work
+// hold's opening of a claim that holds no phase (record.NoPhaseOpeningStart) that keeps the row's
+// claim (record.SuperviseRequest.Claim), so the slot the start reads (record.StartSlot) is still
+// the claim's, and true, where payload is a start of the opening (record.SuperviseRequest.Opening,
+// a start that took it on among them) and the claim of its role, as machine holds it, is one the
+// hold stopped (supervise.Claim.StoppedByHold), or one whose hold's end it continues
+// (continuesTheOpening).
+// machine and found come from the one lookup of that claim that the outbox's supervise makes
+// above the phase fence; found is false where this daemon supervises none. That start is the one
+// task that ends the claim's hold and tells it of the opening. The issue moved to a phase of
+// another role after the start was written, and no later start took it out, since a start a lane
+// holds is not taken out (record.Store.EnqueueStart), so the claim holds no phase of the issue
+// now, and the phase work the start carries is work of a phase the issue has left. Finished at the
+// phase fence, the start would leave the claim stopped by the hold after the opening. It answers
+// false for every other start, a start of the opening where this daemon supervises no claim of its
+// role among them, which the phase fence finishes without acting.
+func openingOfALeftPhase(row record.OutboxRow, payload record.SuperviseRequest, machine *supervise.Machine, found bool) (record.SuperviseRequest, bool) {
+	if payload.Opening == "" || !found {
+		return payload, false
+	}
+	if held := machine.Claim(); !held.StoppedByHold() && !continuesTheOpening(held, row) {
+		return payload, false
+	}
+	left := record.NoPhaseOpeningStart(payload.Tree, payload.Role, payload.Generation, payload.Opening)
+	left.Claim = payload.Claim
+	return left, true
+}
+
+// continuesTheOpening is whether row, a start of the work hold's opening, continues the start of
+// the opening that ended the hold of held, the claim it reaches: the row is that start's own retry
+// (retriesItsStart), or it took that start's place before that start's task reached the claim
+// (tookTheOpeningsPlace). Either way the row's task is the claim's one task of the opening.
+func continuesTheOpening(held supervise.Claim, row record.OutboxRow) bool {
+	return retriesItsStart(held, row) || tookTheOpeningsPlace(held, row)
+}
+
+// openingGoesOn is held, the claim of row's role as machine holds it, or the zero claim where this
+// daemon holds no claim of that role (found is false), and whether row, a start of the work hold's
+// opening, goes on as one: the hold still holds held (supervise.Claim.WorkHeld), or row continues
+// the start of the opening that ended held's hold (continuesTheOpening).
+//
+// The outbox's supervise asks it once for a start of the opening: before the start's news for a
+// start that took the opening on (record.SuperviseRequest.TookOpening), and after that news for a
+// start of the opening the opening wrote. It asks it for no other start, which carries no opening's
+// sentences and goes on with the zero claim. A start that took the opening on decides on its one
+// answer before its news, in openingTakenOff and openingStartFindsNoHold: it is written for work
+// of its own, and a second read after an operator's resume while the news is read would say it
+// does not go on while it still carries the sentences it kept on the first, and it would finish
+// without acting, that work lost.
+// A start of the opening the opening wrote decides on the answer after its news
+// (openingStartFindsNoHold): it is written for no work of its own, and where an operator's resume
+// while the news is read took the claim over, its task would be a second task to the worker the
+// operator resumed. Each reader names held in its line where the start does not go on.
+func openingGoesOn(row record.OutboxRow, machine *supervise.Machine, found bool) (supervise.Claim, bool) {
+	var held supervise.Claim
+	if found {
+		held = machine.Claim()
+	}
+	return held, held.WorkHeld() || continuesTheOpening(held, row)
+}
+
+// retriesItsStart is whether row is a start whose own earlier attempt recorded itself on held
+// (supervise.Claim.LastStartRow), so that this attempt is a retry. A start of the work hold's
+// opening records itself only once its attempt has passed the hold's end (startOfAHeldClaim). A
+// row with no id, which the store never gives, retries nothing, as a claim no start ran for
+// records no row.
+func retriesItsStart(held supervise.Claim, row record.OutboxRow) bool {
+	return held.LastStartRow != 0 && held.LastStartRow == row.ID
+}
+
+// tookTheOpeningsPlace is whether row, a start of the work hold's opening, took the place of
+// held's last start before that start gave held its task: that start is older than row
+// (supervise.Claim.LastStartRow) and gave held no task (supervise.Claim.DeliveredRows). A start of
+// the opening ends the hold of a claim that kept an operator's task and records itself, and its
+// own task waits behind that task on its row's backoff (supervise.Machine.EndHold). A later start
+// of the same role written meanwhile takes that row's place, and carries its opening's sentences
+// and the mark that it took them on, and a later start of another role leaves the role a start of
+// the opening that holds no phase in its place (record.Store.EnqueueStart). Either is the start
+// that gives the claim the opening's task, and it goes on as that row's retry would. A claim no
+// start ran for records no row, and a start that gave the claim its task is one whose opening
+// reached it. Limit: the claim records no more than that, so a start of the opening also goes on
+// where the claim's last start is older and gave it no task for another reason — a start that
+// carried none, after which an operator's resume, not an opening, ended the hold — and gives the
+// opening's task beside the task that resume sent.
+func tookTheOpeningsPlace(held supervise.Claim, row record.OutboxRow) bool {
+	return held.LastStartRow != 0 && held.LastStartRow < row.ID && !slices.Contains(held.DeliveredRows, held.LastStartRow)
+}
+
+// heldClaimStartTask is payload, a start that reached the claim machine holds, with what the work
+// hold's opening makes of its task, read before the start's news (startNewsOf, items 3 and 4):
+//
+//   - Where a start of work still in the workflow ends the hold of a claim the hold stopped — every
+//     such start gives it the opening's sentences, a start of the opening and one that takes the
+//     opening on alike (startOfAHeldClaim), or waits for the claim's own start of the opening,
+//     which gives them (openingGoesFirst) — or continues the start of the opening that ended the
+//     hold (continuesTheOpening), the holder row of the claim's agent on its issue is settled as
+//     told (settleHeldOpening). A start of a production check's look or of the retro after a close
+//     (leftWorkflowStart) is the exception: it neither waits for a start of the opening nor takes
+//     the opening on, so it settles nothing.
+//   - Where the start carries news (startReadsNews) and the hold's end keeps the task the claim
+//     stopped by the hold kept (supervise.OpeningKeeps), the start's task is that kept work, with
+//     its review round: the work the kept task's news carries (heldNews, record.DeliveryNews.Task),
+//     else the kept task's work (supervise.Delivery.Work), behind the opening's sentences where
+//     the start carries them (supervise.OpeningTask). So the news is rendered over the work the
+//     hold's end gives (supervise.Machine.EndHold).
+//
+// It reads the claim as its machine holds it once, and again once it has settled the holder row,
+// since the claim may move while that write runs.
+func (r *outbox) heldClaimStartTask(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
+	machine *supervise.Machine) (record.SuperviseRequest, error) {
+	held := machine.Claim()
+	if !leftWorkflowStart(payload) && (held.StoppedByHold() || (payload.Opening != "" && continuesTheOpening(held, row))) {
+		if err := r.settleHeldOpening(ctx, issue, payload.Role, held.Token); err != nil {
+			return record.SuperviseRequest{}, err
+		}
+		held = machine.Claim()
+	}
+	if !startReadsNews(payload) {
+		return payload, nil
+	}
+	if !held.StoppedByHold() || !supervise.OpeningKeeps(held.Pending, payload.Generation, payload.Entry, payload.ResendEntry) {
+		return payload, nil
+	}
+	work := held.Pending.Work()
+	if len(held.Pending.News) > 0 {
+		told, err := heldNews(held, held.Pending.News)
+		if err != nil {
+			return record.SuperviseRequest{}, err
+		}
+		work = told.Task
+	}
+	payload.Task, payload.RoundNamed = work, held.Pending.RoundNamed
+	if payload.Opening != "" {
+		payload.Task = supervise.OpeningTask(payload.Opening, work)
+	}
+	return payload, nil
+}
+
+// startOfAHeldClaim is a start that reached held, a claim the work hold holds
+// (supervise.Claim.WorkHeld), or a start of the opening that continues the start of the opening
+// that ended that hold (openingStartFindsNoHold, continuesTheOpening), past the fence
+// (startWaitsForTheHold). It answers whether the row is done without going on.
+//
+// A start of work of an issue whose work does not run again (leftWorkflowStart: a production
+// check's look, out of the workflow or in verifying, or the retro Legion runs after a close) reads
+// nothing of the opening. The hold holds no such work, so, whatever the tree's record shows, it
+// ends the hold for the claim (supervise.Machine.EndHold) with its own task alone, and goes on as
+// an ordinary start: no opening's sentences, and not the task the claim kept before the stop,
+// which is work of a phase the issue has left. It gives way to no start of the opening and waits
+// for none. A start of the opening queued for the claim finishes before it reaches the claim: at
+// the phase fence where it carries a phase the issue has left, at the fence of an issue out of the
+// workflow (record.OutOfWorkflow), both in the outbox's supervise, and for a start that carries no
+// phase of an issue waiting in verifying at openingStartFindsNoHold, since this start ended the
+// hold. The opening writes no start of the opening for the claim of the check's role while a look
+// of the check holds (workflow's openHeldClaims). An operator's task the claim kept goes first,
+// and this start's delivery waits behind it (EndHold). A close that spared the claim of the
+// retro's agent or of the look's role, where the hold had stopped it, leaves its hold to this
+// start. So does a hold's stop of the retro's agent written after a close that read the agent
+// working, and of a look's role written as its issue entered verifying: the workflow queues the
+// retro's start, or the look's start again, then (workflow's workHoldStopAfterLeave).
+//
+// Any other start reads the role's queued rows, the tree root and the tree's record of its hold in
+// one transaction (heldStartRead), and then:
+//
+//   - A start that a queued start of the hold's opening stands over gives way to it, the role's
+//     one task (workflow.OpeningStartStands, the rule the opening reads too): it finishes without
+//     acting, so the role is not started first without the opening's sentences and given the
+//     opening's task second. A start of the opening gives way only to a newer one, and an opening
+//     start that carries no phase work stands over no start that carries it.
+//   - A start that carries no opening's sentences waits, on its row's backoff, while the claim's
+//     own start of the opening goes first (openingGoesFirst): the claim is given the operator's
+//     task it kept, then the opening's task, then this start's task. Once that start has ended the
+//     hold, the start's next attempt waits for it in waitForOpeningInFlight instead.
+//   - A record that shows a hold that stands means the tree holds work: the start waits, as it
+//     waits at the fence, and no start row lifts the hold. The record says so, and no read of the
+//     gate: the close writes it and the opening deletes it (workflow's workHoldClose,
+//     tellAndEndWorkHold), and the boot ends it where the deployment moved to `start`.
+//   - Any other start ends the hold for the claim (supervise.Machine.EndHold) and goes on as an
+//     ordinary start. EndHold drops a stop not yet made, and starts a claim the hold stopped with
+//     one task: the start's own work behind the opening's sentences, or the task the claim kept
+//     behind them. The sentences are built now, from the tree's record as it stands
+//     (workflow.HeldClaimOpening), never taken from the row: a start of the opening queued at one
+//     opening that runs after a later close and opening gives the later opening's words, and so
+//     does a start that carries no sentences of its own. The start's work is the task it built,
+//     the news it carries among it (startNewsOf), with the sentences an opening start carries
+//     (record.SuperviseRequest.Opening) taken off its front. The task handed to EndHold carries
+//     the new sentences apart too (supervise.RequestDeliver.Opening), and the claim keeps them
+//     with its delivery: each send of a task that carries news renders the news again behind
+//     them (the daemon's designNews), and a later close that stops the claim before a turn takes
+//     this task, and the opening after it, give the claim the newest sentences once in front of
+//     the work. A start of the opening goes on with that one task, whatever EndHold did, so each
+//     attempt gives the newest words: EndHold queued the task under the start's row, or the claim
+//     takes an operator's task it kept first and this start's delivery waits behind it, or
+//     EndHold found no hold at the retry of the row that ended it, or EndHold dropped a stop not
+//     yet made and the claim runs. So does any other start that ends the hold of a claim the hold
+//     stopped (supervise.Claim.StoppedByHold): it takes the opening on, so the claim is told that
+//     the hold stopped its turn whichever start ends the hold. Before it ends the hold, it writes
+//     its own row as a start that took the opening on (record.Store.TakeOnOpening), so each later
+//     attempt of the row, which a delivery behind an operator's task the claim kept makes, is a
+//     start of the opening that continues it (continuesTheOpening) and builds the sentences again.
+//     A write the lease no longer holds is an error, and the hold stays as it stood. Any other
+//     start — one of a claim whose stop the hold has asked for and not made, which EndHold drops,
+//     so the claim's turn was never stopped — goes on with its task as the row carries it.
+func (r *outbox) startOfAHeldClaim(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue,
+	machine *supervise.Machine, held supervise.Claim, task *supervise.RequestDeliver) (bool, error) {
+	token := held.Token
+	if leftWorkflowStart(payload) {
+		started, err := machine.EndHold(ctx, task)
+		if err != nil {
+			return false, fmt.Errorf("end the work hold of claim %s: %w", token, err)
+		}
+		r.log.Info("outbox: a start of work of an issue that has left the workflow ends the work hold of its claim, and goes on with its own task alone",
+			"row", row.ID, "issue", issue.Key, "role", payload.Role, "started", started, "look", payload.CheckLook, "retroRun", payload.RetroRun)
+		return false, nil
+	}
+	read, err := r.heldStartRead(ctx, payload, issue, token)
+	if err != nil {
+		return false, err
+	}
+	after := int64(0)
+	if payload.Opening != "" {
+		after = row.ID
+	}
+	if workflow.OpeningStartStands(read.run, read.root, payload.Phase, after) {
+		r.log.Info("outbox start of a claim the work hold stopped gives way to the hold's opening start, the role's one task; finished without acting",
+			"row", row.ID, "issue", issue.Key, "role", payload.Role, "opening", payload.Opening != "")
+		return true, nil
+	}
+	if payload.Opening == "" && openingGoesFirst(held, read) {
+		return false, openingFirstWait(payload, issue)
+	}
+	opening, standing := workflow.HeldClaimOpening(read.hold, read.root)
+	if standing {
+		return false, routineWaiting{err: wait.Errorf("start %s of %s waits for the work hold of its tree to end: the tree's record shows that version %d of the %s document (%s) of %s closed the design gate",
+			payload.Role, issue.Key, read.hold.Version, read.hold.Step, read.hold.ArtifactID, issue.Tree)}
+	}
+	takesOn := task != nil && payload.Opening == "" && held.StoppedByHold()
+	one := task
+	if task != nil {
+		work := supervise.OpeningWork(task.Task, payload.Opening)
+		opened := *task
+		opened.Task, opened.Opening = supervise.OpeningTask(opening, work), opening
+		one = &opened
+		if takesOn {
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.TakeOnOpening(ctx, tx, row, payload, opening)
+			}); err != nil {
+				return false, fmt.Errorf("start %s of %s takes the work hold's opening on: %w", payload.Role, issue.Key, err)
+			}
+		}
+		if payload.Opening != "" || takesOn {
+			*task = opened
+		}
+	}
+	started, err := machine.EndHold(ctx, one)
+	if err != nil {
+		return false, fmt.Errorf("end the work hold of claim %s: %w", token, err)
+	}
+	r.log.Info("outbox: the work hold of a claim ends, and its start goes on", "row", row.ID, "issue", issue.Key, "role", payload.Role,
+		"started", started, "opening", payload.Opening != "", "tookOpening", takesOn)
+	return false, nil
+}
+
+// openingMayBeInFlight is whether a start that carries no opening's sentences, of held, a claim the
+// work hold does not hold, reads whether the claim's own start of the opening is in flight
+// (waitForOpeningInFlight): only under `work` (holdIsWork), only for a role the hold stops, every
+// role but the architect's, the controller's and the merger's (claim.HeldByWorkHold), and only
+// where a start ran against the claim before this row (supervise.Claim.LastStartRow), since the
+// opening's start in flight is the claim's last start. That read is one transaction at each
+// attempt of such a start, and a `start` deployment makes none.
+func (r *outbox) openingMayBeInFlight(held supervise.Claim, row record.OutboxRow) bool {
+	return r.holdIsWork() && claim.HeldByWorkHold(held.Role) && held.LastStartRow != 0 && held.LastStartRow < row.ID
+}
+
+// openingGoesFirst is whether a start that carries no opening's sentences, of held, a claim the
+// hold stopped, waits for the claim's own start of the work hold's opening: held keeps an
+// operator's task that no turn has taken (supervise.KeptOperatorTask), and read holds a queued
+// start of the opening that stands (workflow.OpeningStartStands, with no phase, so a start of the
+// opening that carries no phase work counts). That start ends the hold, not this one, so the claim
+// is given the operator's task, then the opening's task, then this start's. Ended by this start,
+// the hold's end would give this start's task the opening's sentences (startOfAHeldClaim), and the
+// opening's start would then find no hold and finish (openingStartFindsNoHold) with its own work.
+// A claim whose stop of the hold is held for a turn does not wait: EndHold drops that stop.
+func openingGoesFirst(held supervise.Claim, read heldStartRecord) bool {
+	return held.StoppedByHold() && supervise.KeptOperatorTask(held.Pending) && workflow.OpeningStartStands(read.run, read.root, "", 0)
+}
+
+// waitForOpeningInFlight is the wait of a start that carries no opening's sentences, of held, a
+// claim the work hold no longer holds (openingMayBeInFlight), while the claim's last start is a
+// queued start of the opening, or a newer one stands (openingStartStands). That start ended the
+// hold over an operator's task the claim kept, and its task waits behind that task
+// (supervise.Machine.EndHold). Its later attempt goes on only while it is the claim's last start
+// (openingStartFindsNoHold), so this start records no newer start until that start is done: the
+// claim is given the operator's task, then the opening's task, then this start's task. It answers
+// a routine wait, or nil where no such start stands.
+func (r *outbox) waitForOpeningInFlight(ctx context.Context, payload record.SuperviseRequest, issue record.Issue, held supervise.Claim) error {
+	stands, err := r.openingStartStands(ctx, payload.Role, issue, held)
+	if err != nil || !stands {
+		return err
+	}
+	return openingFirstWait(payload, issue)
+}
+
+// openingStartStands is whether held's last start is a queued start of the work hold's opening,
+// or a newer one stands (workflow.OpeningStartStands, with no phase and after held's last start
+// less one): the claim's own start of the opening, which ended the hold over an operator's task
+// the claim kept, is still in flight. It reads the queued rows of role as issue's record stands
+// and the tree root in one read-only transaction (roleRunAndRoot). It is the one statement of that
+// read and that rule, and two readers ask it: a start that waits for that start
+// (waitForOpeningInFlight), and a kept role message whose row that start holds past its hour
+// (wakeComing).
+func (r *outbox) openingStartStands(ctx context.Context, role claim.Role, issue record.Issue, held supervise.Claim) (bool, error) {
+	var run record.RoleRun
+	var root record.Issue
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		run, root, err = r.roleRunAndRoot(ctx, tx, role, issue, held.Token)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read the queued starts and the tree root of %s's %s: %w", issue.Key, role, err)
+	}
+	return workflow.OpeningStartStands(run, root, "", held.LastStartRow-1), nil
+}
+
+// openingFirstWait is the routine wait of a start that waits for the claim's own start of the work
+// hold's opening (openingGoesFirst, waitForOpeningInFlight).
+func openingFirstWait(payload record.SuperviseRequest, issue record.Issue) error {
+	return routineWaiting{err: wait.Errorf("start %s of %s waits for the work hold's opening start of the claim, which gives the claim the operator's task it kept first and the opening's task after it",
+		payload.Role, issue.Key)}
+}
+
+// heldStartRecord is what a start that reached a claim the work hold holds reads of the record
+// (heldStartRead): the role's queued rows and claim as the issue's record stands, the tree root,
+// and the tree's record of its hold, nil for none (record.Store.TreeWorkHold).
+type heldStartRecord struct {
+	run  record.RoleRun
+	root record.Issue
+	hold *record.WorkHold
+}
+
+// heldStartRead reads heldStartRecord for payload, a start of token's role of issue, in one
+// transaction, so the rule over the queued starts and the opening's sentences judge one state of
+// the record.
+func (r *outbox) heldStartRead(ctx context.Context, payload record.SuperviseRequest, issue record.Issue, token claim.Token) (heldStartRecord, error) {
+	var read heldStartRecord
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if read.run, read.root, err = r.roleRunAndRoot(ctx, tx, payload.Role, issue, token); err != nil {
+			return err
+		}
+		read.hold, err = r.records.TreeWorkHold(ctx, tx, issue.Tree)
+		return err
+	}); err != nil {
+		return heldStartRecord{}, fmt.Errorf("read the queued starts, the tree root and the work hold record of %s's %s: %w", issue.Key, payload.Role, err)
+	}
+	return read, nil
+}
+
+// roleRunAndRoot reads, in tx, the queued rows and the claim of token's role of issue as issue's
+// record stands (record.RunKey: its starts at the generation a start of the role serves, which the
+// outbox's generation fence held the start in hand to), and the tree root. A tree root the record
+// does not hold is an error, and the row asks again on its backoff.
+func (r *outbox) roleRunAndRoot(ctx context.Context, tx pgx.Tx, role claim.Role, issue record.Issue,
+	token claim.Token) (record.RoleRun, record.Issue, error) {
+	run, err := r.records.RoleRun(ctx, tx, token, issue, role)
+	if err != nil {
+		return record.RoleRun{}, record.Issue{}, err
+	}
+	root, err := r.records.Issue(ctx, tx, issue.Tree)
+	if err != nil {
+		return record.RoleRun{}, record.Issue{}, err
+	}
+	if root == nil {
+		return record.RoleRun{}, record.Issue{}, fmt.Errorf("the tree root %s is not recorded", issue.Tree)
+	}
+	return run, *root, nil
+}
+
+// holdStop runs the work hold's stop of a claim (a suspend row of the source hold): the close's
+// stop of a released worker, which no message reaches, and the stop a close
+// message carries, which the outbox queued with its deadline once the message reached the claim
+// (postHoldStop). Under any hold but `work`, the hold holds no running work: the row makes no
+// stop and finishes with one line, as postHoldStop does. This check reads the deployment's word
+// alone, no gate and no hold row. After a restart into `start`, the boot ends the tree's hold
+// beside the outbox (workflow's workHoldBooted), so the row can run while the tree's work hold row
+// still stands. Under `work`, each attempt posts the stop (supervise.RequestSuspend, By hold)
+// with the deadline and the moment of the message the row stored, and the version that closed
+// the gate. The row reads no gate of its own: the claim's decision reads whether the hold stands
+// (supervise's readHoldForStop), and the opening's lock orders that read.
+//
+//   - The claim's decision reads whether the tree's work hold row stands, in a transaction of its
+//     own (supervise.Store.WorkHoldStands). Where the opening deleted the row, the decision
+//     answers supervise.ErrWorkHoldEnded: the stop is not made, and the row finishes with one log
+//     line naming the row, the issue, the role and the version that closed the gate. The decision
+//     drops a stop held over the claim. Where the claim is not held by the hold, the line says that
+//     the design gate opened again before the stop was made, and the stop is not made. Where an
+//     earlier attempt of the row stopped the claim already, the decision has the daemon start the
+//     claim (supervise.Deps.WorkHoldEndedUnderStop), and the line says that the stop was made after
+//     the gate opened again and the hold's opening starts the claim, and names the tree too. Where
+//     the claim write of that earlier stop is still owed, the decision answers an error instead,
+//     and the row is asked again. The next decision makes the owed write first
+//     (supervise.Machine.Handle).
+//   - The decision holds no lock on the row after its read, so the opening can commit after that
+//     read, while the process stops, and read the claim live. Once the stop is written, the
+//     decision reads the row again in a transaction of its own. Where the row stands, a later
+//     opening reads the stop and starts the claim. Where the row is gone, the daemon applies the
+//     fact of the hold's end at once (workflowRuntime.workHoldEndedUnderStop), which starts the
+//     claim. Where the claim's issue has left the workflow meanwhile, a person's close committing
+//     while the process stops, the daemon applies the fact of that stop at once
+//     (workflowRuntime.workHoldStopAfterLeave); what ends the stop is the workflow's rule
+//     (workflow's workHoldStopAfterLeave). A read that fails is the decision's error, so the row
+//     is asked again and posts the stop again, and that decision reads the row as the first item
+//     says.
+//   - The claim holds the stop for the agent's turn — the one in flight, or the one the message
+//     starts in a ready or idle claim — and cuts it at the deadline. It answers
+//     supervise.ErrSuspendHeld meanwhile, a wait, so the row is asked again on its backoff, and a
+//     restart, which forgets a held stop, posts the same stored deadline again.
+//   - A claim with no process, or a released worker the stop takes over, is stopped at once, and
+//     the row finishes.
+//   - A claim that runs nothing yet and can still launch is waited for: a queued claim, and a
+//     claim whose launch is uncertain after a restart. A start that passed the fence before the
+//     close can spawn a queued claim. The boot's relaunch releases an uncertain launch to queued
+//     and spawns it in a second call (launchUnfinished), and no fence holds that spawn. The
+//     wait is routine (routineWaiting), on the row's backoff, which is at most
+//     record.RetryBackoffMost. So the next attempt meets the launch and holds it until the agent's
+//     ready. Where the ready comes first, the next attempt meets the turn the ready started and
+//     cuts it at the stored deadline, or at once where that deadline has passed. Once the opening
+//     deletes the tree's work hold row, the next decision answers supervise.ErrWorkHoldEnded, and
+//     the row finishes as the first item says.
+//   - A claim that another source holds, an operator's or the daemon's suspension, which outranks
+//     the hold's, is not stopped by the hold, and the row finishes.
+//   - A claim whose issue's work does not run again (record.RunsAgain: a person's close or a park
+//     took the issue out of the workflow, or it waits in verifying, where its production check's
+//     looks run) is not stopped: the hold holds no work of such an issue. The claim's decision
+//     reads the issue in the same read as the tree's work hold row
+//     (supervise.Store.WorkHoldStands) and answers supervise.ErrIssueLeftWorkflow, so no stop held
+//     over the claim from an earlier attempt is made either, at the turn's end or at the deadline.
+//     The row finishes with one line. A stop already made stands until what the workflow's rule
+//     names ends it (workflow's workHoldStopAfterLeave), and the decision tells the daemon of it as
+//     the read after a stop does (supervise.Deps.WorkHoldStopAfterLeave), so a retro the close
+//     found running gets its start, and so does a look the stop cut as its issue entered
+//     verifying.
+//
+// A read of the row that fails is an error, and the row is asked again rather than make the stop
+// on no read. A released claim the stop takes over keeps its session and its pending task; the
+// backstop its release armed is dropped, as every stop that takes a released claim over drops it
+// (takeOverRelease).
+func (r *outbox) holdStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue,
+	token claim.Token, machine *supervise.Machine) error {
+	if !r.holdIsWork() {
+		r.logHoldNotWork(row, payload)
+		return nil
+	}
+	err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: payload.Reason, By: supervise.SuspendedByHold,
+		Deadline: payload.Deadline, TurnAfter: payload.TurnAfter, HoldVersion: payload.HoldVersion})
+	var refused *supervise.RefusedError
+	switch {
+	case errors.Is(err, supervise.ErrWorkHoldEnded):
+		if machine.Claim().WorkHeld() {
+			r.log.Info("outbox: the work hold's stop was made after the design gate opened again; the hold's opening starts the claim",
+				"row", row.ID, "issue", issue.Key, "role", payload.Role, "tree", issue.Tree, "version", payload.HoldVersion)
+		} else {
+			r.log.Info("outbox: the design gate opened again before the work hold's stop was made; the stop is not made",
+				"row", row.ID, "issue", issue.Key, "role", payload.Role, "version", payload.HoldVersion)
+		}
+		return nil
+	case errors.Is(err, supervise.ErrIssueLeftWorkflow):
+		if machine.Claim().WorkHeld() {
+			r.log.Info("outbox: the work hold's stop stands over a claim whose issue's work does not run again; the issue's look, retro or leave ends that hold",
+				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "version", payload.HoldVersion)
+		} else {
+			r.log.Info("outbox: the issue's work stopped running again, out of the workflow or waiting in verifying, which the work hold does not hold, before the work hold's stop was made; the stop is not made",
+				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "version", payload.HoldVersion)
+		}
+		return nil
+	case errors.As(err, &refused) && (refused.State == supervise.StateQueued || refused.State == supervise.StateLaunchUncertain):
+		return routineWaiting{err: wait.Errorf("the work hold's stop of %s waits for the launch of its %s claim, which it holds until the agent's ready",
+			token, refused.State)}
+	case err != nil:
+		return fmt.Errorf("stop claim %s for the work hold: %w", token, err)
+	}
+	r.takeOverRelease(ctx, row.Issue, payload.Role)
+	return nil
+}
+
+// logHoldNotWork is the one line of a work hold's stop not made because the deployment's hold is
+// no longer `work`, which holds no running work (holdStop, postHoldStop). It names the row, the
+// issue, the role and the version that closed the gate.
+func (r *outbox) logHoldNotWork(row record.OutboxRow, stop record.SuperviseRequest) {
+	r.log.Info("outbox: the deployment's hold is no longer `work`, which holds no running work; the work hold's stop is not made",
+		"row", row.ID, "issue", row.Issue, "role", stop.Role, "version", stop.HoldVersion)
+}
+
+// postHoldStop queues the work hold's stop a close message carries (record.RoleMessage.Stop) once
+// the message's row ends: published to the claim, or met by no session that holds the role, a
+// holder that refuses the delivery mode, a denied forward, or a holder the listener calls
+// unresponsive (deliverRoleMessage). It builds the stop's suspend row from the message's stop
+// (record.HoldStop.Suspend), the row the close writes for a claim no message reaches. reached says
+// the message reached its claim then, and that moment is the one the stop names its deadline
+// from, the hold's grace on (workflow.HoldStopGrace), and the turn it waits for, the one the
+// message starts in a ready or idle claim (supervise.RequestSuspend.TurnAfter). A message that
+// reached no claim, a released one's, names neither, and its stop takes the claim over at once.
+// The stop is queued only while the tree's standing gate still stands closed as the tree was last
+// told it (record.TreeGate.StandingTold, as closeOutrun reads it) and the message's issue's work
+// still runs again (record.RunsAgain: not a person's close or a park, nor an entry into verifying,
+// where the issue's production check's looks run, while the message was on its way), both read in
+// the same transaction (treeGateTx, record.Store.Issue) and under `work` alone, since under
+// `start` the hold holds no running work and no value of the hold holds work of an issue whose
+// work does not run again: a stop not yet made when the gate opens again, the issue leaves or it
+// enters verifying is not made, and a look the checking role runs there goes on. The row the stop
+// is written as stores the deadline, so a restart posts it again as stored. The transaction is a
+// store.Transact of its own, so the records wake the supervise lane once the row has committed
+// (projectRecords.wakeOnCommit, store.OnCommit), and the lane finds the stop at that wake.
+func (r *outbox) postHoldStop(ctx context.Context, row record.OutboxRow, payload record.RoleMessage, reached bool) error {
+	if payload.Stop == nil {
+		return nil
+	}
+	var deadline, turn time.Time
+	if reached {
+		turn = r.now().UTC()
+		deadline = turn.Add(workflow.HoldStopGrace)
+	}
+	stop := payload.Stop.Suspend(deadline, turn)
+	if !r.holdIsWork() {
+		r.logHoldNotWork(row, stop)
+		return nil
+	}
+	queued, notHeld := false, false
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		queued, notHeld = false, false
+		gate, err := r.treeGateTx(ctx, tx, stop.Tree)
+		if err != nil {
+			return err
+		}
+		if _, holds := gate.StandingTold(); !holds {
+			return nil
+		}
+		issue, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil {
+			return err
+		}
+		if issue != nil && !record.RunsAgain(*issue) {
+			notHeld = true
+			return nil
+		}
+		next, err := record.NewOutboxRow(row.Issue, stop, r.now().UTC())
+		if err != nil {
+			return err
+		}
+		queued = true
+		return r.records.Enqueue(ctx, tx, next)
+	}); err != nil {
+		return fmt.Errorf("queue the work hold's stop of %s's %s: %w", row.Issue, stop.Role, err)
+	}
+	switch {
+	case notHeld:
+		r.log.Info("outbox: the issue's work stopped running again, out of the workflow or waiting in verifying, which the work hold does not hold, before the work hold's stop was queued; the stop is not made",
+			"row", row.ID, "issue", row.Issue, "role", stop.Role)
+		return nil
+	case !queued:
+		r.log.Info("outbox: the design gate opened again before the work hold's stop was queued; the stop is not made",
+			"row", row.ID, "issue", row.Issue, "role", stop.Role)
+		return nil
+	}
+	r.log.Info("outbox: the work hold's stop is queued once its close message ended", "row", row.ID, "issue", row.Issue,
+		"role", stop.Role, "deadline", stop.Deadline)
 	return nil
 }
 

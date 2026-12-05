@@ -177,10 +177,12 @@ func (m *Machine) claimWriteFailed(method string, err error) error {
 // row holds it: a delivery written with memory's change made first keeps its unsaved mark (saved:
 // putPending, rewritePending, settle, takeBackPending, the failed send's record), and queue and
 // interrupted change memory only once the store has taken their write; a take-back the next claim
-// write must carry keeps that obligation (writeCarried, carryPending); and an admission (revive)
-// and a release of names (ReleaseNames) write a claim to which nothing of their decision has been
-// added yet, since each joins memory only once its transaction lands, so a write that failed owed
-// leaves memory as the row holds it and nothing to make again.
+// write must carry keeps that obligation (writeCarried, carryPending); an admission (revive) and a
+// release of names (ReleaseNames) write a claim to which nothing of their decision has been added
+// yet, since each joins memory only once its transaction lands, so a write that failed owed leaves
+// memory as the row holds it and nothing to make again; and an update round's ask again
+// (PodUpdateAskedAgain) puts every field it changed back on any failure, so the sweep asks again
+// at its next tick.
 func (m *Machine) writeFailed(method string, err error) error {
 	if err != nil {
 		m.sortWriteFailure(method, err)

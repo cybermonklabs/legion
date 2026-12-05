@@ -201,7 +201,7 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			group := tc.group(t)
-			clock := roundClock{now: tc.now, grace: podUpdateGrace}
+			clock := roundClock{now: tc.now, grace: podUpdateGrace, terms: roundReasons}
 			bound := clock.roundBound(group, podUpdateRound)
 			if bound == nil || !bound.Equal(podUpdateBound) {
 				t.Fatalf("the group's bound is %v, want %s", bound, podUpdateBound)

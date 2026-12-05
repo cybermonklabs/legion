@@ -18,13 +18,18 @@ import (
 )
 
 // A new version of an approved spec closes the tree's design gate, and what may merge is what the
-// person's review of that version decides: the merger's start waits while the gate is closed and
-// runs when it opens again (dispatch://INFRA-714/spec R5). The start is held, not dropped: the row
-// stays on its backoff with nobody spawned, and the same row starts the merger once the approval
-// lands. The merger took version 3 and what changed up to version 4 is recorded, so the news it is
-// owed holds nothing back once the gate opens (mergerWaitsForTheDesignGate).
+// person's review of that version decides (dispatch://INFRA-714/spec R5): the start of a merger
+// that has not started waits while the gate is closed, under either hold, and runs when it opens
+// again. The start is held, not dropped: the row stays on its backoff with nobody spawned, and the
+// same row starts the merger once the approval lands. The merger took version 3 and what changed
+// up to version 4 is recorded, so the news it is owed holds nothing back (mergerWaitsForItsNews)
+// and the closed-gate wait is the gate's and not the news's.
 func TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed(t *testing.T) {
 	t.Parallel()
+	underBothGateHolds(t, mergerWaitsForItsTreesDesignGate)
+}
+
+func mergerWaitsForItsTreesDesignGate(t *testing.T, hold config.Hold) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -44,6 +49,7 @@ func TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed(t *testing.T) {
 		// (config.DesignGate.Steps, INFRA-1272): a runner told no step gates nothing, so the
 		// start it holds here is held by the step this gate's row belongs to.
 		gatedSteps: config.DesignGateRootIssues.Steps(),
+		gateHold:   hold,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		},
@@ -77,10 +83,14 @@ func TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed(t *testing.T) {
 // opens on the basis, which records the root's version registered as the step's approved version
 // and keeps the person's approval of the older version apart (record.OpenOnBasis). No person
 // approved version 4 of the root's document here. The merger took version 3 and what changed up to
-// version 4 is recorded, so the news it is owed holds nothing back once the step opens
-// (mergerWaitsForTheDesignGate).
+// version 4 is recorded, so the news it is owed holds nothing back (mergerWaitsForItsNews) and the
+// closed-gate wait is the gate's and not the news's.
 func TestTheMergersStartRunsOnceItsStepOpensOnABasis(t *testing.T) {
 	t.Parallel()
+	underBothGateHolds(t, mergerWaitsForItsStepToOpenOnABasis)
+}
+
+func mergerWaitsForItsStepToOpenOnABasis(t *testing.T, hold config.Hold) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -97,6 +107,7 @@ func TestTheMergersStartRunsOnceItsStepOpensOnABasis(t *testing.T) {
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		gatedSteps: config.DesignGateRootIssues.Steps(),
+		gateHold:   hold,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		},
@@ -137,6 +148,10 @@ func TestTheMergersStartRunsOnceItsStepOpensOnABasis(t *testing.T) {
 // checks from 1 to 2 is recorded.
 func TestTheMergersStartWaitsWhileItsTreesRegisteredVerificationDocumentIsClosed(t *testing.T) {
 	t.Parallel()
+	underBothGateHolds(t, mergerWaitsForItsTreesVerificationDocument)
+}
+
+func mergerWaitsForItsTreesVerificationDocument(t *testing.T, hold config.Hold) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -153,6 +168,7 @@ func TestTheMergersStartWaitsWhileItsTreesRegisteredVerificationDocumentIsClosed
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, dispatch: standingDispatch{},
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		gatedSteps: config.DesignGateRootIssues.Steps(),
+		gateHold:   hold,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		},
@@ -174,6 +190,15 @@ func TestTheMergersStartWaitsWhileItsTreesRegisteredVerificationDocumentIsClosed
 	}
 	if spawns := len(runtime.CallsOf("Spawn")); spawns != 1 {
 		t.Fatalf("the runtime spawned %d sessions once the Verification document was approved, want the merger's one", spawns)
+	}
+}
+
+func underBothGateHolds(t *testing.T, test func(*testing.T, config.Hold)) {
+	t.Helper()
+	for _, hold := range []config.Hold{config.HoldStart, config.HoldWork} {
+		t.Run(string(hold), func(t *testing.T) {
+			test(t, hold)
+		})
 	}
 }
 

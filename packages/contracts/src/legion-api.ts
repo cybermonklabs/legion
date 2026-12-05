@@ -656,17 +656,20 @@ const legionWaitingLineView = z.object({
 });
 
 /** `api.WhyView` — the one rendered answer an issue that is not working now carries: `state`,
- * which of the four facts holds it — its claim has stopped (`claim_stopped`); it waits
- * (`waiting`): in the admission line, as a merged issue in `verifying` whose close waits, or as an
- * issue of `admission.active` whose next change's start waits for the head its last pull request
- * merged; something holds it where it stands (`blocked`); or it stands in neither the line nor
- * the work at all (`unlisted`) — and `reason`, the sentence a person reads.
- * The projection reads the four in one order over the facts the pass already holds and renders the
- * sentence of whichever holds the issue, so an issue carries one answer and never two. `state` is a
- * `z.enum` for the reason `part` and `kind` above are, and it arrives with the line's own
- * `partPlace` and the rest of its fields at contract 85. */
+ * which of the five facts holds it — its claim has stopped (`claim_stopped`); the work hold holds
+ * its tree's work (`held`, `gates.hold: work`); it waits (`waiting`): in the admission line, as a
+ * merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next
+ * change's start waits for the head its last pull request merged; something holds it where it
+ * stands (`blocked`); or it stands in neither the line nor the work at all (`unlisted`) — and
+ * `reason`, the sentence a person reads; a `held` issue's names the version that closed its tree's
+ * design gate. The projection reads the five in one order over the facts the pass already holds
+ * and renders the sentence of whichever holds the issue, so an issue carries one answer and
+ * never two. `state` is a `z.enum` for the reason `part` and `kind` above are, and it arrives with
+ * the line's own `partPlace` and the rest of its fields at contract 85. `held` arrived in entry
+ * `20261204061038`. The daemon serves a caller below that entry's contract a `held` issue without
+ * `why` (`withoutUnadmittedWhy`), since its enum refuses the word. */
 const legionWhyView = z.object({
-  state: z.enum(["claim_stopped", "waiting", "blocked", "unlisted"]).optional(),
+  state: z.enum(["claim_stopped", "held", "waiting", "blocked", "unlisted"]).optional(),
   reason: nonEmptyString.optional(),
 });
 
@@ -683,7 +686,7 @@ const legionCheckWakeView = z.object({
 });
 
 /** `api.CheckView` — an issue's open production check, the work the project's `production_check`
- * role takes after the merge closed the issue (contract 33, contract 54): the repository, pull
+ * role takes after the merge (contract 33, contract 54), before the issue closes: the repository, pull
  * request and merge commit the check looks for in production (`mergeCommit` is empty for a pull
  * request merged before the daemon recorded merge commits), when it opened, the role the check
  * records as the one that works it (`role`), how many looks that role has taken and whether the
@@ -1454,9 +1457,9 @@ const legionP0Bound = z.object({
  * hold none (in the default steps, the phases after the review), and a step after `accepting`
  * whose phase keeps a slot waits for one again. So `active` carries an issue at work, one `held`
  * and one waiting on a person, while an issue in `accepting`, `retro` or `merging` — a merger at
- * work in `merging`, one in `merging`
- * whose start a closed design gate holds, a merged root standing in `merging` while the rest
- * of its tree runs — and one whose phase has left the workflow, `done` or a status Dispatch
+ * work in `merging`, one in `merging` whose start waits for its news of the approved design
+ * (the outbox's `startWaitsForTheHold`), a merged root standing in `merging` while the rest of
+ * its tree runs — and one whose phase has left the workflow, `done` or a status Dispatch
  * took it out of the workflow with, are in neither list. A started issue that waits on another
  * issue in a phase that keeps a slot is missing from `active` too, other than the three roots that keep
  * their slot through such a wait: it holds no slot while it waits and stands in `waiting` and in
@@ -2399,6 +2402,40 @@ export const LegionReleaseRecordsResponse = z.object({
 
 export type LegionReleaseRecords = z.output<typeof LegionReleaseRecordsResponse>;
 
+/** `api.ClaimApprovalRequest`, the body of `POST /legion/v1/claims/approval` (entry `20261204061038`).
+ * It carries the claim a root architect's session holds, that session, and the claim's secret,
+ * as `claims/activity` does. The route answers for the claim's own issue alone. */
+export const LegionClaimApprovalRequest = z.strictObject({
+  claimToken: nonEmptyString,
+  sessionId: nonEmptyString,
+  secret: nonEmptyString,
+});
+
+export type LegionClaimApprovalRequestBody = z.output<typeof LegionClaimApprovalRequest>;
+
+/** `api.ClaimApprovalResponse`, the body `POST /legion/v1/claims/approval` answers: the person's
+ * approval of a spec that stands for the claim, or `null` where none does. `document` is
+ * `dispatch://<KEY>/spec`, or the document's id where a carried copy's hand-over names no root;
+ * `version` is the version approved; `message` is the approval message with both filled in, in
+ * the daemon's words (`packages/daemon/internal/prompts/approval.md`), which pi-legion places as
+ * it is. A child's architect, a phase worker, and a deployment that gates no spec step read
+ * `null`, never a refusal. The daemon writes `approval` on every answer, `null` where none
+ * stands, and every field of the approval it names. pi-legion reads all three
+ * (`packages/pi-legion/src/approval-message.ts`, `LEGION_ANSWER_READS`): it places `message` as it
+ * is, decides a new placement by `version`, and logs `document` with each one, so an answer that
+ * names no approval, or an approval without one of them, is refused. */
+export const LegionClaimApprovalResponse = z.object({
+  approval: z
+    .object({
+      document: nonEmptyString,
+      version: z.number().int().positive(),
+      message: nonEmptyString,
+    })
+    .nullable(),
+});
+
+export type LegionClaimApproval = z.output<typeof LegionClaimApprovalResponse>;
+
 /** One entry of the project's watched workflows (`api.WatchedWorkflow`, contract entry
  * 20261127193422): the owner, the repository and the workflow file as the project's
  * `legion.yaml` spells them, and the trigger events whose completed runs on that repository's
@@ -2514,9 +2551,11 @@ const legionDeliveryView = z.object({
 
 /** Who a suspension is held for (`supervise.SuspendedBy`). `unknown` is a suspension recorded
  * before migration 0038; `released` is one whose idle issue pod the daemon released, which keeps
- * the claim's phase and its pending task until the next wake for its role; an `operator` and a
- * `controller` one hold against the daemon's rules, ranked in that order: the controller's
- * `resume_agent` lifts its own and never the operator's (the agent-actions contract). */
+ * the claim's phase and its pending task until the next wake for its role; `hold` is the work
+ * hold's stop (`gates.hold: work`), which keeps them until the tree's standing design gate opens
+ * again. An `operator` and a `controller` one hold against the daemon's rules, ranked in that
+ * order: the controller's `resume_agent` lifts its own and never the operator's (the
+ * agent-actions contract). A `hold` one holds until the gate opens or an operator acts. */
 const legionSuspendedBy = z.enum([
   "unknown",
   "operator",
@@ -2524,6 +2563,7 @@ const legionSuspendedBy = z.enum([
   "daemon",
   "exit",
   "released",
+  "hold",
 ]);
 
 /** `api.AgentActionResponse`, what four of the controller's actions on an agent (stop, retry,
@@ -3650,6 +3690,14 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   // `pi-legion/src/turn-outcome.ts` logs the run of refused turns and whether this report
   // failed the claim on every turn it reports.
   LegionTurnOutcomeResponse: ["refusedRun", "failed"],
+  // `pi-legion/src/approval-message.ts` places the approval's message as it is, compares its
+  // version with the placed copies, and logs its document with each new placement.
+  LegionClaimApprovalResponse: [
+    "approval",
+    "approval.document",
+    "approval.version",
+    "approval.message",
+  ],
   // `pi-shared/src/phase-reminder.ts` decides whether a due reminder goes out by `owes`, names
   // the work it gives by `work`, and sends the architect notice to `architect`, as the stall
   // watch's notice does (`pi-legion/src/stall-evidence.ts`, contract entry 20261125181104).

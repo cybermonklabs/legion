@@ -294,8 +294,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readHooks, func(f *fileConfig, v *[]Hook) { f.Hooks = v }),
 		},
 		{
-			Name: "gates", Default: "`design: [spec]`, the root issue's primary document", RequiredBy: "no",
-			Description: "The design gate: the documents of a tree's root a person approves before any phase of the tree starts, any released child starts or a merger of the tree starts.",
+			Name: "gates", Default: "`design: [spec]`, the root issue's primary document, and `hold: start`", RequiredBy: "no",
+			Description: "The design gate: the documents of a tree's root a person approves before any phase of the tree starts or any released child starts, and what a new version of an approved document holds until the gate opens again: a person approves the version, Dispatch's digest shows the approval standing for it, Dispatch carries the approval after an exact undo, or the step opens on an ancestor's approval.",
 			Read:        reads(readGates, func(f *fileConfig, v *Gates) { f.Gates = v }),
 		},
 		{
@@ -543,6 +543,8 @@ var nestedKeys = []memberGroup{
 	{Path: "gates", Members: []member{
 		{Name: "design", Default: "`[spec]`, the root issue's primary document, which the word `root-issues` also means", RequiredBy: "no",
 			Description: "The design gate's steps, in the order a person approves them: `decisions` (the root issue's decisions document), `criteria` (its Verification document) and `spec` (its primary document); the empty list skips the approval, which the word `off` also means, and any other word, or a step named twice, is refused."},
+		{Name: "hold", Default: "`start`", RequiredBy: "no",
+			Description: "What a new version of an approved document of a gated step holds until the gate opens again: a person approves the version, Dispatch's digest shows the approval standing for it, Dispatch carries the approval after an exact undo, or the step opens on an ancestor's approval. Under both values the first phase of each issue that has not started waits, and so does every start and every wake of a merger not at work: one that has not started, or one whose issue moved back out of `merging` after its claim took its last task; a merger at work (its issue in `merging` and its claim on the current entry) goes on and merges. `start` holds nothing else. `work` also stops the tree's other running work: no phase or step starts, the retro included, and the daemon stops each phase worker of the tree but a merger, with its session kept, while the architects go on. Any other value is refused."},
 	}},
 	{Path: repositoryRenamesKey + "[]", Members: []member{
 		{Name: "from", Default: "none: a pair that names no `from` is refused", RequiredBy: "yes",

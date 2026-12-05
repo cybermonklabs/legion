@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -501,6 +503,526 @@ func TestARetroStartCreatesTheImplementerThatNeverLaunched(t *testing.T) {
 		t.Fatalf("the start provisioned %d workspaces, want the one the spawn runs in", got)
 	}
 	heldRetroTask(t, machine, 73, closed, run)
+}
+
+// Under `work` the hold holds no work of an issue that has left the workflow: the retro Legion runs
+// after a close (record.SuperviseRequest.RetroRun), as a production check's look, starts while the
+// tree's standing design gate is closed. Each case closes the gate at version 4 of the root's spec
+// over the approved version 3, and the tree's record of its work hold stands as the close writes
+// it (workflow's workHoldClose); no case opens it.
+//
+//   - The retro's agent holds no claim the hold stopped: the close suspended it. The hold's one
+//     start fence (startWaitsForTheHold) holds a phase start of the root's implementer and lets the
+//     retro start through, which resumes the implementer in the session it kept with the retro's
+//     task. Over a fence that reads the retro's start as any other start of the implementer, the
+//     row waits for the opening, and this case fails.
+//   - The hold stopped the implementer at work in implementing before a person closed its issue
+//     as done, and the claim kept its phase task. The close spares the claim for the retro it owes
+//     (workflow's spareRole), and the opening starts no claim of an issue out of the workflow
+//     (treeClaims), so the retro's start ends the hold of that claim (startOfAHeldClaim,
+//     supervise.Machine.EndHold): the claim is started with the retro's task alone, no opening's
+//     sentences and not the phase task, and no start is left. With the fence change alone, the
+//     retro's start waits for the tree's record of the hold to end, and this case fails.
+//   - The hold stopped the implementer during its retro, and a person closed the issue. The close
+//     reads that retro as queued (workflow's retroAgentHeld), so it hands the retro its task, and
+//     the start ends the hold as above. Read as running, the retro gets no start, and it never
+//     starts.
+//   - The gate closed while the implementer ran its retro turn, and a person closed the issue
+//     within the hold's grace, its stop held for the turn: the store showed the claim working, so
+//     the close read the retro as running and handed it no task. The claim's decision at the
+//     stop's deadline reads the issue out of the workflow (supervise.Store.WorkHoldStands) and makes
+//     no stop, so the retro's turn goes on with its task, its agent is not stopped, and the hold's
+//     stop row finishes. Over a read of the tree's row alone the stop lands after the close, and
+//     this case fails.
+//   - The gate closed while the implementer ran its retro turn, the claim's decision at the stop's
+//     deadline read the issue still in the workflow, and a person's close committed while the
+//     runtime stopped the process: the close read the claim working, opened the retro as running
+//     and queued no start of it. The stop's write lands after the close. The read after that write
+//     (supervise's holdReadAfterStop) finds the issue out of the workflow, and the daemon applies
+//     the fact of that stop (intake.WorkHoldStopAfterLeave), which queues the retro's start
+//     (workflow's workHoldStopAfterLeave). That start ends the hold of the claim before the
+//     opening, with the retro's whole task alone, and no start is left. Without that read's answer,
+//     the claim stands stopped by the hold, no retro start is queued, and the retro stays cut until
+//     its bound: this case fails on the starts the stop's write left.
+func TestWorkHoldLetsTheRetroAfterACloseStart(t *testing.T) {
+	t.Parallel()
+	t.Run("the retro's agent holds no claim the hold stopped", func(t *testing.T) {
+		t.Parallel()
+		root, closed := retroRunningTree(), retroClosedChild()
+		r := newRetroOutboxRig(t, []record.Issue{root, closed})
+		r.runner.gateHold, r.runner.gatedSteps = config.HoldWork, config.DesignGateRootIssues.Steps()
+		approved := 3
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
+				LatestVersion: 4, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 3}, EverOpened: true}); err != nil {
+				return err
+			}
+			return r.records.PutWorkHold(ctx, tx, record.WorkHold{Project: root.Project, Tree: root.Tree, RootGeneration: root.Generation,
+				Step: record.DesignStepSpec, ArtifactID: "artifact-208", Version: 4, ClosedAt: time.Now().UTC().Truncate(time.Microsecond)})
+		}); err != nil {
+			t.Fatalf("close the design gate of %s at version 4 under `work`: %v", root.Key, err)
+		}
+		if err := r.runner.startWaitsForTheHold(r.ctx, root, claim.RoleImplementer, false); !routineWait(err) {
+			t.Fatalf("the fence of a phase start of the root's implementer = %v, want the work hold's routine wait: the gate holds the tree's work", err)
+		}
+		machine, token := r.claimOf(closed, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
+		run := r.openRetroAfterClose(closed, token)
+
+		if err := r.runner.execute(r.ctx, retroStart(t, closed, claim.RoleImplementer, run, 81)); err != nil {
+			t.Fatalf("the retro start of the closed child with the gate closed = %v, want the implementer resumed: the hold holds no work of an issue that has left the workflow", err)
+		}
+		if got := machine.Claim(); got.LastStartRow != 81 || got.State == supervise.StateSuspended {
+			t.Fatalf("the implementer after the retro start = %s with last start %d, want resumed by row 81", got.State, got.LastStartRow)
+		}
+		relaunchedInItsSession(t, r.rt, token)
+		heldRetroTask(t, machine, 81, closed, run)
+	})
+	t.Run("the hold stopped the agent before a person closed its issue", func(t *testing.T) {
+		t.Parallel()
+		m := heldMemberAtWork(t, phase.Implementing)
+		m.stopAtTheDeadline()
+		m.personCloses()
+		m.wantTheRetroStartedAlone(0)
+	})
+	t.Run("the hold stopped the agent during its retro before a person closed its issue", func(t *testing.T) {
+		t.Parallel()
+		m := heldMemberAtWork(t, phase.Retro)
+		m.stopAtTheDeadline()
+		m.personCloses()
+		m.wantTheRetroStartedAlone(0)
+	})
+	t.Run("a person closed the issue while the hold's stop was held for the retro's turn", func(t *testing.T) {
+		t.Parallel()
+		m := heldMemberAtWork(t, phase.Retro)
+		m.personCloses()
+		if starts := m.retroStarts(); len(starts) != 0 {
+			t.Fatalf("the close queued the retro's start %+v, want none: the store showed the implementer working, so the retro reads as running", starts)
+		}
+		if fired := m.clock.fire(holdGrace); fired != 1 {
+			t.Fatalf("fired %d timers at the 2 minutes, want the held stop's one", fired)
+		}
+		c := m.machine.Claim()
+		if c.State != supervise.StateWorking || c.WorkHeld() {
+			t.Fatalf("the implementer at the stop's deadline after the close is %s by %q, held %v; want its retro turn to go on: the hold makes no stop of a worker whose issue left the workflow",
+				c.State, c.SuspendedBy, c.WorkHeld())
+		}
+		if c.Pending == nil || c.Pending.ID != heldMemberDelivery || c.Pending.ConfirmedAt.IsZero() || c.Pending.Task != heldMemberTask(phase.Retro) {
+			t.Fatalf("the implementer holds %+v at the stop's deadline, want the retro's task its turn took", c.Pending)
+		}
+		if stops := m.rt.CallsOf("Suspend"); slices.ContainsFunc(stops, func(call fake.Call) bool { return call.Locator.Claim == m.token }) {
+			t.Fatalf("the runtime stopped the implementer (%+v), want its process kept", stops)
+		}
+		m.drain()
+		if stops := m.holdStopsOf(m.child.Key, claim.RoleImplementer); len(stops) != 0 {
+			t.Fatalf("the hold's stop still waits as %+v, want its row finished", stops)
+		}
+		endTurn(m.ctx, t, m.machine, m.token)
+		if c := m.machine.Claim(); c.State == supervise.StateSuspended {
+			t.Fatalf("the implementer once its retro turn ended is suspended by %q, want it not stopped", c.SuspendedBy)
+		}
+		if state, by := m.storedStateOf(m.token); state == supervise.StateSuspended {
+			t.Fatalf("the implementer is stored suspended by %q, want it not stopped", by)
+		}
+		if retro := m.runRetro(); retro == nil || !retro.Open() || retro.Agent != m.token || retro.Entry != 1 {
+			t.Fatalf("the run's retro after the close is %+v, want it open and running on entry 1 by %s", retro, m.token)
+		}
+	})
+	t.Run("the hold's stop of the agent in its retro turn was written after a person closed its issue", func(t *testing.T) {
+		t.Parallel()
+		var slow slowProcessStop
+		m := heldMemberAtWorkOn(t, phase.Retro, func(r *workHoldRig, token claim.Token) {
+			slow = slowProcessStop{Runtime: r.rt, token: token, stopping: make(chan struct{}), proceed: make(chan struct{})}
+			r.sup.deps.Runtime = slow
+		})
+		letGo := sync.OnceFunc(func() { close(slow.proceed) })
+		t.Cleanup(letGo)
+		stopped := m.inBackground(func() error {
+			if fired := m.clock.fire(holdGrace); fired != 1 {
+				return fmt.Errorf("fired %d timers at the 2 minutes, want the held stop's one", fired)
+			}
+			return nil
+		})
+		select {
+		case <-slow.stopping:
+		case err := <-stopped:
+			t.Fatalf("the stop's deadline returned %v before the runtime stopped the process", err)
+		}
+		m.personCloses()
+		if starts := m.retroStarts(); len(starts) != 0 {
+			t.Fatalf("the close queued the retro's start %+v, want none: the store showed the implementer working, so the retro reads as running", starts)
+		}
+		letGo()
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		if starts := m.retroStarts(); !m.machine.Claim().StoppedByHold() || len(starts) != 1 {
+			t.Fatalf("the stop written after the close left the implementer %s by %q and the retro starts %+v; want it stopped by the hold and one start of the retro, which ends that hold",
+				m.machine.Claim().State, m.machine.Claim().SuspendedBy, starts)
+		}
+		m.wantTheRetroStartedAlone(1)
+		if !strings.Contains(m.machine.Claim().Pending.Task, "This issue is closed: the retro moves it nowhere") {
+			t.Fatalf("the implementer holds %q, want the task of the retro after the close", m.machine.Claim().Pending.Task)
+		}
+	})
+}
+
+// H29, the outbox's start: a closed member's production-check look is not held, and where the hold
+// stopped the look's role before its issue closed, the look's start ends that hold. The workflow
+// package's row of this name holds the gate's side: the close tells and stops nothing of the look,
+// and the opening starts nothing of it. Here the hold stopped the child's implementer at work in
+// implementing, and the claim kept its phase task. The child then merged and closed with its
+// production check open on the implementer, and the opening starts no claim of an issue out of the
+// workflow (treeClaims). The look's start, run while the gate is still closed, gives the look id the
+// check holds for that look (checkLookID), so the look's fence (checkLookHolds) lets it through. It
+// ends the hold of the claim (startOfAHeldClaim, supervise.Machine.EndHold): the claim is started
+// in its session with the look's task alone, no opening's sentences and not the phase task, and no
+// start is left.
+// Without that end, the look's start waits for the tree's record of the hold to end, and this row
+// fails.
+func TestWorkHoldLeavesAClosedMembersCheckLookAlone(t *testing.T) {
+	t.Parallel()
+	m := heldMemberAtWork(t, phase.Implementing)
+	m.stopAtTheDeadline()
+	closed := m.child
+	closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
+	m.inTx(func(tx pgx.Tx) error { return m.records.PutIssue(m.ctx, tx, closed) })
+	check := openCheck(closed, "a1b2c3d4")
+	putProductionCheck(t, m.pool, m.records, check)
+	look := record.SuperviseRequest{Op: "start", Tree: closed.Tree, Role: claim.RoleImplementer, Generation: closed.Generation,
+		CheckLook: 1, CheckOpenedAt: check.OpenedAt, LookID: checkLookID, Task: "Production check of " + closed.Key}
+	enqueueOutbox(t, m.pool, m.records, mustOutboxRow(t, closed.Key, look, m.clock.Now()))
+
+	m.wantStartedAlone(look, "the look's start")
+	if p := m.machine.Claim().Pending; p.CheckLook.Look != 1 || !p.CheckLook.OpenedAt.Equal(check.OpenedAt) {
+		t.Fatalf("the implementer's task serves look %+v, want look 1 of the check opened %s", p.CheckLook, check.OpenedAt)
+	}
+}
+
+// Under `work` the hold holds no work of a member waiting in verifying for the checks of its goal
+// (record.RunsAgain, cybermonklabs/legion#5975): its production check's looks run there, and a
+// stop of the hold must not cut the checking role's look. Each case closes the gate at version 4
+// while the child runs, its implementer at work in a turn, and the child then merges into
+// verifying with its check open at look 1 on that implementer (entersVerifying); no case opens the
+// gate.
+//
+//   - The child entered verifying before the close message reached the implementer: the message
+//     reads the child at the head of its attempt (closeOutrun), finishes unpublished, and posts no
+//     stop (postHoldStop). Over a close message that reads the gate alone, the implementer is told
+//     to end its turn and its stop is queued, and this case fails.
+//   - The child entered verifying while the hold's stop was held for the implementer's turn: the
+//     claim's decision at the stop's deadline reads the child in verifying
+//     (supervise.Store.WorkHoldStands) and makes no stop, so the turn goes on and the stop's row
+//     finishes. Over a read of the child's status alone the stop lands, and this case fails.
+//   - The late stop: the claim's decision at the deadline read the child running, and the child
+//     entered verifying while the runtime stopped the process. The read after the stop's write
+//     (supervise's holdReadAfterStop) finds the child in verifying, and the daemon applies the fact
+//     of that stop (intake.WorkHoldStopAfterLeave). No start of the look is queued, so the workflow
+//     queues the look's start again (workflow's workHoldStopAfterLeave), which ends the hold of the
+//     claim with the look's task alone while the gate is still closed. Over a workflow that answers
+//     nothing for an issue in the workflow, the claim stands stopped by the hold with no start, and
+//     this case fails.
+func TestWorkHoldLetsAMemberInVerifyingKeepItsLook(t *testing.T) {
+	t.Parallel()
+	t.Run("the child entered verifying before the close message reached the implementer", func(t *testing.T) {
+		t.Parallel()
+		m := heldMemberWorkingOn(t, phase.Implementing, nil)
+		m.close(4)
+		m.entersVerifying()
+		m.runOnce()
+		m.runOnce()
+		topic := notify.RoleTopicPrefix + string(m.token)
+		_, delivered := m.publisher.snapshot()
+		for _, publish := range delivered {
+			if publish.topic == topic {
+				t.Fatalf("the close message was published to the implementer of the child in verifying: %q, want nothing published", publish.message)
+			}
+		}
+		if c := m.machine.Claim(); c.State != supervise.StateWorking || c.WorkHeld() {
+			t.Fatalf("the implementer of the child in verifying is %s, held %v; want its turn to go on with no stop held", c.State, c.WorkHeld())
+		}
+		m.drain()
+		if stops := m.holdStopsOf(m.child.Key, claim.RoleImplementer); len(stops) != 0 {
+			t.Fatalf("the close message queued the hold's stops %+v, want none", stops)
+		}
+	})
+	t.Run("the child entered verifying while the hold's stop was held for the turn", func(t *testing.T) {
+		t.Parallel()
+		m := heldMemberAtWork(t, phase.Implementing)
+		m.entersVerifying()
+		if fired := m.clock.fire(holdGrace); fired != 1 {
+			t.Fatalf("fired %d timers at the 2 minutes, want the held stop's one", fired)
+		}
+		if c := m.machine.Claim(); c.State != supervise.StateWorking || c.WorkHeld() {
+			t.Fatalf("the implementer at the stop's deadline is %s by %q, held %v; want its turn to go on: the hold makes no stop of a worker of a member in verifying",
+				c.State, c.SuspendedBy, c.WorkHeld())
+		}
+		if stops := m.rt.CallsOf("Suspend"); slices.ContainsFunc(stops, func(call fake.Call) bool { return call.Locator.Claim == m.token }) {
+			t.Fatalf("the runtime stopped the implementer (%+v), want its process kept", stops)
+		}
+		m.drain()
+		if stops := m.holdStopsOf(m.child.Key, claim.RoleImplementer); len(stops) != 0 {
+			t.Fatalf("the hold's stop still waits as %+v, want its row finished", stops)
+		}
+		if state, by := m.storedStateOf(m.token); state == supervise.StateSuspended {
+			t.Fatalf("the implementer is stored suspended by %q, want it not stopped", by)
+		}
+	})
+	t.Run("the hold's stop was written as the child entered verifying", func(t *testing.T) {
+		t.Parallel()
+		var slow slowProcessStop
+		m := heldMemberAtWorkOn(t, phase.Implementing, func(r *workHoldRig, token claim.Token) {
+			slow = slowProcessStop{Runtime: r.rt, token: token, stopping: make(chan struct{}), proceed: make(chan struct{})}
+			r.sup.deps.Runtime = slow
+		})
+		letGo := sync.OnceFunc(func() { close(slow.proceed) })
+		t.Cleanup(letGo)
+		stopped := m.inBackground(func() error {
+			if fired := m.clock.fire(holdGrace); fired != 1 {
+				return fmt.Errorf("fired %d timers at the 2 minutes, want the held stop's one", fired)
+			}
+			return nil
+		})
+		select {
+		case <-slow.stopping:
+		case err := <-stopped:
+			t.Fatalf("the stop's deadline returned %v before the runtime stopped the process", err)
+		}
+		check := m.entersVerifying()
+		letGo()
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		var looks []record.SuperviseRequest
+		for _, start := range startRequestsOf(t, m.pool, m.child.Key, "start") {
+			if start.CheckLook != 0 {
+				looks = append(looks, start)
+			}
+		}
+		if !m.machine.Claim().StoppedByHold() || len(looks) != 1 || !looks[0].LookReissue || looks[0].CheckLook != 1 ||
+			!looks[0].CheckOpenedAt.Equal(check.OpenedAt) || looks[0].LookID != checkLookID {
+			t.Fatalf("the stop written as the child entered verifying left the implementer %s by %q and the look's starts %+v; want it stopped by the hold and one start of look 1 again with its id, which ends that hold",
+				m.machine.Claim().State, m.machine.Claim().SuspendedBy, looks)
+		}
+		m.wantStartedAlone(looks[0], "the look's start")
+		if p := m.machine.Claim().Pending; p.CheckLook.Look != 1 || !p.CheckLook.OpenedAt.Equal(check.OpenedAt) || p.LookID != checkLookID {
+			t.Fatalf("the implementer's task serves look %+v with its id held %v, want look 1 of the check opened %s", p.CheckLook, p.LookID == checkLookID, check.OpenedAt)
+		}
+	})
+}
+
+// heldMemberDelivery is the delivery of the phase task the child's implementer works in
+// heldMemberAtWork.
+const heldMemberDelivery = "outbox:9001"
+
+// heldMemberTask is the phase task the child's implementer works in heldMemberAtWork, in phase at:
+// words no task the daemon builds carries, so a task that holds them holds this one.
+func heldMemberTask(at phase.Phase) string {
+	return fmt.Sprintf("Work entry 1 of the %s phase of %s: cover the empty list.", at, ownersChild)
+}
+
+// heldMember is a work-hold rig whose tree holds a child beside its root (heldMemberAtWork): the
+// child, the token of its implementer and the machine of that claim.
+type heldMember struct {
+	*workHoldRig
+	child   record.Issue
+	token   claim.Token
+	machine *supervise.Machine
+}
+
+// heldMemberAtWork is the work-hold rig's tree, its root implementing, with ownersChild beside the
+// root in phase at on its first run, its run started and, in retro, its run's retro marked started
+// a minute ago (record.Store.MarkRetroStarted). The child's implementer holds its phases row at
+// entry 1 and is at work in a turn of its phase's task (heldMemberTask). The rig's store reads a
+// claim's issue by the workflow's status rule, as the daemon wires it
+// (store.Store.ReadOutOfWorkflowWith). The gate then closes at version 4: the close message reaches
+// the implementer, and the hold's stop is held for its turn, to 2 minutes after the message.
+func heldMemberAtWork(t *testing.T, at phase.Phase) *heldMember {
+	t.Helper()
+	return heldMemberAtWorkOn(t, at, nil)
+}
+
+// heldMemberAtWorkOn is heldMemberAtWork where onRig, where it is not nil, is given the rig and the
+// token of the child's implementer before that claim is made, so it can put a runtime of its own
+// in the rig's supervisor: a machine keeps the supervisor's deps as they stood when it was made.
+func heldMemberAtWorkOn(t *testing.T, at phase.Phase, onRig func(r *workHoldRig, token claim.Token)) *heldMember {
+	t.Helper()
+	m := heldMemberWorkingOn(t, at, onRig)
+	m.close(4)
+	m.runOnce()
+	m.runOnce()
+	if c := m.machine.Claim(); c.State != supervise.StateWorking || !c.WorkHeld() {
+		t.Fatalf("the child's implementer once the close ran is %s, held %v; want it at work with the hold's stop held: the case's own premise",
+			c.State, c.WorkHeld())
+	}
+	return m
+}
+
+// heldMemberWorkingOn is heldMemberAtWorkOn before the gate's close: the child's implementer at
+// work in a turn of its phase's task while the tree's gate stands open.
+func heldMemberWorkingOn(t *testing.T, at phase.Phase, onRig func(r *workHoldRig, token claim.Token)) *heldMember {
+	t.Helper()
+	r := newWorkHoldRig(t, legionTree(phase.Implementing, config.HoldWork))
+	r.trees.ReadOutOfWorkflowWith(record.OutOfWorkflow)
+	parent := r.tree.key
+	child := record.Issue{Key: ownersChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: r.tree.project,
+		Tree: r.tree.key, Parent: &parent, Title: "a held child", Phase: at, Generation: 1, Status: workflow.PhaseStatus(at),
+		DispatchStatus: workflow.PhaseStatus(at), Rank: "V", LastDispatchSeq: 3}
+	token := r.tokenOf(child.Key, claim.RoleImplementer)
+	if onRig != nil {
+		onRig(r, token)
+	}
+	started := r.clock.Now().Add(-time.Minute)
+	r.inTx(func(tx pgx.Tx) error {
+		if err := r.records.PutIssue(r.ctx, tx, child); err != nil {
+			return err
+		}
+		if err := r.records.MarkRunStarted(r.ctx, tx, child.Key, child.Generation, child.Tree, started.Add(-time.Hour)); err != nil {
+			return err
+		}
+		if at == phase.Retro {
+			if err := r.records.MarkRetroStarted(r.ctx, tx, child.Key, child.Generation, child.Tree, started); err != nil {
+				return err
+			}
+		}
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: child.Key, Role: claim.RoleImplementer, Claim: token, Entry: 1})
+	})
+	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.tokenProject, Tree: r.tree.key, Issue: child.Key,
+		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	if err != nil {
+		t.Fatalf("create the child's implementer: %v", err)
+	}
+	r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatalf("spawn the child's implementer: %v", err)
+	}
+	readyClaimAs(t, r.sup, token, claim.RoleImplementer, "ses-implementer")
+	if err := machine.Handle(r.ctx, supervise.RequestDeliver{Claim: token, Task: heldMemberTask(at), ID: heldMemberDelivery, Row: 9001,
+		Phase: at, Generation: child.Generation, Entry: 1}); err != nil {
+		t.Fatalf("give the child's implementer its %s task: %v", at, err)
+	}
+	awaitSent(t, machine)
+	takeHeldTask(r.ctx, t, machine, token)
+	return &heldMember{workHoldRig: r, child: child, token: token, machine: machine}
+}
+
+// stopAtTheDeadline cuts the child's implementer's turn at the hold's deadline, 2 minutes after
+// the close message reached it: the hold stops the claim, which keeps the phase task its turn was
+// working, taken back under a delivery of its own.
+func (m *heldMember) stopAtTheDeadline() {
+	m.t.Helper()
+	if fired := m.clock.fire(holdGrace); fired != 1 {
+		m.t.Fatalf("fired %d timers at the 2 minutes, want the hold's stop's one", fired)
+	}
+	if c := m.machine.Claim(); !c.StoppedByHold() || c.Pending == nil || c.Pending.Task != heldMemberTask(m.child.Phase) ||
+		c.Pending.Phase != m.child.Phase || !c.Pending.ConfirmedAt.IsZero() {
+		m.t.Fatalf("the child's implementer after the deadline is %s by %q holding %+v, want it stopped by the hold with its phase task kept: the case's own premise",
+			c.State, c.SuspendedBy, c.Pending)
+	}
+}
+
+// personCloses is a person's close of the child as done, as Dispatch's event reaches the daemon.
+func (m *heldMember) personCloses() {
+	m.t.Helper()
+	m.apply("child-done", intake.DispatchIssue{Key: m.child.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.closed",
+		Status: "done", Title: m.child.Title, Parent: m.tree.key, Rank: m.child.Rank})
+}
+
+// entersVerifying is the child's merge into verifying as the record holds it: the child waits in
+// verifying for the checks of its goal, and its production check stands open at look 1 on the
+// implementer with that look's own id (openCheck). No start of the look is queued: each case says
+// where the look's task comes from. It answers the check.
+func (m *heldMember) entersVerifying() record.ProductionCheck {
+	m.t.Helper()
+	verifying := m.child
+	verifying.Phase, verifying.Status, verifying.DispatchStatus = phase.Verifying, workflow.PhaseStatus(phase.Verifying), workflow.PhaseStatus(phase.Verifying)
+	m.inTx(func(tx pgx.Tx) error { return m.records.PutIssue(m.ctx, tx, verifying) })
+	m.child = verifying
+	check := openCheck(verifying, "a1b2c3d4")
+	putProductionCheck(m.t, m.pool, m.records, check)
+	return check
+}
+
+// retroStarts is every start of the retro after the child's close the outbox holds
+// (record.SuperviseRequest.RetroRun), oldest first.
+func (m *heldMember) retroStarts() []record.SuperviseRequest {
+	m.t.Helper()
+	var starts []record.SuperviseRequest
+	for _, start := range startRequestsOf(m.t, m.pool, m.child.Key, "start") {
+		if start.RetroRun != 0 {
+			starts = append(starts, start)
+		}
+	}
+	return starts
+}
+
+// runRetro is the record of the child's run, nil for none.
+func (m *heldMember) runRetro() *record.RunRetro {
+	m.t.Helper()
+	var got *record.RunRetro
+	m.inTx(func(tx pgx.Tx) error {
+		var err error
+		got, err = m.records.RunRetro(m.ctx, tx, m.child.Key, m.child.Generation)
+		return err
+	})
+	return got
+}
+
+// wantTheRetroStartedAlone fails unless one start of the retro after the person's close, on the
+// child's run, is queued, and that start, run while the gate is still closed, gives the claim the
+// hold stopped the retro's task alone (wantStartedAlone). entry is the entry the record of that
+// retro keeps (record.RunRetro.Entry): 0 where the close handed the retro its task, and the
+// entry of the retro's turn where the close found that turn running.
+func (m *heldMember) wantTheRetroStartedAlone(entry int64) {
+	m.t.Helper()
+	starts := m.retroStarts()
+	if len(starts) != 1 || starts[0].RetroRun != m.child.Generation || starts[0].Phase != "" {
+		m.t.Fatalf("the outbox holds the retro starts %+v, want one of run %d with no phase", starts, m.child.Generation)
+	}
+	m.wantStartedAlone(starts[0], "the retro's start")
+	if p := m.machine.Claim().Pending; p.RetroRun != supervise.RetroRun(m.child.Generation) {
+		m.t.Fatalf("the implementer's task serves retro run %d, want run %d", p.RetroRun, m.child.Generation)
+	}
+	if retro := m.runRetro(); retro == nil || !retro.Open() || retro.Agent != m.token || retro.Entry != entry {
+		m.t.Fatalf("the run's retro after the close is %+v, want it open by %s on entry %d", retro, m.token, entry)
+	}
+}
+
+// wantStartedAlone runs the outbox once and fails unless start, the one start of the child's
+// implementer the outbox holds (what names it in each line), ended the hold of the claim while the
+// gate is still closed: the claim is resumed in its session, once, and holds start's task alone,
+// under the row it recorded, with no opening's sentences and not the phase task it kept, and no
+// start of the child is left.
+func (m *heldMember) wantStartedAlone(start record.SuperviseRequest, what string) {
+	m.t.Helper()
+	if strings.Contains(start.Task, heldMemberTask(phase.Implementing)) || strings.Contains(start.Task, heldMemberTask(phase.Retro)) ||
+		strings.Contains(start.Task, holdSentence) {
+		m.t.Fatalf("%s carries %q, want a task of its own alone: the case's own premise", what, start.Task)
+	}
+	launched, resumed := len(launchesOf(m.rt, m.token)), len(resumesOf(m.rt, m.token))
+	m.runOnce()
+	c := m.machine.Claim()
+	if c.WorkHeld() || c.State == supervise.StateSuspended {
+		m.t.Fatalf("the implementer after %s is %s by %q, held %v; want the hold's end to start it", what, c.State, c.SuspendedBy, c.WorkHeld())
+	}
+	if state, by := m.storedStateOf(m.token); state == supervise.StateSuspended {
+		m.t.Fatalf("the implementer after %s is stored suspended by %q, want the hold ended", what, by)
+	}
+	if resumes := resumesOf(m.rt, m.token); len(launchesOf(m.rt, m.token)) != launched+1 || len(resumes) != resumed+1 ||
+		resumes[len(resumes)-1].Spec.ResumeSessionFile != "/tmp/implementer.jsonl" {
+		m.t.Fatalf("the runtime launched the implementer %d times after %s, resumes %+v; want one resume in its session",
+			len(launchesOf(m.rt, m.token))-launched, what, resumes)
+	}
+	p := c.Pending
+	if p == nil || c.LastStartRow == 0 || p.ID != fmt.Sprintf("outbox:%d", c.LastStartRow) || p.Task != start.Task || p.Opening != "" || p.Phase != "" {
+		m.t.Fatalf("the implementer after %s holds %+v at last start %d, want %s's task alone under its row, no opening's sentences and not its kept phase task:\n%q",
+			what, p, c.LastStartRow, what, start.Task)
+	}
+	if left := startRequestsOf(m.t, m.pool, m.child.Key, "start"); len(left) != 0 {
+		m.t.Fatalf("the outbox still holds the child's starts %+v after %s, want none", left, what)
+	}
+	if got, err := m.trees.WorkHoldStands(m.ctx, m.tree.key, ""); err != nil || got != supervise.WorkHoldStands {
+		m.t.Fatalf("the tree's work hold after %s = %s, %v; want %s: the gate is still closed", what, got, err, supervise.WorkHoldStands)
+	}
 }
 
 // A retro start is fenced on the record of the run it names (INFRA-5602's P2), where a phase start
@@ -1433,7 +1955,7 @@ func wakeRetroAgent(t *testing.T, rig *idleRig, closed record.Issue, run uint64)
 func implementerStarts(t *testing.T, rig *idleRig, issue string) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
-	for _, start := range startRequestsOf(t, rig.pool, issue) {
+	for _, start := range startRequestsOf(t, rig.pool, issue, "start") {
 		if start.Role == claim.RoleImplementer {
 			starts = append(starts, start)
 		}

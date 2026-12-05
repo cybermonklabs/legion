@@ -1,0 +1,112 @@
+kind: Added
+custom:
+  Issue: pr4661
+body: |-
+  `gates.hold` in `legion.yaml` says what a new version of an approved document of a gated step
+  holds until every gated step stands open again: a person approves the version, Dispatch's
+  digest shows the approval standing for it, Dispatch carries the approval after an exact undo,
+  or the step opens on an ancestor's approval. Under
+  both `start` (the default) and `work`, the first phase of each issue that has not started and
+  each merger that has not started wait. A merger at work (its issue in `merging` and its claim
+  on the current entry) goes on and merges. The daemon does not stop it, wake it for the close
+  message, or tell it to take its pull request out of the merge queue. A merger whose issue moved
+  back out of `merging` after its claim took its last task is not at work until its claim takes
+  the task of the current entry: while the gate is closed, every start and every wake of it waits
+  for the opening, a CI settlement's, a hook prompt's and a merge-queue message's among them. A
+  hook prompt to a released merger now waits until the daemon records the approved design news the
+  merger is owed. The open message under either value says
+  `A merge the closed gate held is released.` No message of the gate's close is sent when the gate
+  opened again before the daemon could send it, including the architect's message, so no role
+  reads "closed" after the gate opened.
+  Under `start`, every running phase goes on. A merge-forward message to a released worker
+  wakes it while the gate is closed, but for a merger that is not at work. The close tells a
+  merger at work `Your phase goes on.` and tells each other phase worker, a merger that is not at
+  work among them, and the root's architect, that their phase goes on and a merger that has not
+  started waits until every gated step stands open again.
+  Under `work`, no phase or step starts, including the retro. A merge-forward message to a
+  released worker that is not a merger waits until the gate opens. The daemon tells each phase
+  worker that is not a merger to end its turn, stops it when the turn ends or 2 minutes after the
+  close message reached it, and keeps its session. The 2 minutes count from the delivery of
+  the message that the daemon confirmed. A daemon restart or a late confirmation can make the
+  stop later, by the length of the restart or of a retry's backoff, but never earlier. A project
+  pause can release a worker before its close
+  message runs. The pause's resume then relaunches the worker, the worker gets the close message,
+  and the daemon stops it 2 minutes later at most. A start of a worker that is not a merger,
+  which read the gate open just before the close, is stopped at its agent's ready, before the
+  agent takes a task, or 2 minutes after the close at the latest. Where a daemon restart leaves
+  a worker's launch uncertain, the daemon launches the worker again and stops it at the latest
+  64 seconds after its agent's ready, where that is later than those 2 minutes. A merger at
+  work is told `Your phase goes on.` and is not stopped. A live merger that is not at work is
+  told the close message that ends `End your turn now.` and is not stopped either. The
+  architects go on.
+  `work` does not hold the retro that Legion runs after an issue closes, or a production-check
+  look, including while its issue waits in `verifying` before its close. Where a stop already
+  began as the issue entered `verifying`, the daemon starts the current open look again with
+  the same look id, without waiting for the gate. Where the hold stopped a worker before its
+  retro or look starts, that start ends the hold with its own task alone: no sentence of the
+  gate's opening, and not the task of the phase the worker held. A retro that ran when the hold
+  stopped its worker gets its task at the close. The daemon makes no stop of a worker whose
+  issue has left the workflow or entered `verifying`. A stop already under way at the close
+  ends when the retro starts. For every other worker, the issue's own close or park ends the
+  stop: its `issue_close` row, or its linger or park `suspend` row.
+  The stop is a suspension source
+  of its own, `hold`: no rule starts the claim, the daemon keeps its pod, and `legion claims list`
+  shows it as `suspended:hold`. A worker the hold stopped stays in Dispatch's role holders of its
+  issue through the hold, as a worker the idle release suspended does. A pod update round passes
+  over such a claim as it passes over a role the daemon suspended: it does not ask it or wait
+  for it. The daemon keeps no copy of a workspace and the stopped worker cannot push, so where
+  a role process runs in the pod, the round reads the issue workspace through that process at
+  each attempt and replaces the pod only where the read finds nothing that origin does not hold,
+  as the idle release takes a pod only then. In a breaking-drift round that the hold keeps open,
+  a read that finds such work, fails or cannot be made holds the replacement. The next sweep reads
+  the workspace again. In the controller's round, a read that finds such work, fails or cannot be
+  made keeps the pod and ends the round. Where no role process runs in the pod,
+  the pod's launcher reads the workspace in its place, by the same rule. An issue of a held tree
+  at a phase worker's phase but `merging`, or at `step`, reads `why.state` `held`, with the
+  version that closed the gate. A caller below the contract for entry `20261204061038` is served
+  such an issue with no `why`. When the gate opens again, the daemon starts each claim it stopped
+  with one task. That task names the version
+  that closed the gate and tells the worker to check what its turn already did. The daemon builds
+  the task when the start runs, so a start that waits
+  through a second close and opening names the later version and the later approval.
+  A replacement start and a resumed task keep any owed working-copy start and the answer of one
+  already made. A root's next change keeps the tree's hold and last opening. Only a rerun of the
+  whole tree clears them.
+  That task also carries the news of the approved version that the worker is owed, after its work, and each
+  send of the task keeps the opening's sentences in front. A news task alone never starts a claim
+  the hold stopped. Each holder is told the opening once: a live holder that is owed news gets
+  no open message, and the task that carries its news starts with the opening. A claim can keep
+  a task that an operator gave it before the hold stopped it, where no turn took that task. The
+  opening never retires that task: the daemon sends it first, then the opening's task, and then the
+  task of a phase start that came after the opening, where the opening's start carries no phase
+  work. A later phase start of the same role takes the place of an opening's start that carries
+  phase work and keeps the opening's sentences in front of its own work, so the worker gets one
+  task after the operator's, and is told the opening once. Where no start of the opening is queued
+  for that claim, because its stop was made after the opening read it or a newer stop or run undid
+  that start, a phase start ends the hold instead. That start carries the opening's sentences in
+  front of its own work, as the opening's start does, so the worker is told that the hold stopped
+  its turn. Where the issue moves to a phase of another role before the opening's start runs, the
+  claim the hold stopped gets a start of the opening of its own, which tells it that the issue's
+  other roles may ask it questions. Where an operator resumed or retried the claim before a phase
+  start that took the opening's sentences on ran, that start gives the claim its own work without
+  them. Under `start`, where a restart ended the hold, a phase start that runs after the
+  opening's start ended the hold, and before that start's task went, can take its place, so the
+  worker is not told the restart's sentence. An operator's own resume or retry of such a claim
+  starts it too. The hold survives a daemon restart. While the hold stands, the controller starts
+  no phase worker of the tree but the merger: its `resume_agent`, `retry` and `fresh_session`
+  of such a worker are refused `409 HELD_BY_WORK_HOLD`, whatever suspended the worker, and the
+  agent is left as it was. A worker the controller suspended is not started by the opening: the
+  controller's own resume or `fresh_session` starts it once the gate is open. That includes a
+  live worker whose `fresh_session` suspended it before the close refused its forget; the `409`
+  then says that suspension stands. One case is answered as every refusal after a fresh session's
+  forget is: where the gate closes after `fresh_session` has dropped the worker's recorded session,
+  the answer is `200`, with the hold's words, its two ways out and the session left behind in
+  `phaseNotRestarted`, and no start; a caller below contract entry `20261127094305` still reads the
+  `409`. Any other value of `gates.hold` is refused at load, `legion config check` prints the word
+  as `design-gate-hold=`, and `legion state --json` shows it at `settings.gates.hold`. A daemon
+  before this release refuses the key, so take it out of `legion.yaml` before a rollback. Then
+  run the ways back in the headers of `20261122085244_pending_delivery_opening.up.sql`,
+  `20261122072401_cleared_spec_approval_latest_version.up.sql`,
+  `20261122023421_work_hold_openings.up.sql`, `20261121000254_work_holds.up.sql`,
+  `20261120224328_claim_suspended_by_hold.up.sql` and
+  `20261120210115_approval_route_records.up.sql`, in that order (docs/kubernetes.md).

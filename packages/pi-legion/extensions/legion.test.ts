@@ -88,6 +88,7 @@ import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
+import { APPROVAL_SENT_ENTRY, APPROVAL_TOP_LEVEL_ENTRY } from "../src/approval-message";
 import {
   type CapabilityHost,
   ENVOY_TOOL_NAMES,
@@ -931,10 +932,9 @@ interface ClaimPane {
   /** What `console.error` printed while `start()` ran. */
   readonly errors: string[];
   readonly intervals: (() => void)[];
-  /** Every one-shot timer the pane armed on its session context, in order: the phase reminder's
-   * and the model fallback's return. This repository's `SessionContext` slice keeps no handle to
-   * clear one by, so a test fires one by calling its callback, exactly as the host does when the
-   * delay is up. */
+  /** Every one-shot timer the pane armed on its session context, in order, the phase reminder's
+   * among them. This repository's `SessionContext` slice keeps no handle to clear one by, so a
+   * test fires one by calling its callback, exactly as the host does when the delay is up. */
   readonly timers: {
     readonly callback: () => void | Promise<void>;
     readonly delayMs: number;
@@ -9198,6 +9198,91 @@ describe("the model fallback", () => {
       levels: { [OPUS]: 3 },
     },
   };
+
+  // A root architect's approval message (src/approval-message.ts) is decided on the model that the
+  // request goes to, which `context.model` names when the `context` hook begins and Oh My Pi read
+  // for the request before it ran the `context` handlers. The hook hands that model to the
+  // approval message, which then waits on the approval route: the live model after that wait is
+  // not the request's. Here the request goes to claude-sonnet-5, which takes no system message
+  // inside the conversation, and the live model is claude-opus-5-5, which takes one, by the time
+  // the route read has answered.
+  test("a model change while a root architect's context hook awaits leaves the approval message of that request in its top-level system prompt", async () => {
+    const approval = {
+      document: "dispatch://REPO-42/spec",
+      version: 7,
+      message:
+        "A person has approved version 7 of the spec of REPO-42 (dispatch://REPO-42/spec@v7).",
+    };
+    let onRead: (() => void) | undefined;
+    const pane = await bootPane({
+      role: "architect",
+      issue: "REPO-42",
+      extraRoutes: (url) => {
+        if (url.pathname !== "/legion/v1/claims/approval") return undefined;
+        onRead?.();
+        return Response.json({ approval });
+      },
+    });
+    pane.models.current = SONNET;
+    const sonnet = { ...hostModel(SONNET), api: "anthropic-messages" };
+    const opus = {
+      ...hostModel(OPUS),
+      api: "anthropic-messages",
+      compat: { supportsMidConversationSystem: true },
+    };
+    // In the `context` hook, `context.model` is the live model of the session.
+    const live: SessionContext = {
+      ...pane.context,
+      get model() {
+        return pane.models.current === OPUS ? opus : sonnet;
+      },
+    };
+    let moved = false;
+    onRead = () => {
+      moved = true;
+      pane.models.current = OPUS;
+    };
+
+    const user = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 1 };
+    await hook(pane.handlers, "message_end")({ message: user }, live);
+    expect(await hook(pane.handlers, "context")({ messages: [user] }, live)).toBeUndefined();
+    expect(moved).toBe(true);
+
+    // In `before_provider_request`, `context.model` is the model of that request.
+    const system = [{ type: "text", text: "You are the architect." }];
+    expect(
+      await hook(pane.handlers, "before_provider_request")(
+        {
+          payload: {
+            model: "claude-sonnet-5",
+            system,
+            messages: [{ role: "user", content: "Go on." }],
+          },
+        },
+        { ...pane.context, model: sonnet }
+      )
+    ).toMatchObject({ system: [...system, { type: "text", text: approval.message }] });
+    await hook(pane.handlers, "message_end")(
+      {
+        message: {
+          role: "assistant",
+          provider: "anthropic",
+          model: "claude-sonnet-5",
+          content: [{ type: "text", text: "On it." }],
+          stopReason: "stop",
+          timestamp: 2,
+        },
+      },
+      live
+    );
+
+    expect(
+      pane.entries
+        .filter((saved) => saved.customType === APPROVAL_TOP_LEVEL_ENTRY)
+        .map((saved) => saved.data)
+    ).toEqual([{ version: 7, model: SONNET, answer: "assistant@2" }]);
+    expect(pane.entries.filter((saved) => saved.customType === APPROVAL_SENT_ENTRY)).toEqual([]);
+  });
 
   test("a relaunched worker takes no return from a record an earlier build wrote, and records its own refusal with Oh My Pi", async () => {
     const pane = await bootPane({ role: "implementer", issue: "REPO-43", branch: [recorded] });

@@ -421,6 +421,9 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 			putOutboxIssue(t, pool, records, root)
 			putProductionCheck(t, pool, records, olderDaemonsCheck(root))
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			// No work hold stands over the tree, so the hold does not refuse the controller's
+			// resume below, as a standing hold would (outboxClaimStore.holdNoWork).
+			sup.deps.Store.(*outboxClaimStore).holdNoWork()
 			machine, token := suspendedImplementer(t, sup, root, by)
 			facts := &outboxFactHandler{}
 			clock := time.Now()

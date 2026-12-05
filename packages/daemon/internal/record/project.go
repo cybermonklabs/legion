@@ -1202,8 +1202,8 @@ func TakesStep(deployment []DesignStep, step DesignStep) bool {
 // registered none). The gate is a list of steps and the work waits on all of them, so a rule
 // that used to read one row reads this instead and no reader can answer from one step where the
 // deployment gates three. The steps the work waits on are the ones the tree is gated on
-// (TreeSteps over Steps and Rows), which Open, EverOpened and OpenedAt all read in the one form
-// (Required).
+// (TreeSteps over Steps and Rows), which Open, Standing, EverOpened and OpenedAt all read in the
+// one form (Required).
 //
 // The zero value is the gate of a root with nothing registered, which is the answer a reader
 // wants for a tree the pass holds no gate row for: it is open at no step and has opened at none.
@@ -1256,6 +1256,62 @@ func (g TreeGate) openBy(open func(DesignGate) bool) bool {
 		}
 	}
 	return true
+}
+
+// Standing is the gate a person is being asked about: the row of the first required step
+// (Required), in the configured order with a registered criteria row after the deployment's
+// steps, that is closed and has a row. That is a different question from which step holds the
+// tree's work (classify.FirstClosedStep), which a step nobody has registered also holds: such a
+// step names no document, so nobody can be asked about it, and the wait it raised would be a wait
+// on nothing. So the standing gate skips it and names the first registered unapproved step after
+// it, while the work stays held. ok is false when no required step holds a closed row, which is
+// every required step open or every closed one unregistered. So a criteria row a person has not
+// approved holds the tree under the work hold too, as a spec row does.
+//
+// A deployment that gates no step asks no person about anything, so the empty list stands on no
+// gate: ok is false whatever rows the root holds. The empty list still holds the tree's work until
+// the spec step is registered, which is classify.FirstClosedStep's answer, not this one.
+//
+// It is the rule of every reader of the standing gate as the record holds it, through
+// classify.StandingGate or this method: the root's wait and its resume, the gate sentence of a
+// sent task (workflow's gateAtSend), the outbox's fences of a start the gate holds under either
+// hold (its readGateSnapshot, which designGateHoldsStart reads for a member's first phase,
+// mergerWaitsForTheDesignGate for each row of a merger not at work (workflow's MergerAtWork), and
+// mergerHeldOnTheRecord for a start of news alone of a merger at work), and,
+// under the work hold (`gates.hold: work`, which holds the tree's work but a merger at work while
+// this gate stands closed), every reader that holds work by it, through the one rule of that hold
+// (workflow.GateHoldsWork): the outbox's start fence and the delivery of a notice
+// (startWaitsForTheHold, readNoticeTree) and the wakes of a released owner (workflow's
+// ownerBackstopFired and wakeOnSettlement, through holdsOwnersStep). Every reader that tells the
+// tree's standing, or closes, opens or reconciles the hold by it, reads StandingTold instead: the
+// gate's messages and the hold's close and opening (workflow's standingGateTold), the boot
+// (workflow's workHoldBooted), and the outbox's close message and the hold's stop (closeOutrun,
+// postHoldStop). The two differ only while a row owes Dispatch's digest, when the outbox's start
+// fence tells its wait apart by StandingTold (startWaitsForTheHold).
+func (g TreeGate) Standing() (DesignGate, bool) {
+	return g.standingBy(GateOpen)
+}
+
+// StandingTold is Standing over the standing each row last told (ToldStanding) rather than over
+// GateOpen: the two differ only while a row owes Dispatch's digest (dispatch://INFRA-6065 R3),
+// when the row reads closed to every reader that holds work on it and its told standing stays as
+// it was. Every reader that tells the tree's standing reads it (classify.StandingGateTold).
+func (g TreeGate) StandingTold() (DesignGate, bool) {
+	return g.standingBy(ToldStanding)
+}
+
+// standingBy is the rule of Standing and StandingTold, with open the reader of each row's
+// standing.
+func (g TreeGate) standingBy(open func(DesignGate) bool) (DesignGate, bool) {
+	if len(g.Steps) == 0 {
+		return DesignGate{}, false
+	}
+	for _, step := range g.Required() {
+		if row, registered := g.Rows[step]; registered && !open(row) {
+			return row, true
+		}
+	}
+	return DesignGate{}, false
 }
 
 // EverOpened is whether every required step's gate has stood open at some point

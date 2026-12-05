@@ -21,8 +21,9 @@ import (
 // reconcile's other guard). A claim the start reaches that holds such a task gets no start until a
 // turn takes it, so its news waits for that turn (workflow.NewsWaitsForTask). Otherwise by the next
 // start of its phase: a claim behind its phase's current entry, owed that entry's start, no claim
-// at all, one that retired or failed, or one a suspension that holds (the operator's or the
-// controller's) is over, since the start that brings its agent back carries the news.
+// at all, one that retired or failed, one a suspension that holds (the operator's or the
+// controller's) is over, or one the work hold stopped, since the start that brings its agent back
+// carries the news.
 func holderTold(run record.RoleRun, entry int64) workflow.NewsState {
 	switch {
 	case !record.RecordedClaimTakesNews(run.Claim, entry):
@@ -44,7 +45,8 @@ func newsOnlyRefusal(machine *supervise.Machine, found bool, entry int64) string
 		return "no claim holds the role"
 	}
 	held := machine.Claim()
-	if record.NewsClaimTakes(held.GivenEntry, entry, held.State, held.RuleHolds()) {
+	stopped := held.StoppedByHold()
+	if record.NewsClaimTakes(held.GivenEntry, entry, held.State, held.RuleHolds() || stopped) {
 		return ""
 	}
 	switch {
@@ -52,6 +54,8 @@ func newsOnlyRefusal(machine *supervise.Machine, found bool, entry int64) string
 		return fmt.Sprintf("the claim was given entry %d and its role's phases row names %d, so its phase start carries the news", held.GivenEntry, entry)
 	case record.ClaimEnded(held.State):
 		return fmt.Sprintf("the claim is %s, and the start that revives it carries the news", held.State)
+	case stopped:
+		return "the work hold stopped the claim, and the start that ends the hold carries the news"
 	}
 	return fmt.Sprintf("the %s's suspension holds the agent, and once a resume lifts it the start that resumes the agent carries the news", held.Holder())
 }

@@ -24,12 +24,14 @@ const basisOpening = " The spec step stands open on an ancestor's approval: a pe
 	"No person approved version 4 of its spec document (artifact-208)."
 
 // An opening of the standing gate on an ancestor's approval names that approval: the ancestor, its
-// document and the version the approval stands for, and says that no person approved the root's version.
-// Where a person's approval of another step opens the gate while the spec step stands on a basis,
-// the opening names that person's approval first and the step on the basis after it. Each holder
-// took every approved version before the opening (seedTold), so none is owed news of the approved
-// design and each is sent the opened message, with the clause that nothing changed since the
-// version of the opening step it took (openingDelivery), as the gate messages tests seed it.
+// document and the version the approval stands for, and says that no person approved the root's
+// version. It begins `The design gate of <tree> opened: every step the deployment gates now stands
+// open`, or, where a person's approval of another step opens the gate while the spec step stands on
+// a basis, with that person's approval first; it says that a merge the closed gate held is
+// released, and the step on the basis is named after that. Each holder took every approved version
+// before the opening (seedTold), so none is owed news of the approved design and each is sent the
+// opened message, with the clause that nothing changed since the version of the opening step it
+// took (openingDelivery), as the gate messages tests seed it.
 func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

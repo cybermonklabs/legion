@@ -64,8 +64,10 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
+import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
+import { createApprovalMessage } from "../src/approval-message";
 import {
   type CapabilityBudgets,
   type CapabilityHost,
@@ -515,6 +517,25 @@ export default function legionExtension(pi: PiApi): void {
     hostStop: ompHostStop,
   });
 
+  // The approval message a root architect's own session carries while a person's approval of its
+  // spec stands (`src/approval-message.ts`): the route is read at session_start and before the next
+  // request after an entry that is not the model's or a tool's. On a model that takes a system
+  // message inside the conversation (`compat.supportsMidConversationSystem` of the request's own
+  // model), each request places or rebuilds the message in the `context` handler below, a saved
+  // answer records the copy it answered, and the `before_provider_request` handler moves Oh My
+  // Pi's date reminder off a new placement. On any other model, the `before_provider_request`
+  // handler puts the text at the end of the request's top-level system prompt, and a saved answer
+  // that names that model marks it. The host's roster tells a remote compaction's own conversions
+  // apart.
+  const approvalMessage = createApprovalMessage({
+    claim: (sessionID) => claimSession.capability(sessionID),
+    daemon: roleDaemon,
+    appendEntry: (customType, data) => pi.appendEntry(customType, data),
+    registry: host.AgentRegistry,
+    now: Date.now,
+    log: logger,
+  });
+
   /**
    * INFRA-1274: the worker's watch on its own tool calls, and the ladder it drives when one of
    * them stops. The detector is `@legion/pi-shared/stall-watchdog`, which holds the open calls
@@ -788,6 +809,9 @@ export default function legionExtension(pi: PiApi): void {
         });
       }
       await claimSession.bootstrap(context);
+      // A root architect reads the approval route now, so its first request knows whether an
+      // approval stands; any other session reads nothing (`src/approval-message.ts`).
+      await approvalMessage.sessionStart(context);
       // The claim is registered. A phase worker relaunched owing work gets its reminder from a
       // timer, since nothing else would wake it; the daemon's answer when the timer is due says
       // whether it is owed. The guard drops that timer when any turn started meanwhile, which is
@@ -911,11 +935,42 @@ export default function legionExtension(pi: PiApi): void {
   // The recreated-workspace notice: the recovery kept the saved copy in the process's live
   // context, so once it is sent again every later request of this process would carry it twice:
   // the first copy, where the history put it, is the one each request keeps.
-  pi.on("context", async (event) => {
-    if (resentNoticeId === undefined) return undefined;
-    const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    return messages === undefined ? undefined : { messages };
+  //
+  // Then a root architect's approval message (`src/approval-message.ts`), over the messages the
+  // notice kept: on a model that takes a system message inside the conversation, every copy
+  // rebuilt before its answer and a new placement after every other message, and on any other
+  // model nothing. It edits the array it is handed and hands that same array on, so a later copy
+  // of pi-envoy still finds the request it decided; only the notice's removal makes a new one. It
+  // decides on `context.model` as the hook began, the model Oh My Pi read for the request before
+  // it ran the `context` handlers, and not on the live model after the route read.
+  pi.on("context", async (event, context) => {
+    const requestModel = context.model;
+    const withoutNotice =
+      resentNoticeId === undefined
+        ? undefined
+        : withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
+    const messages = withoutNotice ?? event.messages;
+    const placed = await approvalMessage.context(messages, context, requestModel);
+    return withoutNotice !== undefined || placed ? { messages } : undefined;
   });
+
+  // A saved answer records the approval message's new placement it answered, or marks the text at
+  // the end of a top-level system prompt that it answered; an entry that is not the model's or a
+  // tool's has the route read again before the next request; so does a compaction's summary.
+  pi.on("message_end", async (event, context) => {
+    approvalMessage.messageEnd(event.message, context);
+  });
+  pi.on("session_compact", async (_event, context) => {
+    approvalMessage.sessionCompact(context);
+  });
+
+  // On a model that takes a system message inside the conversation, the one request whose new
+  // approval message Oh My Pi's date reminder follows: the reminder goes where the next request has
+  // it, so the approval message stays last and `system`. On any other model, every request of the
+  // architect's session: the text at the end of its top-level system prompt, no copy elsewhere.
+  pi.on("before_provider_request", async (event, context) =>
+    approvalMessage.beforeProviderRequest(event.payload, context)
+  );
 
   // A reply the provider's stream ended, which the host's agent loop awaits this handler for
   // while the run that produced it still runs on its route: a refused reply keeps that route for

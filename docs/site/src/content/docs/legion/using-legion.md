@@ -107,6 +107,20 @@ document or its Verification document, each approved the same way. A deployment 
 `gates.design: []` turns the design gate off; then the work starts as soon as the spec is written,
 and nobody is asked.)
 
+While your approval stands, the model requests of the root's architect carry a message that says
+you approved that version of the spec. It tells the architect that its top responsibility is now to
+deliver that spec and no other, and to bring you a change to what the spec delivers as one decision,
+before any work on it.
+On a model that takes no `system` message inside the conversation, the message goes at the end of the request's top-level system prompt.
+If the spec changes after the work started, the deployment's `gates.hold` says what waits until you approve the new version.
+Under both values, the first phase of each issue that has not started and each merger that has not started wait.
+A merger at work goes on and merges.
+A merger whose issue moved back out of `merging` after its claim took its last task waits too, until its claim takes the task of the current entry.
+`start`, the default, holds nothing else.
+Under `work`, no phase or step starts, including the retro.
+The daemon stops each phase worker that is not a merger when its turn ends or 2 minutes after the close message reached it, and keeps its session.
+See [The design gate](/legion/legion/concepts/#the-design-gate).
+
 If a phase gets stuck, or the architect hits something only a person can decide, it asks you the
 same way: a question in your Inbox that says what is blocked, the options, and what it recommends.
 

@@ -353,20 +353,10 @@ The daemon answers this itself for every issue that is not working now, in `why`
 legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingLine}'
 ```
 
-`why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below),
-`waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head its last pull request merged), `blocked` for one a Dispatch link or an open
-child below it holds, and `unlisted` for one the record holds in the workflow that stands in
-none of the three admission lists; `why.reason` is the sentence. An issue holding an admission
-slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
-stranded claim names it, or its next change's start waits for the head its last pull request
-merged: an answered root reads `waiting`, a next change whose record names no merged head reads
-`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
-whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
-does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
-`triage`). The daemon serves
-`why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and
-the rest of the line's own members; from an older daemon, or an older pod, read the list that
-follows.
+`why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below), `held` for an issue whose phase worker the work hold holds ([A tree's work stopped after its spec changed](#a-trees-work-stopped-after-its-spec-changed)), `waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head its last pull request merged), `blocked` for one a Dispatch link or an open child below it holds, and `unlisted` for one the record holds in the workflow that stands in none of the three admission lists; `why.reason` is the sentence.
+An issue holding an admission slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, the work hold holds it, or its next change's start waits for the head its last pull request merged: an answered root reads `waiting`, a next change whose record names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one whose phase is `held` and a root whose ask a person has not answered yet, which `waitingOn` answers for, read nothing.
+Neither does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`, `triage`).
+The daemon serves `why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and the rest of the line's own members; from an older daemon, or an older pod, read the list that follows.
 
 Check, in order:
 
@@ -528,14 +518,15 @@ A root waiting on its gate at a daemon's deploy
 is recorded as waiting at that daemon's first boot, keeping its slot. The gate stays closed until a person approves the
 spec at its current version; `designGate.approvedVersion` is `null`, or lower than `currentVersion`,
 until someone approves the latest version from the document's header or the Inbox. An approval of an
-earlier version does not count: the spec changed since. The gate holds the tree's start and its
-merger's start, and work already in flight goes on. `gatedSteps` carries one entry for each step
-that holds the tree, each with its own `artifactId`, `currentVersion`, `approvedVersion` and
-`status` (`unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or
-`pending_on_basis`): one per step `gates.design` lists, then `criteria` where the deployment's list
-names `spec` and not `criteria` and the root registered its Verification document. The tree waits
-until every entry reads `approved` or `open_on_basis`, and `designGate` beside it is the `spec`
-step's record alone.
+earlier version does not count: the spec changed since.
+Before the tree starts, the gate holds its start.
+After the start, a new version of an approved document closes the gate again.
+The first phase of each issue that has not started and each merger that has not started wait under either value of `gates.hold`.
+A merger at work (its issue in `merging` and its claim on the current entry) goes on and merges.
+A merger whose issue moved back out of `merging` after its claim took its last task is not at work until its claim takes the task of the current entry: its starts and its wakes wait for the gate to open.
+Under `work`, no phase or step starts, including the retro, and the daemon stops the tree's other phase workers ([A tree's work stopped after its spec changed](#a-trees-work-stopped-after-its-spec-changed)).
+`gatedSteps` carries one entry for each step that holds the tree, each with its own `artifactId`, `currentVersion`, `approvedVersion` and `status` (`unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or `pending_on_basis`): one per step `gates.design` lists, then `criteria` where the deployment's list names `spec` and not `criteria` and the root registered its Verification document.
+The tree waits until every entry reads `approved` or `open_on_basis`, and `designGate` beside it is the `spec` step's record alone.
 
 A root whose architect wrote its spec as a view on an ancestor can register the step on that
 ancestor's approval. Then the step reads `open_on_basis`: it is open, and no person approved the
@@ -546,6 +537,79 @@ version that `basis` names; `basis.askId` is the open approval request, so read 
 ancestor, not an approval request on the root. On a root, `treeRuns` says whether its tree runs:
 `false` on a root that lingers, or that waits in the line for its tree to open after a
 re-admission, whatever its architect's claim reads.
+
+## A tree's work stopped after its spec changed
+
+Under `gates.hold: work`, a new version of an approved document of a gated step prevents every phase or step from starting, including the retro.
+The close message to every phase worker that is not a merger ends `End your turn now.`
+The daemon stops those workers when their turns end or 2 minutes after the message reached them.
+The 2 minutes count from the delivery of the message that the daemon confirmed.
+A daemon restart or a late confirmation can make the stop later, by the length of the restart or of a retry's backoff, but never earlier.
+A project pause can release a worker before its close message runs.
+The pause's resume then relaunches the worker, the worker gets the close message, and the daemon stops it 2 minutes later at most.
+A released worker that is not a merger got no message: the hold took it over at once.
+A merger at work goes on and merges; a live merger at work gets the close message that ends `Your phase goes on.`
+A live merger that is not at work, such as one whose issue moved back out of `merging`, gets the close message that ends `End your turn now.`, and the daemon does not stop it.
+The architects go on, and their close message ends
+`Your own work goes on, and a step that you report starts nothing until every gated step stands open again.`
+
+While the gate is closed, the daemon tells no architect to start its own acceptance.
+The notice that asks the architect to accept waits, and a catch-up lists the issue without asking for its acceptance.
+That includes the `awaiting-children` notice of an issue that comes back to `accepting` once no child under it is open, which asks for the architect's `sign_off`.
+Every `owner-step` notice for an acceptance waits too.
+When the gate opens, the daemon sends the notice that the issue waits in `accepting` where none waits, and delivers the waiting `owner-step`, or queues one if the acceptance run is still open and none waits.
+A released architect's backstop queues the notice without waking the architect while the gate is closed, and while a new version owes its digest.
+The log reads `wake: the backstop of an owner's released pod wakes no one while gates.hold is work and its tree's design gate is closed; its owner-step waits, and its delivery once the gate opens wakes the owner`.
+A CI settlement of the issue's pull request does not wake a released architect then either, and the log reads `wake: a CI settlement wakes no released owner while gates.hold is work and its tree's design gate is closed; an owner-step of its acceptance wakes the owner once the gate opens`.
+Delivery of the `owner-step` when the gate opens wakes the architect if it is still released.
+Every other notice to the architect goes, the `awaiting-children` notice of a move into the wait among them.
+The daemon records an architect's sign-off or move back, and the start that it makes waits for the opening.
+
+- `legion state --json` shows `why.state` `held` on each issue at a phase worker's phase but
+  `merging`, or at `step`, and `why.reason` names the version that closed the gate: `Its phase is <phase>, and the
+  work hold holds the work of its tree <root> until every gated step stands open again: version <n>
+  of its <step> document (<id>) closed the design gate.`
+- `legion claims list` shows each stopped claim as `suspended:hold`. The claim keeps its session, its
+  phase and its task, and the daemon keeps its pod.
+- The stranded claims never name a claim the work hold stopped, because the gate's opening starts it.
+- The daemon logs each stop and each start of the hold with the issue, the role and the version.
+
+The daemon reads the workspace through a role in the pod or through the pod's launcher.
+Drift that does not break the pod opens no update round, and the pod keeps working until its idle release.
+In the round that the project's controller asks for, a read that finds unpushed work or fails keeps the pod and ends the round.
+Roles that answered get the tasks that the round held.
+
+If the drift breaks the pod, a stopped worker that can have work on the disk keeps the round open until a clean read or the end of the work hold.
+The daemon tells a role that answered once that it can continue its work.
+The daemon asks that role again before it replaces the pod.
+
+For service-account drift, the architect and a merger that starts in that pod use the old account while the work hold keeps the round open.
+The late-round notice names both accounts and the stopped claims.
+An operator can resume or retry a stopped claim without opening the whole tree's work hold.
+
+With `dispatch_token_broker: true` and no `dispatch_token_transition_file`, the runtime refuses launches into a pod without the exchange identity.
+While the work hold keeps that round open, the daemon tells the controller once for each launch that waits.
+Set `dispatch_token_transition_file` to permit launches into the old pod, or end the work hold to let the round proceed.
+See [The disk dies with its pod](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#the-disk-dies-with-its-pod).
+
+The work starts again when every gated step stands open again: when a person approves that version,
+when Dispatch carries the approval after an exact undo, or when the last closed step opens on an
+ancestor's approval. A registration of the step on an approved ancestor opens it that way, and so
+does a person's approval of the ancestor's version that a pending step waits on. The daemon then
+starts each claim it stopped with one task. The task names the version that closed the gate,
+carries the open message, and tells the worker to check what its turn already did, since a tool
+call may not have finished. For a step that opened on an ancestor's approval, the open message names
+that approval and says that no person approved the root's own version. An exact undo opens the gate
+only when the undo is written, so the edit stops the work until then.
+The task also carries the news of the approved version that the worker is owed, after its work.
+Each architect then gets the notice of each issue that waits in `accepting` for its acceptance.
+Under either value of `gates.hold`, a merger's start waits until the daemon records what changed in the approved version, which can take a few attempts to read Dispatch.
+
+An operator's own `legion claims resume` or `legion claims retry` of a stopped claim starts it,
+because an operator's act on a claim overrides the hold. `legion claims deliver` does not: the
+daemon refuses it with 409 while the hold stands. To end every hold of the project, set
+`gates.hold: start` and restart the daemon: the boot ends the hold of each tree, tells its holders
+so, and starts each claim the hold stopped.
 
 ## A parked tree did not come back after a decision
 
@@ -1313,6 +1377,8 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   legion claims retry --config legion.yaml --operator-token-file operator-token --claim legion-widgets-widgets-14-architect
   ```
 
+  While the tree's design gate is closed under `gates.hold: work`, the catch-up names none of those issues: the daemon sends their notices when the gate opens ([A tree's work stopped after its spec changed](#a-trees-work-stopped-after-its-spec-changed)).
+
   When a tree's architect and its workers failed together, retry the architect first: the held
   workers are its to retry once it runs.
 
@@ -1332,8 +1398,10 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
 The list names only claims of trees that run — the trees `admission.trees` names, whether or not
 an issue of them holds a slot — and leaves out claims that
 something will still start: a worker whose phase is not its own is started again when its phase
-comes, a parked tree's claims wait for its re-admission, and an issue whose start waits for a free
-slot has that start queued already. A root in
+comes, the claims of a tree whose root is out of the workflow (`backlog`, `icebox` or `triage`)
+wait for its re-admission, an issue whose start waits for a free slot has that start queued
+already, and a claim the work hold stopped waits for its tree's design gate to open ([A tree's
+work stopped after its spec changed](#a-trees-work-stopped-after-its-spec-changed)). A root in
 `awaiting_person` is different: its architect stays live while it waits for the person's answer,
 and the answer's task is delivered on the pass that reads the answer, which takes no slot for it. Never resume or retry by hand a
 claim of a lingering tree or of an issue parked out of the workflow; re-admission or the issue's
@@ -1370,6 +1438,8 @@ The notice says what the daemon wrote, which is that start row, so the worker is
 A suspension the operator or the controller holds over the agent is the one thing that refuses the start when the outbox runs it, and the notice says so as well.
 Resume the agent, or have the architect message the role and the controller start its session again with `fresh_session`.
 Under your own suspension, the daemon refuses the controller's `fresh_session` with `409 SUSPENDED_BY_OPERATOR`, so lift that hold first with your own `legion claims resume`.
+Under `gates.hold: work`, while the tree's standing design gate is closed, the daemon refuses the controller's `resume_agent`, `retry` and `fresh_session` of the tree's phase workers but the merger with `409 HELD_BY_WORK_HOLD`, whatever suspended the worker: the gate's opening starts each worker the hold stopped, and your own `legion claims resume` or `legion claims retry` starts one before that.
+Where the gate closes after a `fresh_session` has already left the worker's session behind, the answer is `200` with the hold's words in `phaseNotRestarted`, and nothing starts.
 
 The daemon writes the same record to its own log, as `workflow: a phase worker nothing will prompt was found silent; its architect is told`, so an operator finds every silence without a Dispatch notice.
 
@@ -1405,6 +1475,9 @@ So the daemon tells the step again, with one more `owner-step`, while the run of
 So a notice that reached no turn, or that the listener refused, opens a silence of its own, and the next pass after that silence tells the step once more.
 An architect whose last report says it waits until a later moment — a `WAITING` answer that armed its reminder — is told nothing before that moment; a backstop that fires earlier is armed again for it.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
+Under `gates.hold: work`, those notices wait for the design gate to open ([A tree's work stopped after its spec changed](#a-trees-work-stopped-after-its-spec-changed)).
+When the gate opens, the daemon also queues one `owner-step` for each open acceptance run that has none waiting, whether or not the architect heard the step before the gate closed.
+That is no telling again, and its line reads `workflow: the work hold's end tells the owner of an acceptance its owner-step`, with the issue and the run.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.

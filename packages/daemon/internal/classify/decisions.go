@@ -1936,31 +1936,24 @@ func FirstClosedStep(configured []record.DesignStep, gates map[record.DesignStep
 // Everything a root's wait is built from reads this one rule: the document its approval requests
 // are counted on (workflow's gateRequestArtifact), the wait it records (waitSubject) and the step
 // its resume speaks of (stepInQuestion).
+//
+// It is record.TreeGate.Standing over the same steps and rows, where the rule lives because the
+// readers that hold a tree's gate as a record.TreeGate ask it there too (the outbox's fences of
+// both holds, and the workflow's work hold), and it keeps its name here because every decision in
+// this file is named this way.
 func StandingGate(configured []record.DesignStep, gates map[record.DesignStep]record.DesignGate) (record.DesignGate, bool) {
-	return standingGateBy(configured, gates, DesignGateOpen)
+	return record.TreeGate{Steps: configured, Rows: gates}.Standing()
 }
 
 // StandingGateTold is StandingGate over the standing each row last told (record.ToldStanding)
 // rather than over DesignGateOpen: the two differ only while a row owes Dispatch's digest
-// (dispatch://INFRA-6065 R3), when the row reads closed to every reader that holds work on it, the
-// merger's start hold among them (the outbox's readGateSnapshot), and its told standing stays as
-// it was. Every reader that tells the tree's standing reads it (workflow's putGateTold), so a fill
-// window tells nobody, and a member is never told the gate opened while the hold still holds its
-// merger past that window, nor left untold when the hold lets it go.
+// (dispatch://INFRA-6065 R3), when the row reads closed to every reader that holds work on it,
+// the merger's start hold, the work hold's start fence and a member's first phase among them (the
+// outbox's treeGate and readGateSnapshot), and its told standing stays as it was. Every reader
+// that tells the tree's standing reads it (workflow's putGateTold), so a fill window tells nobody,
+// and the work hold, whose close and opening are told from it, neither closes nor opens in that
+// window. It is record.TreeGate.StandingTold over the same steps and rows, where the rule lives
+// beside Standing's.
 func StandingGateTold(configured []record.DesignStep, gates map[record.DesignStep]record.DesignGate) (record.DesignGate, bool) {
-	return standingGateBy(configured, gates, record.ToldStanding)
-}
-
-// standingGateBy is the rule of StandingGate and StandingGateTold, with open the reader of each
-// row's standing.
-func standingGateBy(configured []record.DesignStep, gates map[record.DesignStep]record.DesignGate, open func(record.DesignGate) bool) (record.DesignGate, bool) {
-	if len(configured) == 0 {
-		return record.DesignGate{}, false
-	}
-	for _, step := range (record.TreeGate{Steps: configured, Rows: gates}).Required() {
-		if gate, ok := gates[step]; ok && !open(gate) {
-			return gate, true
-		}
-	}
-	return record.DesignGate{}, false
+	return record.TreeGate{Steps: configured, Rows: gates}.StandingTold()
 }

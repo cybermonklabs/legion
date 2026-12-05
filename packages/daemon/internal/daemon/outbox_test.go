@@ -3202,6 +3202,9 @@ type outboxClaimStore struct {
 	// refused is the error every claim write answers while it is set, which is how a case drives
 	// a decision the store would not take (the stall backstop's own relaunch).
 	refused error
+	// noWorkHold says no tree's work hold stands (holdNoWork), where WorkHoldStands otherwise
+	// answers that every tree's hold stands.
+	noWorkHold bool
 }
 
 // refuse sets, or clears, the error this store answers every claim write with.
@@ -3209,6 +3212,16 @@ func (s *outboxClaimStore) refuse(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refused = err
+}
+
+// holdNoWork makes this store answer that no tree's work hold stands, as the store of a tree with
+// no work_holds row answers. A case calls it where the controller starts a claim of a phase worker,
+// which the controller's part of the hold refuses while the tree's hold stands
+// (supervise.Machine.WorkHoldRefusal).
+func (s *outboxClaimStore) holdNoWork() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.noWorkHold = true
 }
 
 func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error {
@@ -3233,6 +3246,18 @@ func (s *outboxClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 }
 
 func (s *outboxClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+// WorkHoldStands answers that every tree's work hold stands over every issue: no test of this
+// fake opens one or takes an issue out of the workflow. A case that called holdNoWork is told that
+// none stands.
+func (s *outboxClaimStore) WorkHoldStands(context.Context, string, string) (supervise.WorkHoldReading, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.noWorkHold {
+		return supervise.WorkHoldEnded, nil
+	}
+	return supervise.WorkHoldStands, nil
+}
 
 func (s *outboxClaimStore) PutDelivery(_ context.Context, token claim.Token, delivery supervise.Delivery) error {
 	s.mu.Lock()

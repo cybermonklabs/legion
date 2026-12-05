@@ -64,18 +64,18 @@ func (g DesignGate) openedAt() time.Time {
 // document its registration stood at (GateBasis.RootVersion): the version the root registered, the
 // gate's latest, unless basis names one already, as a pending basis a person's approval of the
 // request opens (OpenPendingBasis) names the version its pending registration stood at.
-// ApprovedVersion becomes that version with no ApprovedMark, so GateOpen, TreeGate.Open, EverOpened
-// and the merger's start read the step open as after a person's approval, and the root version
-// of a step open on a basis is its ApprovedVersion in either release (RegisteredRootVersion). A
-// person's approval of an earlier version the step held moves into KeptPerson; a basis that
-// already stood keeps the approval it kept. The step rests on basis's ancestor for the generation
-// from then on, beside each ancestor an earlier basis opened
-// it on (RestsOn). A step a person's own approval holds (heldByPerson) stays on that approval,
-// which no basis outranks (R3), and is returned as it is, so a version of the issue's own document
-// that owes its digest does not move a standing approval into KeptPerson. That guard reads no told
-// standing (ToldStanding): a row whose basis ended, or turned pending, can keep the standing that
-// basis told (ToldOpenAfter), which says nothing of a person's approval, so a basis registered or
-// opened over that row is set. The caller sets the told standing after the move (ToldOpenAfter).
+// ApprovedVersion becomes that version with no ApprovedMark, so GateOpen, TreeGate.Open and
+// EverOpened read the step open as after a person's approval, and the root version of a step open
+// on a basis is its ApprovedVersion in either release (RegisteredRootVersion). A person's approval
+// of an earlier version the step held moves into KeptPerson; a basis that already stood keeps the
+// approval it kept. The step rests on basis's ancestor for the generation from then on, beside
+// each ancestor an earlier basis opened it on (RestsOn). A step a person's own approval holds
+// (heldByPerson) stays on that approval, which no basis outranks (R3), and is returned as it is,
+// so a version of the issue's own document that owes its digest does not move a standing approval
+// into KeptPerson. That guard reads no told standing (ToldStanding): a row whose basis ended, or
+// turned pending, can keep the standing that basis told (ToldOpenAfter), which says nothing of a
+// person's approval, so a basis registered or opened over that row is set. The caller sets the
+// told standing after the move (ToldOpenAfter).
 func OpenOnBasis(gate DesignGate, basis GateBasis) DesignGate {
 	if heldByPerson(gate) {
 		return gate

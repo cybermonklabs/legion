@@ -536,9 +536,11 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	// kind gate in PodDrift (!roundCovers) is what keeps the controller's pod out of this reason,
 	// as it does of every other. Its kind breaks (runtime.DriftAccount): no role can keep working
 	// in a pod on an account the operator replaced, so the round over it replaces the pod after the
-	// read of its workspace whatever the read finds (R7 of #5285, spec v23).
+	// read of its workspace whatever the read finds (R7 of #5285, spec v23). The reason is
+	// runtime.AccountDriftReason's, whose reader (runtime.AccountDrift) the daemon's notice of a
+	// round the work hold keeps reads.
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
-		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
+		drifted = append(drifted, runtime.AccountDriftReason(account, serviceAccountOr(r.pod.ServiceAccount)))
 	}
 	// The facets of the pod for each role, lacked where the live pod was built without it
 	// (driftedFacets).

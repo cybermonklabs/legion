@@ -271,7 +271,7 @@ func newsLine(t *testing.T, text, opening string) string {
 // A holder owed the opening reads the gate sentence first: the opened sentence
 // (gateOpenedMessage) of the approval that opened the gate, the spec's version 5, which Dispatch
 // recorded last. A holder that was told the opening already reads no gate sentence.
-func TestNewsOwedTheOpeningLeadsWithTheSentenceThatReleasesAMerge(t *testing.T) {
+func TestNewsOwedTheOpeningLeadsWithTheOpenedMessage(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(rootHolderNews())
 	t.Logf("the root holder's news:\n%s", text)
@@ -292,7 +292,7 @@ func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(closedHolderNews())
 	t.Logf("the news sent after version 6 closed the gate:\n%s", text)
-	if first := firstParagraph(text); first != gateClosedSentence(newsTree, record.DesignStepSpec, "artifact-spec", 6) {
+	if first := firstParagraph(text); first != gateClosedSentence(newsTree, record.DesignStepSpec, "artifact-spec", 6, false) {
 		t.Fatalf("the news opens %q, want the closed gate sentence of the spec's version 6 (artifact-spec), the one with its reviewer, first", first)
 	}
 	if strings.Contains(text, "opened") {

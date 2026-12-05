@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // OutboxKind names one durable side effect.
@@ -896,6 +897,13 @@ type FailureBudget struct {
 // the notice's Reason names who holds each held agent and who may resume it. What each entry says
 // is UpdateWaiting's. The notice's issue is the outbox row's own.
 //
+// It also carries one case that need not be past the bound: under dispatch_token_broker with no
+// dispatch_token_transition_file, a launch that waits on a pod built before the exchange identity
+// (runtime.ErrAwaitingPodRound) while the work hold keeps that pod from the round's replacement for
+// the held work (internal/daemon's tellWaitingLaunches). Nothing but the hold's opening or the
+// operator's transition token lets that launch in, so the notice is told once for each launch
+// that begins to wait, and its reason says so; Waiting lists the waiting claim among the others.
+//
 // Reasons is one string, never a list: a single reason carries ", " inside it already — a moved
 // address reads `<where> <held>, now <handed>`, a pod-shape drift `image <was>, now <now>`, and a
 // plugin round's reason, which only an earlier daemon's round carries, names both contracts — so
@@ -1181,6 +1189,10 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // it, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement
 // by issue is refused or not offered (runtime.IssuePodReplacer): otherwise the daemon replaces
 // that pod by issue at the bound. It is told once per round (the daemon's reconcilePodUpdates).
+// The same notice also names an issue whose round's pod the work hold keeps while a launch waits
+// on that pod, which nothing but the hold's opening or the operator's
+// dispatch_token_transition_file lets in (the daemon's tellWaitingLaunches): that one is told
+// once for each launch that begins to wait, whatever the round's bound.
 // A provider-errors notice names an issue whose role has ended six turns in a row in a provider
 // error: its Role is that role, and its Reason the model and the HTTP status the provider
 // answered, where it answered one, in words built from structured fields alone (supervise's
@@ -1678,10 +1690,10 @@ type SuperviseRequest struct {
 	// whose look report gives its look id") takes it off every supervise row of the project that
 	// rolls back.
 	LookID string `json:"lookId,omitempty"`
-	// LookReissue marks the start of a look that is open already: the start the boot queues as
-	// the look's new task with a new look id (workflow.Engine.RepairOpenChecks). It comes only with
-	// a LookID. A release before this key refuses a row that carries it, and the same way back
-	// takes it off.
+	// LookReissue marks the start of a look that is open already: the boot's new task with a new
+	// look id (workflow.Engine.RepairOpenChecks), or the current look started again after a raced
+	// work-hold stop (workflow's reissueLookAfterHoldStop), with its existing id. It comes only
+	// with a LookID. A release before this key refuses such a row, and the same way back removes it.
 	LookReissue bool `json:"lookReissue,omitempty"`
 	// Reported marks a `retire_look` of a look that ended with the checking role's report, which
 	// retires the look's task as one its turn served. Every other request carries none. A release
@@ -1729,6 +1741,69 @@ type SuperviseRequest struct {
 	// a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
+	// SuspendedBy, Deadline and TurnAfter are the work hold's stop (`gates.hold: work`), and a
+	// suspend alone carries them. SuspendedBy is the source the stop records:
+	// supervise.SuspendedByHold and no other, so a suspend that names none is the daemon's own stop
+	// as it always was. Deadline is when a turn still running is cut
+	// (supervise.RequestSuspend.Deadline), and TurnAfter the moment the close message reached the
+	// claim, which holds the stop of a ready or idle claim for the turn the message starts
+	// (supervise.RequestSuspend.TurnAfter). The workflow writes no TurnAfter. The stop a close
+	// message carries (RoleMessage.Stop) is posted by the outbox once the message reached its
+	// claim, which names both from that moment and writes them on the row, so a restart posts the
+	// stop again with the deadline it stored. The stop the close writes at once for a claim no
+	// message reaches, a released worker that is not a merger or a start under way, names its
+	// Deadline at the close, the hold's grace on (workflow's workHoldClose). A wake or a start may
+	// launch that claim after the close, so a restart or a failed attempt before the claim's ready
+	// still cuts the claim's turn then. A TurnAfter with no Deadline is refused, as supervise
+	// refuses it.
+	//
+	// The release before decodes strictly (DisallowUnknownFields), so the way back of
+	// migrations/20261121000254_work_holds.up.sql deletes the hold's stops and takes the hold's
+	// keys off every other row before that release boots.
+	SuspendedBy supervise.SuspendSource `json:"suspendedBy,omitempty"`
+	Deadline    time.Time               `json:"deadline,omitzero"`
+	TurnAfter   time.Time               `json:"turnAfter,omitzero"`
+	// HoldVersion is the version of the gated document that closed the gate. Only the work hold's
+	// stop carries it. The workflow writes it on each stop of the close (workflow's workHoldClose),
+	// and the outbox keeps it when it posts the stop a close message carries (postHoldStop). The
+	// opening deletes the hold's work_holds row, which names the version too. So the outbox's line
+	// of a stop not made, whose decision found that row gone, names this version (holdStop). The
+	// outbox hands it to the claim's machine with the stop (supervise.RequestSuspend.HoldVersion),
+	// and where the machine finds the row gone after the stop is written, the daemon gives this
+	// version to the fact of the hold's end (intake.WorkHoldOpened). So does the stop asked again
+	// whose decision finds the row gone and the claim stopped by the hold (supervise's
+	// readHoldForStop). The log line of the start names it where the daemon keeps no record of the
+	// tree's last opening (WorkHold.OpenedAt), which names the version itself. A stop that names no
+	// version has 0. A negative version is refused.
+	//
+	// The way back of migrations/20261121000254_work_holds.up.sql deletes each stop of the hold and
+	// takes `stop` off every role message, so no row that the release before reads carries this key.
+	HoldVersion int `json:"holdVersion,omitempty"`
+	// Opening is the work hold's opening sentences, on the start the hold's opening writes for a
+	// claim the hold stopped (workflow's openHeldClaims). Task is those sentences, a blank line and
+	// the claim's work. Opening marks the row as an opening start: a start of the role gives way to
+	// such a start while it is queued (workflow.OpeningStartStands), and an opening start that meets
+	// a claim the hold no longer holds finishes without acting (the outbox's supervise), unless it
+	// took the opening on (TookOpening below). The outbox cuts these sentences off the task
+	// (supervise.OpeningWork), and hands supervise.Machine.EndHold the work behind sentences it
+	// builds again from the tree's record (workflow.HeldClaimOpening). A start that takes the
+	// opening on carries them too (TookOpening). Every other start, and every other op, carries
+	// none.
+	Opening string `json:"opening,omitempty"`
+	// TookOpening marks a start written for work of its own that took the work hold's opening on:
+	// it carries the opening's sentences (Opening) in front of that work, because it took the place
+	// of a start of the opening of its own role (Store.EnqueueStart's keepOpening), or because it
+	// ended the hold of a claim the hold stopped and wrote them on its own row
+	// (Store.TakeOnOpening, internal/daemon's startOfAHeldClaim). A start the opening writes
+	// (workflow's openHeldClaims) carries none, since its work is the opening's own. Where such a
+	// start meets a claim the hold no longer holds and does not continue the start of the opening
+	// that ended that claim's hold (internal/daemon's continuesTheOpening), an operator took the
+	// claim over, and the start goes on as an ordinary start of its own work, without the
+	// opening's sentences, where a start of the opening finishes without acting. It stands beside
+	// Opening alone (validateWorkHoldRequest). The release before decodes strictly
+	// (DisallowUnknownFields), so the way back of migrations/20261121000254_work_holds.up.sql takes
+	// it off every supervise row, as it takes Opening.
+	TookOpening bool `json:"tookOpening,omitempty"`
 	// StartAt is where a phase worker's start of a next change starts the working copy before the
 	// task reaches its role: the machine asks the role's shim to start the working copy at the
 	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
@@ -1768,6 +1843,33 @@ type StartAt struct {
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
+
+// noPhaseOpeningWork is the work of the start of the work hold's opening of a claim that holds no
+// phase of its issue (NoPhaseOpeningStart).
+const noPhaseOpeningWork = "The issue's other roles may ask you questions."
+
+// NoPhaseOpeningStart is the start of the work hold's opening of role's claim of a member of tree
+// at the member's generation where the claim holds no phase of its issue: the opening's sentences
+// in front of the one work such a claim is given, that the issue's other roles may ask it
+// questions (supervise.OpeningTask), carried apart as every start of the opening carries them
+// (Opening). It names no phase and no entry, so no phase fence or entry fence of the outbox
+// finishes it, and no start of a phase worker takes it out (Store.EnqueueStart). Three writers
+// build it here: the opening, for a claim it stopped that holds no phase (workflow's
+// openHeldClaims); a start of another role that takes out a start of the opening, for the role of
+// that start (Store.EnqueueStart's keepOpening); and the outbox, for a start of the opening whose
+// phase the issue has left (internal/daemon's openingOfALeftPhase).
+func NoPhaseOpeningStart(tree string, role claim.Role, generation uint64, opening string) SuperviseRequest {
+	return SuperviseRequest{Op: "start", Tree: tree, Role: role, Generation: generation,
+		Task: supervise.OpeningTask(opening, noPhaseOpeningWork), Opening: opening}
+}
+
+// tookOpening is start, a start written for work of its own, taking the work hold's opening on
+// (TookOpening): its task is opening, the opening's sentences, in front of its own work
+// (supervise.OpeningTask), and it carries them apart (Opening).
+func tookOpening(start SuperviseRequest, opening string) SuperviseRequest {
+	start.Opening, start.Task, start.TookOpening = opening, supervise.OpeningTask(opening, start.Task), true
+	return start
+}
 
 // SuperviseClaimNamed is the claim a supervise row of role on issue names for the claim token
 // stands for (SuperviseRequest.Claim): none where token is role's own token (claim.NewToken), the
@@ -2129,9 +2231,55 @@ type RoleMessage struct {
 	Role     string            `json:"role"`
 	Body     string            `json:"body"`
 	Conflict *ConflictDelivery `json:"conflict,omitempty"`
+	// Close marks a design gate's close message, under either hold: every message of the gate's
+	// close (workflow's tellGateMoved and workHoldClose), the architect's among them. The outbox
+	// reads the tree's standing gate before it publishes such a row, and
+	// finishes the row unpublished where the gate no longer stands closed, or where a newer close
+	// of the gate stands than the one the row's stop names (internal/daemon's closeOutrun): a role
+	// message runs as it comes due, and a close whose publish failed retries on its backoff, so it
+	// can come due after the open message that followed it. Every other message carries none.
+	Close bool `json:"close,omitempty"`
+	// Stop is the work hold's stop of the role the message tells to end its turn (`gates.hold:
+	// work`, workflow's workHoldClose). The outbox posts it once the message reached the claim, as
+	// the suspend the stop builds (HoldStop.Suspend) with a deadline and a turn named from that
+	// moment (SuperviseRequest.Deadline, TurnAfter), and posts nothing where the tree's standing
+	// gate no longer stands closed by then (TreeGate.Standing), so a stop not yet made when the
+	// gate opens again is not made. Every other message carries none, and a message that carries
+	// one is a close message, marked Close (validateOutboxPayload). The release before decodes
+	// strictly, so the way back of migrations/20261121000254_work_holds.up.sql takes this key and
+	// Close off every role message.
+	Stop *HoldStop `json:"stop,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
+
+// HoldStop is the work hold's stop a close message carries (RoleMessage.Stop): the tree and the
+// role it stops, at the issue's generation, the reason the stop logs, and the close that made it:
+// the step of the gated document and the version of that document that closed the gate
+// (SuperviseRequest.HoldVersion). Each step numbers the versions of its own document, so the
+// outbox reads the step and the version together to tell a newer close (internal/daemon's
+// closeOutrun). It names no deadline and no turn: the outbox names both once the message reached
+// the claim.
+type HoldStop struct {
+	Tree        string     `json:"tree"`
+	Role        claim.Role `json:"role"`
+	Generation  uint64     `json:"generation"`
+	Step        DesignStep `json:"step"`
+	Reason      string     `json:"reason,omitempty"`
+	HoldVersion int        `json:"holdVersion,omitempty"`
+}
+
+// Suspend is the supervise row of the stop: a suspend of the source hold that cuts a turn still
+// running at deadline, and holds the stop of a ready or idle claim for the turn of a message that
+// reached it at turnAfter (SuperviseRequest.Deadline, TurnAfter). A zero time names neither. The
+// close writes it for a claim no message reaches (workflow's workHoldClose), a released worker
+// or a start under way, with a deadline alone. The outbox posts it for a
+// close message once the message ended, with the deadline and the turn it names then
+// (internal/daemon's postHoldStop).
+func (s HoldStop) Suspend(deadline, turnAfter time.Time) SuperviseRequest {
+	return SuperviseRequest{Op: "suspend", Tree: s.Tree, Role: s.Role, Generation: s.Generation,
+		SuspendedBy: supervise.SuspendedByHold, Reason: s.Reason, Deadline: deadline, TurnAfter: turnAfter, HoldVersion: s.HoldVersion}
+}
 
 // ConflictDelivery identifies the conflict and phase a conflict notice's row still applies to:
 // the issue generation, the phase the issue stood at when the notice was assigned, and the pull
@@ -2935,13 +3083,16 @@ func (MergeQueueRead) OutboxKind() OutboxKind { return OutboxKindMergeQueueRead 
 // The row is held as an architect's notice is held, not ended as a hook prompt nobody holds is:
 // it wakes a released merger and waits until the merger's session holds its role, since
 // a merger whose pod was released would otherwise never learn that its pull request is out of the
-// queue. While the root's design gate is closed, or while the merger is owed news of the approved
-// design whose change set is not recorded yet, it neither wakes nor tells a released merger, which
-// could enqueue the pull request again against the gate or before it reads what changed, and it
-// waits as the merger's start waits; a merger whose session holds its role is told at once. The
-// row ends undelivered when the issue has left merging at Head (its phase is not merging, it is
-// out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
-// merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.
+// queue. While the merger is owed news of the approved design whose change set is not recorded
+// yet, it neither wakes nor tells a released merger, which could enqueue the pull request again
+// before it reads what changed, and it waits for that news (the daemon's mergerWaitsForItsNews); a
+// merger whose session holds its role is told at once. While the tree's design gate is closed,
+// under either value of its hold, a released merger at work (workflow.MergerAtWork) is woken
+// for the row, and a released merger not at work is neither woken nor told: the row waits for the
+// opening (the daemon's mergerWaitsForTheDesignGate). The row ends undelivered when the issue has
+// left merging at Head (its phase is not merging, it is out of the workflow, its tree lingers, or
+// its pull request is not open at Head), and when the merger's claim is failed or retired. A
+// merger with no claim yet is no end: the row waits for it.
 type MergeQueueRemoval struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`
@@ -3989,6 +4140,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.WakeKind == pods.WakePause && value.Pause == 0 {
 			return fmt.Errorf("a start for a %s wake names the pause that owed it", value.WakeKind)
 		}
+		if err := validateWorkHoldRequest(value); err != nil {
+			return err
+		}
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
 		}
@@ -4004,6 +4158,17 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Body == "" {
 			return fmt.Errorf("role message requires body")
+		}
+		if value.Stop != nil && !value.Close {
+			return fmt.Errorf("a role message carrying a stop is a design gate's close message, and is marked close too")
+		}
+		if stop := value.Stop; stop != nil {
+			if stop.Tree == "" || !claim.IsRole(stop.Role) || !stop.Step.Valid() {
+				return fmt.Errorf("a role message's stop is the work hold's stop of a role of a tree at a gated step; it is %q of %q at %q", stop.Role, stop.Tree, stop.Step)
+			}
+			if err := validateWorkHoldRequest(stop.Suspend(time.Time{}, time.Time{})); err != nil {
+				return fmt.Errorf("a role message's stop of the %s of %s: %w", stop.Role, stop.Tree, err)
+			}
 		}
 		if c := value.Conflict; c != nil {
 			if _, _, valid := claim.Token(value.Role).Cut(); !valid || c.Generation == 0 ||
@@ -4610,6 +4775,13 @@ func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
 }
 
+// NoticeKinds is every notice kind an architect is told, in the order validNoticeKinds lists them,
+// as a copy a caller may change: the roster a test that must classify each kind reads, so a kind
+// added here reaches it.
+func NoticeKinds() []NoticeKind {
+	return slices.Clone(validNoticeKinds)
+}
+
 // basisNoticeKinds are the notices of a step on an ancestor's approval, which may carry the
 // Dispatch reference of the document they are about and the person who acted on it (Notice.Ref,
 // Notice.Actor) as a spec decision's notice does, and which are no spec decision: SpecDecision
@@ -4744,6 +4916,54 @@ func validSuperviseOp(op SuperviseOp) bool {
 	default:
 		return false
 	}
+}
+
+// validateWorkHoldRequest holds the work hold's keys of a supervise request to the rows the hold
+// writes (`gates.hold: work`): a source on a suspend alone, and only the hold's; a deadline, a
+// turn and the version that closed the gate on the hold's stop alone, no turn without a deadline,
+// which supervise refuses as a stop that is never made, and no negative version; and opening
+// sentences on a start alone, whose task begins with them, and never on a start queued for news
+// alone (News), which holds no task: the opening's start carries the news its claim is owed
+// itself, behind those sentences. That prefix rule makes the outbox's cut of the sentences off the
+// task exact (supervise.OpeningWork). The mark of a start that took the opening on (TookOpening)
+// stands beside those sentences alone. A role message's stop is checked here too, as the supervise
+// row it posts (HoldStop.Suspend).
+func validateWorkHoldRequest(value SuperviseRequest) error {
+	if value.SuspendedBy != "" && value.Op != "suspend" {
+		return fmt.Errorf("a supervise %s names the source %q; only a suspend names one", value.Op, value.SuspendedBy)
+	}
+	if value.SuspendedBy != "" && value.SuspendedBy != supervise.SuspendedByHold {
+		return fmt.Errorf("a supervise suspend names the source %q; the one source a row names is the work hold's, %s",
+			value.SuspendedBy, supervise.SuspendedByHold)
+	}
+	if (!value.Deadline.IsZero() || !value.TurnAfter.IsZero()) && value.SuspendedBy != supervise.SuspendedByHold {
+		return fmt.Errorf("a supervise %s of the source %q names a deadline or a turn; only the work hold's stop names them, of the source %s",
+			value.Op, value.SuspendedBy, supervise.SuspendedByHold)
+	}
+	if !value.TurnAfter.IsZero() && value.Deadline.IsZero() {
+		return fmt.Errorf("the work hold's stop waits for the turn of a message that reached the claim at %s and names no deadline, so it would never be made",
+			value.TurnAfter.UTC().Format(time.RFC3339))
+	}
+	if value.HoldVersion != 0 && value.SuspendedBy != supervise.SuspendedByHold {
+		return fmt.Errorf("a supervise %s of the source %q names the version %d that closed the design gate; only the work hold's stop names it, of the source %s",
+			value.Op, value.SuspendedBy, value.HoldVersion, supervise.SuspendedByHold)
+	}
+	if value.HoldVersion < 0 {
+		return fmt.Errorf("the work hold's stop names the version %d that closed the design gate; a version is never negative", value.HoldVersion)
+	}
+	if value.Opening != "" && value.Op != "start" {
+		return fmt.Errorf("a supervise %s carries the work hold's opening sentences; only a start of the hold's opening carries them", value.Op)
+	}
+	if value.Opening != "" && value.News {
+		return fmt.Errorf("a start for news alone carries the work hold's opening sentences; the start of the hold's opening carries its claim's news itself")
+	}
+	if value.Opening != "" && !strings.HasPrefix(value.Task, supervise.OpeningTask(value.Opening, "")) {
+		return fmt.Errorf("a start carries the work hold's opening sentences, and its task does not begin with them: the one task the opening gives is those sentences and then the work")
+	}
+	if value.TookOpening && value.Opening == "" {
+		return fmt.Errorf("a start is marked as one that took the work hold's opening on and carries no opening sentences")
+	}
+	return nil
 }
 
 // validWakeKind says whether kind is one of the pods wake kinds a resume records, the one

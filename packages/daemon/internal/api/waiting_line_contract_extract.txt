@@ -65,20 +65,15 @@ ce`; and
   `part`, `returned` for an issue whose work came back or `starting` for one that ha
 
 # docs/site/src/content/docs/legion/running-legion.md
-held` and a root whose ask a person has not answered yet, which `waitingOn`
-  answers for, read nothing. Neither does an issue the record does not hold in the workflow. A caller from a pod whose claims record a contract below 85 is
-  served every issue without `why`, and the `waitingLine` of each member of the line with its
-  `place` and its `length` alone, and no `partPlace`. Then, for a closed
-  issue whose
-  production check is open, `check`
+ld` and a root whose ask a person has not answered yet, which `waitingOn` answers for, read nothing.
+  Neither does an issue the record does not hold in the workflow.
+  A caller from a pod whose claims record a contract below 85 is served every issue without `why`, and the `waitingLine` of each member of the line with its `place` and its `length` alone, and no `partPlace`.
+  Then, for an issue whose production check is open, `check` (`repo`, `p
 
 # docs/site/src/content/docs/legion/troubleshooting.md
- a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
-does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
-`triage`). The daemon serves
-`why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and
-the rest of the line's own members; from an older daemon, or an older pod, read the list that
-follows.
+ a person has not answered yet, which `waitingOn` answers for, read nothing.
+Neither does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`, `triage`).
+The daemon serves `why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and the rest of the line's own members; from an older daemon, or an older pod, read the list that follows.
 
 Check, in order:
 

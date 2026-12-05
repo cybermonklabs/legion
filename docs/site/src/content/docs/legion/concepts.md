@@ -498,16 +498,19 @@ With a Dispatch that sends a digest verdict, the gate follows Dispatch's own ver
 An edit that keeps the approved requirements and checks, such as a prose edit, keeps the gate open, and a change to them closes it until you approve again.
 So the gate can stand open while your approval is of an earlier version: `legion state` then shows the step `approved`, with an `approvedVersion` below its `currentVersion`.
 A new version can reach Legion before Dispatch's digest of it.
-While that version owes its digest, the gate holds each member's first phase and the merger until the digest comes, as a closed gate holds them, and Legion tells nobody of a change; when the digest comes, the gate opens or closes on it, and the tree is told only where that differs from what it was last told.
-Just before each of those starts, the daemon reads the approval of each gated document from Dispatch again, and a start whose approval Dispatch does not show standing waits for its next try.
+While that version owes its digest, the gate holds the first phase of each issue that has not started and each merger that is not at work (below), as a closed gate holds them.
+Under `gates.hold: work` it also holds every start that the work hold holds and the architect's `owner-step`.
+It stops nobody and Legion tells nobody of a change until the digest arrives and changes the standing the tree was last told.
+Just before such a first phase starts, or such a merger starts or is woken, the daemon also reads the approval of each gated document from Dispatch.
+The start or the wake waits for its next try if Dispatch does not show the approval standing.
 
 With a Dispatch that sends no digest verdict, the latest version must hold the approval: approval is pinned to a version, and a later edit to the spec closes the gate again until someone approves the new version.
 Dispatch carries the approval over a few changes, which [Documents](/legion/dispatch/documents/#approvals) lists: when every change since the approved version is one of them, such as your answer to a decision block, Dispatch records the approval at the new version and the gate reopens, so the architect asks you for nothing; when the answer means the spec's text changes too, the architect rewrites it and asks you to approve again, naming what changed since your approval.
 
-Work already in flight carries on while the gate is closed, and of that work only the merge waits until the gate opens again.
+What the closed gate holds of a tree that has already started is the deployment's `gates.hold` setting (below).
 When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.
 A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
-The daemon moves no issue and stops no turn itself, and an issue whose pull request has merged never moves back.
+The news moves no issue and stops no turn, and an issue whose pull request has merged never moves back.
 The daemon only reads approvals and Dispatch's verdict on them; nothing in Legion approves a spec on a person's behalf, and the approval Dispatch records at your answer is yours, in your name.
 
 `gates.design` is a list, so a deployment can ask for more than one document of the root issue: `decisions` is the issue's decisions document, `criteria` its Verification document, and `spec` its primary document.
@@ -521,6 +524,95 @@ Where that version still waits for your approval, the step opens when you approv
 With a Dispatch that sends a digest verdict, such a step follows Dispatch's verdict on the ancestor's spec, not on the root's own: it closes when Dispatch reports your approval of the ancestor's spec no longer standing for that spec's latest version.
 `legion state` shows such a step as `open_on_basis` or `pending_on_basis` ([Troubleshooting](/legion/legion/troubleshooting/#a-tree-waits-on-a-person)).
 The ancestor's own acceptance, and its root's close, wait until each root that rests on its approval is done or out of the workflow (`SIGNOFF_RESTING_ROOT_IN_WORKFLOW`) and until no Dispatch child of it is open (`SIGNOFF_CHILD_OPEN`), and the ancestor's architect is told when a root starts or stops resting on it (`resting-root`).
+
+`gates.hold` says what a closed gate holds once the tree has started.
+Under both values the first phase of each issue that has not started and each merger that has not started wait.
+A merger at work (its issue in `merging` and its claim on the current entry) goes on and merges.
+A merger whose issue moved back out of `merging` after its claim took its last task is not at work until its claim takes the task of the current entry, so it waits too.
+After you approve a new version, the merger also waits for the daemon to record any design news it is owed, so it can read what changed before it merges.
+Under `start`, the default, every running phase goes on.
+The close tells a merger at work `Your phase goes on.` and tells each other phase worker, a merger that is not at work among them, and the root's architect, that their phase goes on and a merger that has not started waits.
+Under `work`, no phase or step starts, including the retro.
+The daemon tells every live architect and phase worker of the tree that the gate closed.
+It tells a merger at work that its phase goes on, and tells each other phase worker, a merger that is not at work among them, to end its turn.
+It stops each of those workers but a merger, with their sessions kept, when their turns end or 2 minutes after the message reached them.
+The 2 minutes count from the delivery of the message that the daemon confirmed.
+A daemon restart or a late confirmation can make the stop later, by the length of the restart or of a retry's backoff, but never earlier.
+A project pause can release a worker before its close message runs.
+The pause's resume then relaunches the worker, the worker gets the close message, and the daemon stops it 2 minutes later at most.
+The architects go on.
+The gate does not hold the retro that Legion runs after an issue closes, because that issue has left the workflow.
+It does not hold a production-check look, including while the issue waits in `verifying` before its close.
+If a stop already began when the issue entered `verifying`, the daemon starts the current open look again without waiting for the gate.
+If the hold stopped a worker before its retro or production-check look starts, that start ends the hold for the worker.
+That worker then gets the task of the retro or the look, after any task an operator gave it that no turn took.
+The daemon does not stop a worker of an issue that has left the workflow.
+So if you close an issue in the 2 minutes before the daemon stops its worker, that worker is not stopped.
+If the daemon already began to stop the retro's agent when you closed the issue, the retro's start ends that stop at once.
+The retro then goes on.
+For every other worker of the issue, the issue's own close or park ends the stop: its `issue_close` row, or its linger or park `suspend` row.
+A root's next change keeps the tree's hold and its last opening.
+Only a rerun of the whole tree clears them.
+While the hold stands, the daemon keeps the pod of each worker it stopped.
+The `why` in the state of each issue at the phase of a worker that the hold stops names the hold and the version that closed the gate.
+When the gate opens again, the daemon starts each worker it stopped.
+The worker's task names the version that closed the gate, and tells it to check what its cut turn already did.
+Where the worker is owed news of the approved version, that same task carries the news after the work.
+A worker can keep a task that an operator gave it before the hold stopped it, where no turn took that task.
+When the gate opens, the daemon sends that task first, and then the task that names the version that closed the gate.
+
+Under `work`, the daemon tells no architect to start its own acceptance (`acceptance:owner`) while the gate is closed.
+The notices that tell the architect its acceptance wait, including `owner-step`; a catch-up lists the issue but does not ask for its acceptance.
+Other notices still arrive.
+When the gate opens, the daemon sends the notice that the issue waits in `accepting` where none waits, and delivers the waiting `owner-step`, or queues one if the acceptance run is still open and none waits.
+While the gate is closed, and while a new version owes its digest, the backstop of a released architect's pod does not wake it for acceptance; delivery of the `owner-step` when the gate opens wakes it if it is still released.
+The daemon records a step that an architect reports while the gate is closed, such as its sign-off or a move back.
+The start that the report makes waits for the opening.
+
+No value of `gates.hold` wakes a merger for the close message.
+A merger whose idle pod the daemon released gets no close message.
+A CI settlement, a hook or a merge-queue message wakes that merger while the gate is closed, as when no version waits, if it is at work.
+A released merger that is not at work is not woken until the gate opens.
+Under `work`, a released worker that is not a merger is not woken: the daemon records the hold on it, and the gate's opening starts it, or your own `legion claims resume` or `legion claims retry` starts it before that.
+Under either value the open message says `A merge the closed gate held is released.`
+
+Dispatch records your approval of a new version in the same write as that version when the version
+holds nothing new to you: your own answer to a decision block, as above, or text that is the
+approved text, byte for byte. Such a write closes and opens the gate at once, so under `work` the
+gate opens before the daemon makes most of the stops. An edit undone exactly is two writes: the
+edit closes the gate, and the undo opens it only when the undo is written. Under `work`, the edit
+stops the tree's work until the undo. To see the work hold act, write the undo only after the
+stops: up to 2 minutes after the edit.
+
+**The approval message.** While a person's approval of a root's spec stands, each model request of
+the root architect's own conversation carries the approval message. Its first sentence names the
+version and the document. The rest says that the architect's top responsibility is now to deliver
+that spec and no other, at the highest standard, and to be prepared to refuse the team's reasons to
+change it. It also says that a change to what the spec delivers goes to the person as one decision
+before any work on it, and that a requirement the work missed goes back to the work. The words are
+the daemon's (`packages/daemon/internal/prompts/approval.md`). A tree that carries a copy of another
+root's gate gets the carried form of the message. It names that root's spec at the version that
+opened the copy, says that this tree carries its work, and asks the architect to deliver what that
+spec asks of this tree.
+
+The architect's plugin, pi-legion, reads the message from the daemon
+(`POST /legion/v1/claims/approval`) when the session starts. It reads it again before the next
+request after an entry that is not the model's or a tool's enters the session: a daemon task, an
+Envoy card or a compaction summary. The first request after a new approval has the message as its
+last entry, so Oh My Pi sends it as a `system` message to a model that takes one
+([The model route](/legion/legion/running-legion/#the-model-route)). Each later request keeps the
+message at that place, with the same bytes. So the provider's prompt cache keeps the prefix, and
+the signed thinking of later replies stays bound to an unchanged prefix. After a compaction takes
+the message out, whether Oh My Pi compacts on the provider's server or in the session, the next
+request has it last again. A fresh session does the same. The session records each placed copy as
+the entry `legion-approval-sent`.
+On a model that takes no `system` message inside the conversation, pi-legion puts the message at the end of the request's top-level system prompt instead.
+No message of the conversation then holds it, and the session records the entry `legion-approval-top-level` once for each version and model.
+
+A changes request ends the approval, and a later approval replaces it. The plugin then places no
+new copy of the old version, but a copy it already placed stays where it is, because removing it
+would change the prefix of every later reply. A child's architect and the phase workers get no
+message, and nor does any architect under a deployment that gates no `spec` step.
 
 ## Handoffs on the Dispatch issue
 

@@ -130,12 +130,16 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 //
 // Each attempt first finishes the row undelivered, with one log line naming why, once the issue
 // has left merging at the row's head (mergingAt, the read row's own rule); what follows - a claim
-// that failed or retired, the design gate and the news the merger is owed, the wake and the
-// publish - is deliverHeld's.
+// that failed or retired, the news the merger is owed, the gate of a merger not at work, the wake
+// and the publish - is deliverHeld's.
 //
-// A merger the design gate holds may not know the gate closed, and woken by this message it could
-// enqueue the pull request again against the gate, which holds the merge; a merger woken before
-// what changed is recorded could enqueue it again before it reads that change.
+// The design gate holds nothing of this row for a merger at work (workflow.MergerAtWork), which no
+// value of the hold holds: a released merger at work is woken for it while the gate is closed, and
+// the merger merges. A released merger not at work is not woken while the gate is closed, under
+// either value: the row waits for the opening (deliveryWake, mergerWaitsForTheDesignGate). A
+// merger woken before what changed in the approved design is recorded could enqueue the pull
+// request again before it reads that change, so the row waits for the merger's news
+// (mergerWaitsForItsNews, which startWaitsForTheHold reads).
 func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, payload record.MergeQueueRemoval) error {
 	if r.notices == nil {
 		return errors.New("merge-queue removal executor has no Envoy publisher")
@@ -198,32 +202,44 @@ type heldMessage struct {
 // the row until a session of that role takes it: the delivery a merge-queue removal and a
 // merge-forward message share (mergeQueueRemoval, mergeForwardMessage), once each has read what
 // ends its row on its own terms. It stops nothing it reaches, as a hook prompt stops nothing. A
-// released role is woken (wakeForDelivery), and the row waits on its backoff until the woken
-// session holds the role, or, while the wake pacing holds that resume, for its turn, reading the
-// claim again at most parkedWakeBound apart (parkedWait), as it waits while the listener answers
-// that nobody holds the role (notify.ErrNoHolder) or that its holder is unresponsive
-// (notify.ErrHolderUnresponsive). A role with no claim yet, its start still owed, or with a claim
-// no launch has reached, is no end either: the row waits for the claim's first launch to register
-// its session, whatever the listener would answer, since a publish before it reaches no session of
-// the claim and a listener that takes it names no launch told.
+// released role is woken (wakeReleasedFor) unless the fence that holds its start holds it
+// (startWaitsForTheHold), and the row waits on its backoff until the woken session holds the role,
+// or, while the wake pacing holds that resume, for its turn, reading the claim again at most
+// parkedWakeBound apart (parkedWait), as it waits while the listener answers that nobody holds the
+// role (notify.ErrNoHolder) or that its holder is unresponsive (notify.ErrHolderUnresponsive). A
+// role with no claim yet, its start still owed, or with a claim no launch has reached, is no end
+// either: the row waits for the claim's first launch to register its session, whatever the
+// listener would answer, since a publish before it reaches no session of the claim and a listener
+// that takes it names no launch told.
 //
-// The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired. A reviewer whose issue pod is below the contract floor receives nothing there
-// (supervise.Deps.DeliveryWaits). A reviewer that is not released waits for replacement.
-// A released reviewer goes through the design gate and wake before the row waits for replacement.
-// A released merger is held by the rule that holds its start
-// (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
-// and a released role of another kind while the root's design gate is closed (designGateClosed):
-// such a role is neither woken nor told, and the row waits, since a role the gate holds may not
-// know the gate closed, and woken by this message it would work against the gate. A role whose
-// session holds it is told at once, gate or none, and m.delivered is logged. A reviewer is told
-// nothing by a process launched at another head than the one its record holds now: its clone
-// stands where that launch made it, so the row waits while its machine starts it again, on its
-// session, at the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
-// other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
-// prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
-// advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
-// grant denies (notify.ErrPublishDenied).
+// It reads, in this order, what ends or holds the row. The row finishes undelivered, logging
+// m.claimEnded, once the role's claim has failed or retired, since that launch will not hold its
+// role again. A reviewer whose issue pod is below the contract floor receives nothing there
+// (supervise.Deps.DeliveryWaits). A reviewer that is not released waits for replacement. A
+// released reviewer goes through the hold's fence and wake before the row waits for replacement.
+// A released role is held by the work hold's fence of its start (startWaitsForTheHold), so no
+// such message brings back a role that the hold would hold. Under `start` that fence holds no
+// role for the gate, since every running phase goes on, a merge forward asked of a released
+// implementer before merging among them. Under `work`, while the root's standing design gate is
+// closed, it holds every role the work hold holds (claim.HeldByWorkHold: every role but the
+// architect's, the controller's and the merger's). That fence holds a released merger only while
+// the news of the approved design that the merger is owed is not recorded
+// (mergerWaitsForItsNews). A role the fence holds is neither woken nor told, and the row waits.
+// The fence is read before the wake (wakeReleasedFor), which skips it for a role read here. The
+// wake reads the gate of a released merger itself, under either value (deliveryWake): a merger at
+// work (workflow.MergerAtWork) is woken while the gate is closed, and a merger not at work is
+// neither woken nor told while the gate is closed (mergerWaitsForTheDesignGate): the row waits for
+// the opening. Nor is a role the work hold holds (supervise.Claim.WorkHeld) woken: the row waits
+// for the hold's opening, which starts the role (wakeReleasedFor). A role whose session holds it,
+// and that the work hold does not hold, is told at once, gate or none, and m.delivered is logged.
+// A reviewer is told nothing by a process launched at another head than the one its record holds
+// now: its clone stands where that launch made it, so the row waits while its machine starts it
+// again, on its session, at the record's head (reviewerAtRecordedHead, supervise's
+// ReviewHeadHolds). The three other answers of the confirmed publish route keep the ordinary
+// retry, as they do for a hook prompt: a holder that did not confirm in time
+// (notify.ErrNotDelivered), one that does not advertise the delivery mode
+// (notify.ErrRefusedByHolder), and a forward the listener's own NATS grant denies
+// (notify.ErrPublishDenied).
 //
 // Each message is for the session of the role's current launch, and the listener's word is the one
 // evidence of who took it: its 200 names the session it stored the message for
@@ -260,23 +276,18 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		}
 	}
 	if held.Released() {
-		if m.role == claim.RoleMerger {
-			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
-				return err
-			}
-		} else if closed, err := r.designGateClosed(ctx, m.issue); err != nil {
-			return err
-		} else if closed {
-			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
+		if err := r.startWaitsForTheHold(ctx, m.issue, m.role, false); err != nil {
+			return fmt.Errorf("%s does not wake the released %s: %w", m.what, m.role, err)
 		}
 	}
 	// This runs before the publish, which would otherwise answer ErrNoHolder for the released
 	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
 	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
-	// whichever comes first (parkedWait).
+	// whichever comes first (parkedWait). A released role's wake skips the hold's fence, which this
+	// attempt read above (wakeReleasedFor).
 	// A released reviewer still needs this wake: its launch can record the pod that must
 	// be replaced. The floor wait blocks publication even if the wake has nothing to do.
-	if waits, turn, err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
+	if waits, turn, err := r.wakeReleasedFor(ctx, m.token, m.what, row.HeldByPause, held.Released()); err != nil {
 		if reviewerWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
 			return reviewerWait
 		}

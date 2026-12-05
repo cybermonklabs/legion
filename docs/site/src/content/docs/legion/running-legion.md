@@ -880,8 +880,8 @@ What each part is for:
   other deployment.
 - **`gates.design`**: the design gate steps, a list naming `decisions` (the root issue's decisions
   document), `criteria` (its Verification document) and `spec` (its primary document), in the
-  order a person approves them. No phase of the tree starts, no released child starts and no
-  merger merges until a person has approved the document of every step listed. A list that names
+  order a person approves them. No phase of the tree starts and no released child starts until a
+  person has approved the document of every step listed. A list that names
   `spec` and not `criteria` lets a root's architect also register the root's Verification document
   as `criteria`, and that tree then waits for that document too. The default is `[spec]`, which
   the word `root-issues` also means; the empty list `[]` skips the
@@ -890,6 +890,23 @@ What each part is for:
   resolved list at `settings.gates.design`, and the daemon publishes it onto the project's row in
   Dispatch, which `GET /api/v2/projects` (and the deprecated `GET /api/v1/projects`) answers as
   `gated_steps`.
+- **`gates.hold`**: what a new version of an approved document of a gated step holds until the gate opens again: a person approves the version, Dispatch's digest shows the approval standing for it, Dispatch carries the approval after an exact undo, or the step opens on an ancestor's approval.
+  Under both values the first phase of each issue that has not started and each merger that has not started wait.
+  A merger at work (its issue in `merging` and its claim on the current entry) goes on and merges.
+  A merger whose issue moved back out of `merging` after its claim took its last task waits too, until its claim takes the task of the current entry.
+  `start`, the default, holds nothing else; every running phase goes on.
+  Under `work`, no phase or step starts, including the retro.
+  The daemon stops each phase worker that is not a merger when its turn ends or 2 minutes after the close message reached it.
+  A stopped worker keeps its session, its phase and its task, the daemon keeps its pod,
+  and `legion claims list` shows it as `suspended:hold`. The architects go on. When the gate opens,
+  the daemon starts each worker it stopped.
+  The daemon wakes no merger for the close message under either word.
+  Any other value is refused at load:
+  `gates.hold must be start or work (got "<value>")`. A daemon release before this key refuses it
+  as an unknown key of `gates`, so set it only once the daemon carries it. `legion state --json`
+  answers the word at `settings.gates.hold`, and `legion config check` prints it as
+  `design-gate-hold=<word>`. [The design gate](/legion/legion/concepts/#the-design-gate) says what
+  each hold does.
 - **`instructions`** (optional) names a Markdown file of your standing rules (required checks,
   deploy and smoke commands, scope) that is appended to every agent's system prompt. It must hold no
   secret. The daemon reads it at boot, and again before every launch, so an edit reaches the next
@@ -1402,6 +1419,30 @@ A role whose settings name no model runs on the `default` line.
 A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the
 `default` line.
 
+A root architect's approval message ([The design gate](/legion/legion/concepts/#the-design-gate))
+reaches the model as a `system` message inside the conversation only where the model takes one.
+Oh My Pi's model catalogue gives that to Opus 4.8 and later, Fable 5 and later, Mythos 5 and later,
+Sonnet 5.5 and later, and Haiku 5.5, on the `anthropic` provider whatever its base URL, and on the
+`google-vertex` and `cloudflare-ai-gateway` providers.
+On any other model, after a fallback for example, pi-legion puts the message at the end of the request's top-level system prompt, and no message of the conversation holds it.
+On an Anthropic request, that is a new last text block of `system`.
+On a chat completion, it is the end of the last leading `system` or `developer` message.
+On a Responses request, it is the end of `instructions`, or of the last leading `developer` item.
+
+Each request of the architect's own session to such a model carries the message, the requests of a side turn and of a compaction in the session included.
+A compaction on the provider's server sends no text of pi-legion, and the next request of the conversation carries the message again.
+When such a model's answer to the first request that carried the message of a version is saved, the session records the entry `legion-approval-top-level`.
+The entry names the version, the model and the key of that answer, and the session holds one such entry for each version and model.
+pi-legion logs no line for such a model.
+When the conversation returns to a model that takes a `system` message, each copy placed before goes back to its place, with the same bytes.
+
+Oh My Pi adds a date reminder at the end of a request when the date or the working directory
+changed since the conversation's last request. On the request that places a new approval message,
+the reminder would follow that message and make it a user message. On that one request, pi-legion
+moves the reminder to where Oh My Pi puts it on the next request: right after the last message the
+session holds, before the messages added for that request alone. So the approval message stays last
+and `system`, and the next request repeats the same messages before the model's answer.
+
 ## Check and start the daemon
 
 Validate the file first. `legion config check` makes every refusal boot would make from the
@@ -1410,7 +1451,7 @@ command or writing a file:
 
 ```sh
 legion config check --config legion.yaml
-# Config OK: project=WIDGETS design-gate-steps=spec
+# Config OK: project=WIDGETS design-gate-steps=spec design-gate-hold=start
 ```
 
 Then start it:
@@ -1639,32 +1680,20 @@ Closing the terminal leaves the project without one, and the daemon logs
    issue's pod where that pod is still there, with the workspace as the issue's roles left it. Let
    the agent push before you suspend it.
 
-   **An operator's suspension holds until the operator resumes the agent.** The daemon keeps every
-   role of an open issue live and idle between phases and while the root waits on a person, until an
-   idle release of the issue's pod suspends them. A child that left the workflow and is set back to
-   `todo` gets its own architect and the agent of its first step back, on their kept sessions, at
-   its next first phase start, and each other role at the start of its phase. A claim whose session
-   supervise's `forgetSession` has dropped comes back in a new session instead. The daemon suspends
-   or ends claims when an issue leaves the workflow, when a claim moves to another tree, or, for the
-   checking role, when a look of a production check ends. Project pauses, task stops, root agent
-   exits, the controller's suspension, boot session-name conflicts and `fresh_session` also suspend
-   claims. A phase start gives its task to that live claim. The daemon also suspends each live claim
-   of an issue pod it releases as idle, and the next wake for that role resumes it. At boot the
-   daemon resumes by rule a suspended worker that still owns its issue's phase and that the daemon
-   suspended (`daemon` or `exit`), never one whose idle pod it released, which its role's next wake
-   resumes, and never an agent the operator or the project's controller suspended: a start for an
-   agent either of them holds waits instead, until a resume lifts the hold. The operator's resume
-   lifts either, and the controller's only its own. A notice for a root's architect that the
-   operator or the controller suspended waits until a resume lifts that suspension. A notice for a
-   child whose own architect is suspended, whoever suspended it, goes to the architect above that
-   child, unless the daemon only released that architect's idle pod, which the notice wakes. A drain
-   therefore ends with the operator resuming every agent they suspended, one `legion claims resume`
-   each; `legion claims list --json` names each one's `suspendedBy` (`operator`, `controller`,
-   `daemon`, `exit`, `released` for one whose idle pod the daemon released, or `unknown` for one
-   suspended before this release). A daemon suspension of a claim whose issue left the workflow
-   waits for its current turn to finish, with no stop timeout: a child parked in Dispatch (`backlog`
-   or `icebox`) stops its worker only once the worker's current turn ends, and a lingering tree's
-   claims stay suspended until the tree is re-admitted.
+   **An operator's suspension holds until the operator resumes the agent.**
+   The daemon keeps every role of an open issue live and idle between phases and while the root waits on a person, until an idle release of the issue's pod suspends them.
+   A child that left the workflow and is set back to `todo` gets its own architect and the agent of its first step back, on their kept sessions, at its next first phase start, and each other role at the start of its phase.
+   A claim whose session supervise's `forgetSession` has dropped comes back in a new session instead.
+   The daemon suspends or ends claims when an issue leaves the workflow, when a claim moves to another tree, or, for the checking role, when a look of a production check ends.
+   Project pauses, task stops, root agent exits, the controller's suspension, the work hold, boot session-name conflicts and `fresh_session` also suspend claims.
+   A phase start gives its task to that live claim.
+   The daemon also suspends each live claim of an issue pod it releases as idle, and the next wake for that role resumes it.
+   At boot the daemon resumes by rule a suspended worker that still owns its issue's phase and that the daemon suspended (`daemon` or `exit`), never one whose idle pod it released, which its role's next wake resumes, never an agent the operator or the project's controller suspended, and never a claim the work hold stopped: a start for an agent either of them holds waits instead, until a resume lifts the hold, and a start for a claim the work hold stopped waits until its tree's design gate opens or the operator resumes or retries it.
+   The operator's resume lifts either suspension, and the controller's only its own.
+   A notice for a root's architect that the operator or the controller suspended waits until a resume lifts that suspension.
+   A notice for a child whose own architect is suspended, whoever suspended it, goes to the architect above that child, unless the daemon only released that architect's idle pod, which the notice wakes.
+   A drain therefore ends with the operator resuming every agent they suspended, one `legion claims resume` each; `legion claims list --json` names each one's `suspendedBy` (`operator`, `controller`, `daemon`, `exit`, `released` for one whose idle pod the daemon released, `hold` for one the work hold stopped, or `unknown` for one suspended before this release).
+   A daemon suspension of a claim whose issue left the workflow waits for its current turn to finish, with no stop timeout: a child out of the workflow (`backlog`, `icebox` or `triage`) stops its worker only once the worker's current turn ends, and a lingering tree's claims stay suspended until the tree is re-admitted.
 
    **After the first upgrade to a release that records `suspendedBy`,** every claim already
    suspended reads `unknown`. The next phase start, re-admission and the controller keeper
@@ -2046,20 +2075,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   true for an issue that already holds its admission slot and so takes no free one; `since`,
   the moment a `returned` issue's work came back; `rootRank`, `ownRank` and `rootKey`, the two
   Dispatch ranks that placed a `starting` issue and the key of its tree root; and `reason`, the
-  sentence the block above prints. Beside them, on every issue that is not working now,
-  `why`, one answer with a `state` — `claim_stopped`, a claim nothing will wake; `waiting`, an issue
-  in the admission line, a merged issue in `verifying` whose close waits, or an issue of `admission.active` whose next change's start waits for the head its last pull request merged; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
-  holds in the workflow that stands in none of the three lists — and a `reason` sentence; an
-  issue holding an admission slot carries no `why` unless it also stands in `admission.waiting`
-  or `admission.blocked`, a stranded claim names it, or its next change's start waits for the
-  head its last pull request merged: an answered root reads `waiting`, a next change whose record
-  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose
-  worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
-  answers for, read nothing. Neither does an issue the record does not hold in the workflow. A caller from a pod whose claims record a contract below 85 is
-  served every issue without `why`, and the `waitingLine` of each member of the line with its
-  `place` and its `length` alone, and no `partPlace`. Then, for a closed
-  issue whose
-  production check is open, `check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role` —
+  sentence the block above prints.
+  Beside them, on every issue that is not working now, `why`, one answer with a `state` — `claim_stopped`, a claim nothing will wake; `held`, an issue whose phase worker the work hold holds, whose `reason` names the version that closed the gate; `waiting`, an issue in the admission line, a merged issue in `verifying` whose close waits, or an issue of `admission.active` whose next change's start waits for the head its last pull request merged; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record holds in the workflow that stands in none of the three lists — and a `reason` sentence.
+  An issue holding an admission slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, the work hold holds it, or its next change's start waits for the head its last pull request merged: an answered root reads `waiting`, a next change whose record names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one whose phase is `held` and a root whose ask a person has not answered yet, which `waitingOn` answers for, read nothing.
+  Neither does an issue the record does not hold in the workflow.
+  A caller from a pod whose claims record a contract below 85 is served every issue without `why`, and the `waitingLine` of each member of the line with its `place` and its `length` alone, and no `partPlace`.
+  Then, for an issue whose production check is open, `check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role` —
   the role the check recorded as the one that works it — `looks`,
   `lookOpen`, `lastWake` with its `kind`, `detail` and `at`, `nextWakeAt`, when the next look is
   due, and `last`), the

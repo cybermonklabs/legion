@@ -84,8 +84,9 @@ const (
 	// retroCloseRunning: the issue stands in its retro, delivered to its agent, which keeps its
 	// turn, its step row and its claim.
 	retroCloseRunning
-	// retroCloseQueued: the issue stands in its retro whose start is queued and not delivered; the
-	// task goes out with no phase on the step row the move into retro started.
+	// retroCloseQueued: the issue stands in its retro whose start is queued and not delivered, or
+	// whose agent the work hold stopped (retroAgentHeld); the task goes out with no phase on the
+	// step row the move into retro started.
 	retroCloseQueued
 )
 
@@ -118,7 +119,10 @@ func (p retroClosePlan) handsTask() bool {
 // open. An issue in its retro (not held for its children, whose retro has not started) has that
 // retro, and the close keeps it rather than owing another: running, or queued and not yet
 // delivered, as a start of the agent queued for the retro phase's work says (queuedStartActs: a
-// start queued for news alone brings it none). Its bound counts from the start of the retro's row
+// start queued for news alone brings it none). A retro whose agent the work hold stopped
+// (retroAgentHeld) is read as queued: its turn does not go on, and the hold holds no work of an
+// issue out of the workflow, so the close hands it its task, whose start ends the hold
+// (internal/daemon's startOfAHeldClaim). Its bound counts from the start of the retro's row
 // that runs now, which, in a run whose work went back from an earlier retro, is later than the
 // run's first retro start.
 func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) (retroClosePlan, error) {
@@ -163,7 +167,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return retroClosePlan{}, err
 	}
-	if queuedStartActs(run, 0, phase.Retro) {
+	if queuedStartActs(run, 0, phase.Retro) || retroAgentHeld(run) {
 		plan.kind = retroCloseQueued
 		return plan, nil
 	}
@@ -173,6 +177,200 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	plan.kind, plan.entry = retroCloseRunning, row.Entry
 	return plan, nil
+}
+
+// retroAgentHeld is whether the work hold stopped the claim of the retro's agent, run being its
+// queued rows and claim at the issue's generation: the stored claim stands suspended by the hold
+// (supervise.HoldStopped). The close spares that claim for the retro (spareRole), and the hold's
+// opening starts no claim of an issue out of the workflow (treeClaims), so the retro's turn, which
+// the hold cut, would never go on. A stop the hold holds for the agent's turn lives in the
+// machine alone, and the claim's decision makes it no more once the issue has left the workflow
+// (supervise's readHoldForStop), so that turn goes on, and the retro reads as running. A stop
+// that its decision made on a read of the issue still in the workflow, and that was written after
+// the close, gets the retro's start from the daemon's report of that stop (workHoldStopAfterLeave).
+func retroAgentHeld(run record.RoleRun) bool {
+	return run.Claim != nil && supervise.HoldStopped(run.Claim.State, run.Claim.SuspendedBy)
+}
+
+// retroStartQueued is whether a start of the retro after the close of run, by the agent whose
+// role's run this is, waits in the outbox (record.SuperviseRequest.RetroRun).
+func retroStartQueued(queued record.RoleRun, run uint64) bool {
+	return slices.ContainsFunc(queued.Queued, func(q record.QueuedSupervise) bool {
+		return q.Request.Op == "start" && q.Request.RetroRun == run
+	})
+}
+
+// workHoldStopAfterLeave is the work hold's stop of claim fact.Claim found written after its
+// issue's work stopped running again (intake.WorkHoldStopAfterLeave, record.RunsAgain): the claim's
+// decision read the issue running and made the stop, and a person's close, or the issue's entry
+// into verifying, committed while the process stopped. The hold holds no work of such an issue, so
+// no stop of the hold stands for that claim. An issue that runs again, or that the record does
+// not hold, is left as it is. An issue waiting in verifying gets the start of its production
+// check's current look where the stop cut that look (reissueLookAfterHoldStop), and each other
+// claim of it the hold stopped is started as the opening starts it, where the tree's hold no
+// longer stands (openStoppedClaimsIn): supervise reports the stop of a claim of such an issue here
+// whatever the tree's record shows, never as a stop after the opening (workHoldOpened), and so
+// nothing else starts a claim whose stop was written after the opening read it. For an issue out
+// of the workflow: a close that read the claim working found the retro of the issue's run running
+// (retroAtClose) and queued no start of it, and the hold's opening starts no claim of an issue out
+// of the workflow (treeClaims), so the retro, its turn cut, would wait for its bound and lose its
+// report. So the retro gets the start the close gives a retro whose agent the hold stopped
+// (retroCloseQueued): where its retro after the close is open with this claim as its agent, the
+// stored claim stands stopped by the hold (retroAgentHeld) and no start of that retro is queued
+// (retroStartQueued), the start that hands the agent the retro's task is queued
+// (startRetroAfterClose). That start ends the hold of the claim with the retro's task alone, after
+// an operator's task the claim kept (internal/daemon's startOfAHeldClaim,
+// supervise.Machine.EndHold). The retro keeps the record the close opened, its bound and its entry
+// among them. Any other claim is left as it is.
+//
+// This is the one statement of what ends the work hold's stop of a claim whose issue's work does
+// not run again, whether the stop was made before the issue stopped running or written after it:
+//   - the agent of the issue's open retro: the retro's start ends it (internal/daemon's
+//     startOfAHeldClaim, supervise.Machine.EndHold), the start the close queued, or for a stop
+//     written after the leave the start this handler queues;
+//   - the checking role of the issue's production check, whether the issue waits in verifying or
+//     a child's close spared that role where its pull request merged (the roles leave spares): its
+//     look's start ends it, as for the retro, the start the look queued, or for a stop written as
+//     the issue entered verifying over the look's turn the start this handler queues again. In
+//     verifying that holds while a look of the check holds, and the hold's opening gives the claim
+//     no start then (openHeldClaims, lookEndsHold); with no look that holds, the claim is as every
+//     other claim of an issue waiting in verifying;
+//   - every other claim of an issue waiting in verifying: the hold's opening starts it with the
+//     start of a claim that holds no phase (openHeldClaims), the gate's or the boot's, and for a
+//     stop written after the gate's opening read the claims this handler starts it so, unless a
+//     hold stands, when the next opening does. A next change of the issue before that start
+//     runs leaves the start at the generation it ends, so the change writes it again
+//     (StartNextChange);
+//   - every other claim of an issue out of the workflow: the leave's own row takes the stop over
+//     or retires the claim, a child's issue_close, a park's plain suspend, or a root's linger
+//     suspend (beginLinger). A root's close spares only retro agents, so its linger suspend takes
+//     over its checking role's stop too, and it runs before the look's start on the issue's one
+//     lane.
+func (e *Engine) workHoldStopAfterLeave(ctx context.Context, tx pgx.Tx, fact intake.WorkHoldStopAfterLeave) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || record.RunsAgain(*issue) {
+		return intake.Result{}, err
+	}
+	if record.InWorkflow(*issue) {
+		if err := e.reissueLookAfterHoldStop(ctx, tx, *issue, fact); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.openStoppedClaimsIn(ctx, tx, issue.Tree, fact.Version, issue.Key)
+	}
+	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil || open == nil || open.Agent != fact.Claim {
+		return intake.Result{}, err
+	}
+	role := e.retroAgentRole(*issue)
+	run, err := e.store.RoleRun(ctx, tx, open.Agent, *issue, role)
+	if err != nil || !retroAgentHeld(run) || retroStartQueued(run, open.Generation) {
+		return intake.Result{}, err
+	}
+	stood := retroStood(*issue, open.Generation)
+	rs, err := e.retroScope(ctx, tx, stood)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.startRetroAfterClose(ctx, tx, *issue, rs, role, open.Generation, pr); err != nil {
+		return intake.Result{}, err
+	}
+	e.logOnCommit(ctx, "workflow: the work hold's stop of the retro's agent was written after the close; the retro's start ends that hold",
+		"issue", issue.Key, "run", open.Generation, "agent", open.Agent, "version", fact.Version)
+	return intake.Result{}, nil
+}
+
+// reissueLookAfterHoldStop is workHoldStopAfterLeave for issue waiting in verifying, in the
+// workflow with work that does not run again (record.RunsAgain): its production check's looks run
+// there, and the hold holds none of its work. The stop of fact.Claim was decided while the issue
+// ran, and the issue entered verifying before the read after the stop's write, so the stop can
+// stand over the claim the check's current look started, its turn cut. The hold's opening gives
+// that claim no start while the look holds (openHeldClaims, lookEndsHold), so that look would wait
+// for its bound. Its start is queued again where:
+//
+//   - the check's current look holds (record.LookHolds over the check's own look and look id): an
+//     open check, its look open, with an id of its own. A check that is closed, a look that ended
+//     or a look with no id of its own leaves nothing to start, and the claim is started as every
+//     other claim the hold stopped (workHoldStopAfterLeave, openHeldClaims);
+//   - fact.Claim is the claim the look's start acts on: the check role's own token, since the
+//     start names no claim (lookStart, record.SuperviseRequest.ClaimOf);
+//   - the stored claim stands stopped by the hold (supervise.HoldStopped);
+//   - and no start of that look that holds waits in the outbox (record.Store.QueuedLookStarts): such
+//     a start ends the hold of the claim itself (internal/daemon's startOfAHeldClaim). A queued
+//     start of a look that ended, of a check a later merge replaced or with another look id does
+//     not hold, and finishes at the outbox's look fence (checkLookHolds) without ending the hold.
+//
+// The start is the look's own (lookStart): its number, its check instance, its look id and the
+// task checkTask writes now, marked as the start of a look that is open already
+// (record.SuperviseRequest.LookReissue), as the boot queues one (RepairOpenChecks): it opens no
+// look, the look keeps its wake and its bound, and a hold of the operator's or the controller's
+// makes it wait rather than end the look. It ends the hold of the claim with the look's task
+// alone, in place of the task the claim kept, whatever look that task named
+// (startOfAHeldClaim, supervise.Machine.EndHold). Each answer is one log line, which names the
+// look by its number and never its id or its task.
+func (e *Engine) reissueLookAfterHoldStop(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.WorkHoldStopAfterLeave) error {
+	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	var look supervise.CheckLook
+	var id string
+	if check != nil {
+		look, id = supervise.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, check.CurrentLookID()
+	}
+	if why := record.WhyLookDoesNotHold(&issue, check, look, id); why != "" {
+		e.logOnCommit(ctx, "workflow: the work hold's stop was written as its issue entered verifying, and no look of the issue's production check is open to start again; the claim is started as the hold's opening starts it",
+			"issue", issue.Key, "claim", fact.Claim, "version", fact.Version, "why", why)
+		return nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return err
+	}
+	token, err := claim.NewToken(project, issue.Key, check.Role)
+	if err != nil || token != fact.Claim {
+		return err
+	}
+	held, err := e.store.RoleClaims(ctx, tx, []claim.Token{token})
+	if err != nil {
+		return err
+	}
+	stored := held[token]
+	if stored == nil || !supervise.HoldStopped(stored.State, stored.SuspendedBy) {
+		return nil
+	}
+	queued, err := e.store.QueuedLookStarts(ctx, tx, issue.Key, check.Role)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(queued, func(start record.SuperviseRequest) bool {
+		return record.LookHolds(&issue, check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID)
+	}) {
+		e.logOnCommit(ctx, "workflow: the work hold's stop of the checking role was written as its issue entered verifying; the look's queued start ends that stop",
+			"issue", issue.Key, "look", check.Looks, "role", check.Role, "version", fact.Version)
+		return nil
+	}
+	checks, err := e.lookChecks(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	start := lookStart(issue, *check, checks)
+	start.LookReissue = true
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
+		return err
+	}
+	kept := "no task"
+	if stored.Pending != nil {
+		if kept = record.WhyLookDoesNotHold(&issue, check, stored.Pending.CheckLook, stored.Pending.LookID); kept == "" {
+			kept = "the look's own task"
+		}
+	}
+	e.logOnCommit(ctx, "workflow: the work hold's stop of the checking role was written as its issue entered verifying; the look's start is queued again, and it ends that stop",
+		"issue", issue.Key, "look", check.Looks, "role", check.Role, "version", fact.Version, "kept", kept)
+	return nil
 }
 
 // openRetroAfterClose opens the retro plan names on issue's run, in the close's transaction and
@@ -233,6 +431,19 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if !plan.handsTask() {
 		return nil
 	}
+	return e.startRetroAfterClose(ctx, tx, issue, rs, plan.role, plan.run, pr)
+}
+
+// startRetroAfterClose queues the start that hands the agent of the retro after issue's close, of
+// role, the task of the retro of run (retroAfterCloseTask): rs is the scope of the issue as it
+// stood in that retro (retroScope, on retroStood), whose walk is of its run, and pr the issue's
+// pull request row, nil for none. The task is composed with the walk's task standing at the retro
+// (retroWalk). The start names the run and no phase, at the issue's generation,
+// as a production check's look names its check, and the outbox fences it on the run's open retro.
+// It is the one writer of that start: the close's (openRetroAfterClose), and the stop of the
+// retro's agent written after the close (workHoldStopAfterLeave).
+func (e *Engine) startRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, rs TaskScope, role claim.Role, run uint64,
+	pr *record.PullRequest) error {
 	rs.walk = retroWalk(rs.walk)
 	at, err := e.standingPart(ctx, tx, rs, nil)
 	if err != nil {
@@ -242,8 +453,8 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return err
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation,
-		RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic)})
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Generation: issue.Generation,
+		RetroRun: run, Task: retroAfterCloseTask(rs.issue, at, pr, topic)})
 }
 
 // taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its
