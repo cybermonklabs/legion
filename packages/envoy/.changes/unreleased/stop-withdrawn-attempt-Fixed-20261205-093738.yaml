@@ -3,6 +3,8 @@ body: |-
   Stop records message withdrawals on the newest delivery attempt to the session
   that existed when Stop was pressed. Retries created after the press keep their
   acceptance and are not marked withdrawn, even when the Stop answer arrives late.
+  The press time comes from the database, so host clock skew cannot skip a
+  pre-press attempt or mark a post-press retry withdrawn.
 time: 2026-12-05T09:37:38Z
 custom:
     Issue: stop-withdrawn-attempt

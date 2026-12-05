@@ -39,6 +39,9 @@ export const AGENT_STREAM_REPLAY_TIMEOUT_MS = 2_000;
 /** How long Dispatch waits for a stop answer. */
 export const AGENT_STREAM_INTERRUPT_ANSWER_MS = 5_000;
 
+/** How long Dispatch collects late stop answers after the answer deadline. */
+export const AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS = 60_000;
+
 /**
  * Caps for the live stream and its stop protocol. NATS refuses a payload over 1 MiB, and
  * a tool that reads a large file would otherwise re-send it on every snapshot.

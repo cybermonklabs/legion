@@ -1,6 +1,7 @@
 package api
 
 //ci:reads packages/contracts/fixtures/agent-stream-stop.json TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession
+//ci:reads packages/contracts/fixtures/agent-interrupt-no-answer.json stopNoAnswerCause
 
 import (
 	"context"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -143,11 +145,35 @@ func expectStopRefusal(t *testing.T, response *httptest.ResponseRecorder, code a
 	}
 }
 
-func expectStopCause(t *testing.T, response *httptest.ResponseRecorder, cause string) {
+func stopNoAnswerCause(t *testing.T, name string) string {
 	t.Helper()
+	raw, err := os.ReadFile("../../../../contracts/fixtures/agent-interrupt-no-answer.json")
+	if err != nil {
+		t.Fatalf("read Stop no-answer fixture: %v", err)
+	}
+	var cases []struct {
+		Name  string                         `json:"name"`
+		Valid bool                           `json:"valid"`
+		Value agentInterruptNoAnswerResponse `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatalf("decode Stop no-answer fixture: %v", err)
+	}
+	for _, row := range cases {
+		if row.Name == name && row.Valid && row.Value.Cause != "" {
+			return row.Value.Cause
+		}
+	}
+	t.Fatalf("Stop no-answer fixture has no valid cause for %q", name)
+	return ""
+}
+
+func expectStopCause(t *testing.T, response *httptest.ResponseRecorder, name string) {
+	t.Helper()
+	want := stopNoAnswerCause(t, name)
 	got := decodeBody[map[string]any](t, response)["cause"]
-	if got != cause {
-		t.Fatalf("stop cause = %v, want %s in %s", got, cause, response.Body)
+	if got != want {
+		t.Fatalf("stop cause = %v, want %s in %s", got, want, response.Body)
 	}
 }
 
@@ -416,7 +442,7 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				served := register(http.NewServeMux(), lifetime, Deps{AgentStream: source, Clock: fake})
 				outcome := make(chan error, 1)
 				go func() {
-					_, err := served.waitForAgentStop(t.Context(), model.Actor{}, interruptTestSession, "pending", start)
+					_, err := served.waitForAgentStop(t.Context(), model.Actor{}, interruptTestSession, "pending", start, start)
 					outcome <- err
 				}()
 				reply := testwait.Receive(t, "the pending Stop's reply context", pending)
@@ -497,7 +523,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			response := httptest.NewRecorder()
 			returned := make(chan struct{})
 			deadline := fake.Now().Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
-			cutoff := deadline.Add(time.Minute)
+			cutoff := deadline.Add(lateStopAnswerWindow)
 			defer fake.Set(cutoff)
 			go func() {
 				defer close(returned)
@@ -553,7 +579,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 				t.Fatalf("initial Stop log = %v, want one line", initial)
 			}
 			expectStopLog(t, initial[0], map[string]any{
-				"turn_id": turn, "session_id": interruptTestSession, "person": "alice", "cause": "timeout",
+				"turn_id": turn, "session_id": interruptTestSession, "person": "alice", "cause": stopNoAnswerCause(t, "timeout"),
 				"outcome": "no_answer", "withdrawn_recorded": float64(0), "withdrawn_skipped": float64(0),
 			})
 			if row.expired || row.afterShutdown {
@@ -607,7 +633,7 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 	handler, database, _ := newTestServer(t, testServerOptions{agentStream: source, clock: fake})
 	absent := postInterrupt(t, handler, "absent")
 	expectStopRefusal(t, absent, apicode.AgentNoAnswer, "no session is listening")
-	expectStopCause(t, absent, "no_responder")
+	expectStopCause(t, absent, "no responder")
 	_, cases := agentstreamtest.StopCases(t)
 	for _, row := range cases {
 		if !row.Valid {
@@ -615,7 +641,7 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 				stream.SetInterrupt(interruptTestSession, agentstream.Frame(row.Value))
 				unreadable := postInterrupt(t, handler, "unreadable")
 				expectStopRefusal(t, unreadable, apicode.AgentNoAnswer, "invalid stop answer")
-				expectStopCause(t, unreadable, "unreadable")
+				expectStopCause(t, unreadable, "unreadable answer")
 			})
 		}
 	}
@@ -844,6 +870,26 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 
 func TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry(t *testing.T) {
 	t.Parallel()
+	testStopPreservesAnAcceptedRetry(t, 0)
+}
+
+func TestAStopUsesTheDatabasePressTimeDespiteHostClockSkew(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		skew time.Duration
+	}{
+		{name: "host behind database", skew: -24 * time.Hour},
+		{name: "host ahead of database", skew: 24 * time.Hour},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testStopPreservesAnAcceptedRetry(t, row.skew)
+		})
+	}
+}
+
+func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
+	t.Helper()
 	for _, row := range []struct {
 		name string
 		late bool
@@ -866,8 +912,12 @@ func TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry(t *testi
 				t.Fatalf("initial attempt = %+v, want unaccepted, unwithdrawn attempt 1", first)
 			}
 			started := databaseClock(t, database)
-			fake.Set(started)
-			deadline := started.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+			hostStarted := started.Add(hostSkew)
+			fake.Set(hostStarted)
+			if hostSkew < 0 && !message.Deliveries[0].CreatedAt.After(hostStarted) {
+				t.Fatalf("pre-press attempt = %+v, want created after the skewed host's %v", message.Deliveries[0], hostStarted)
+			}
+			deadline := hostStarted.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
 			cutoff := deadline.Add(lateStopAnswerWindow)
 			defer fake.Set(cutoff)
 			request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: turn}, "alice")
@@ -889,6 +939,9 @@ func TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry(t *testi
 			retried := decodeBody[model.MessageDelivery](t, retry)
 			if retried.Attempt != 2 || retried.SessionID != interruptTestSession || !retried.CreatedAt.After(started) {
 				t.Fatalf("retry = %+v, want attempt 2 to the same session created after %v", retried, started)
+			}
+			if hostSkew > 0 && !retried.CreatedAt.Before(hostStarted) {
+				t.Fatalf("post-press retry = %+v, want created before the skewed host's %v", retried, hostStarted)
 			}
 			accept := acceptDelivery(t, handler, message.ID, 2, interruptTestSession)
 			if accept.Code != http.StatusOK {
@@ -1230,7 +1283,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		{"person", "", "person-turn", "stopped", 1, 1, nil},
 		{"agent", "acting-session", "agent-turn", "stopped", 0, 2, nil},
 		{"person", "", "bad-answer", "no_answer", 0, 0, map[string]any{
-			"cause": "unreadable", "session_plugin_error": "registry read failed",
+			"cause": stopNoAnswerCause(t, "unreadable answer"), "session_plugin_error": "registry read failed",
 			"session_plugin": "", "session_plugin_version": "",
 		}},
 		{"person", "", "record-failure", "stopped", 0, 0, map[string]any{"record_error": true}},
@@ -1280,7 +1333,7 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 		}
 		outcome := make(chan result, 1)
 		go func() {
-			frame, err := served.waitForAgentStop(t.Context(), model.Actor{}, interruptTestSession, "in-time", start)
+			frame, err := served.waitForAgentStop(t.Context(), model.Actor{}, interruptTestSession, "in-time", start, start)
 			outcome <- result{frame, err}
 		}()
 		testwait.Receive(t, "the Stop request to reach the session", asked)

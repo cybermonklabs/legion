@@ -31,18 +31,25 @@ type agentInterruptResponse struct {
 }
 
 type agentInterruptNoAnswerResponse struct {
-	Code  string `json:"code"`
+	Code  string `json:"code" enum:"AGENT_NO_ANSWER"`
 	Error string `json:"error"`
-	Cause string `json:"cause"`
+	Cause string `json:"cause,omitempty" enum:"no_responder,timeout,unreadable"`
 }
 
-const lateStopAnswerWindow = time.Minute
+const lateStopAnswerWindow = time.Duration(contracts.AgentStreamInterruptLateAnswerMS) * time.Millisecond
 
 func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	clock := s.clock()
 	started := clock.Now()
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
+		return
+	}
+	ctx := outlivingTheClient(r)
+	// Delivery attempts are stamped by the database, not this host's clock.
+	var pressedAt time.Time
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&pressedAt); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read stop press time: %w", err))
 		return
 	}
 	sessionID, problem := agentStreamSessionID(r.PathValue("session_id"))
@@ -64,8 +71,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := outlivingTheClient(r)
-	frame, err := s.waitForAgentStop(ctx, actor, sessionID, input.TurnID, started)
+	frame, err := s.waitForAgentStop(ctx, actor, sessionID, input.TurnID, started, pressedAt)
 	elapsed := clock.Now().Sub(started)
 
 	outcome, cause := "no_answer", ""
@@ -103,7 +109,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
 		defer cancelWrite()
 		var withdrawn []string
-		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, started)
+		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, pressedAt)
 		if err != nil {
 			recordError = true
 			s.writeHandlerError(w, r, err)
@@ -119,7 +125,7 @@ func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message
 	WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})
 }
 
-func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started time.Time) (agentstream.Frame, error) {
+func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, pressedAt time.Time) (agentstream.Frame, error) {
 	clock := s.clock()
 	deadline := clock.Now().Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
 	wait, cancelWait := clock.WithDeadline(ctx, deadline)
@@ -171,7 +177,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 		defer stopCancelLate()
 		// A ready late answer can win the select against shutdown.
 		if s.lifetime.Err() == nil {
-			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, started, cutoff)
+			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, started, pressedAt, cutoff)
 		}
 	})
 	go func() {
@@ -186,7 +192,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	}
 }
 
-func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, frame agentstream.Frame, started, cutoff time.Time) {
+func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, frame agentstream.Frame, started, pressedAt, cutoff time.Time) {
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
 	clock := s.clock()
 	now := clock.Now()
@@ -201,7 +207,7 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 		// This is not the keyed handler's commit. It must not share the
 		// handler's connection mark or try to change its already decided answer.
 		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
-		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, started)
+		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, pressedAt)
 		cancelWrite()
 	}
 	s.logAgentStop(ctx, "dispatch: late agent stop answer", actor, sessionID, turnID, string(answer.Outcome), "", now.Sub(started), counts, err != nil)
@@ -251,7 +257,7 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 // recordWithdrawals preserves the session's order for the response. The database takes locks
 // independently of that order: issue owners first (as message corrections and retries do), then
 // message rows by ID. The latest attempt at the press is read after those locks are held.
-func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, started time.Time) ([]string, withdrawalCounts, error) {
+func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time) ([]string, withdrawalCounts, error) {
 	withdrawn := make([]string, 0, len(ids))
 	counts := withdrawalCounts{skipped: len(ids)}
 	if len(ids) == 0 {
@@ -312,7 +318,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 			order by attempt desc limit 1
 		) d
 		order by wanted.position
-	`, valid, sessionID, started)
+	`, valid, sessionID, pressedAt)
 	if err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
 	}
