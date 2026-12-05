@@ -1,0 +1,68 @@
+wrapped-frozen	.github/workflows/ci-caches-changes.yaml:71	run: .github/scripts/install-frozen-bun.sh 95
+wrapped-frozen	.github/workflows/ci-job-broker-client.yaml:42	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-claude-envoy.yaml:46	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-conflicts-script.yaml:42	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-contracts.yaml:39	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-dispatch-two-builds.yaml:228	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-dispatch-two-builds.yaml:565	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-dispatch-ui.yaml:59	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-dispatch-ui.yaml:154	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-envoy-client.yaml:39	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-envoy-e2e-local.yaml:61	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-envoy-go-build.yaml:130	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-envoy-go-checks.yaml:67	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-envoy-session-stall.yaml:68	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-lint.yaml:226	run: .github/scripts/install-frozen-bun.sh 90
+lockfile-only	.github/workflows/ci-job-lint.yaml:247	bun install --lockfile-only
+wrapped-frozen	.github/workflows/ci-job-pi-envoy.yaml:72	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-pi-legion.yaml:143	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-pi-legion.yaml:202	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-pi-shared.yaml:39	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-plugin-pack.yaml:107	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-plugin-pack.yaml:238	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-proof-sdk-offline.yaml:142	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-proof-sdk-offline.yaml:152	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-test-fixtures.yaml:42	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-test.yaml:121	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci-job-test.yaml:736	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/ci.yaml:209	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/dispatch-browser-nightly.yaml:165	run: .github/scripts/install-frozen-bun.sh 105
+wrapped-frozen	.github/workflows/dispatch-browser.yaml:118	run: .github/scripts/install-frozen-bun.sh 105
+wrapped-frozen	.github/workflows/dispatch-browser.yaml:193	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/dispatch-browser.yaml:357	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/dispatch-browser.yaml:461	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/dispatch-browser.yaml:586	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/dispatch-browser.yaml:695	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/dispatch-browser.yaml:790	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/dispatch-unit-repeat.yaml:182	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/docs-site.yaml:130	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/e2e.yaml:178	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/release-envoy-listener.yaml:141	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/release-envoy-listener.yaml:234	run: .github/scripts/install-frozen-bun.sh 100
+wrapped-frozen	.github/workflows/release.yaml:353	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/release.yaml:487	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/workflows/release.yaml:624	run: .github/scripts/install-frozen-bun.sh 90
+wrapped-frozen	.github/scripts/ci-filters-generate.sh:175	(cd "$scratch/base" && "$head_root/.github/scripts/install-frozen-bun.sh" "$bound" >/dev/null 2>&1)
+not-hosted	.github/scripts/ci-reads-convert:842	after a frozen `bun install` there gives the listed blocks that tree's own node_modules, whose
+not-hosted	.github/scripts/ci-reads-convert:856	return None, f"`bun install --frozen-lockfile` ran past {INSTALL_SECONDS} s in a checkout of {rev}"
+not-hosted	.github/scripts/ci-reads-convert:858	return None, (f"`bun install --frozen-lockfile` exited {install.returncode} in a checkout of {rev}:\n"
+not-hosted	.github/scripts/ci-reads-convert:883	"node_modules too: `bun install`)")
+wrapped-frozen	.github/scripts/install-frozen-bun.sh:16	command=(bun install --frozen-lockfile "$@")
+wrapped-frozen	packages/envoy/scripts/build-dispatch-build.sh:143	(cd -- "$src" && "$root/.github/scripts/install-frozen-bun.sh" 90) ||
+not-hosted	packages/pi-legion/scripts/skill-scenarios/label-checkouts.sh:66	head_install=$(cd "$head/head" && bun install --force 2>&1) ||
+not-hosted	packages/pi-legion/scripts/skill-scenarios/label-checkouts.sh:83	log=$(cd "$checkout" && bun install --force 2>&1) || refuse "bun install --force failed in $label's checkout: $log"
+not-hosted	packages/pi-legion/scripts/skill-scenarios/scored-job.sh:234	(cd "$root" && bun install --frozen-lockfile) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+not-hosted	packages/pi-legion/scripts/skill-scenarios/scored-job.sh:236	[ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+not-hosted	packages/pi-legion/scripts/skill-scenarios/scored-job.sh:268	(cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+not-hosted	scripts/e2e/busy-relaunch-delivery.sh:178	(cd "$base_work" && bun install --frozen-lockfile) >"$base_evidence/bun-install.log" 2>&1 ||
+not-hosted	scripts/e2e/claude-backend-tmux.sh:1254	(cd "$root" && bun install --frozen-lockfile >/dev/null)
+not-hosted	scripts/e2e/clean-session-stop-tmux.sh:707	(cd "$root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install.log" 2>&1 ||
+non-frozen	scripts/e2e/dispatch-broker.sh:88	(cd "$root" && bun install) || fail "bun install at $root failed"
+not-hosted	scripts/e2e/dispatch-session-settings.sh:201	(cd "$root" && bun install --frozen-lockfile >"$evidence/logs/bun-install.log" 2>&1) || fail "bun install failed; see $evidence/logs/bun-install.log"
+not-hosted	scripts/e2e/envoy-session-delivery.sh:556	(cd "$tree" && bun install --frozen-lockfile) >"$work/logs/bun-install.log" 2>&1 ||
+not-hosted	scripts/e2e/envoy-session-delivery.sh:559	(cd "$plugins_tree" && bun install --frozen-lockfile) >"$work/logs/bun-install-plugins.log" 2>&1 ||
+not-hosted	scripts/e2e/envoy-session-delivery.sh:614	(cd "$before_tree" && bun install --frozen-lockfile) >"$work/logs/bun-install-before.log" 2>&1 ||
+not-hosted	scripts/e2e/envoy-session-states.sh:687	(cd "$root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install.log" 2>&1 ||
+not-hosted	scripts/e2e/left-session-claims.sh:161	(cd "$base_work" && bun install --frozen-lockfile) >"$base_evidence/bun-install.log" 2>&1 ||
+wrapped-frozen	scripts/e2e/lib/live-rig.sh:314	"$root/.github/scripts/install-frozen-bun.sh" 90 --ignore-scripts --filter './' --filter './packages/contracts') \
+# 0 unwrapped frozen bun installs (67 total)

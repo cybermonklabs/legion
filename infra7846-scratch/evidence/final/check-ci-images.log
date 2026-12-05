@@ -1,0 +1,212 @@
+case: a tree whose every image is a row of .github/ci-images.yaml
+  PASS: the tree mode exits 0
+  PASS: says how many rows it read
+  PASS: counts the reach
+  PASS: the package mode exits 0
+  PASS: says what the package holds
+case: each mode runs its own half
+  PASS: the tree mode refuses the reference
+  PASS: naming the registry it found
+  PASS: and reads the package for no row
+  PASS: the package mode passes the same tree
+  PASS: naming that reference nowhere
+  PASS: and reads the package once per row
+case: rule 1 — a row this check cannot read
+  PASS: a row with no tag fails
+  PASS: says why a tag is needed
+  PASS: names the row
+  PASS: an empty tag fails too
+  PASS: names the row
+  PASS: a digest that is not 64 hex characters fails
+  PASS: says what to run
+case: rule 2 — two rows naming one digest, or one tag
+  PASS: a second row on one digest fails
+  PASS: says why one digest is one row
+  PASS: a second row on one tag fails
+  PASS: says the copy would move the tag
+case: rule 2 — a tag that is not the one its row's upstream and digest give it
+  PASS: a tag without those characters fails
+  PASS: names the tag it read
+  PASS: and the tag the row should carry
+  PASS: a tag that ends with them and names another image fails
+  PASS: naming the whole tag the rule gives it
+  PASS: a row whose upstream names no tag fails the same way
+  PASS: and is named the digest alone
+case: a row this repository builds, and the job that runs in it
+  PASS: the tree mode exits 0
+  PASS: counts the built row with the rest
+  PASS: the package mode exits 0
+  PASS: and reports it held like the others
+case: rule 8 — a built row naming a Dockerfile the build workflow does not build
+  PASS: fails
+  PASS: names the file the row gives and the one that workflow builds
+  PASS: and says nothing builds the row
+case: rule 10 — two Dockerfiles of one directory are two recipes
+  PASS: the two Dockerfiles of one directory hash to two recipes
+  PASS: fails
+  PASS: naming the recipe the row's own Dockerfile gives
+  PASS: and the sha256 the published image carries
+case: rule 10 — a built row whose image was built from the recipe this tree holds
+  PASS: the package mode exits 0
+  PASS: and counts the built row it compared
+case: rule 10 — a built row whose image was built from another Dockerfile
+  PASS: the edit moved the recipe's hash
+  PASS: fails
+  PASS: names the recipe and the sha256 this tree holds
+  PASS: and the sha256 the published image carries
+  PASS: and the remedy
+  PASS: and the tree mode passes the same tree
+case: rule 10 — a built row whose image was built by another build workflow
+  PASS: the workflow edit moved the recipe's hash
+  PASS: fails
+  PASS: names the recipe and the sha256 this tree holds
+  PASS: and says a file of the recipe changed with no build behind it
+case: rule 10 — a built row whose context directory grew a file
+  PASS: the new context file moved the recipe's hash
+  PASS: fails
+  PASS: naming the recipe this tree holds
+case: rule 10 — a tree holding no build workflow
+  PASS: fails
+  PASS: names the workflow that is gone
+  PASS: without a traceback
+case: rule 10 — a stand-in that answers for the manifest and not for the label
+  PASS: fails
+  PASS: names the stand-in and what it left out
+  PASS: and says how to answer for the label
+  PASS: and holds the row to the recipe this tree holds
+case: a row carrying both upstream: and built:
+  PASS: fails
+  PASS: says a row is one kind or the other
+  PASS: and why both cannot stand
+case: a row carrying neither upstream: nor built:
+  PASS: fails
+  PASS: names both keys
+  PASS: and says what each of them is
+case: a built row whose tag is not its Dockerfile's name and the digest
+  PASS: fails
+  PASS: names the tag the rule gives it
+  PASS: and what to name the row
+case: a built row whose Dockerfile this tree does not hold
+  PASS: fails
+  PASS: names the path it looked for
+  PASS: and says nothing builds the row
+case: rule 3 — a version pinned elsewhere that no row carries
+  PASS: a tree whose every bun row moved off the pin fails
+  PASS: names the pin
+  PASS: and the row it wants
+  PASS: and the order of a bump
+  PASS: a tree whose golang row is not the pinned release fails
+  PASS: names the pin
+  PASS: and what to write
+  PASS: a row for the next Bun and Go, beside the pinned rows, passes
+case: rule 4 — a reference on another registry
+  PASS: a docker.io reference fails
+  PASS: names the registry it found
+  PASS: and the one package
+case: rule 5 — a reference that is not pinned by digest
+  PASS: a tagged reference fails
+  PASS: says a tag can move
+  PASS: names the service and its line
+  PASS: a tagged literal in the action's images input fails
+  PASS: names the action input and the unpinned line
+  PASS: says a tag can move
+  PASS: an unreadable image supplied through an expression fails
+  PASS: names the action input and asks for a digest
+case: rule 6 — a reference whose digest no row holds
+  PASS: a digest outside the file fails
+  PASS: names the file to add it to
+  PASS: and the line to edit
+  PASS: a container on a digest outside the file fails
+  PASS: names the container it read
+case: rule 7 — a reference on a golang row at another version than ARG GO_VERSION
+  PASS: a FROM on the other golang row fails
+  PASS: names the row and the Go it copies
+  PASS: and the ARG it disagrees with
+  PASS: and the line of the FROM
+  PASS: the ARG and the FROM moved together passes
+  PASS: a FROM on the short-spelled other golang row fails
+  PASS: names that row and the Go it copies
+  PASS: and rule 3 reads the pinned row under its short spelling
+case: rule 9 — a row the package does not hold
+  PASS: a row ghcr.io answers 404 for fails
+  PASS: names the row and the status
+  PASS: and says what copies it
+  PASS: a 404 on a digest no row holds changes nothing
+case: a docker command whose image this check cannot read
+  PASS: a variable from nowhere fails
+  PASS: says what to do with it
+case: an IMAGE_FROM entry no docker command uses
+  PASS: fails
+  PASS: names the variable
+  PASS: says what to delete
+case: an IMAGE_FROM expression is only part of the pull input
+  PASS: fails
+  PASS: rejects the expression line as an unreadable image
+  PASS: names the unused step input, its source, and what to delete
+case: a FROM that is neither a stage nor an ARG
+  PASS: fails
+  PASS: names the ARG it wanted
+case: a FROM on an ARG whose default is a third-party image
+  PASS: a third-party default fails
+  PASS: names the image the build fetches
+case: a file of the `no CI job runs it` ground, moved into CI's reach
+  PASS: fails
+  PASS: says a CI job runs it
+  PASS: and names the line
+case: a file of the `it fetches nothing` ground, moved into CI's reach
+  PASS: fails
+  PASS: says a CI job runs it
+case: a new file naming mirror.gcr.io that is in neither list
+  PASS: fails
+  PASS: names the file and the line
+  PASS: says it is in neither list
+  PASS: and names both grounds
+case: an exception the tree outgrew
+  PASS: fails
+  PASS: names the file
+  PASS: says what to delete
+case: a file of CI's reach that is gone
+  PASS: fails
+  PASS: says the list names it
+case: a workflow spelled .yml, which neither glob reads
+  PASS: fails
+  PASS: says to rename it
+case: .github/ci-images.yaml itself
+  PASS: a missing file fails
+  PASS: says what it is for
+  PASS: another registry in the file itself fails
+  PASS: names the one every consumer reads
+  PASS: a file that is not YAML fails
+  PASS: names the file, without a traceback
+  PASS: no traceback
+case: a call that names no mode, and one that names both
+  PASS: no mode fails
+  PASS: naming the tree mode
+  PASS: and the package mode
+  PASS: both modes in one call fails
+  PASS: naming them
+case: the repository's own tree, in the package mode
+  PASS: the real tree passes the package mode, with every row held
+  PASS: says so
+  PASS: and compared its built row
+case: the package mode's manifest read answered 502 reads again
+  PASS: exits 0 after retrying the 502 manifest HEAD
+  PASS: read the NATS manifest twice (502 then 200)
+case: its token read answered 404 makes one request
+  PASS: exits 1 on token 404
+  PASS: makes exactly one token request and sleeps nothing
+case: its crane config answered manifest unknown makes one call
+  PASS: exits 1 when crane config answers manifest unknown
+  PASS: calls crane config exactly once with no sleep
+  PASS: names MANIFEST_UNKNOWN in the failure
+case: the package mode outlasts a 60-s outage of the registry
+  PASS: exits 0 after outlasting 60 stand-in seconds of 502s
+  PASS: sent five HEAD requests across 75 stand-in seconds
+case: a row it still cannot read is reported as today
+  PASS: exits 1 after exhausting the 120-s window
+  PASS: sent six HEAD requests across the 120-s window
+  PASS: reports the unreadable row as today
+
+---
+Results: 165 passed, 0 failed
+PASS: check-ci-images.sh

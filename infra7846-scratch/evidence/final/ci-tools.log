@@ -1,0 +1,414 @@
+/legion/workspaces/cybermonklabs/legion/infra-7846/.github/scripts/ci-tools.test.sh: line 330: --max-time: command not found
+case: github-release — the primary serves the bytes
+  PASS: exits 0
+  PASS: the destination holds the bytes
+  PASS: names the source that served them
+  PASS: read the release asset
+  PASS: and read no second source
+  PASS: and left no temporary file
+case: the retry ladder every fetch is made under
+  PASS: the fetch exits 0, so the record is that primary's own call
+  PASS: the whole record is the pinned ladder with the row's own bound, this run's temporary file and the URL the seam built
+  PASS: a second row, whose bound the manifest writes another value of, exits 0 too
+  PASS: that row's bound is another than the first row's
+  PASS: and its record carries that bound and that row's own URL, so --max-time follows the row
+  PASS: and neither fetch left a temporary file
+case: CI_TOOLS_RETRY_WINDOW shortens the window a ladder starts new attempts in
+  PASS: the fetch exits 0
+  PASS: and its record is the pinned ladder with --retry-max-time 45
+case: a CI_TOOLS_RETRY_WINDOW out of range is refused by name and makes no request
+  PASS: 29: the fetch fails
+  PASS: 29: names the variable, its value and the range
+  PASS: 29: no source was asked
+  PASS: 29: and nothing was installed
+  PASS: 121: the fetch fails
+  PASS: 121: names the variable, its value and the range
+  PASS: 121: no source was asked
+  PASS: 121: and nothing was installed
+  PASS: 4m: the fetch fails
+  PASS: 4m: names the variable, its value and the range
+  PASS: 4m: no source was asked
+  PASS: 4m: and nothing was installed
+  PASS: 045: the fetch fails
+  PASS: 045: names the variable, its value and the range
+  PASS: 045: no source was asked
+  PASS: 045: and nothing was installed
+case: ghcr-mirror — the primary refuses and the copy serves the bytes
+  PASS: exits 0
+  PASS: the destination holds the bytes
+  PASS: says the primary did not serve them
+  PASS: names the source that did
+  PASS: asked the package for an anonymous pull token
+  PASS: and for the blob the digest names
+  PASS: the blob request carried the pull token as its bearer
+  PASS: the last call curl was handed is the blob request
+  PASS: and none of its arguments holds the token, which it read on standard input
+  PASS: and left no temporary file
+case: ghcr-mirror — the package answers the blob with a redirect to another origin
+  PASS: exits 0
+  PASS: the destination holds the bytes
+  PASS: names the copy as the source that served them
+  PASS: the blob request carried the pull token to the package
+  PASS: the store was asked for the blob once, with no Authorization header
+  PASS: by a call handed the pinned ladder, the protocols it may use and the store's address alone
+  PASS: and left no temporary file
+case: ghcr-mirror — a blob redirect to an address that is not https is refused
+  PASS: a 307 to file:///etc/hostname fails
+  PASS: and names the redirect it refused, by its scheme and host alone
+  PASS: and the scheme it reads a store at
+  PASS: and nothing is at the destination
+  PASS: and no temporary file is left
+  PASS: a 307 to gopher://127.0.0.1:1/1x fails
+  PASS: and names the redirect it refused, by its scheme and host alone
+  PASS: and the scheme it reads a store at
+  PASS: and nothing is at the destination
+  PASS: and no temporary file is left
+  PASS: a 307 to an http store, without CI_TOOLS_REDIRECT_HTTP, fails
+  PASS: and names that redirect
+  PASS: and the store was asked nothing
+  PASS: and nothing is at the destination
+case: a token request the package answers with a redirect to another origin
+  PASS: fails
+  PASS: names the status and the origin it pointed at
+  PASS: the package was asked, with the credential
+  PASS: the other origin was asked nothing
+  PASS: and left no temporary file
+case: a token request redirected elsewhere, under a .curlrc that names location-trusted
+  PASS: fails
+  PASS: names the status and the origin it pointed at
+  PASS: the other origin was asked nothing
+case: ci_tools_registry_head — a HEAD the package answers, and one it redirects to the store
+  PASS: a blob the package holds answers 200
+  PASS: to a HEAD that carried the token as its bearer
+  PASS: and the answer's headers are in the file it was given
+  PASS: a redirect to the store that holds the blob reads the store's 200
+  PASS: the package was asked again with the token
+  PASS: the store was asked once, with no Authorization header
+  PASS: by a call handed the protocols it may use and the store's address, and no header
+  PASS: and the headers file holds the store's answer, the blob's own length
+  PASS: a redirect that names no address exits 0, so the caller reads its status
+  PASS: and prints that status beside a refusal that names it
+  PASS: and the store was asked nothing more
+  PASS: and nothing is left under the runner's temporary directory
+  PASS: a redirect to a file:// address prints its status beside a refusal that names it
+  PASS: and the store was asked nothing more
+  PASS: under a .curlrc that names location-trusted, the redirect to the store reads its 200
+  PASS: and the store was asked once more, again with no Authorization header
+case: github-release — a release asset that redirects to another origin
+  PASS: exits 0
+  PASS: the destination holds the bytes
+  PASS: names the primary as the source that served them
+  PASS: the release host was asked for the asset
+  PASS: and the origin it redirected to served it
+  PASS: and no second source was read
+  PASS: and left no temporary file
+case: github-release — the primary serves one byte changed
+  PASS: fails
+  PASS: names the source and both digests
+  PASS: the second source was not read
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: ghcr-mirror — the copy serves one byte changed
+  PASS: fails
+  PASS: names the source and both digests
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: both sources refuse
+  PASS: fails
+  PASS: names both sources and what each did
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: github-release — the primary's fetch cannot write the file this run gave it
+  PASS: fails
+  PASS: names this run and the file, and claims nothing of any source
+  PASS: and says of no source that it did not serve the bytes
+  PASS: curl asked the origin for the release asset
+  PASS: and the second source was never read
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: github-release — ci_tools_fetch_primary cannot write the file this run gave it
+  PASS: fails
+  PASS: is refused in the words the primary's write error is refused in
+  PASS: and says of no source that it did not serve the bytes
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: github-release — the second source's own fetch cannot write it either
+  PASS: fails
+  PASS: is refused in the words the primary's write error is refused in
+  PASS: and says of no source that it served nothing
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: github-release — a destination that fills part way through the write
+  PASS: fails
+  PASS: is refused in the words every write error of this run is refused in
+  PASS: the release asset was asked for
+  PASS: and the second source was never read
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: github-release — a primary that does not serve the bytes still reads the second source
+  PASS: exits 0
+  PASS: the destination holds the bytes
+  PASS: says the primary did not serve them, and goes on
+  PASS: the second source served them
+  PASS: the blob the digest names was read
+  PASS: and no write error of this run was claimed
+  PASS: and no temporary file is left
+case: ghcr-mirror — a row whose primary bytes a third party fetches
+  PASS: the fallback exits 0
+  PASS: the destination holds the bytes
+  PASS: names the source that served them
+  PASS: ci_tools_fetch of the same row exits 0
+  PASS: naming the same source
+  PASS: and neither read a release asset
+  PASS: and left no temporary file
+case: ghcr-mirror — that row's copy serves one byte changed
+  PASS: fails
+  PASS: names the source and both digests
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: npm — the package serves the bytes
+  PASS: exits 0
+  PASS: the destination holds the member's bytes
+  PASS: names the source that served them
+  PASS: read the package tarball
+  PASS: and left no temporary file
+case: npm — the package serves one byte changed
+  PASS: fails
+  PASS: names the source and both digests
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: npm — the registry refuses
+  PASS: fails
+  PASS: names the source and what it did
+  PASS: and names no release asset it never had
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: ci_tools_digest and ci_tools_field
+  PASS: ci_tools_digest prints the row's digest
+  PASS: and exits 0
+  PASS: ci_tools_field prints the field asked for
+  PASS: an empty field is an empty line, not a failure
+  PASS: and prints nothing
+  PASS: an unknown row fails
+  PASS: naming the row and what the manifest holds
+  PASS: a field this row does not carry fails
+  PASS: naming the row and the field
+case: a field the manifest leaves null
+  PASS: the field is empty
+  PASS: and reading it exits 0
+  PASS: the fetch exits 0
+  PASS: the destination holds the bytes
+  PASS: and the line names the second source
+  PASS: nothing is said of a primary this row has not
+  PASS: no release asset was asked for
+  PASS: and the blob the digest names was
+  PASS: and no temporary file is left
+case: ci_tools_source_name
+  PASS: the primary of a row that holds one is github-release
+  PASS: and so is the primary of a row a third party fetches
+  PASS: the second source is the row's own word
+  PASS: for an npm row too
+  PASS: a word no second source is read from fails
+  PASS: naming the row, the word and the six
+  PASS: a primary that is no release asset is the row's own word
+  PASS: and a second source that is one says so
+  PASS: a pypi row's second source is its own word
+  PASS: and a pulumi-releases row's is its own
+  PASS: a word no primary is read with fails
+  PASS: naming the row, the field and the words a primary is written in
+  PASS: and the fetch of that row fails
+  PASS: with the same sentence
+  PASS: and nothing is at the destination
+  PASS: a mode that is neither primary nor second fails
+  PASS: naming what the call asked for
+  PASS: one argument fails
+  PASS: saying what it takes
+  PASS: a row the manifest does not hold fails
+  PASS: naming that row
+case: the address of the package
+  PASS: the package is the manifest's own registry:
+  PASS: its address is the seam and that package's path
+  PASS: a row's blob is that address and the row's digest
+  PASS: the blob of a row the manifest does not hold fails
+  PASS: naming that row
+  PASS: an argument to the address fails
+  PASS: saying it takes none
+case: ci_tools_verify holds a file this run did not fetch to its row
+  PASS: a file whose digest matches passes
+  PASS: and the line names the source
+  PASS: and the file is left where it is
+  PASS: a file whose digest does not match fails
+  PASS: naming the source and both digests
+case: pulumi-releases — the second source serves the archive whole
+  PASS: exits 0
+  PASS: the destination holds the bytes
+  PASS: says the primary did not serve them
+  PASS: names the source that did
+  PASS: read the address the row writes, under the seam
+  PASS: and left no temporary file
+case: pypi — the member of a .whl is the row's bytes
+  PASS: exits 0
+  PASS: the destination holds the member's bytes
+  PASS: names the source that served them
+  PASS: read the wheel
+  PASS: and left no temporary file
+case: pulumi-releases — the member of a .tar.gz is the row's bytes
+  PASS: exits 0
+  PASS: the destination holds the member's bytes
+  PASS: names the source that served them
+  PASS: read the address the row writes
+  PASS: and read no release asset, this row having no primary
+  PASS: and left no temporary file
+case: github-release — the primary carries a digest of its own and a member
+  PASS: exits 0
+  PASS: the destination holds the member, not the archive
+  PASS: the line names the row's own digest
+  PASS: the release asset was read
+  PASS: and no second source was
+  PASS: and no temporary file is left
+case: github-release — the primary serves another archive than its primary_digest pins
+  PASS: fails
+  PASS: names the source, what that digest is of and both digests
+  PASS: the second source was not read
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: pypi — the archive holds no such member
+  PASS: fails
+  PASS: names both sources, the member and the archive
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: pypi — the archive holds the member and its bytes are damaged
+  PASS: fails
+  PASS: refuses it as an integrity failure, quoting what python3 said
+  PASS: and does not call the member absent
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+  PASS: ci_tools_extract called directly fails too
+  PASS: and leaves nothing at the destination it was given
+case: npm — the package tarball holds no such member
+  PASS: fails
+  PASS: names the source, the member and the archive, and names no cause
+  PASS: and tar's own words are in the log
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+case: pulumi-releases — the .tar.gz holds the member and its bytes are damaged
+  PASS: fails
+  PASS: is refused in the sentence the absent member above is refused in
+  PASS: and tar's own words are in the log
+  PASS: nothing is at the destination
+  PASS: and no temporary file is left
+  PASS: ci_tools_extract called directly fails too
+  PASS: and leaves nothing at the destination it was given
+case: ci_tools_extract — a destination this run cannot write, by either arm
+  PASS: the zip arm fails
+  PASS: saying this run cannot write the destination, and claiming nothing of the archive
+  PASS: and gives no exit of a python3 it never ran
+  PASS: and does not call the member absent
+  PASS: and nothing is at the destination
+  PASS: the tar arm fails
+  PASS: in the same sentence, which is the one pre-check both arms share
+  PASS: and gives no exit of a tar it never ran
+  PASS: and nothing is at the destination
+case: ci_tools_extract — a tampered zip python3 raises no BadZipFile for
+  PASS: the flagged wheel fails
+  PASS: quoting the RuntimeError python3 raised and clearing nothing
+  PASS: and never says the archive is not what failed
+  PASS: and never calls itself no signal about those bytes
+  PASS: and does not call the member absent
+  PASS: and nothing is at the destination
+  PASS: the method wheel fails
+  PASS: quoting the NotImplementedError python3 raised and clearing nothing
+  PASS: and never says the archive is not what failed
+  PASS: and never calls itself no signal about those bytes
+  PASS: and does not call the member absent
+  PASS: and nothing is at the destination
+case: ci_tools_fetch_primary places the archive the primary served
+  PASS: exits 0
+  PASS: the destination holds the archive
+  PASS: with the member still inside it
+  PASS: and the line names the primary's own digest
+  PASS: and no second source was read
+  PASS: a row that names no primary_digest is held to its own
+  PASS: and the destination holds those bytes
+  PASS: a row whose primary bytes a third party fetches fails
+  PASS: saying this file has no primary URL for it
+  PASS: and nothing is at that destination
+  PASS: and no temporary file is left
+case: a pulumi-releases primary and a github-release second source
+  PASS: exits 0
+  PASS: the destination holds the bytes
+  PASS: the line names the primary's own word
+  PASS: the primary's address was read
+  PASS: and the release asset was not
+  PASS: the fetch exits 0 where the primary did not serve
+  PASS: the destination holds the bytes
+  PASS: the line names the primary that did not serve them
+  PASS: and the release asset that did
+  PASS: which was read through the github seam
+  PASS: and no temporary file is left
+case: the repository's own .github/ci-tools.yaml
+  PASS: crane prints a 64-character lower-case hex digest
+  PASS: crane-aarch64 prints a 64-character lower-case hex digest
+  PASS: changie prints a 64-character lower-case hex digest
+  PASS: changie-aarch64 prints a 64-character lower-case hex digest
+  PASS: gotestsum prints a 64-character lower-case hex digest
+  PASS: gotestsum-aarch64 prints a 64-character lower-case hex digest
+  PASS: mise prints a 64-character lower-case hex digest
+  PASS: mise-aarch64 prints a 64-character lower-case hex digest
+  PASS: jj prints a 64-character lower-case hex digest
+  PASS: jj-aarch64 prints a 64-character lower-case hex digest
+  PASS: bun-linux-x64 prints a 64-character lower-case hex digest
+  PASS: bun-linux-x64-baseline prints a 64-character lower-case hex digest
+  PASS: bun-linux-aarch64 prints a 64-character lower-case hex digest
+  PASS: elan prints a 64-character lower-case hex digest
+  PASS: elan-aarch64 prints a 64-character lower-case hex digest
+  PASS: quint prints a 64-character lower-case hex digest
+  PASS: quint-aarch64 prints a 64-character lower-case hex digest
+  PASS: quint-evaluator prints a 64-character lower-case hex digest
+  PASS: quint-evaluator-aarch64 prints a 64-character lower-case hex digest
+  PASS: apalache prints a 64-character lower-case hex digest
+  PASS: temurin-jre prints a 64-character lower-case hex digest
+  PASS: temurin-jre-aarch64 prints a 64-character lower-case hex digest
+  PASS: uv prints a 64-character lower-case hex digest
+  PASS: pulumi-docker prints a 64-character lower-case hex digest
+  PASS: pulumi-cli prints a 64-character lower-case hex digest
+  PASS: helm prints a 64-character lower-case hex digest
+case: a 404 makes one request and installs nothing
+  PASS: fails
+  PASS: makes exactly one request to the 404 path
+  PASS: installs nothing
+  PASS: and leaves no temporary file
+  PASS: and says the status as curl's --fail does
+case: a 403 makes one request
+  PASS: fails
+  PASS: makes exactly one request to the 403 path
+  PASS: installs nothing
+  PASS: and leaves no temporary file
+case: a file of another sha256 is refused after one download
+  PASS: fails
+  PASS: downloads the primary only once
+  PASS: does not read the second source
+  PASS: installs nothing
+  PASS: and leaves no temporary file
+case: a reset is tried again
+  PASS: exits 0
+  PASS: makes two requests (reset then served)
+  PASS: installs the verified bytes
+  PASS: and leaves no temporary file
+case: a 501 is tried again within the window
+  PASS: recovers when 501 clears on the third attempt
+  PASS: made three requests
+  PASS: slept the ladder waits 5 and 10 s
+  PASS: installed the verified bytes
+  PASS: a persistent 501 stops within the 120-s window and fails
+  PASS: makes six requests (waits 5, 10, 20, 40, 40 s)
+  PASS: installs nothing
+case: a source that answers 500 for 60 s and then serves the file is installed
+  PASS: real curl outlasts 500 for 60 s and installs the file
+  PASS: the destination holds the verified bytes
+  PASS: made multiple requests before succeeding
+  PASS: and leaves no temporary file
+
+---
+Results: 360 passed, 0 failed
+PASS: ci-tools.sh

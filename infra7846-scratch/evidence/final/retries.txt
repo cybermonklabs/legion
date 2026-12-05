@@ -1,0 +1,116 @@
+ok	install-frozen-bun	.github/workflows/ci-caches-changes.yaml:71	run: .github/scripts/install-frozen-bun.sh 95
+ok	install-frozen-bun	.github/workflows/ci-job-broker-client.yaml:42	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-claude-envoy.yaml:46	run: .github/scripts/install-frozen-bun.sh 90
+ok	pull-test-images	.github/workflows/ci-job-claude-envoy.yaml:67	docker pull (pull-test-images)
+ok	install-frozen-bun	.github/workflows/ci-job-conflicts-script.yaml:42	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-contracts.yaml:39	run: .github/scripts/install-frozen-bun.sh 90
+ok	pull-test-images	.github/workflows/ci-job-daemon-go.yaml:225	docker pull (pull-test-images)
+ok	pull-test-images	.github/workflows/ci-job-daemon-go.yaml:276	docker pull (pull-test-images)
+ok	gh_read	.github/workflows/ci-job-daemon-go.yaml:328	git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
+ok	pull-test-images	.github/workflows/ci-job-daemon-go.yaml:563	docker pull (pull-test-images)
+ok	gh_read	.github/workflows/ci-job-dispatch-two-builds.yaml:197	bash -c 'pkill -KILL -x git || true; pkill -KILL -f "git-remote-htt[p]" || true; while pgrep -x git > /dev/null || pgrep -f "git-remote-htt[p]" > /dev/null; do sleep 1; done; find .git -name "*.lock" -delete; if [ -f .git/shallow ]; then set -- --unshallow "$@"; fi; timeout -k 5 30 git fetch "$@"' \
+ok	gh_read	.github/workflows/ci-job-dispatch-two-builds.yaml:199	met a permanent answer or ran out of the step's limit."; exit 1; }
+ok	install-frozen-bun	.github/workflows/ci-job-dispatch-two-builds.yaml:228	run: .github/scripts/install-frozen-bun.sh 90
+ok	gh_read	.github/workflows/ci-job-dispatch-two-builds.yaml:535	bash -c 'pkill -KILL -x git || true; pkill -KILL -f "git-remote-htt[p]" || true; while pgrep -x git > /dev/null || pgrep -f "git-remote-htt[p]" > /dev/null; do sleep 1; done; find .git -name "*.lock" -delete; if [ -f .git/shallow ]; then set -- --unshallow "$@"; fi; timeout -k 5 30 git fetch "$@"' \
+ok	gh_read	.github/workflows/ci-job-dispatch-two-builds.yaml:537	met a permanent answer or ran out of the step's limit."; exit 1; }
+ok	install-frozen-bun	.github/workflows/ci-job-dispatch-two-builds.yaml:565	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-dispatch-ui.yaml:59	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-dispatch-ui.yaml:154	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-envoy-client.yaml:39	run: .github/scripts/install-frozen-bun.sh 90
+ok	pull-test-images	.github/workflows/ci-job-envoy-client.yaml:55	docker pull (pull-test-images)
+ok	install-frozen-bun	.github/workflows/ci-job-envoy-e2e-local.yaml:61	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-envoy-go-build.yaml:130	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-envoy-go-checks.yaml:67	run: .github/scripts/install-frozen-bun.sh 90
+ok	pull-test-images	.github/workflows/ci-job-envoy-go.yaml:131	docker pull (pull-test-images)
+ok	pull-test-images	.github/workflows/ci-job-envoy-go.yaml:306	docker pull (pull-test-images)
+ok	pull-test-images	.github/workflows/ci-job-envoy-go.yaml:743	docker pull (pull-test-images)
+ok	pull-test-images	.github/workflows/ci-job-envoy-infra-go.yaml:97	docker pull (pull-test-images)
+ok	install-frozen-bun	.github/workflows/ci-job-envoy-session-stall.yaml:68	run: .github/scripts/install-frozen-bun.sh 90
+ok	pull-test-images	.github/workflows/ci-job-envoy-smoke.yaml:96	docker pull (pull-test-images)
+ok	install-frozen-bun	.github/workflows/ci-job-lint.yaml:226	run: .github/scripts/install-frozen-bun.sh 90
+ok	gh_read	.github/workflows/ci-job-lint.yaml:371	git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
+ok	install-frozen-bun	.github/workflows/ci-job-pi-envoy.yaml:72	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-pi-legion.yaml:143	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-pi-legion.yaml:202	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-pi-shared.yaml:39	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-plugin-pack.yaml:107	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-plugin-pack.yaml:238	run: .github/scripts/install-frozen-bun.sh 90
+ok	pull-test-images	.github/workflows/ci-job-plugin-pack.yaml:280	docker pull (pull-test-images)
+ok	install-frozen-bun	.github/workflows/ci-job-proof-sdk-offline.yaml:142	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-proof-sdk-offline.yaml:152	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-test-fixtures.yaml:42	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-test.yaml:121	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci-job-test.yaml:736	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/ci.yaml:209	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/dispatch-browser-nightly.yaml:165	run: .github/scripts/install-frozen-bun.sh 105
+ok	install-frozen-bun	.github/workflows/dispatch-browser.yaml:118	run: .github/scripts/install-frozen-bun.sh 105
+ok	install-frozen-bun	.github/workflows/dispatch-browser.yaml:193	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/dispatch-browser.yaml:357	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/dispatch-browser.yaml:461	run: .github/scripts/install-frozen-bun.sh 90
+ok	pull-test-images	.github/workflows/dispatch-browser.yaml:510	docker pull (pull-test-images)
+ok	install-frozen-bun	.github/workflows/dispatch-browser.yaml:586	run: .github/scripts/install-frozen-bun.sh 90
+ok	pull-test-images	.github/workflows/dispatch-browser.yaml:631	docker pull (pull-test-images)
+ok	install-frozen-bun	.github/workflows/dispatch-browser.yaml:695	run: .github/scripts/install-frozen-bun.sh 90
+ok	pull-test-images	.github/workflows/dispatch-browser.yaml:731	docker pull (pull-test-images)
+ok	pull-test-images	.github/workflows/dispatch-browser.yaml:737	docker pull (pull-test-images)
+ok	install-frozen-bun	.github/workflows/dispatch-browser.yaml:790	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/dispatch-unit-repeat.yaml:182	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/docs-site.yaml:130	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/e2e.yaml:178	run: .github/scripts/install-frozen-bun.sh 90
+ok	attempt-loop	.github/workflows/image-candidate.yaml:110	if skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$IMAGE@$digest"; then ; break ; fi ; if [ "$attempt" -eq 3 ]; then ; exit 1 ; fi ; sleep "$attempt"
+ok	install-frozen-bun	.github/workflows/release-envoy-listener.yaml:141	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/release-envoy-listener.yaml:234	run: .github/scripts/install-frozen-bun.sh 100
+ok	attempt-loop	.github/workflows/release-envoy-listener.yaml:379	if skopeo copy --all --preserve-digests "oci-archive:$ARCHIVE" "docker://$IMAGE@sha256:$hex"; then ; break ; fi ; if [ "$attempt" -eq 3 ]; then ; exit 1 ; fi ; sleep "$attempt"
+ok	install-frozen-bun	.github/workflows/release.yaml:353	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/release.yaml:487	run: .github/scripts/install-frozen-bun.sh 90
+ok	install-frozen-bun	.github/workflows/release.yaml:624	run: .github/scripts/install-frozen-bun.sh 90
+ok	gh_read	.github/workflows/worker-image.yaml:228	git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
+ok	attempt-loop	.github/scripts/bun_test_reports.py:95	for page in gh(repo, f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=30", paginate=True): ; for j in page["jobs"]: ; jobs.setdefault((j["name"], j["started_at"], j["completed_at"]), {**j, "attem
+ok	gh_read	.github/scripts/cancel-started-act.sh:49	gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml \
+ok	gh_read	.github/scripts/cancel-started-act.sh:97	gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
+ok	gh_read	.github/scripts/cancel-started-act.sh:108	timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
+ok	gh_read	.github/scripts/cancel-started-act.sh:112	timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
+ok	gh_read	.github/scripts/cancel-started-act.sh:118	gh api "repos/$GITHUB_REPOSITORY/compare/$head...$tip" --jq .status) ||
+ok	gh_read	.github/scripts/cancel-started-act.sh:235	"$@" > "$file" 2> "$report_dir/words"; then
+ok	gh_read	.github/scripts/check-image-trigger-paths.sh:1940	git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
+ok	gh_read	.github/scripts/check-pr-text.sh:538	bash -c 'rm -rf -- "$1" && git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$2" "$3" "$1"' \
+ok	gh_read	.github/scripts/check-pr-text.sh:543	git -C "$history" ls-remote origin 'refs/tags/legion-v*' > "$work/tag-refs" 2> "$work/git-error"; then
+ok	gh_read	.github/scripts/check-pr-text.sh:552	git -C "$history" fetch -q --no-tags origin '+refs/tags/legion-v*:refs/tags/legion-v*' 2> "$work/git-error"; then
+ok	gh_read	.github/scripts/check-pr-text.sh:744	git -C "$history" fetch -q --filter=blob:none --no-tags origin \
+ok	gh_read	.github/scripts/check-pr-text.sh:748	git -C "$history" fetch -q --filter=blob:none --no-tags origin "$1" 2> "$work/git-error"
+ok	install-frozen-bun	.github/scripts/ci-filters-generate.sh:175	(cd "$scratch/base" && "$head_root/.github/scripts/install-frozen-bun.sh" "$bound" >/dev/null 2>&1)
+ok	gh_read	.github/scripts/ci-ok-hold.sh:115	gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at) \
+ok	gh_read	.github/scripts/ci-ok-hold.sh:128	timeout 30 git ls-remote "$remote" "$BASE_REF" "$HEAD_REF"); then
+ok	gh_read	.github/scripts/ci-ok-reconcile.sh:98	gh api --paginate \
+ok	gh_read	.github/scripts/ci-ok-reconcile.sh:140	gh api --silent --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$id" --input "$body"; then
+ok	gh_read	.github/scripts/ci-ok-report.sh:155	gh api "repos/$GITHUB_REPOSITORY/git/ref/${BASE_REF#refs/}" --jq .object.sha); then
+ok	gh_read	.github/scripts/ci-ok-report.sh:254	gh api --paginate \
+ok	curl-retry	.github/scripts/ci-tools.sh:631	answer=$(curl -q -sS --retry 7 --retry-all-errors --retry-max-time "$((window - elapsed))" \
+ok	curl-retry	.github/scripts/ci-tools.sh:635	answer=$(curl -sSL --retry 7 --retry-all-errors --retry-max-time "$((window - elapsed))" \
+ok	gh_read	.github/scripts/ci_job_reads.py:934	that fetch goes through."""
+ok	gh_read	.github/scripts/ci_job_reads.py:1024	its history step fetches main through, the checks of the Postgres it
+ok	curl-retry	.github/scripts/dispatch-browser-fetch-artifact.sh:114	code=$(curl -sS --connect-timeout 10 --max-time 30 --retry 7 --retry-all-errors \
+ok	attempt-loop	.github/scripts/dispatch-browser-fetch-artifact.sh:172	before=$(retransmitted) ; before_size=$(stat -c %s "$zip" 2>/dev/null || echo 0) ; status=0 ; curl -sS --location --connect-timeout 10 \ ; --speed-limit "$speed_limit" --speed-time "$speed_time" \ ; -
+ok	gh_read	.github/scripts/dispatch-browser-run-reads.sh:211	bash -c '
+ok	gh_read	.github/scripts/fetch-depth-if-shallow.sh:48	git fetch "$option" "$@" ;;
+ok	gh_read	.github/scripts/fetch-depth-if-shallow.sh:49	git fetch "$@" ;;
+ok	gh_read	.github/scripts/gh-read.sh:410	${own[@]+"${own[@]}"} "$@"
+ok	attempt-loop	.github/scripts/install-frozen-bun.sh:21	printf '%s: attempt %s of 2.\n' "${command[*]}" "$attempt" >&2 ; out="$work/$attempt.out" ; err="$work/$attempt.err" ; status=0 ; LC_ALL=C timeout --verbose --kill-after=5s "${seconds}s" "${command[@]
+ok	gh_read	.github/scripts/large-pr-lanes.sh:121	gh api "repos/$GITHUB_REPOSITORY/pulls/$number" \
+ok	gh_read	.github/scripts/large-pr-lanes.sh:146	gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$number/labels" \
+ok	gh_read	.github/scripts/large-pr-lanes.sh:155	gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$number/labels/$LABEL" \
+ok	gh_read	.github/scripts/large-pr-lanes.sh:171	gh api --paginate \
+ok	gh_read	.github/scripts/large-pr-lanes.sh:180	gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=30" \
+ok	gh_read	.github/scripts/large-pr-lanes.sh:263	gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30" \
+ok	gh_read	.github/scripts/post-check-run.sh:89	gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" --input "$body" --jq '.html_url'); then
+ok	gh_read	.github/scripts/priority-conflicts.sh:181	gh api graphql --input "$work/request.json" > "$work/answer.json"; then
+ok	gh_read	.github/scripts/priority-conflicts.sh:236	git -C "$repo" fetch --quiet --no-tags --filter=blob:none origin "${heads[@]}"; then
+ok	attempt-loop	.github/scripts/priority-conflicts.sh:455	options=(--merge-base="$base") ; [ "$attempt" = default ] || options+=(--strategy-option=find-renames=1%) ; status=0 ; merge "$work/applied" "${options[@]}" change="$change_commit" landed="$landed" ||
+ok	gh_read	.github/scripts/priority-conflicts.sh:482	git -C "$repo" ls-remote origin 'refs/heads/gh-readonly-queue/*'); then
+ok	curl-retry	.github/scripts/release-push.sh:439	code=$(curl --silent --show-error --location --retry 7 --retry-all-errors \
+ok	gh_read	.github/scripts/release-push.sh:1072	git fetch --tags origin
+ok	gh_read	.github/scripts/release-push.sh:1252	git fetch -q origin "refs/heads/$branch"
+ok	gh_read	.github/scripts/release-push.sh:1442	git fetch "${@:2}"
+ok	gh_read	.github/scripts/runner-shutdown.sh:155	gh api --paginate \
+ok	gh_read	.github/scripts/runner-shutdown.sh:171	gh api --paginate "$url/annotations?per_page=100" \
+# 0 retries around tests (115 retry construct(s) checked)

@@ -1,0 +1,7 @@
+ac3b4ab2ab2b98f9f21f8795d33be59506faaac4:.github/workflows/browser-image.yaml:272:      # 42429205771, `publish=false … so there is nothing to push` and `apt-get update` in the
+ac3b4ab2ab2b98f9f21f8795d33be59506faaac4:.github/workflows/ci-job-daemon-go.yaml:545:          sudo apt-get update
+ac3b4ab2ab2b98f9f21f8795d33be59506faaac4:.github/workflows/ci-job-daemon-go.yaml:546:          sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-18-pgvector
+ac3b4ab2ab2b98f9f21f8795d33be59506faaac4:.github/workflows/docs-site.yaml:146:        # package indexes in `apt-get update`. The shots want none of it: they are taken in a
+ac3b4ab2ab2b98f9f21f8795d33be59506faaac4:.github/workflows/docs-site.yaml:153:        # intermittently failed `apt-get update` and took `--with-deps` down with it.
+ac3b4ab2ab2b98f9f21f8795d33be59506faaac4:.github/workflows/e2e.yaml:167:          sudo apt-get update
+ac3b4ab2ab2b98f9f21f8795d33be59506faaac4:.github/workflows/e2e.yaml:168:          sudo apt-get install -y --no-install-recommends "${packages[@]}"

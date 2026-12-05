@@ -1,0 +1,77 @@
+case: a row the package does not hold
+  PASS: exits 0
+  PASS: names the copy
+  PASS: and the digest it landed at
+  PASS: counts the row it held
+  PASS: copied that row alone
+  PASS: and the package now holds its digest
+  PASS: asked crane for no upstream tag
+case: a row the package already holds
+  PASS: exits 0
+  PASS: holds both rows
+  PASS: copies nothing
+  PASS: and says so
+case: a row this repository builds, beside the rows it copies
+  PASS: exits 0
+  PASS: names the row it builds and the Dockerfile that builds it
+  PASS: copies the row the package lacks
+  PASS: copies the built row nowhere
+  PASS: counts every row
+  PASS: and asks crane about it nowhere
+case: a run whose package holds every row
+  PASS: exits 0
+  PASS: holds every row
+  PASS: reads the Go of the package's own copy
+  PASS: copies nothing
+  PASS: asks crane for no docker.io reference
+  PASS: and for no reference outside the package at all
+case: a held library/golang row whose image carries another Go than its tag names
+  PASS: fails
+  PASS: names the reference it read and both versions
+  PASS: says the label and the bytes disagree
+  PASS: says which copy of those bytes it read
+  PASS: names the row's whole upstream tag in the remedy
+  PASS: read the package for it, and not Docker Hub
+  PASS: and copies no golang row
+case: a library/golang row being copied whose image carries another Go than its tag names
+  PASS: fails
+  PASS: names the reference it read and both versions
+  PASS: names the row's whole upstream tag in the remedy
+  PASS: and copies no golang row
+case: a library/golang row whose image carries the Go its tag names
+  PASS: exits 0
+  PASS: names the Go the row's bytes carry
+  PASS: and copies the row
+case: a library/golang row whose upstream names a host with a port
+  PASS: fails
+  PASS: names the reference it read and both versions
+  PASS: and copies no golang row
+case: a copy that lands at another digest
+  PASS: fails
+  PASS: names the row and both digests
+  PASS: names the reference it copied
+  PASS: and says what to do
+case: the gate's rule 9 before the copy, and after it
+  PASS: the gate fails before the copy
+  PASS: naming the row the package lacks
+  PASS: and the status it answered
+  PASS: the copy runs
+  PASS: and copies that one row
+  PASS: the gate passes after the copy
+  PASS: with every row in the package
+case: a crane digest that fails with a 502 is read again and the copy is not made again
+  PASS: exits 0 after retrying both 502 digest reads
+  PASS: holds the first row without copying it
+  PASS: copies the second row exactly once
+  PASS: accounted for 1 held and 1 copied
+case: the read after a copy answered manifest unknown once reads again, and gets the digest
+  PASS: copies the row once and passes on its second read, 5 s after the first
+  PASS: and names the digest it landed at
+case: the read after a copy answered manifest unknown to the end stops when its window is spent
+  PASS: fails after six reads, when the ladder's 115 s of waits are spent
+case: the read after a copy answered a denial makes one read
+  PASS: fails after one read with no wait
+
+---
+Results: 59 passed, 0 failed
+PASS: mirror-ci-images.sh

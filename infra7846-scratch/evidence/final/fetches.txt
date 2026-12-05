@@ -1,0 +1,642 @@
+read:action:actions/checkout	.github/workflows/browser-image.yaml:107	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+no-fetch:local-action-uses	.github/workflows/browser-image.yaml:116	local install action (its action.yml is scanned directly)	- uses: ./.github/actions/install-crane
+no-fetch:comment	.github/workflows/browser-image.yaml:222	comment line	# crane's own stderr goes to the log, not into jq, so a failed read says why it
+read:call:registry_read	.github/workflows/browser-image.yaml:229	call through registry_read	carried=$(registry_read --bound 20 --window 60 crane config --platform linux/amd64 "$REGISTRY@$ROW_DIGEST" | jq -r '.config.Labels["legion.browser-image.source-sha256"] // ""' || true)
+write:crane-write	.github/workflows/browser-image.yaml:398	write command (crane-write)	crane tag "$ref" "$tag"
+read:call:registry_read	.github/workflows/browser-image.yaml:402	call through registry_read	manifest=$(registry_read --bound 20 --window 40 "${after[@]}" crane manifest "$ref")
+read:call:registry_read	.github/workflows/browser-image.yaml:407	call through registry_read	manifest=$(registry_read --bound 20 --window 40 "${after[@]}" crane manifest "$REGISTRY@$child")
+read:action:actions/checkout	.github/workflows/browser-image.yaml:442	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-caches-changes.yaml:40	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+write:actions-cache-save	.github/workflows/ci-caches-changes.yaml:45	actions/cache/save writes cache	- uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/cache/restore	.github/workflows/ci-caches-changes.yaml:56	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches-changes.yaml:79	actions/cache/save writes cache	uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-caches-changes.yaml:102	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:58	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:77	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:108	actions/cache/save writes cache	- uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:135	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:153	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:178	actions/cache/save writes cache	- uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:208	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:225	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:248	actions/cache/save writes cache	- uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:279	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:296	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:347	actions/cache/save writes cache	- uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:374	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:391	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:416	actions/cache/save writes cache	- uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:440	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:456	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:479	actions/cache/save writes cache	- uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:505	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:521	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:533	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:564	actions/cache/save writes cache	- uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:586	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:607	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:638	actions/cache/save writes cache	- uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:681	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:707	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:723	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:753	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:768	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:816	actions/cache/save writes cache	uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:841	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:872	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:898	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:915	actions/cache/save writes cache	uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:934	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:951	actions/cache/save writes cache	uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:975	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-caches.yaml:999	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-caches.yaml:1005	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/ci-caches.yaml:1025	actions/cache/save writes cache	uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-airlock-lean.yaml:45	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-airlock-lean.yaml:73	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-broker-client.yaml:34	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-broker-multiprocess.yaml:58	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-ci-filters.yaml:40	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-ci-images.yaml:33	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+no-fetch:local-action-uses	.github/workflows/ci-job-ci-images.yaml:38	local install action (its action.yml is scanned directly)	- uses: ./.github/actions/install-crane
+read:action:actions/checkout	.github/workflows/ci-job-claude-envoy.yaml:33	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-claude-envoy.yaml:142	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-conflicts-script.yaml:34	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-contracts.yaml:31	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-daemon-go.yaml:162	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-daemon-go.yaml:181	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:call:gh_read	.github/workflows/ci-job-daemon-go.yaml:328	call through gh_read	gh_read git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
+read:action:actions/checkout	.github/workflows/ci-job-daemon-go.yaml:465	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-daemon-go.yaml:484	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-dispatch-memory.yaml:56	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-dispatch-memory.yaml:73	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-dispatch-multiprocess.yaml:58	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-dispatch-multiprocess.yaml:75	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-dispatch-two-builds.yaml:150	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-dispatch-two-builds.yaml:186	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:call:gh_read	.github/workflows/ci-job-dispatch-two-builds.yaml:197	call through gh_read	gh_read bash -c 'pkill -KILL -x git || true; pkill -KILL -f "git-remote-htt[p]" || true; while pgrep -x git > /dev/null || pgrep -f "git-remote-htt[p]" > /dev/null; do sleep 1; done; find .git -name "*.lock" -delete; if [ -f .git/shallow ]; then set -- --unshallow "$@"; fi; timeout -k 5 30 git fetch "$@"' \
+read:action:actions/cache/restore	.github/workflows/ci-job-dispatch-two-builds.yaml:215	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/cache/restore	.github/workflows/ci-job-dispatch-two-builds.yaml:253	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/cache/restore	.github/workflows/ci-job-dispatch-two-builds.yaml:288	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-dispatch-two-builds.yaml:488	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-dispatch-two-builds.yaml:524	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:call:gh_read	.github/workflows/ci-job-dispatch-two-builds.yaml:535	call through gh_read	gh_read bash -c 'pkill -KILL -x git || true; pkill -KILL -f "git-remote-htt[p]" || true; while pgrep -x git > /dev/null || pgrep -f "git-remote-htt[p]" > /dev/null; do sleep 1; done; find .git -name "*.lock" -delete; if [ -f .git/shallow ]; then set -- --unshallow "$@"; fi; timeout -k 5 30 git fetch "$@"' \
+read:action:actions/cache/restore	.github/workflows/ci-job-dispatch-two-builds.yaml:552	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-dispatch-ui.yaml:51	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-dispatch-ui.yaml:146	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-envoy-client.yaml:31	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-envoy-e2e-local.yaml:53	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-e2e-local.yaml:72	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-e2e-local.yaml:118	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-e2e-local.yaml:132	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-go-build.yaml:71	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go-build.yaml:143	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go-build.yaml:289	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-go-checks.yaml:59	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go-checks.yaml:77	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-go-claim-model.yaml:66	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go-claim-model.yaml:85	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-go-race-api.yaml:81	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go-race-api.yaml:96	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-go-race-docs.yaml:80	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go-race-docs.yaml:96	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-go-race.yaml:98	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go-race.yaml:117	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-go.yaml:85	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go.yaml:100	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-go.yaml:254	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go.yaml:272	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-go.yaml:401	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go.yaml:419	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-go.yaml:525	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go.yaml:543	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-go.yaml:689	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-go.yaml:707	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-infra-go.yaml:68	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-infra-go.yaml:88	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-infra-go.yaml:136	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-infra-go.yaml:154	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-session-stall.yaml:60	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-session-stall.yaml:80	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-envoy-smoke.yaml:48	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-envoy-smoke.yaml:70	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-lint.yaml:53	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/download-artifact	.github/workflows/ci-job-lint.yaml:84	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-lint.yaml:197	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:call:gh_read	.github/workflows/ci-job-lint.yaml:371	call through gh_read	source .github/scripts/gh-read.sh && gh_read git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
+read:action:actions/checkout	.github/workflows/ci-job-lint.yaml:450	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-listener-server-change.yaml:40	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-listener-server-change.yaml:57	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-merge-window-image.yaml:32	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-pi-envoy.yaml:51	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-pi-legion.yaml:105	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-pi-legion.yaml:133	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-pi-legion.yaml:194	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-pi-shared.yaml:31	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-plugin-pack.yaml:94	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-plugin-pack.yaml:125	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-plugin-pack.yaml:224	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-plugin-pack.yaml:254	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-job-private-names-port.yaml:74	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-proof-sdk-offline.yaml:60	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+no-network:fault-proxy-probe	.github/workflows/ci-job-proof-sdk-offline.yaml:121	ci-job-proof-sdk-offline.yaml probes local ci-fault-proxy.py before frozen installs	if curl -sS -o /dev/null --max-time 30 https://api.github.com/meta; then
+no-network:fault-proxy-probe	.github/workflows/ci-job-proof-sdk-offline.yaml:126	ci-job-proof-sdk-offline.yaml probes local ci-fault-proxy.py before frozen installs	if ! curl -sS -o /dev/null --max-time 60 https://registry.npmjs.org/; then
+read:action:actions/checkout	.github/workflows/ci-job-sessions-script.yaml:72	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-test-fixtures.yaml:34	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-test.yaml:110	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/download-artifact	.github/workflows/ci-job-test.yaml:538	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/ci-job-test.yaml:725	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-text-checks.yaml:93	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-tool-fallback-arm.yaml:100	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+no-fetch:local-action-uses	.github/workflows/ci-job-tool-fallback-arm.yaml:128	local install action (its action.yml is scanned directly)	uses: ./.github/actions/install-crane
+no-network:crane-version	.github/workflows/ci-job-tool-fallback-arm.yaml:152	no-network command (crane-version)	"$proof" version-answers crane-aarch64 "$(crane version)" || wrong="$wrong crane-aarch64"
+no-fetch:local-action-uses	.github/workflows/ci-job-tool-fallback-arm.yaml:211	local install action (its action.yml is scanned directly)	uses: ./.github/actions/install-crane
+no-network:crane-version	.github/workflows/ci-job-tool-fallback-arm.yaml:218	no-network command (crane-version)	"$proof" version-answers crane-aarch64 "$(crane version)" ||
+no-fetch:message	.github/workflows/ci-job-tool-fallback-arm.yaml:219	ci-job-tool-fallback-arm.yaml error message naming crane	{ echo "::error::the crane the copy served does not answer the crane-aarch64 row's version" >&2; exit 1; }
+read:action:actions/checkout	.github/workflows/ci-job-tool-fallback.yaml:24	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci-job-tool-fallback.yaml:31	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+no-fetch:local-action-uses	.github/workflows/ci-job-tool-fallback.yaml:116	local install action (its action.yml is scanned directly)	uses: ./base/.github/actions/install-crane
+no-fetch:local-action-uses	.github/workflows/ci-job-tool-fallback.yaml:261	local install action (its action.yml is scanned directly)	uses: ./.github/actions/install-crane
+no-fetch:proof-arg	.github/workflows/ci-job-tool-fallback.yaml:311	ci-job-tool-fallback.yaml passes row name 'crane' to ci-tools-proof.sh	run: .github/scripts/ci-tools-proof.sh corrupt crane
+no-fetch:local-action-uses	.github/workflows/ci-job-tool-fallback.yaml:316	local install action (its action.yml is scanned directly)	uses: ./.github/actions/install-crane
+no-fetch:proof-arg	.github/workflows/ci-job-tool-fallback.yaml:323	ci-job-tool-fallback.yaml passes row name 'crane' to ci-tools-proof.sh	run: .github/scripts/ci-tools-proof.sh report crane-primary --outcome ${{ steps.crane-primary.outcome }} --row crane --expect-source github-release --expect-untried ghcr-mirror --limit-minutes 7
+no-fetch:proof-arg	.github/workflows/ci-job-tool-fallback.yaml:329	ci-job-tool-fallback.yaml passes row name 'crane' to ci-tools-proof.sh	run: .github/scripts/ci-tools-proof.sh corrupt crane
+no-fetch:local-action-uses	.github/workflows/ci-job-tool-fallback.yaml:334	local install action (its action.yml is scanned directly)	uses: ./.github/actions/install-crane
+no-fetch:proof-arg	.github/workflows/ci-job-tool-fallback.yaml:340	ci-job-tool-fallback.yaml passes row name 'crane' to ci-tools-proof.sh	run: .github/scripts/ci-tools-proof.sh report crane-second-source --outcome ${{ steps.crane-second-source.outcome }} --row crane --expect-source ghcr-mirror --limit-minutes 7
+read:action:actions/checkout	.github/workflows/ci-job-typecheck.yaml:41	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-job-typecheck.yaml:57	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci-results.yaml:79	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci-results.yaml:95	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/cache/restore	.github/workflows/ci.yaml:190	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci.yaml:196	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/ci.yaml:224	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/ci.yaml:300	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci.yaml:1007	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci.yaml:1036	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci.yaml:1056	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci.yaml:1081	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/ci.yaml:1165	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/codeql.yaml:90	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/dispatch-browser-nightly.yaml:137	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/dispatch-browser-nightly.yaml:153	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/dispatch-browser.yaml:58	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/dispatch-browser.yaml:73	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/dispatch-browser.yaml:110	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/dispatch-browser.yaml:152	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/download-artifact	.github/workflows/dispatch-browser.yaml:159	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/dispatch-browser.yaml:201	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/dispatch-browser.yaml:317	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/download-artifact	.github/workflows/dispatch-browser.yaml:324	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/dispatch-browser.yaml:365	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/dispatch-browser.yaml:434	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/dispatch-browser.yaml:449	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/download-artifact	.github/workflows/dispatch-browser.yaml:469	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/dispatch-browser.yaml:558	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/dispatch-browser.yaml:574	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/download-artifact	.github/workflows/dispatch-browser.yaml:594	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/dispatch-browser.yaml:668	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/dispatch-browser.yaml:683	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/download-artifact	.github/workflows/dispatch-browser.yaml:703	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/dispatch-browser.yaml:782	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/download-artifact	.github/workflows/dispatch-browser.yaml:794	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/dispatch-unit-repeat.yaml:174	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/docs-pages.yaml:422	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/download-artifact	.github/workflows/docs-pages.yaml:427	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/docs-site.yaml:89	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/docs-site.yaml:120	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/workflows/docs-site.yaml:231	actions/cache/save writes cache	uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/docs-site.yaml:266	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/download-artifact	.github/workflows/docs-site.yaml:271	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/e2e.yaml:85	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/e2e.yaml:143	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/download-artifact	.github/workflows/image-candidate.yaml:72	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+write:skopeo-copy	.github/workflows/image-candidate.yaml:111	write command (skopeo-copy)	if skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$IMAGE@$digest"; then
+read:impl:skopeo-inspect	.github/workflows/image-candidate.yaml:121	image-candidate.yaml skopeo inspect --raw retry loop	if skopeo inspect --raw "docker://$IMAGE@$digest" > "$RUNNER_TEMP/pushed-manifest.json" 2> "$RUNNER_TEMP/inspect.err"; then
+write:buildx-imagetools-create	.github/workflows/image-candidate.yaml:141	write command (buildx-imagetools-create)	docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
+read:action:actions/checkout	.github/workflows/large-pr-label.yaml:57	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/large-pr-lanes.yaml:87	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/large-pr-lanes.yaml:125	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/main-bypass-check.yaml:69	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/merge-group-removed.yaml:29	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/pr-title.yaml:109	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/private-names.yaml:40	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/private-names.yaml:47	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release-envoy-infra.yaml:85	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/release-envoy-infra.yaml:100	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/release-envoy-infra.yaml:313	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/download-artifact	.github/workflows/release-envoy-infra.yaml:318	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/release-envoy-listener.yaml:98	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release-envoy-listener.yaml:133	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release-envoy-listener.yaml:207	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/download-artifact	.github/workflows/release-envoy-listener.yaml:348	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/release-envoy-listener.yaml:353	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+write:skopeo-copy	.github/workflows/release-envoy-listener.yaml:380	write command (skopeo-copy)	if skopeo copy --all --preserve-digests "oci-archive:$ARCHIVE" "docker://$IMAGE@sha256:$hex"; then
+read:impl:skopeo-inspect	.github/workflows/release-envoy-listener.yaml:390	release-envoy-listener.yaml skopeo inspect --raw retry loop	if skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json" 2> "$RUNNER_TEMP/inspect.err"; then
+read:action:actions/download-artifact	.github/workflows/release-envoy-listener.yaml:478	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+write:buildx-imagetools-create	.github/workflows/release-envoy-listener.yaml:505	write command (buildx-imagetools-create)	docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
+read:impl:buildx-inspect	.github/workflows/release-envoy-listener.yaml:515	release-envoy-listener.yaml buildx imagetools inspect retry loop	if docker buildx imagetools inspect "$IMAGE@$digest" 2> "$RUNNER_TEMP/inspect.err"; then
+read:action:actions/checkout	.github/workflows/release-envoy-listener.yaml:596	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release-envoy-listener.yaml:714	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release-envoy-listener.yaml:766	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:call:registry_read	.github/workflows/release-envoy-listener.yaml:790	call through registry_read	if IMAGE_DIGEST=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" registry-read docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$sha" 2>"$error_file"); then
+read:call:registry_read	.github/workflows/release-envoy-listener.yaml:814	call through registry_read	if ! latest_manifest=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" registry-read docker buildx imagetools inspect --raw "$IMAGE:latest"); then
+write:buildx-imagetools-create	.github/workflows/release-envoy-listener.yaml:911	write command (buildx-imagetools-create)	docker buildx imagetools create \
+read:action:actions/download-artifact	.github/workflows/release-envoy-listener.yaml:939	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/release-envoy-listener.yaml:949	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/release-envoy-listener.yaml:1044	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/release.yaml:156	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/workflows/release.yaml:194	actions/cache/restore internal HTTP retry on transient errors	- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:action:actions/checkout	.github/workflows/release.yaml:280	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release.yaml:307	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release.yaml:414	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release.yaml:441	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release.yaml:551	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release.yaml:578	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release.yaml:709	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/release.yaml:751	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/download-artifact	.github/workflows/release.yaml:767	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/release.yaml:843	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/release.yaml:865	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/release.yaml:941	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/release.yaml:963	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/release.yaml:1039	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/release.yaml:1061	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/release.yaml:1167	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/workflows/release.yaml:1250	actions/download-artifact @actions/artifact retry on transient errors	uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/checkout	.github/workflows/release.yaml:1329	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+write:buildx-imagetools-create	.github/workflows/release.yaml:1350	write command (buildx-imagetools-create)	docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+read:call:registry_read	.github/workflows/release.yaml:1351	call through registry_read	tagged=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" registry-read --after-write docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
+read:action:actions/checkout	.github/workflows/worker-image.yaml:149	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:call:gh_read	.github/workflows/worker-image.yaml:228	call through gh_read	source .github/scripts/gh-read.sh && gh_read git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
+read:action:actions/checkout	.github/workflows/worker-image.yaml:345	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/checkout	.github/workflows/workflow-files.yaml:26	actions/checkout retry-helper.ts: 3 attempts, 10-20 s apart	- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+read:action:actions/cache/restore	.github/actions/architecture-check/action.yml:126	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/actions/architecture-check/action.yml:146	actions/cache/save writes cache	uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+read:call:ci_tools_fetch	.github/actions/install-changie/action.yml:29	call through ci_tools_fetch	ci_tools_fetch "$row" "$tarball"
+no-fetch:action-install-path	.github/actions/install-crane/action.yml:21	install-crane row name, error message, and unpack directory (not a crane invocation)	x86_64) row=crane ;;
+no-fetch:action-install-path	.github/actions/install-crane/action.yml:22	install-crane row name, error message, and unpack directory (not a crane invocation)	aarch64 | arm64) row=crane-aarch64 ;;
+no-fetch:action-install-path	.github/actions/install-crane/action.yml:24	install-crane row name, error message, and unpack directory (not a crane invocation)	echo "::error::install-crane: .github/ci-tools.yaml holds no crane row for a $machine runner" >&2
+read:call:ci_tools_fetch	.github/actions/install-crane/action.yml:29	call through ci_tools_fetch	ci_tools_fetch "$row" "$tarball"
+no-fetch:action-install-path	.github/actions/install-crane/action.yml:30	install-crane row name, error message, and unpack directory (not a crane invocation)	mkdir -p "$RUNNER_TEMP/crane"
+no-fetch:action-install-path	.github/actions/install-crane/action.yml:31	install-crane row name, error message, and unpack directory (not a crane invocation)	tar -xzf "$tarball" -C "$RUNNER_TEMP/crane" crane
+no-fetch:action-install-path	.github/actions/install-crane/action.yml:32	install-crane row name, error message, and unpack directory (not a crane invocation)	echo "$RUNNER_TEMP/crane" >> "$GITHUB_PATH"
+read:call:ci_tools_fetch	.github/actions/install-docker-plugin/action.yml:34	call through ci_tools_fetch	ci_tools_fetch pulumi-docker "$tarball"
+read:call:ci_tools_fetch	.github/actions/install-gotestsum/action.yml:29	call through ci_tools_fetch	ci_tools_fetch "$row" "$tarball"
+read:call:ci_tools_fetch	.github/actions/install-helm/action.yml:31	call through ci_tools_fetch	ci_tools_fetch "$row" "$tarball"
+read:call:ci_tools_fetch	.github/actions/install-jj/action.yml:47	call through ci_tools_fetch	ci_tools_fetch "$mise_row" "$archive"
+no-fetch:comment	.github/actions/install-jj/action.yml:88	comment line	# ci_tools_fetch_fallback verified the digest before it put the bytes at this path and
+read:call:ci_tools_fetch	.github/actions/install-jj/action.yml:91	call through ci_tools_fetch	ci_tools_fetch_fallback "$jj_row" "$RUNNER_TEMP/jj"
+read:call:ci_tools_fetch	.github/actions/install-pulumi/action.yml:21	call through ci_tools_fetch	ci_tools_fetch pulumi-cli "$tarball"
+read:call:ci_tools_fetch	.github/actions/install-uv/action.yml:25	call through ci_tools_fetch	ci_tools_fetch uv "$dir/uv"
+read:action:actions/download-artifact	.github/actions/private-names-packed-plugin/action.yml:43	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:action:actions/download-artifact	.github/actions/private-names-release-notes/action.yml:27	actions/download-artifact @actions/artifact retry on transient errors	- uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+read:call:ci_tools_fetch	.github/actions/setup-bun/action.yml:175	call through ci_tools_fetch	ci_tools_fetch_fallback "$row" "$HOME/.bun/bin/bun"
+read:action:actions/cache/restore	.github/actions/spec-check/action.yml:83	actions/cache/restore internal HTTP retry on transient errors	uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+write:actions-cache-save	.github/actions/spec-check/action.yml:102	actions/cache/save writes cache	uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+no-fetch:comment	.github/actions/install-elan/install.sh:7	comment line	# curl, tar, and Python 3 with PyYAML.
+no-fetch:comment	.github/actions/install-elan/install.sh:9	comment line	# Otherwise it fetches the elan row of .github/ci-tools.yaml (elan-aarch64 on aarch64) through ci_tools_fetch.
+no-fetch:tool-check	.github/actions/install-elan/install.sh:32	install-elan/install.sh prerequisite check for curl on PATH	for command_name in curl sha256sum tar python3; do
+read:call:ci_tools_fetch	.github/actions/install-elan/install.sh:63	call through ci_tools_fetch	ci_tools_fetch "$row" "$tarball"
+no-fetch:comment	.github/actions/install-model-tools/install.sh:5	comment line	# To install, use Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
+no-fetch:comment	.github/actions/install-model-tools/install.sh:7	comment line	# Each tool comes from its row of .github/ci-tools.yaml through ci_tools_fetch, which checks the pinned digest.
+no-fetch:tool-check	.github/actions/install-model-tools/install.sh:38	install-model-tools/install.sh prerequisite check for curl on PATH	for command_name in curl sha256sum tar python3; do
+read:call:ci_tools_fetch	.github/actions/install-model-tools/install.sh:116	call through ci_tools_fetch	ci_tools_fetch "$row" "$stage/asset" >&2 || return
+read:call:gh_read	.github/scripts/cancel-started-act.sh:108	call through gh_read	first=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
+read:call:gh_read	.github/scripts/cancel-started-act.sh:112	call through gh_read	second=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
+read:call:gh_read	.github/scripts/cancel-started-act.sh:436	continuation line of report_read (which invokes gh_read) in cancel-started-act.sh	timeout 30 git ls-remote "$remote" refs/heads/main 'refs/heads/gh-readonly-queue/*'
+no-fetch:comment	.github/scripts/check-ci-images.sh:8	comment line	# .github/scripts/mirror-ci-images.sh makes it with `crane copy`, which keeps the manifest
+no-fetch:comment	.github/scripts/check-ci-images.sh:28	comment line	#            10 hashes it), .github/actions/install-crane and ci.yaml itself. The package can
+no-fetch:comment	.github/scripts/check-ci-images.sh:121	comment line	#      the install-crane action and ci_images.py it runs before the build, none of which is
+no-fetch:comment	.github/scripts/check-ci-images.sh:144	comment line	#   * the image a `docker pull`, `docker run` or `docker create` fetches, in a `run:` script or a
+no-fetch:comment	.github/scripts/check-ci-images.sh:173	comment line	# the package holds, one `crane config --platform linux/amd64
+no-fetch:comment	.github/scripts/check-ci-images.sh:176	comment line	# version, with the crane .github/actions/install-crane puts on PATH in ci.yaml's ci-images
+no-fetch:comment	.github/scripts/check-ci-images.sh:181	comment line	# any reason — no crane on PATH, a refusal from the registry, an image carrying no label — is a
+no-fetch:comment	.github/scripts/check-ci-images.sh:185	comment line	# crane, and reads what the command prints on stdout — the HTTP status code of the HEAD (200 =
+no-fetch:comment	.github/scripts/check-ci-images.sh:313	comment line	# How rule 10 reads an image's label: `crane config` answers the config a label is written in,
+no-fetch:comment	.github/scripts/check-ci-images.sh:316	comment line	# puts crane on PATH in MIRROR_JOB, which runs the copy and then this mode.
+read:impl:registry_read_py	.github/scripts/check-ci-images.sh:317	check-ci-images.sh registry_read_py implementation	CRANE_CONFIG = ("crane", "config", "--platform", "linux/amd64")
+no-fetch:constant	.github/scripts/check-ci-images.sh:318	check-ci-images.sh constant naming .github/actions/install-crane	CRANE_ACTION = ".github/actions/install-crane"
+no-fetch:message	.github/scripts/check-ci-images.sh:617	check-ci-images.sh diagnostic hint telling operator how to read digest	f"Read it with `crane digest {one_line(source)}`."
+no-fetch:docstring	.github/scripts/check-ci-images.sh:675	check-ci-images.sh registry_read_py docstring	"""Run one registry read (`urlopen` or `crane config`) on gh-read.sh's read ladder: growing
+no-fetch:docstring	.github/scripts/check-ci-images.sh:677	check-ci-images.sh registry_read_py docstring	or non-permanent crane failure; permanent 4xx and crane permanent answers make one request."""
+no-fetch:docstring	.github/scripts/check-ci-images.sh:700	check-ci-images.sh Python docstring mentioning crane config	that says why. An image's labels are written in its config, and `crane config` is what
+no-fetch:docstring	.github/scripts/check-ci-images.sh:701	check-ci-images.sh Python docstring mentioning crane config	answers one: the read MIRROR_SCRIPT already makes for a row's Go version, under the crane
+no-fetch:message	.github/scripts/check-ci-images.sh:729	check-ci-images.sh diagnostic message naming install-crane	f"{CRANE_ACTION} is what puts crane on PATH before this mode runs"
+read:impl:registry_read_py	.github/scripts/check-ci-images.sh:781	check-ci-images.sh registry_read_py implementation	with urllib.request.urlopen(
+read:impl:registry_read_py	.github/scripts/check-ci-images.sh:813	check-ci-images.sh registry_read_py implementation	with urllib.request.urlopen(request, timeout=30) as answer:
+no-fetch:comment	.github/scripts/check-ci-tools.sh:84	comment line	#      The crane, changie, gotestsum, elan, pulumi-cli and temurin-jre rows are their own pins.
+no-fetch:comment	.github/scripts/check-ci-tools.sh:134	comment line	#      what this half is for: the install the Pulumi CLI went in by was a `curl` in an action,
+no-fetch:comment	.github/scripts/check-ci-tools.sh:135	comment line	#      and the same `curl` in a shell script would have been as easy to write and as invisible.
+no-fetch:comment	.github/scripts/check-ci-tools.sh:423	comment line	# `curl -sS -I`, and each answered with the asset or a redirect to it.
+no-fetch:comment	.github/scripts/check-ci-tools.sh:431	comment line	# case-insensitive, so `HTTPS://…` is the same address; `curl` and `wget` are given a bare
+no-fetch:comment	.github/scripts/check-daemon-api-contract.sh:58	comment line	# (`git fetch --depth=1 --filter=blob:none`), which carries its trees: the diff of the two trees
+no-fetch:pinned-text	.github/scripts/check-image-trigger-paths.sh:1940	check-image-trigger-paths.sh pinned tuple of worker-image.yaml contract_order step text (its fetch through gh_read)	'source .github/scripts/gh-read.sh && gh_read git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
+read:call:gh_read	.github/scripts/check-pr-text.sh:538	call through gh_read	if ! gh_read bash -c 'rm -rf -- "$1" && git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$2" "$3" "$1"' \
+read:call:gh_read	.github/scripts/check-pr-text.sh:543	call through gh_read	elif ! gh_read git -C "$history" ls-remote origin 'refs/tags/legion-v*' > "$work/tag-refs" 2> "$work/git-error"; then
+read:call:gh_read	.github/scripts/check-pr-text.sh:552	call through gh_read	! gh_read git -C "$history" fetch -q --no-tags origin '+refs/tags/legion-v*:refs/tags/legion-v*' 2> "$work/git-error"; then
+read:call:gh_read	.github/scripts/check-pr-text.sh:744	call through gh_read	gh_read git -C "$history" fetch -q --filter=blob:none --no-tags origin \
+read:call:gh_read	.github/scripts/check-pr-text.sh:748	call through gh_read	gh_read git -C "$history" fetch -q --filter=blob:none --no-tags origin "$1" 2> "$work/git-error"
+no-fetch:comment	.github/scripts/check-release-credentials.sh:5	comment line	# credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo,
+no-fetch:comment	.github/scripts/check-release-credentials.sh:240	comment line	# DOCKER_DEPENDENCY_LONG; `docker login`, `docker buildx imagetools`, `docker image ls` and
+no-fetch:docstring	.github/scripts/ci-fault-proxy.py:5	ci-fault-proxy.py module docstring mentioning curl	tool reaches a proxy as either one: curl of a release asset over https, `bun install` of a
+no-fetch:comment	.github/scripts/ci-ok-hold.sh:31	comment line	# Then one `git ls-remote` of this public repository every CI_OK_HOLD_POLL_SECONDS, which answers
+read:call:gh_read	.github/scripts/ci-ok-hold.sh:128	call through gh_read	if ! refs=$(gh_read timeout 30 git ls-remote "$remote" "$BASE_REF" "$HEAD_REF"); then
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:37	comment line	#       with ci_tools_fetch_primary and the member is taken out of that one staged archive,
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:45	comment line	#       Writes a stand-in curl to $RUNNER_TEMP/ci-tools-proof/bin/curl and puts that directory
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:52	comment line	#       The stand-in runs the real curl with the arguments it was handed, and appends
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:54	comment line	#       FAULT_HOSTS holds, the dead address DEAD_ADDRESS below, or a dead proxy. curl reads the
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:60	comment line	#       It takes no argument, as `stage` does, and it refuses the job where no curl is on PATH
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:62	comment line	#       It logs one line per fetch to $RUNNER_TEMP/ci-tools-proof/curl.log — the seconds it
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:63	comment line	#       took, the decision, the host, curl's exit and the name CI_TOOLS_PROOF_FULL_LADDER
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:65	comment line	#       and never another argument, because .github/scripts/ci-tools.sh hands curl its
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:215	comment line	#       Every fetch the stand-in above measured, printed as the host, the decision, curl's
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:275	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	curl_log="$work/curl.log"
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:277	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	stand_in="$stand_in_bin/curl"
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:283	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm"
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:292	comment line	# crane's copy answered curl exit 22 behind that fault). objects.githubusercontent.com is the
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:314	comment line	# bound still lets curl start the 8th, which curl 8.14.1 started at about 127 s against a local
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:335	comment line	# That variable is set at exactly one step, `.github/workflows/ci-job-tool-fallback.yaml#CI_TOOLS_PROOF_FULL_LADDER: crane-head`, the head's install-crane step, so one install
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:342	comment line	# carries the bearer follows no redirect, so that store is read in a curl call of its own.
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:346	comment line	# A retry curl makes adds no record, because each call of ci_tools_curl runs one curl process
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:348	comment line	# ci_tools_curl follows is followed inside that same process, so it adds none either. A 5xx curl
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:349	comment line	# does not repeat (a 501, a 505) is the one answer that adds records: ci_tools_curl asks for it
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:350	comment line	# again in a new curl process, one record each time. Of the six second-source words only
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:354	comment line	# asks for the blob, or a second attempt inside ci_tools_fetch. The ladder-report step prints
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:802	comment line	# its primary served, which ci_tools_fetch_primary has already staged and held to the row's
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:806	comment line	# is the check ci_tools_fetch makes of the member it fetches.
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:839	comment line	# reads exactly these bytes. Fetching the row's bytes with ci_tools_fetch and then the
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:840	comment line	# archive with ci_tools_fetch_primary downloaded uv's 16682639-byte archive twice, and
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:842	comment line	# Both digests are still read: ci_tools_fetch_primary holds the archive to
+read:call:ci_tools_fetch	.github/scripts/ci-tools-proof.sh:845	call through ci_tools_fetch	ci_tools_fetch_primary "$row" "$payload/$primary_name" &&
+read:call:ci_tools_fetch	.github/scripts/ci-tools-proof.sh:852	call through ci_tools_fetch	ci_tools_fetch "$row" "$file" || {
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:859	comment line	# ci_tools_fetch ever holds and which this loop therefore neither fetches nor packs.
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:888	comment line	# write_stand_in <the real curl>: the stand-in curl, in the directory the whole rig writes to.
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:889	comment line	# The real curl is resolved by the caller and written in here as an absolute path, because the
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:890	comment line	# stand-in is first on PATH and a `command -v curl` of its own would find itself.
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:912	comment line	# the real curl exited with, whatever that status is.
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:927	comment line	# curl a ghcr token request's credential in a config on standard input (`-K -`) and a blob's
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:928	comment line	# Authorization header on standard input (`-H @-`), which this helper leaves to the real curl.
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:990	comment line	# curl reads the last word on --retry-max-time, so this bound wins over the helper's own
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:1004	comment line	# of its own: curl's stdout and stderr pass through untouched, because the probe verb parses
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:1005	comment line	# what curl printed.
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:1018	comment line	# The real curl is resolved with this rig's own directory taken off PATH, and written into
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:1026	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	real_curl=$(PATH="$search" command -v curl) ||
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:1027	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	die "shorten-ladder: no curl is on this job's PATH, so there is none for the stand-in to run"
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:1035	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	note "the stand-in curl every step after this one runs, which shortens only a fetch this job arranged to fail"
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:1039	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	echo "  the curl it runs is $real_curl: ${version%%$'\n'*}"
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:1096	comment line	# The status is the proxy's own answer, read from whichever field of curl carries it: a refused
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:1098	comment line	# (measured with curl 8.14.1: `--proxy <this proxy> https://github.com/` reads http_code 000 and
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:1102	comment line	# Its failure is the reading rather than a fault of this script, so curl's own exit status is
+no-network:fault-proxy-probe	.github/scripts/ci-tools-proof.sh:1108	ci-tools-proof.sh probes local fault proxy	no_proxy="" NO_PROXY="" curl -sS --max-time "$PROBE_BOUND" \
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:1671	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	die "ladder-report: there is no fetch at all in $curl_log, so the stand-in curl the shorten-ladder step above writes never ran: read that step for the directory it adds to this job's PATH, because a job that runs the runner's own curl rides the pinned ladder for every one of its refusals"
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:1675	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	note "every fetch the stand-in curl of the shorten-ladder step measured"
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:1688	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	printf '  %s: %s, curl exit %s, %ss, full-ladder %s\n' "$host" "$decision" "$status" "$seconds" "$bypass"
+no-fetch:comment	.github/scripts/ci-tools-proof.sh:1697	comment line	# curl's exit status is what tells the two apart. A fetch that spent a whole ladder and
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:1737	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	echo "::error::ci-tools-proof: the case that kept the pinned ladder ($kept) measured $longest s, over the ceiling of $LADDER_CEILING s, which is more than two minutes of new attempts and one last attempt of a row's max_time of 60 s: read that fetch's flags against the ladder ci_tools_curl pins, because under them a source that refuses at once costs at most 127 s and one that hangs about 180 s, so a reading over this ceiling is a ladder those flags no longer bound." >&2
+no-fetch:proof-rig	.github/scripts/ci-tools-proof.sh:1748	ci-tools-proof.sh stand-in curl rig variables, messages, and row list	echo "::error::ci-tools-proof: the fetch of$unrecognised stayed on the pinned ladder, took at least $LADDER_FLOOR s and failed, so this job arranged a refusal whose shape the stand-in curl does not recognise and slept a whole ladder for it: read the seam that carried it against FAULT_HOSTS and DEAD_ADDRESS at the top of this script." >&2
+no-fetch:comment	.github/scripts/ci-tools.sh:19	comment line	#   prove is a local write error: curl exits 23 where it could not write the file it was
+no-fetch:comment	.github/scripts/ci-tools.sh:27	comment line	#   A LOCAL WRITE ERROR OF THIS RUN, which curl's own exit 23 proves: this run could not write
+no-fetch:comment	.github/scripts/ci-tools.sh:28	comment line	#   the file curl was handed, so the sentence names this run and that file and says nothing
+no-fetch:comment	.github/scripts/ci-tools.sh:30	comment line	#   destination that opens and fills part way through the write, which is ENOSPC: curl spends
+no-fetch:comment	.github/scripts/ci-tools.sh:53	comment line	# may be the archive and may be this run. ci_tools_fetch and ci_tools_extract each say which of
+no-fetch:comment	.github/scripts/ci-tools.sh:57	comment line	# `pypi`, `pulumi-releases` or `helm-releases` — except the one curl answers with exit 23, which
+no-fetch:comment	.github/scripts/ci-tools.sh:111	comment line	#   ci_tools_fetch crane "$RUNNER_TEMP/go-containerregistry_Linux_x86_64.tar.gz"
+no-fetch:comment	.github/scripts/ci-tools.sh:130	comment line	#   ci_tools_curl <file> <max_time>
+no-fetch:comment	.github/scripts/ci-tools.sh:149	comment line	#                                         ci_tools_fetch_primary rather than fetching that
+no-fetch:comment	.github/scripts/ci-tools.sh:184	comment line	#   ci_tools_fetch <row> <dest>           the primary first, then the second source — and no
+no-fetch:comment	.github/scripts/ci-tools.sh:189	comment line	#   ci_tools_fetch_primary <row> <dest>   the primary alone, and the archive rather than the
+no-fetch:comment	.github/scripts/ci-tools.sh:195	comment line	#                                         is of a member is not the file ci_tools_fetch leaves.
+no-fetch:comment	.github/scripts/ci-tools.sh:196	comment line	#   ci_tools_fetch_fallback <row> <dest>  the second source alone, for a row whose primary bytes a
+no-fetch:comment	.github/scripts/ci-tools.sh:209	comment line	#                      party fetches them, which sends ci_tools_fetch straight to the second
+no-fetch:comment	.github/scripts/ci-tools.sh:274	comment line	# curl's CURLE_WRITE_ERROR: the exit it answers with where it could not write the file it was
+no-fetch:comment	.github/scripts/ci-tools.sh:280	comment line	# ci_tools_fetch, ci_tools__second_source and ci_tools_fetch_primary read it to refuse.
+no-fetch:comment	.github/scripts/ci-tools.sh:556	comment line	# ci_tools__place writes the line of every fetch with it, and ci_tools_fetch_primary names the
+no-fetch:comment	.github/scripts/ci-tools.sh:583	comment line	# ci_tools_curl <file> <max_time> <url> [curl argument…]: the one fetch this file makes of a
+no-fetch:comment	.github/scripts/ci-tools.sh:589	comment line	# No `--fail`: with `--fail --retry-all-errors`, curl repeats a 404 or a 403 too. Without `--fail`,
+no-fetch:comment	.github/scripts/ci-tools.sh:590	comment line	# `--retry 7 --retry-all-errors --retry-max-time 120` makes curl try again after a drop, a timeout,
+no-fetch:comment	.github/scripts/ci-tools.sh:592	comment line	# 404 or a 403 makes one request and ends with its status in `-w`. After curl ends:
+no-fetch:comment	.github/scripts/ci-tools.sh:594	comment line	#   * Any other 5xx (501, 505, ...), which curl does not repeat once it has the whole answer, is
+no-fetch:comment	.github/scripts/ci-tools.sh:597	comment line	#     what curl wrote, prints the line curl's `--fail` prints for that status, as in
+no-fetch:comment	.github/scripts/ci-tools.sh:598	comment line	#     `curl: (22) The requested URL returned error: 404`, and returns 22, curl's own status for an
+no-fetch:comment	.github/scripts/ci-tools.sh:600	comment line	#   * Exit 23 (local write error) or any other non-zero exit of curl returns that status as it is.
+no-fetch:comment	.github/scripts/ci-tools.sh:602	comment line	# `--max-time` bounds one attempt, and `--retry-max-time` bounds when curl may still decide on a
+no-fetch:comment	.github/scripts/ci-tools.sh:603	comment line	# new attempt, not when that attempt ends: against a source that refused at once, curl 8.14.1
+no-fetch:comment	.github/scripts/ci-tools.sh:605	comment line	# and that attempt runs to its `--max-time`. Self-contained so `export -f ci_tools_curl` needs no
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:611	ci-tools.sh function definitions and error-reporting messages	ci_tools_curl() {
+read:impl:ci_tools__curl_held	.github/scripts/ci-tools.sh:631	ci_tools__curl_held implementation	answer=$(curl -q -sS --retry 7 --retry-all-errors --retry-max-time "$((window - elapsed))" \
+read:impl:ci_tools_curl	.github/scripts/ci-tools.sh:635	ci_tools_curl implementation	answer=$(curl -sSL --retry 7 --retry-all-errors --retry-max-time "$((window - elapsed))" \
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:669	ci-tools.sh function definitions and error-reporting messages	printf 'curl: (22) The requested URL returned error: %s\n' "$code" >&2
+no-fetch:comment	.github/scripts/ci-tools.sh:674	comment line	# ci_tools__curl_held <file> <max_time> <url> [curl argument…]: ci_tools_curl for a request that
+no-fetch:comment	.github/scripts/ci-tools.sh:675	comment line	# carries a credential: the same ladder less `-L`, so curl follows no redirect and the credential
+no-fetch:comment	.github/scripts/ci-tools.sh:676	comment line	# reaches the origin <url> names and no origin a `Location` names. curl's own rule drops an
+no-fetch:comment	.github/scripts/ci-tools.sh:679	comment line	# the package's, and is only as safe as the curl a runner has.
+no-fetch:comment	.github/scripts/ci-tools.sh:684	comment line	# For a `Location` that is a path, curl writes the address against the request's own, and with a
+no-fetch:comment	.github/scripts/ci-tools.sh:685	comment line	# `-u` credential it writes that user and password into it (curl 8.5.0, measured 2026-11-17), so
+no-fetch:comment	.github/scripts/ci-tools.sh:690	comment line	# Its standard input (a curl config or a header) is read once and handed to each attempt.
+no-fetch:comment	.github/scripts/ci-tools.sh:691	comment line	# `-q` comes first because curl reads ~/.curlrc before its command line and `-q` there is the one
+read:call:ci_tools_curl	.github/scripts/ci-tools.sh:696	call through ci_tools_curl	ci_tools_curl "$@"
+no-fetch:comment	.github/scripts/ci-tools.sh:713	comment line	# ci_tools__store_proto: the protocols the request after a registry's redirect may use, for curl's
+no-fetch:comment	.github/scripts/ci-tools.sh:714	comment line	# `--proto`. That request names the store's address as a command-line URL, where curl's redirect
+no-fetch:comment	.github/scripts/ci-tools.sh:735	comment line	# ci_tools__curl_report <curl's exit> <the file curl was given> <what every other exit says>:
+no-fetch:comment	.github/scripts/ci-tools.sh:737	comment line	# It is this file's one reader of a curl exit, so the four fetches that make one — the
+no-fetch:comment	.github/scripts/ci-tools.sh:740	comment line	# Exit 23 is curl's own, and the one cause a fetch can prove: this run could not write that
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:748	ci-tools.sh function definitions and error-reporting messages	printf 'this run could not write %s (curl exit %s), which says nothing about any source or the bytes it serves\n' \
+no-fetch:comment	.github/scripts/ci-tools.sh:788	comment line	# them under. ci_tools_fetch_primary names the primary's own digest instead, because the archive
+no-fetch:comment	.github/scripts/ci-tools.sh:838	comment line	# A credential reaches curl in a config on standard input (`-K -`): never as an argument, where
+no-fetch:comment	.github/scripts/ci-tools.sh:841	comment line	# and a double quote are escaped. The config is a here-string the shell writes before curl
+no-fetch:comment	.github/scripts/ci-tools.sh:842	comment line	# starts, not a pipe from printf: a curl that takes no `-K -` never reads it, and a printf that
+no-fetch:comment	.github/scripts/ci-tools.sh:843	comment line	# wrote after such a curl had exited would end a pipeline under pipefail with 141.
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:864	ci-tools.sh function definitions and error-reporting messages	"the $scope token request failed (curl exit $status)"
+no-fetch:comment	.github/scripts/ci-tools.sh:938	comment line	# ci_tools_registry_head <token> <headers> <url> [curl argument…]: the HTTP status of one HEAD of
+no-fetch:comment	.github/scripts/ci-tools.sh:941	comment line	# tool-fallback job (.github/workflows/ci-job-tool-fallback.yaml) reads each copy with. The curl
+no-fetch:comment	.github/scripts/ci-tools.sh:943	comment line	# The bearer reaches curl on standard input from printf, a shell builtin, so it is in no
+read:impl:ci_tools_registry_head	.github/scripts/ci-tools.sh:962	ci_tools_registry_head HEAD probe in ci-tools.sh	curl -q -sS -o /dev/null -D "$headers" -w '%{http_code} %{redirect_url}' -I -H @- "$@" "$url") ||
+read:impl:ci_tools_registry_head	.github/scripts/ci-tools.sh:973	ci_tools_registry_head redirected HEAD probe in ci-tools.sh	status=$(curl -sS --proto "$(ci_tools__store_proto)" -o /dev/null -D "$headers" -w '%{http_code}' \
+no-fetch:comment	.github/scripts/ci-tools.sh:1000	comment line	# The bearer reaches curl on standard input from printf, a shell builtin, so it is in no
+no-fetch:comment	.github/scripts/ci-tools.sh:1003	comment line	# that holds it (measured 2026-11-17 for the crane and changie rows), and the address it names
+no-fetch:comment	.github/scripts/ci-tools.sh:1007	comment line	# request had left the scheme to curl's redirect filter, which refuses file://.
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:1011	ci-tools.sh function definitions and error-reporting messages	ci_tools__curl_report "$status" "$file" "the blob request failed (curl exit $status)"
+read:call:ci_tools_curl	.github/scripts/ci-tools.sh:1026	call through ci_tools_curl	ci_tools_curl "$file" "$max_time" "$location" --proto "$(ci_tools__store_proto)" || status=$?
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:1029	ci-tools.sh function definitions and error-reporting messages	"the blob request answered ${answer%% *}, a redirect to $(ci_tools__redirect_target "$location"), and that store did not serve the blob (curl exit $status)"
+read:call:ci_tools_curl	.github/scripts/ci-tools.sh:1061	call through ci_tools_curl	ci_tools_curl "$tarball" "$max_time" "$url" || status=$?
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:1065	ci-tools.sh function definitions and error-reporting messages	"the package tarball request failed (curl exit $status)"
+no-fetch:comment	.github/scripts/ci-tools.sh:1116	comment line	# archive ci_tools_fetch_primary staged for it, rather than fetching that archive a second time
+no-fetch:comment	.github/scripts/ci-tools.sh:1117	comment line	# through ci_tools_fetch, and a second extractor there would be a second rule for how an
+no-fetch:comment	.github/scripts/ci-tools.sh:1219	comment line	# returns the write error itself where this run is what could not write the file curl was
+read:call:ci_tools_curl	.github/scripts/ci-tools.sh:1238	call through ci_tools_curl	ci_tools_curl "$target" "$max_time" "$address" || status=$?
+no-fetch:comment	.github/scripts/ci-tools.sh:1242	comment line	# left to say is what curl did, which is what the primary's line has said since this file
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:1245	ci-tools.sh function definitions and error-reporting messages	ci_tools__curl_report "$status" "$target" "curl exit $status"
+no-fetch:comment	.github/scripts/ci-tools.sh:1270	comment line	# ci_tools_fetch and ci_tools__second_source fetch a row's bytes with the function it answers,
+no-fetch:comment	.github/scripts/ci-tools.sh:1312	comment line	# A write error of this run is refused here in the words ci_tools_fetch refuses it in, and that
+no-fetch:comment	.github/scripts/ci-tools.sh:1355	comment line	# It is the one statement of that rule, and ci_tools_fetch_primary is its one caller: that is
+no-fetch:comment	.github/scripts/ci-tools.sh:1415	comment line	# ci_tools_fetch <row> <dest>: the row's bytes at <dest>, from the primary where it serves them
+no-fetch:comment	.github/scripts/ci-tools.sh:1418	comment line	# this run, which curl answers with exit 23. It stops this fetch where it stands, on either
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:1425	ci-tools.sh function definitions and error-reporting messages	ci_tools_fetch() {
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:1427	ci-tools.sh function definitions and error-reporting messages	ci_tools__error "ci_tools_fetch takes a row and a destination, and this call gave $#"
+no-fetch:comment	.github/scripts/ci-tools.sh:1471	comment line	# ci_tools_fetch_primary <row> <dest>: the row's primary bytes at <dest>, as the primary serves
+no-fetch:comment	.github/scripts/ci-tools.sh:1478	comment line	# ci_tools_fetch leaves at a destination.
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:1479	ci-tools.sh function definitions and error-reporting messages	ci_tools_fetch_primary() {
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:1481	ci-tools.sh function definitions and error-reporting messages	ci_tools__error "ci_tools_fetch_primary takes a row and a destination, and this call gave $#"
+no-fetch:comment	.github/scripts/ci-tools.sh:1512	comment line	# ci_tools_fetch_fallback <row> <dest>: the second source alone, for the rows whose primary bytes a
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:1515	ci-tools.sh function definitions and error-reporting messages	ci_tools_fetch_fallback() {
+no-fetch:helper-def-or-message	.github/scripts/ci-tools.sh:1517	ci-tools.sh function definitions and error-reporting messages	ci_tools__error "ci_tools_fetch_fallback takes a row and a destination, and this call gave $#"
+no-fetch:comment	.github/scripts/dispatch-browser-fetch-artifact.sh:22	comment line	# read in /proc, so the token reaches curl through a header file this script writes with mode
+no-fetch:comment	.github/scripts/dispatch-browser-fetch-artifact.sh:33	comment line	# DISPATCH_BROWSER_FETCH_SPEED_TIME seconds (curl's --speed-limit and --speed-time), and resumes
+no-fetch:comment	.github/scripts/dispatch-browser-fetch-artifact.sh:34	comment line	# the next attempt at the byte the last one reached (curl's --continue-at), on a new connection.
+no-fetch:comment	.github/scripts/dispatch-browser-fetch-artifact.sh:36	comment line	# Each attempt prints one line: curl's exit status, the HTTP status, the bytes it read and at
+no-fetch:comment	.github/scripts/dispatch-browser-fetch-artifact.sh:103	comment line	# digest all come from that one selection. One read of the run's artifact list, under the curl rule
+no-fetch:comment	.github/scripts/dispatch-browser-fetch-artifact.sh:104	comment line	# written above `.github/scripts/ci-tools.sh#ci_tools_curl`: no --fail, and --retry 7
+no-fetch:comment	.github/scripts/dispatch-browser-fetch-artifact.sh:105	comment line	# --retry-all-errors --retry-max-time 120; a 5xx curl does not repeat (501, 505, ...) is tried
+no-fetch:comment	.github/scripts/dispatch-browser-fetch-artifact.sh:107	comment line	# among them, prints the line curl's --fail prints for it and returns 22.
+read:impl:dispatch-browser-fetch-artifact	.github/scripts/dispatch-browser-fetch-artifact.sh:114	dispatch-browser-fetch-artifact.sh download/list curl	code=$(curl -sS --connect-timeout 10 --max-time 30 --retry 7 --retry-all-errors \
+no-fetch:message	.github/scripts/dispatch-browser-fetch-artifact.sh:138	dispatch-browser-fetch-artifact.sh progress log message, and the list read's curl 22 line it prints as curl -f did	printf 'curl: (22) The requested URL returned error: %s\n' "$code" >&2
+no-fetch:comment	.github/scripts/dispatch-browser-fetch-artifact.sh:175	comment line	# --location follows the API's redirect to the blob's signed address; curl sends a header
+read:impl:dispatch-browser-fetch-artifact	.github/scripts/dispatch-browser-fetch-artifact.sh:182	dispatch-browser-fetch-artifact.sh download/list curl	curl -sS --location --connect-timeout 10 \
+no-fetch:message	.github/scripts/dispatch-browser-fetch-artifact.sh:207	dispatch-browser-fetch-artifact.sh progress log message, and the list read's curl 22 line it prints as curl -f did	echo "attempt $attempt: curl exit $status, HTTP ${code:-none}, ${got:-0} bytes in ${took:-0} s" \
+no-fetch:comment	.github/scripts/dispatch-browser-fetch-artifact.sh:238	comment line	# curl's 33 is a server that answered a resumed read with the whole object rather than the
+no-fetch:comment	.github/scripts/dispatch-browser-wait-for-store.sh:13	comment line	# wait to a bound. Every request goes through s3 below, under curl's --max-time, and one the store
+no-fetch:comment	.github/scripts/dispatch-browser-wait-for-store.sh:27	comment line	# s3 <seconds> <what> <curl argument>...: one request to the store, bounded by seconds.
+no-network:local-server	.github/scripts/dispatch-browser-wait-for-store.sh:31	dispatch-browser-wait-for-store.sh polls local S3-compatible store on loopback	curl -q -g --proto =http -sf --max-time "$seconds" "$@" && return 0
+no-fetch:comment	.github/scripts/fetch-depth-if-shallow.sh:2	comment line	# fetch-depth-if-shallow.sh --depth=<n> <git fetch argument>...: runs
+no-fetch:comment	.github/scripts/fetch-depth-if-shallow.sh:3	comment line	# `git fetch --depth=<n> <argument>...` in a shallow repository, and `git fetch <argument>...` in
+read:call:gh_read	.github/scripts/fetch-depth-if-shallow.sh:48	call through gh_read	true) gh_read git fetch "$option" "$@" ;;
+read:call:gh_read	.github/scripts/fetch-depth-if-shallow.sh:49	call through gh_read	false) gh_read git fetch "$@" ;;
+no-fetch:comment	.github/scripts/gh-read.sh:5	comment line	# for, and for every git network read (`git fetch`, `git clone`, `git ls-remote`) of CI.
+no-fetch:comment	.github/scripts/gh-read.sh:148	comment line	# A `git clone` goes through it as one command that empties its target first (`gh_read bash -c
+no-fetch:comment	.github/scripts/gh-read.sh:149	comment line	# 'rm -rf -- "$1" && git clone … "$1"' _ <dir>`), so an attempt a timeout cut leaves nothing the
+no-fetch:comment	.github/scripts/gh-read.sh:157	comment line	#   reads: the jobs list and the queue branch's tip of ci-ok-report.sh; the `git ls-remote` ref
+no-fetch:comment	.github/scripts/gh-read.sh:161	comment line	#     the `git ls-remote` ref reads and the compare reads of cancel-started-act.sh; the pull
+no-fetch:comment	.github/scripts/gh-read.sh:163	comment line	#     `git fetch` and the `git ls-remote` that priority-conflicts.sh makes; the base branch's clone and
+no-fetch:comment	.github/scripts/gh-read.sh:172	comment line	# registry_read [--after-write] <command>...: gh_read for a container-registry read (crane, docker
+no-fetch:comment	.github/scripts/gh-read.sh:175	comment line	# for a manifest its own write acknowledged a moment before (skopeo does, as
+no-fetch:comment	.github/scripts/gh-read.sh:180	comment line	# browser-image.yaml's decide step and its record step (after its `crane tag`, --after-write),
+no-fetch:comment	.github/scripts/gh-read.sh:181	comment line	# mirror-ci-images.sh's crane config and digest reads (the digest read after its `crane copy`,
+no-fetch:comment	.github/scripts/gh-read.sh:390	comment line	# container-registry read (crane, docker buildx imagetools inspect), on the read ladder and deadline
+no-fetch:comment	.github/scripts/gh-read.sh:426	comment line	# <remote>` one of the branch a `git clone --branch` asks for, and `upload-pack: not our ref` one
+no-fetch:comment	.github/scripts/gh-read.sh:443	comment line	# registry read's stderr (crane, docker buildx imagetools inspect, skopeo) says of the registry's
+no-fetch:comment	.github/scripts/go-install-archive.sh:26	comment line	# Each fetch goes through ci-tools.sh's ci_tools_curl (120 s of new attempts plus one last attempt
+no-fetch:function-def	.github/scripts/go-install-archive.sh:50	shell function definition	fetch() { ci_tools_curl "$2" "$3" "$(ci_tools__seamed_url "$1")"; }
+no-fetch:comment	.github/scripts/install-noble-packages.sh:9	comment line	# through ci-tools.sh's ci_tools_curl, holds each to its pin with `sha256sum --check --strict`, and
+no-fetch:comment	.github/scripts/install-noble-packages.sh:15	comment line	# ci_tools_curl's whole ladder (120 s of new attempts, 10 s per attempt). The steps that use the
+no-fetch:shell-export	.github/scripts/install-noble-packages.sh:70	install-noble-packages.sh exports ci_tools_curl to the bash -c that runs each capped zsh fetch	export -f ci_tools_curl
+read:call:ci_tools_curl	.github/scripts/install-noble-packages.sh:79	call through ci_tools_curl	timeout --kill-after=1s "${cap}s" bash -c 'ci_tools_curl "$@"' _ "$file" 10 "$url" || status=$?
+read:call:ci_tools_curl	.github/scripts/install-noble-packages.sh:81	call through ci_tools_curl	ci_tools_curl "$file" 10 "$url" || status=$?
+no-fetch:comment	.github/scripts/install-omp.sh:4	comment line	# $GITHUB_ENV. Fetches through ci-tools.sh's ci_tools_curl (120 s of new attempts, 60 s per
+read:call:ci_tools_curl	.github/scripts/install-omp.sh:39	call through ci_tools_curl	if ! ci_tools_curl "$archive" 60 "$url"; then
+no-fetch:comment	.github/scripts/install-pgdg-key.sh:2	comment line	# Fetches apt.postgresql.org's signing key through ci-tools.sh's ci_tools_curl (120 s of new
+read:call:ci_tools_curl	.github/scripts/install-pgdg-key.sh:26	call through ci_tools_curl	if ! ci_tools_curl "$tmp" 30 "$url"; then
+no-fetch:comment	.github/scripts/merge-group-cancels.sh:43	comment line	#                two outputs of `git ls-remote <remote> refs/heads/<REMOVED_REF> refs/heads/<base>`,
+no-fetch:comment	.github/scripts/mirror-ci-images.sh:4	comment line	# (sjawhar/legion#2512). `crane copy` keeps the manifest digest, so a copy's digest is its
+no-fetch:comment	.github/scripts/mirror-ci-images.sh:11	comment line	# Per row: `crane digest <registry>:<tag>` reads the digest the tag points at now. A tag that
+no-fetch:comment	.github/scripts/mirror-ci-images.sh:14	comment line	# `crane copy <the row's upstream>@<the row's digest> <registry>:<tag>`, and the same read runs
+no-fetch:comment	.github/scripts/mirror-ci-images.sh:16	comment line	# gh-read.sh's 2-minute window (registry_read --after-write). crane parses that source with
+no-fetch:comment	.github/scripts/mirror-ci-images.sh:35	comment line	# `crane config --platform linux/amd64 <a reference at the row's digest>` answers a config whose
+no-fetch:comment	.github/scripts/mirror-ci-images.sh:41	comment line	# is wherever those bytes are: `crane copy` keeps the manifest digest, so the package's copy and
+no-fetch:comment	.github/scripts/mirror-ci-images.sh:61	comment line	# accounts for every row. It copies with `crane` from PATH (.github/actions/install-crane
+no-network:command-check	.github/scripts/mirror-ci-images.sh:74	no-network command (command-check)	if ! command -v crane >/dev/null 2>&1; then
+no-fetch:message	.github/scripts/mirror-ci-images.sh:75	mirror-ci-images.sh error message when crane is missing from PATH	echo "::error file=.github/scripts/mirror-ci-images.sh::crane is not on PATH, and this script copies with it. Run .github/actions/install-crane first." >&2
+no-fetch:comment	.github/scripts/mirror-ci-images.sh:113	comment line	# that exists, and the kind column is what keeps the row away from `crane copy`.
+no-fetch:comment	.github/scripts/mirror-ci-images.sh:118	comment line	# digest, which is what the copy asks for: crane drops a tag written before the `@`.
+read:call:registry_read	.github/scripts/mirror-ci-images.sh:137	call through registry_read	registry_read crane config --platform linux/amd64 "$1" | PYTHONDONTWRITEBYTECODE=1 python3 -c '
+no-fetch:comment	.github/scripts/mirror-ci-images.sh:167	comment line	# `crane digest` here would read one nothing writes. `check-ci-images.sh package` is what
+read:call:registry_read	.github/scripts/mirror-ci-images.sh:173	call through registry_read	have=$(registry_read crane digest "$registry:$tag" 2>/dev/null || true)
+no-fetch:comment	.github/scripts/mirror-ci-images.sh:175	comment line	# The Go check on the package's own copy: `crane copy` kept the manifest digest, so those
+write:crane-write	.github/scripts/mirror-ci-images.sh:191	write command (crane-write)	crane copy "$source" "$registry:$tag"
+read:call:registry_read	.github/scripts/mirror-ci-images.sh:192	call through registry_read	have=$(registry_read --after-write crane digest "$registry:$tag")
+no-fetch:comment	.github/scripts/mirror-ci-tools.sh:9	comment line	# THE BLOB'S ADDRESS IS THE PINNED DIGEST, SO THIS SCRIPT PUSHES WITH curl AND NOT `crane append`.
+no-fetch:comment	.github/scripts/mirror-ci-tools.sh:10	comment line	# `crane append` re-compresses the layer it writes, and the blob's digest would then stop being
+no-fetch:comment	.github/scripts/mirror-ci-tools.sh:41	comment line	# `ci_tools_curl`, holds the bytes to the row with `ci_tools_verify`, names the package with
+no-fetch:comment	.github/scripts/mirror-ci-tools.sh:177	comment line	# registry_head <url> [curl argument…]: the HTTP status of one HEAD of the package with the push
+write:ghcr-upload	.github/scripts/mirror-ci-tools.sh:204	mirror-ci-tools.sh OCI blob/manifest upload (write)	curl -sS -X POST -o /dev/null -D "$headers" -w '%{http_code}' \
+write:ghcr-upload	.github/scripts/mirror-ci-tools.sh:224	mirror-ci-tools.sh OCI blob/manifest upload (write)	curl -sS -X PUT -o /dev/null -w '%{http_code}' \
+write:ghcr-upload	.github/scripts/mirror-ci-tools.sh:294	mirror-ci-tools.sh OCI blob/manifest upload (write)	curl -sS -X PUT -o /dev/null -w '%{http_code}' \
+read:call:ci_tools_curl	.github/scripts/mirror-ci-tools.sh:379	call through ci_tools_curl	ci_tools_curl "$asset" "$max_time" "$(ci_tools_github_url "$from")" || status=$?
+no-fetch:message	.github/scripts/mirror-ci-tools.sh:381	mirror-ci-tools.sh error message logging curl exit code	printf 'cold %s sha256:%s — %s did not answer (curl exit %s)\n' "$name" "$digest" "$from" "$status"
+read:call:gh_read	.github/scripts/priority-conflicts.sh:236	call through gh_read	if ! gh_read git -C "$repo" fetch --quiet --no-tags --filter=blob:none origin "${heads[@]}"; then
+read:call:gh_read	.github/scripts/priority-conflicts.sh:482	call through gh_read	if ! queue=$(gh_read git -C "$repo" ls-remote origin 'refs/heads/gh-readonly-queue/*'); then
+read:impl:pull-test-images	.github/scripts/pull-test-images.sh:48	pull-test-images.sh retry loop	docker pull "$image" 2>"$pull_stderr" || status=$?
+no-fetch:message	.github/scripts/pull-test-images.sh:51	pull-test-images.sh prefixes stderr lines with 'docker pull: '	sed -e 's/\r/\\r/g' -e 's/##\[/#\\x23[/g' -e 's/^/docker pull: /' "$pull_stderr" >&2
+no-fetch:comment	.github/scripts/release-push.sh:164	comment line	# git-fetch: `git fetch <argument>...` in this checkout, through gh-read.sh's
+no-fetch:comment	.github/scripts/release-push.sh:173	comment line	#            (`docker buildx imagetools inspect`), through gh-read.sh's
+no-fetch:comment	.github/scripts/release-push.sh:413	comment line	# every `uses:` outside its five-action allow-list, while curl, tar and
+no-fetch:comment	.github/scripts/release-push.sh:426	comment line	# the curl rule written above `.github/scripts/ci-tools.sh#ci_tools_curl`, here
+no-fetch:comment	.github/scripts/release-push.sh:429	comment line	# curl tries a fault of the network again for 2 minutes; a 5xx curl does not
+no-fetch:comment	.github/scripts/release-push.sh:432	comment line	# prints the line curl's --fail prints for it and returns 22.
+read:impl:release-push-leak-engine	.github/scripts/release-push.sh:439	release-push.sh leak-engine download	code=$(curl --silent --show-error --location --retry 7 --retry-all-errors \
+no-fetch:message	.github/scripts/release-push.sh:462	release-push.sh leak_engine_fetch's curl 22 line, printed as curl -f did	printf 'curl: (22) The requested URL returned error: %s\n' "$code" >&2
+read:call:gh_read	.github/scripts/release-push.sh:1072	call through gh_read	gh_read git fetch --tags origin
+read:call:gh_read	.github/scripts/release-push.sh:1252	call through gh_read	gh_read git fetch -q origin "refs/heads/$branch"
+read:call:gh_read	.github/scripts/release-push.sh:1442	call through gh_read	gh_read git fetch "${@:2}"
+no-fetch:comment	.github/scripts/tool-fallback-final-state.sh:2	comment line	# What this runner holds after the twenty corrupted payloads: crane, changie, gotestsum, jj and
+no-network:crane-version	.github/scripts/tool-fallback-final-state.sh:24	no-network command (crane-version)	"$proof" version-answers crane "$(crane version)" || wrong="$wrong crane"
+no-network:crane-version	.github/scripts/tool-fallback-installed-versions.sh:28	no-network command (crane-version)	"$proof" version-answers crane "$(crane version)" || wrong="$wrong crane"
+no-fetch:message	.github/scripts/tool-fallback-nowhere-controls.sh:23	tool-fallback-nowhere-controls.sh report message and row-name loop	echo "a merge base from before this change reads none of the CI_TOOLS_* seams, so each of these installs has the one source it always had: the release asset this fault holds for crane, changie, jj, bun, elan and uv, and get.pulumi.com, which this job does not fault, behind the dead proxy the pulumi step carries for that reason"
+no-fetch:message	.github/scripts/tool-fallback-nowhere-controls.sh:26	tool-fallback-nowhere-controls.sh report message and row-name loop	for pair in "crane:$CRANE" "changie:$CHANGIE" "gotestsum:$GOTESTSUM" "jj:$JJ" "bun:$BUN" "elan:$ELAN" "uv:$UV" "pulumi-docker:$PULUMI_DOCKER" "pulumi-cli:$PULUMI_CLI"; do
+no-fetch:message	.github/scripts/tool-fallback-nowhere-controls.sh:54	tool-fallback-nowhere-controls.sh report message and row-name loop	for pair in "crane:${CRANE_LIMIT_MINUTES:-}" "changie:${CHANGIE_LIMIT_MINUTES:-}" "gotestsum:${GOTESTSUM_LIMIT_MINUTES:-}" "jj:${JJ_LIMIT_MINUTES:-}" "bun:${BUN_LIMIT_MINUTES:-}" "elan:${ELAN_LIMIT_MINUTES:-}" "uv:${UV_LIMIT_MINUTES:-}" "pulumi-docker:${PULUMI_DOCKER_LIMIT_MINUTES:-}" "pulumi-cli:${PULUMI_CLI_LIMIT_MINUTES:-}"; do
+no-fetch:message	.github/scripts/tool-fallback-nowhere-controls.sh:65	tool-fallback-nowhere-controls.sh report message and row-name loop	for pair in "crane:$CRANE_AT" "changie:$CHANGIE_AT" "gotestsum:$GOTESTSUM_AT" "jj:$JJ_AT" "bun:$BUN_AT" "elan:$ELAN_AT" "uv:$UV_AT" "pulumi-docker:$PULUMI_DOCKER_AT" "pulumi-cli:$PULUMI_CLI_AT"; do
+no-fetch:message	.github/scripts/tool-fallback-nowhere-controls.sh:74	tool-fallback-nowhere-controls.sh report message and row-name loop	for pair in "crane:$CRANE_AT" "changie:$CHANGIE_AT" "gotestsum:$GOTESTSUM_AT" "jj:$JJ_AT" "bun:$BUN_AT" "elan:$ELAN_AT" "uv:$UV_AT" "pulumi-docker:$PULUMI_DOCKER_AT" "pulumi-cli:$PULUMI_CLI_AT" "this check:$(date +%s)"; do
+no-network:local-server	packages/envoy/scripts/callout-check.sh:257	callout-check.sh reads local dev-stack NATS monitor on loopback	users="$(curl -sf --max-time 2 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" | jq -r '.connections[]?.authorized_user // empty' 2>/dev/null || true)"
+no-network:local-server	packages/envoy/scripts/callout-check.sh:274	callout-check.sh reads local dev-stack NATS monitor on loopback	curl -sf --max-time 2 "$DEV_STACK_NATS_MONITOR_URL/connz?limit=1024" 2>/dev/null |
+no-fetch:comment	packages/envoy/scripts/dev-stack.sh:150	comment line	# Both from packages/envoy. It needs go (unless --binaries names the binaries), psql, curl, jq and
+no-network:local-server	packages/envoy/scripts/dev-stack.sh:404	dev-stack.sh probes/calls local loopback stack services	required_tools=(psql curl jq python3)
+no-fetch:comment	packages/envoy/scripts/dev-stack.sh:805	comment line	# with no HTTP error (curl -f), so a server is watched by its process as well as by its port. Each
+no-network:local-server	packages/envoy/scripts/dev-stack.sh:813	dev-stack.sh probes/calls local loopback stack services	answered_at() { curl -sf --max-time "$READINESS_REQUEST_SECONDS" "$1" >/dev/null && echo answered; }
+no-fetch:comment	packages/envoy/scripts/dev-stack.sh:1005	comment line	# session. Both tokens stay out of every command line: the body reaches curl on standard input
+no-fetch:comment	packages/envoy/scripts/dev-stack.sh:1006	comment line	# from a here-string, which the shell writes before curl starts, so no pipeline's status can hide
+no-fetch:comment	packages/envoy/scripts/dev-stack.sh:1007	comment line	# curl's, and the header from a file curl reads. ---
+no-network:local-server	packages/envoy/scripts/dev-stack.sh:1009	dev-stack.sh probes/calls local loopback stack services	if ! curl -sf -X POST "$BROKER_URL/v1/oauth/exchange/pod-sessions" \
+no-network:local-server	packages/envoy/scripts/dev-stack.sh:1181	dev-stack.sh local metadata stand-in posts to local loopback dev-oidc-issuer	with urllib.request.urlopen(request, timeout=10) as answer:
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:241	e2e-local.sh talks to local loopback listener and NATS started by the script	for command in bun curl flock go jq openssl; do
+no-fetch:comment	packages/envoy/scripts/e2e-local.sh:341	comment line	# A NATS server greets every connection it accepts with its INFO line; curl's telnet
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:344	e2e-local.sh talks to local loopback listener and NATS started by the script	banner="$(curl -s --max-time 1 "telnet://127.0.0.1:${port}" </dev/null 2>/dev/null || true)"
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:411	e2e-local.sh talks to local loopback listener and NATS started by the script	if body="$(curl -fsS "${listener_url}/healthz" 2>/dev/null)" && [[ "$body" == *'"status":"healthy"'* ]]; then
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:600	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:615	e2e-local.sh talks to local loopback listener and NATS started by the script	port_registration_status="$(curl -sS -o "$port_registration_response_file" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:641	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:665	e2e-local.sh talks to local loopback listener and NATS started by the script	status="$(curl -sS -o "${out_dir}/response-${delivery}.txt" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:816	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:838	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:855	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-fetch:comment	packages/envoy/scripts/e2e-local.sh:870	comment line	# session is gone, and can route around that pane. `curl -fsS` cannot assert a refusal (it prints
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:878	e2e-local.sh talks to local loopback listener and NATS started by the script	absent_status="$(curl -sS -o "$absent_session_response_file" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:954	e2e-local.sh talks to local loopback listener and NATS started by the script	registry_status="$(curl -sS -o "$registry_session_response_file" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:964	e2e-local.sh talks to local loopback listener and NATS started by the script	missing_status="$(curl -sS -o "$registry_missing_response_file" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1049	e2e-local.sh talks to local loopback listener and NATS started by the script	status="$(curl -sS -o "$response_file" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1068	e2e-local.sh talks to local loopback listener and NATS started by the script	unheld_status="$(curl -sS -o "$unheld_role_response_file" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1081	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1096	e2e-local.sh talks to local loopback listener and NATS started by the script	sessionless_status="$(curl -sS -o "$sessionless_role_response_file" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1119	e2e-local.sh talks to local loopback listener and NATS started by the script	keep_false_status="$(curl -sS -o "$keep_false_role_response_file" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1138	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1144	e2e-local.sh talks to local loopback listener and NATS started by the script	held_status="$(curl -sS -o "$held_role_response_file" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1168	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1186	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X DELETE "${listener_url}/v1/sessions/${session_id}" >/dev/null
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1188	e2e-local.sh talks to local loopback listener and NATS started by the script	lapsed_status="$(curl -sS -o "$lapsed_role_response_file" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1205	e2e-local.sh talks to local loopback listener and NATS started by the script	lapsed_lookup_status="$(curl -sS -o "$lapsed_role_lookup_response_file" -w '%{http_code}' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1245	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1250	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1259	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1663	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1679	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1691	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X DELETE "${listener_url}/v1/sessions/${nocursor_session_id}" >/dev/null
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1701	e2e-local.sh talks to local loopback listener and NATS started by the script	curl -fsS -X POST -H 'Content-Type: application/json' \
+no-network:local-server	packages/envoy/scripts/e2e-local.sh:1793	e2e-local.sh talks to local loopback listener and NATS started by the script	curl --max-time 5 -sS -o "$bus_down_response_file" -D "$bus_down_headers_file" \
+no-fetch:comment	packages/envoy/scripts/e2e-local.sh:1815	comment line	# Whole seconds only: curl prints time_total with a fraction (behind whichever separator the
+no-network:local-server	packages/envoy/scripts/e2e-refill.sh:207	e2e-refill.sh talks to local loopback listener and NATS started by the script	for command in curl flock go jq setsid; do
+no-network:local-server	packages/envoy/scripts/e2e-refill.sh:264	e2e-refill.sh talks to local loopback listener and NATS started by the script	banner="$(curl -s --max-time 1 "telnet://127.0.0.1:${nats_port}" </dev/null 2>/dev/null || true)"
+no-network:local-server	packages/envoy/scripts/e2e-refill.sh:386	e2e-refill.sh talks to local loopback listener and NATS started by the script	if length="$(curl -fsS --max-time 30 "${listener_url}${path}" 2>/dev/null | jq length 2>/dev/null)" &&
+no-network:local-server	packages/envoy/scripts/e2e-refill.sh:726	e2e-refill.sh talks to local loopback listener and NATS started by the script	curl -sS --max-time 10 -D - "${listener_url}$1" 2>&1 | tr -d '\r' | grep -E '^(HTTP|Retry-After)|^[[{]' | cut -c1-200 | tr '\n' ' '
+no-network:local-server	packages/envoy/scripts/e2e-refill.sh:802	e2e-refill.sh talks to local loopback listener and NATS started by the script	status_sessions="$(curl -sS -o "${run_dir}/empty-sessions.json" -w '%{http_code}' "${listener_url}/v1/sessions")"
+no-network:local-server	packages/envoy/scripts/e2e-refill.sh:803	e2e-refill.sh talks to local loopback listener and NATS started by the script	status_interests="$(curl -sS -o "${run_dir}/empty-interests.json" -w '%{http_code}' "${listener_url}/v1/interests/")"
+no-network:local-server	packages/envoy/scripts/e2e-refill.sh:804	e2e-refill.sh talks to local loopback listener and NATS started by the script	metrics_text="$(curl -sS "${listener_url}/metrics" | grep -E '^envoy_active_(sessions|interests) ' | tr '\n' ' ')"
+no-fetch:message	scripts/daemon-contract-order.sh:84	daemon-contract-order.sh error message telling operator to run git fetch	die "${main} names no commit of this clone: fetch main (git fetch --filter=blob:none origin refs/heads/main:refs/remotes/origin/main), or name main's ref with --main"
+no-fetch:message	scripts/daemon-contract-order.sh:102	daemon-contract-order.sh error message telling operator to run git fetch	die "this clone lacks commit ${parent}, the parent of ${cut}, which ${rev} holds: it is shallow there. Fetch the history of ${rev} and of main (git fetch --filter=blob:none --unshallow origin ${head} refs/heads/main:refs/remotes/origin/main)"
+no-fetch:docstring	scripts/e2e/lib/held-port.py:41	held-port.py module docstring mentioning curl	example `curl --max-time 2`) and takes the timeout for down.
+no-fetch:comment	scripts/e2e/lib/rig.sh:192	comment line	# a timeout (curl --max-time) and takes the timeout for down.
+no-network:local-server	scripts/e2e/stage1-skeleton.sh:113	stage1-skeleton.sh polls local loopback daemon healthz/readyz	curl -fs --max-time 2 "http://127.0.0.1:$port/healthz" >/dev/null && return 0
+no-fetch:comment	scripts/e2e/stage1-skeleton.sh:144	comment line	# The status is read off curl's stdout rather than asserted by curl's -f, so the failure names what
+no-fetch:comment	scripts/e2e/stage1-skeleton.sh:146	comment line	# connection curl never made writes no body and exits non-zero, which the run names 000 and fails
+no-network:local-server	scripts/e2e/stage1-skeleton.sh:151	stage1-skeleton.sh polls local loopback daemon healthz/readyz	: >"$work/readyz.json" # curl writes nothing here when it never connected, and this is read below
+no-network:local-server	scripts/e2e/stage1-skeleton.sh:152	stage1-skeleton.sh polls local loopback daemon healthz/readyz	status=$(curl -sS -o "$work/readyz.json" -w '%{http_code}' --max-time 2 \
+no-fetch:comment	scripts/e2e/stage1-skeleton.sh:602	comment line	# keeper's socket listens and no process accepts), so curl's time limit is the answer.
+no-network:local-server	scripts/e2e/stage1-skeleton.sh:605	stage1-skeleton.sh polls local loopback daemon healthz/readyz	if curl -fs --max-time 2 "http://127.0.0.1:$second_port/healthz" >/dev/null; then
+# 0 unmapped fetch lines (641 mapped)

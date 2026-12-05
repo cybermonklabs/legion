@@ -1,0 +1,419 @@
+case: a spent budget whose reset falls before the job's limit is waited out
+  PASS: exits 0
+  PASS: prints the answer of the call it made after the wait
+  PASS: calls the route twice: refused, then answered
+  PASS: reads the reset from the rate_limit route once
+  PASS: makes the second call no sooner than the reset
+  PASS: logs at most one line about the wait, naming the reset and the job's limit
+  PASS: and fails nothing
+  PASS: gh's own words for the refusal stay in the log, once: the answered call printed none
+case: a wait the helper sleeps is logged, naming the reset and the seconds it sleeps
+  PASS: the helper slept once, for the hour to the reset
+  PASS: and logged that wait, once, naming the reset, the seconds and the job's limit
+  PASS: then failed by name, the budget still spent after the wait
+case: a secondary wait the helper sleeps is logged, naming the retry-after and the seconds it sleeps
+  PASS: the helper slept once, for the hour GitHub asked for
+  PASS: and logged that wait, once, naming the retry-after, the seconds and the job's limit
+  PASS: then answered the call after it
+case: a spent budget whose reset falls past the job's limit fails by name at once
+  PASS: fails
+  PASS: with no sleep
+  PASS: calls the route once
+  PASS: prints exactly one error
+  PASS: naming the reset and the limit
+  PASS: and nothing on stdout
+case: a reset before the limit but inside the margin is not waited for
+  PASS: fails
+  PASS: with no sleep
+  PASS: naming the limit it would outlive
+case: a limit that has already passed is not waited for
+  PASS: fails
+  PASS: with no sleep
+  PASS: naming the limit
+case: a step limit tighter than the job's binds
+  PASS: fails
+  PASS: with no sleep
+  PASS: naming the step's limit
+case: a step limit alone is a limit
+  PASS: waits and passes
+  PASS: any wait it logs is held to the step's limit
+  PASS: and binds: a reset past it fails by name, naming the step's limit
+case: a plain 404 fails as it did before
+  PASS: exits as gh does
+  PASS: gh's words reach stderr
+  PASS: withholds the error body from stdout
+  PASS: reads no rate limit
+  PASS: calls once
+  PASS: logs nothing of its own
+case: a failed gh read whose partial stdout looks like an empty list
+  PASS: exits as gh does and withholds the partial list (got 42|)
+  PASS: names the command that could not provide a complete response
+case: a call that succeeds passes through untouched
+  PASS: exits 0
+  PASS: prints gh's stdout
+  PASS: and no stderr
+  PASS: reads no rate limit
+case: a successful GitHub response whose saved output cannot be read
+  PASS: the conditional caller gets a failure, not a clean empty read (got 42|)
+  PASS: names the saved GitHub response
+case: the caller's stdin reaches gh, as with a bare gh (gh api --input -)
+  PASS: exits 0
+  PASS: the stand-in got the body from stdin
+  PASS: and a caller that closed stdin still gets its answer, and no word on stderr
+case: a step that names no limit does not wait
+  PASS: fails
+  PASS: with no sleep
+  PASS: naming the reset and the variable it lacks
+case: a limit that is no whole number of minutes does not wait
+  PASS: fails
+  PASS: with no sleep
+  PASS: naming the value
+case: no Runner.Worker among the step's parents, so no start to measure from
+  PASS: fails
+  PASS: with no sleep
+  PASS: naming why
+case: a caller under set -e still gets the wait
+  PASS: exits 0
+  PASS: with the answer after the wait
+  PASS: having called the route twice
+case: a caller under set -e gets gh's own status for a 404, and stops there
+  PASS: exits as gh does
+  PASS: and runs nothing after the call
+case: a caller under set -e stops at a budget spent past the limit, named
+  PASS: exits with the helper's status
+  PASS: naming it
+  PASS: and runs nothing after the call
+case: the budget is spent again when the wait ends
+  PASS: fails
+  PASS: after waiting once
+  PASS: naming it
+case: --stderr keeps the deciding call's words in a file and the helper's own lines in the log
+  PASS: the call after the wait decides
+  PASS: the file holds that call's words
+  PASS: and not the refusal's
+  PASS: the call after the wait came no sooner than the reset
+  PASS: and any wait it logged reached the log
+case: gh_read takes its attempt through the wait
+  PASS: exits 0
+  PASS: prints the answer
+  PASS: calls the route twice
+case: gh_read stops its ladder on a budget it cannot wait for
+  PASS: fails with the helper's status
+  PASS: calls the route once, not three times
+case: gh_read makes one request on a permanent 404
+  PASS: fails
+  PASS: after one request (made 1)
+  PASS: with no sleep
+case: a secondary rate limit's retry-after is waited out
+  PASS: exits 0
+  PASS: prints the answer of the call after the wait
+  PASS: calls the route twice
+  PASS: reads no rate limit, since no budget is spent
+  PASS: waits the 3 s GitHub asked for, not a minute
+  PASS: logs at most one line about the wait, naming the retry-after and the job's limit
+  PASS: gh's own words for the refusal stay in the log, once
+  PASS: and none of gh's request trace does
+case: a 403 that names a secondary rate limit, with no retry-after and the budget whole, is gh's own failure
+  PASS: exits as gh does
+  PASS: with no sleep
+  PASS: calls once
+  PASS: reads no rate limit
+  PASS: gh's words reach stderr
+  PASS: and the helper logs nothing of its own
+case: a secondary rate limit whose retry-after falls past the limit fails by name at once
+  PASS: fails
+  PASS: with no sleep
+  PASS: calls once
+  PASS: naming the retry-after and the limit
+case: a secondary rate limit that refuses again after the wait fails by name
+  PASS: fails
+  PASS: after waiting once
+  PASS: naming it
+case: a wrapped command's answer is read through the wrapper
+  PASS: a retry-after through bash -c is waited out, not a minute
+  PASS: a spent budget through a function that runs gh under timeout is waited for
+  PASS: a 504 naming the budget through the function is gh's own failure, with no sleep
+  PASS: and gh's words through the function reach stderr
+case: gh_read takes a secondary rate limit through the wait too
+  PASS: exits 0
+  PASS: calls the route twice
+  PASS: the second call came the 2 s retry-after after the first: the helper waited, the ladder would not
+case: a 504 whose message names the API budget is gh's own failure
+  PASS: exits as gh does
+  PASS: with no sleep
+  PASS: calls once
+  PASS: reads no rate limit
+  PASS: gh's words reach stderr
+  PASS: and the helper logs nothing of its own
+case: a 404 that spent the last of the budget is gh's own failure
+  PASS: exits as gh does
+  PASS: with no sleep
+  PASS: calls once
+  PASS: reads no rate limit
+  PASS: gh's words reach stderr
+  PASS: and the helper logs nothing of its own
+case: a 504 whose message names a secondary rate limit is gh's own failure
+  PASS: exits as gh does
+  PASS: with no sleep
+  PASS: calls once
+  PASS: reads no rate limit
+  PASS: gh's words reach stderr
+  PASS: and the helper logs nothing of its own
+case: gh_read climbs its ladder for a 504 whose message names the API budget
+  PASS: fails as gh does
+  PASS: after six attempts, one call each
+  PASS: sleeping only the ladder's pauses
+  PASS: and naming no rate limit
+case: a 403 with x-ratelimit-remaining: 0 is waited for, whatever its message says
+  PASS: exits 0 with the answer of the call after the wait
+  PASS: makes the second call no sooner than the reset
+  PASS: reads the reset from the rate_limit route once
+case: a 403 with a retry-after is waited out, whatever its message says
+  PASS: exits 0 with the answer of the call after the wait
+  PASS: the second call came the 3 s retry-after after the first
+  PASS: reads no rate limit
+case: GraphQL's refusal for its budget, a 200 with x-ratelimit-remaining: 0, is waited for
+  PASS: exits 0 with the answer of the call after the wait
+  PASS: calls GraphQL twice, the second no sooner than the reset
+case: a REST 200 that spent the last of the budget, with gh failing on its own filter, is gh's own failure
+  PASS: exits as gh does
+  PASS: with no sleep
+  PASS: calls once
+  PASS: reads no rate limit
+  PASS: gh's words reach stderr
+  PASS: and the helper logs nothing of its own
+case: the same for the REST route of a repository named graphql
+  PASS: exits as gh does
+  PASS: with no sleep
+  PASS: calls once
+  PASS: reads no rate limit
+  PASS: gh's words reach stderr
+  PASS: and the helper logs nothing of its own
+case: a redirect gh follows leaves no answer read; the rate_limit route decides
+  PASS: exits 0 with the answer of the call after the wait
+  PASS: read the spent budget off the rate_limit route, once
+  PASS: followed the redirect each time, and called again no sooner than the reset
+  PASS: a redirect whose body reads like gh's log of a refusal, to a 504: gh's own failure, no sleep
+case: a command whose answer the helper does not read decides by the rate_limit route
+  PASS: a 504 naming the budget is gh's own failure, with no sleep
+  PASS: after one rate_limit read, which found the budget whole
+  PASS: and the helper logs nothing of its own
+  PASS: a spent budget whose refusal names no rate limit is waited for
+  PASS: a command its timeout ended (124) is answered nothing: no rate_limit read, no sleep
+  PASS: a gh api whose log holds no answer is decided by the rate_limit route too: the spent budget is waited for
+case: the rate_limit route is read for the budget the command spends, and only where gh ran
+  PASS: a REST 404 with the graphql budget spent is gh's own failure, with no sleep
+  PASS: after one rate_limit read, of the core budget, which was whole
+  PASS: a command that ran no gh fails as it did, with no rate_limit read and no sleep
+case: gh run, gh cache and gh workflow spend the core budget alone, and a dispatch is sent once
+  PASS: a gh run list 404 with the graphql budget spent is gh's own failure, with no sleep
+  PASS: a gh cache list 404 with the graphql budget spent is gh's own failure, with no sleep
+  PASS: a gh cache delete 404 with the graphql budget spent is gh's own failure, with no sleep
+  PASS: a gh workflow run --ref whose dispatch fails on its own (404), the graphql budget spent: one dispatch, no sleep
+  PASS: a gh workflow run --ref that is answered dispatches once, and reads no rate limit
+  PASS: a gh workflow run with no --ref, its default-branch lookup refused for the spent graphql budget: waits once for that reset, and dispatches nothing
+case: in a Legion pane, whose gh refuses unless it is the first gh on PATH, the call goes through
+  PASS: a call through the pane's gh is answered
+  PASS: and so is one through bash -c, gh's answer unread
+case: a TERM, an INT or a HUP sent to the helper's gh alone (timeout --foreground) reaches the real gh
+  PASS: TERM sent: the real gh had sent its request, the call exits 124 (not the KILL's 137), and no process of it is left
+  PASS: INT sent: the real gh had sent its request, the call exits 124 (not the KILL's 137), and no process of it is left
+  PASS: HUP sent: the real gh had sent its request, the call exits 124 (not the KILL's 137), and no process of it is left
+case: the real gh starts with INT and QUIT at their default, not ignored
+  PASS: the call was answered through the recording gh
+  FAIL: and its mask was read
+  FAIL: with neither INT (bit 2) nor QUIT (bit 3) ignored
+case: a KILL that ends the command leaves nothing of the helper's in TMPDIR
+  PASS: exits 137, timeout's status for a KILL
+  PASS: and TMPDIR is empty
+case: gh release view through the helper prints the release and nothing on stderr
+  PASS: exits 0
+  PASS: prints the name and the body on stdout
+  PASS: and nothing on stderr: no answer, no header, no trace
+  PASS: both requests were made, the REST answer closing second
+case: gh release edit through the helper writes nothing on stderr
+  PASS: exits 0
+  PASS: and nothing on stderr
+  PASS: it patched the release
+case: gh release view under a spent budget waits, and the log holds no release
+  PASS: exits 0
+  PASS: prints the release on stdout
+  PASS: the second run came no sooner than the reset
+  PASS: and logged at most the one wait, naming the reset
+  PASS: with nothing of the release on stderr
+  PASS: and no line of a trace
+case: gh release view under a secondary rate limit: the stand-in refuses one of its two requests, not both
+  PASS: the stand-in refused one request for the secondary limit, not both
+  PASS: both requests reached it
+case: a raw answer's line that reads like gh's own end of a request does not end the trace
+  PASS: exits 0
+  PASS: prints the raw answer on stdout, whole
+  PASS: and nothing on stderr
+case: a paginated raw read through the helper writes nothing on stderr
+  PASS: exits 0
+  PASS: prints the raw answer on stdout, whole
+  PASS: and nothing on stderr
+case: the wait is measured from after the rate_limit read, not before it
+  PASS: exits 0
+  PASS: calls the route twice
+  PASS: logs no wait: the reset passed while the rate-limit read answered
+case: gh_read with no limit set keeps its ladder's retries for a rate limit
+  PASS: exits 0
+  PASS: prints the answer
+  PASS: after three attempts
+  PASS: the two refused ones each named the missing limit
+case: a rate-limit read that overlaps the first spend reads the reset whole
+  PASS: the rate-limit read is answered
+  PASS: and the spend's call is refused for the spent budget
+  PASS: both reached the stand-in
+case: an error of the stand-in's own reaches the log as its traceback
+  PASS: the stand-in answers nothing
+  PASS: and prints a traceback that names the fault
+case: a socket closed under the stand-in's answer prints nothing
+  PASS: the client resets its request once the stand-in has read it
+  PASS: the stand-in ends the request
+  PASS: and prints nothing for the closed socket
+case: a 401 makes one request
+  PASS: fails after one request, with no sleep
+  PASS: gh's words reach stderr
+case: a 403 that is no rate limit makes one request
+  PASS: fails after one request, with no sleep
+  PASS: and reads no rate limit
+case: a 502 three times and then a 200 succeeds
+  PASS: prints the answer
+  PASS: of its fourth request
+  PASS: after waits of 5, 10 and 20 s
+case: a 502 for 60 stand-in seconds and then a 200 succeeds
+  PASS: prints the answer
+  PASS: of its fifth request
+  PASS: which came at 75 s, past the outage's 60 (75 s after the first)
+case: a 5xx that never ends makes 6 attempts with GH_RETRY_SECONDS=0, 1 and 10
+  PASS: GH_RETRY_SECONDS=0: fails after 6 requests (made 6), sleeping ''
+  PASS: GH_RETRY_SECONDS=1: fails after 6 requests (made 6), sleeping '0.5 1 2 4 4 '
+  PASS: GH_RETRY_SECONDS=10: fails after 6 requests (made 6), sleeping '5 10 20 40 40 '
+case: gh_read --window 40 makes the attempts of a 503 that never ends that start within 40 s
+  PASS: gh_read: fails after 4 requests (made 4), sleeping '5 10 20 '
+  PASS: registry_read: fails after 4 requests (made 4), sleeping '5 10 20 '
+case: a --window or --bound gh_read cannot take is refused by name and makes no request
+  PASS: --window 29: exits 1 having made no request
+  PASS: --window 29: names the option and the value
+  PASS: --window 121: exits 1 having made no request
+  PASS: --window 121: names the option and the value
+  PASS: --window 4m: exits 1 having made no request
+  PASS: --window 4m: names the option and the value
+  PASS: --bound 0: exits 1 having made no request
+  PASS: --bound 0: names the option and the value
+  PASS: --bound 2s: exits 1 having made no request
+  PASS: --bound 2s: names the option and the value
+case: a 502 that never ends stops within 2 stand-in minutes
+  PASS: fails after 6 requests
+  PASS: the last of them started at 115 s, before 120 stand-in seconds had passed (115 s)
+case: a 502 that never ends stops within a shorter step limit
+  PASS: fails after 3 requests
+  PASS: the last of them within the 30 s the step's limit leaves (15 s)
+case: a dropped connection is tried again
+  PASS: prints the answer of the second request
+  PASS: after gh's words for the dropped one
+case: a stalled connection is cut at the time left
+  PASS: fails after one request
+  PASS: cut at the seconds left, not held to the stand-in's 300 (4 s)
+case: a paginated read whose second page answers 404 makes no further request
+  PASS: fails after its two pages' requests
+  PASS: with no sleep and nothing on stdout
+  PASS: gh's words for the 404 reach stderr
+case: a paginated read whose second page answers 502 twice is read whole on the third attempt, with no part of a failed attempt printed
+  PASS: exits 0 after three attempts of two pages each
+  PASS: and prints the third's two pages alone
+case: a POST answered 404 makes one request
+  PASS: fails after one request, with no sleep
+case: a POST answered 502 makes three
+  PASS: fails after three requests
+  PASS: 10 and 20 s apart
+case: a PATCH answered 502 makes three
+  PASS: fails after three requests, 10 and 20 s apart
+case: a DELETE answered 404 makes one
+  PASS: fails after one request, with no sleep
+case: a POST that the stand-in records and then drops makes at most three
+  PASS: fails after three requests, each one's body recorded (1|3|3)
+case: a graphql query through --input takes the read ladder
+  PASS: fails after six requests
+  PASS: and a mutation through --input the write ladder: three
+case: a paginated read inside bash -c and timeout takes the read ladder
+  PASS: fails after six requests
+case: a gh run list answered `HTTP 404: …` makes one request
+  PASS: the captured words: fails after one run of gh run list
+  PASS: whose words reach stderr
+  PASS: the real gh's: the same shape, after one request
+case: a gh run list answered `HTTP 502: …` is tried again
+  PASS: exits 0 with the second attempt's list
+  PASS: after gh's HTTP 502: line for the first
+case: git ls-remote answered 404 makes one request
+  PASS: fails after one request, with no sleep
+  PASS: git's words reach stderr
+case: git ls-remote answered 500 is tried again
+  PASS: lists the refs of the second request
+case: git ls-remote cut by its timeout is tried again
+  PASS: lists the refs of the second request
+case: gh_read_git_answer reads a 404, a 401, a missing ref and a missing branch as permanent, and a 500, a reset and a timeout as network
+  PASS: permanent six times, then network three times (permanent permanent permanent permanent permanent permanent network network network)
+case: git fetch answered 404 makes one request
+  PASS: fails after one request, with no sleep
+case: git fetch answered 401 makes one request
+  PASS: fails after one request, with no sleep
+case: git fetch of a missing ref makes one request
+  PASS: fails after one request, with no sleep
+  PASS: git's words reach stderr
+case: git fetch answered 500 is tried again
+  PASS: fetches on the second request
+case: a dropped git connection is tried again
+  PASS: fetches on the second request
+  PASS: after git's words for the dropped one
+case: git fetch cut by its timeout is tried again
+  PASS: fetches on the second request
+case: a git fetch answered 500 for 60 stand-in seconds and then served succeeds
+  PASS: fetches on the fifth request
+  PASS: which came at 75 s, past the outage's 60 (75 s after the first)
+case: git clone after a cut attempt starts from an empty target
+  PASS: the second attempt clones the commit
+  PASS: and a clone that keeps the target fails on it
+case: a remote that does not appear to be a git repository makes one request
+  PASS: fails after one run of git, with no sleep
+  PASS: whose words name the remote
+case: git -C <dir> fetch is a read
+  PASS: the read ladder: six requests
+case: git -c <name>=<value> ls-remote is a read
+  PASS: the read ladder: six requests
+case: git -C <dir> push is a write
+  PASS: the write ladder: three requests
+case: every gh_read caller's command is classed as its file needs
+  38 calls, 4 writes, 0 classed wrong
+  PASS: finds the four writes among the calls, and classes every call as its file needs
+case: a registry read answered manifest unknown makes one request
+  PASS: crane manifest unknown fails after one request with no sleep
+  PASS: buildx manifest unknown fails after one request with no sleep
+case: a registry read answered denied makes one request
+  PASS: crane denied fails after one request with no sleep
+  PASS: buildx denied fails after one request with no sleep
+case: a registry read after a write answered manifest unknown once reads again, and gets the manifest
+  PASS: crane: passes with 2 reads, 5 s apart
+  PASS: buildx's not found: passes with 2 reads, 5 s apart
+case: a registry read after a write answered manifest unknown to the end stops when its window is spent
+  PASS: fails after its sixth read, 115 stand-in seconds after its first
+case: a registry read after a write answered a denial makes one request
+  PASS: crane-manifest-no-package.stderr: fails after one request with no sleep
+  PASS: crane-manifest-badlogin.stderr: fails after one request with no sleep
+  PASS: buildx-no-package.stderr: fails after one request with no sleep
+case: a registry read that fails with a 502 reads again
+  PASS: crane succeeds on its second request after a 502
+  PASS: buildx succeeds on its second request after a 502
+case: a registry read outlasts a 60-s outage
+  PASS: succeeds on its fifth attempt at 75 stand-in seconds
+case: gh_read_registry_answer reads each captured permanent answer as permanent, manifest unknown and not found after a write as network, and a 502, a reset and a timeout as network
+  PASS: every captured permanent answer reads permanent
+  PASS: after a write, the six manifest unknown and not found answers read network and the seven others permanent
+  PASS: every captured 502, reset and timeout reads network
+case: on a GitHub runner, the job's start is read off the real Runner.Worker
+  SKIP: not on a GitHub runner (GITHUB_ACTIONS is not true)
+
+---
+Results: 306 passed, 2 failed
