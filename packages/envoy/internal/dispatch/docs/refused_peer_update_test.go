@@ -11,7 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,11 +46,11 @@ func TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt(t *testing.T) {
 	if err := crdt.ApplyUpdateV1(unrelated, crdt.EncodeStateAsUpdateV1(alpha.Doc, nil), nil); err != nil {
 		t.Fatalf("copy the peer's document: %v", err)
 	}
-	after := docstest.Transact(unrelated, typeParagraph(unrelated, "after"))
+	after := docspeer.Transact(unrelated, typeParagraph(unrelated, "after"))
 
 	fragment := alpha.Doc.GetXmlFragment(fragmentName)
 	var editErr error
-	deletion := docstest.Transact(alpha.Doc, func(txn *crdt.Transaction) {
+	deletion := docspeer.Transact(alpha.Doc, func(txn *crdt.Transaction) {
 		tree, err := pmdoc.ReadInTransaction(txn, fragment)
 		if err != nil {
 			editErr = err

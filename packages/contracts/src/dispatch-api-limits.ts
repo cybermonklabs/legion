@@ -253,6 +253,129 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
  *  `contracts.DocumentSchemaCloseReason`. */
 export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
 
+/**
+ * The close code the document websocket (`/ws/doc/{room}`) is to refuse one browser's update with
+ * when applying it would take the document past a bound of its own: the size bound every server
+ * write obeys (`pmdoc.MaxDocumentBytes`, with a small allowance past it for the editor's own
+ * derived writes and for typing, and nothing at all once the document has crept past that
+ * allowance), or the values one apply may decode. No server sends this code yet. The server must
+ * neither store nor relay such an update, and must close that one browser with this code and
+ * `DOCUMENT_TOO_LARGE_CLOSE_REASON`. It is in the 4400-4499 band collaborative servers publish as
+ * permanent, and the pinned `@hocuspocus/provider` reconnects on it
+ * (`DOCUMENT_NEWER_CONTENT_CLOSE_CODE` names the codes it stops on), so the dashboard must act on
+ * the close itself — drop the refused edit and re-read the document — instead of reconnecting
+ * into the same refusal. The two bounds only a rebuild clears are to close with
+ * `DOCUMENT_NEEDS_REBUILD_CLOSE_REASON` under this same code. Generated into Go as
+ * `contracts.DocumentTooLargeCloseCode`.
+ */
+export const DOCUMENT_TOO_LARGE_CLOSE_CODE = 4413;
+
+/** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
+ *  update would grow the document past a bound. Generated into Go as
+ *  `contracts.DocumentTooLargeCloseReason`. */
+export const DOCUMENT_TOO_LARGE_CLOSE_REASON = "DOC_TOO_LARGE";
+
+/** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
+ *  server cannot merge the update into the document quickly enough: its merge would scan more of
+ *  the document's items than the room allows one apply to scan, so the server must refuse it
+ *  whole, storing and relaying nothing of it. A browser whose parked edit lands in a drain of the
+ *  pending queue that would scan more, or split more of the document's items, than the apply that
+ *  released it may is to be closed with it too, and the drain discarded. Permanent like the size
+ *  refusal: the dashboard must drop the refused edit and re-read the document, and tell the person
+ *  in words of its own. Generated into Go as `contracts.DocumentTooTangledCloseReason`. */
+export const DOCUMENT_TOO_TANGLED_CLOSE_REASON = "DOC_TOO_TANGLED";
+
+/** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
+ *  document must be rebuilt before it can take the update: the update would carry the room's
+ *  encoded state past the most one room may hold, or carry the document past the structs ygo
+ *  decodes in one update (counting the items a delete inside a run splits as well as the items the
+ *  update carries), or its edit history has used up what the room lets its applies scan. The
+ *  server must refuse the update whole, storing and relaying nothing of it.
+ *  Permanent like the size refusal: the dashboard must drop the refused edit, re-read the document
+ *  and offer the rebuild. Generated into Go as `contracts.DocumentNeedsRebuildCloseReason`. */
+export const DOCUMENT_NEEDS_REBUILD_CLOSE_REASON = "DOC_NEEDS_REBUILD";
+
+/** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
+ *  update holds content the document does not take: bytes the server's decoder refuses, or content
+ *  the Proof editor never sends (a subdocument, a root the schema has no place for, an entry of the
+ *  list a rebuild writes), or when it would leave a document this build cannot render where the
+ *  document rendered before. The server must store and relay nothing of it. A browser whose parked
+ *  edit lands in a drain of the pending queue that would leave such a document is to be closed
+ *  with it too, and the drain discarded. Permanent like the size refusal, and for the same reason:
+ *  the one browser that sent it would send it again on every reconnect, so the dashboard must drop
+ *  the refused edit and re-read the document. Generated into Go as
+ *  `contracts.DocumentUpdateRefusedCloseReason`. */
+export const DOCUMENT_UPDATE_REFUSED_CLOSE_REASON = "DOC_UPDATE_REFUSED";
+
+/** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
+ *  update carries an edit under a client id that is not the sender's: one Dispatch gave another
+ *  person, before the sender's edit under it or while that edit was judged, one another person's
+ *  edits claimed first, one at 2^35 or above, which Dispatch is never to give out
+ *  (`DOCUMENT_CLIENT_ID_MESSAGE_PREFIX`), one from 2^32 up that Dispatch stores for no one while
+ *  the document holds an edit under it, or that a client presenting no
+ *  `DOCUMENT_CLIENT_ID_PARAMETER` sends, or one below 2^32 that the sender may not claim - one the
+ *  document's history names, past the 30-day claim window or by a person who did not edit the
+ *  document since, or one past the bounds every claim is held to on every socket, 64 a socket and
+ *  64 a person in one document in one UTC day. The server is to send the same close for an update
+ *  that would take its socket past the 128 client ids one socket may write under besides its own,
+ *  its claims among them, for an edit at clocks another person claimed first, or at clocks the
+ *  document holds under an id from 2^32 up given to another person, that differs from what the
+ *  document holds there, and for a socket presenting no client id whose update carries such clocks
+ *  under more than 4 such ids. The server must store and relay nothing of it. Permanent like the
+ *  size refusal: the browser that sent it would send it again on every reconnect, so the dashboard
+ *  must drop the refused edit, re-read the document and take a fresh client id with it. Generated
+ *  into Go as
+ *  `contracts.DocumentClientIdRefusedCloseReason`. */
+export const DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON = "DOC_CLIENT_ID_REFUSED";
+
+/** The query parameter a document websocket's page is to present the Yjs client id it holds for
+ *  that document under, empty when it holds none yet. Its presence is to say the page takes the
+ *  client id Dispatch gives it (`DOCUMENT_CLIENT_ID_MESSAGE_PREFIX`); a page that sends no such
+ *  parameter is a build that takes no client id from Dispatch. No server reads this parameter or
+ *  sends the message `DOCUMENT_CLIENT_ID_MESSAGE_PREFIX` starts yet. Generated into Go as
+ *  `contracts.DocumentClientIdParameter`. */
+export const DOCUMENT_CLIENT_ID_PARAMETER = "client_id";
+
+/** The start of the Hocuspocus stateless message a document websocket is to send first, before
+ *  any other frame, on a socket that presented `DOCUMENT_CLIENT_ID_PARAMETER`: this prefix, then
+ *  the decimal client id Dispatch gives that socket's page for the document. That id is to be the
+ *  one the page presented where Dispatch stores that id for the same person, or where Dispatch
+ *  stores it for no one and it is from 2^32 up and below 2^35 - the page's own, whose stored record
+ *  Dispatch gave back or swept, or one a read-only admission sent it - or, for a page that may
+ *  write, below 2^32 and one it may claim; and an id given out afresh otherwise. A writable
+ *  admission must store the id it gives for the page's person. A page admitted read-only is to
+ *  write under no id, and its admission is to store nothing, so an id it is sent that Dispatch
+ *  stores for no one, presented or drawn as a fresh one is, stays so until a writable admission of
+ *  the page, which is to keep it where Dispatch stores it for no other person by then. The page
+ *  must write and announce its presence under no other id. Generated into Go as
+ *  `contracts.DocumentClientIdMessagePrefix`. */
+export const DOCUMENT_CLIENT_ID_MESSAGE_PREFIX = "dispatch.client_id:";
+
+/**
+ * The close code the document websocket (`/ws/doc/{room}`) is to refuse with when the memory
+ * budget over the documents it holds open is full and no room can be closed: a browser asking for
+ * one more document is to be closed with it before any room is made, and an update that would
+ * grow a document already open is to be closed with it too, while an update that shrinks one must
+ * still apply. No server sends this code yet. A browser asking for a document is to be closed with
+ * it as well where its person holds the 64 client ids no edit has landed under that one document
+ * allows a person, and each is held by a socket still open, and so is an update under an id from
+ * 2^32 up that Dispatch would store for that person then. It is also to be the close of an update
+ * the server cannot judge for now: one whose client ids it could not read from its table or write
+ * to it, and one that would leave the rendering past its bound where a server write has committed
+ * since the room's last rendering, so what the update started from is not known yet - with every
+ * browser whose parked edit lands in a drain refused that way. And it is to be the close of a
+ * browser whose first sync the server's copy memory had no room to answer within its wait bound.
+ * It is in the 4500-4599 band collaborative servers publish as transient, so the dashboard is to
+ * keep the edit it could not send and reconnect on its own backoff, the live socket's
+ * (`reconnectDelayMs`), which spreads a crowd of tabs and caps at 30 s, to retry it.
+ * Generated into Go as `contracts.DocumentBusyCloseCode`.
+ */
+export const DOCUMENT_BUSY_CLOSE_CODE = 4503;
+
+/** The reason the document websocket is to close with `DOCUMENT_BUSY_CLOSE_CODE`. Generated into
+ *  Go as `contracts.DocumentBusyCloseReason`. */
+export const DOCUMENT_BUSY_CLOSE_REASON = "DOC_BUSY";
+
 /** The youngest age at which Dispatch ends a live socket: 30 minutes. */
 export const LIVE_SOCKET_MIN_AGE_MS = 1_800_000;
 /** The age before which Dispatch ends every live socket: 60 minutes. */
