@@ -38,9 +38,10 @@ import { useFirstFrame, useOnceTrue } from "./first-frame";
  * on the names. A count whose read failed is not drawn: its control draws its name alone.
  *
  * The Threads control's count is read off no tree (dispatch://INFRA-5704/spec#b-r-control): it is
- * the number of the rows of Waiting on me, which the row reads itself (`useWaitingRead`) over the
- * read that Dashboard's threads and the header's count send, so the page still sends that read
- * once. Threads' header line reads the same hook (`threads/ThreadsView.tsx`), so the two cannot
+ * the number of the rows of Waiting on me (`useWaitingRead`), over the read that Dashboard's
+ * threads and the header's count send, so the page still sends that read once. The page's one
+ * watcher of that number answers it (`WaitingReadProvider`, which `ProvidersSlot` draws), and
+ * Threads' header line reads the same watcher (`threads/ThreadsView.tsx`), so the two cannot
  * differ. It is never drawn at 0 or while that read has not answered.
  *
  * The row hands its counts over in one frame (design part 5, "A count that comes after the first
@@ -104,7 +105,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const login = useQuery(whoAmIQuery());
   const viewer = login.data?.login;
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
-  const { count: waiting, settled: waitingSettled } = useWaitingRead(issue.key, issue.project);
+  const { count: waiting, settled: waitingSettled } = useWaitingRead();
   const on = address.preset;
   // Dashboard and Threads draw their controls at the first paint, names alone, since the reader
   // leaves them at once; the other views' rows wait for the first frame, and draw the row in it.

@@ -34,6 +34,7 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesLimitBody from "./fixtures/replies-limit-200.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
+import { WaitingReadProvider } from "./ThreadList";
 import { ThreadsView } from "./ThreadsView";
 
 /** The seeded issue the fixtures were read from, and its project. */
@@ -144,7 +145,11 @@ export function drawThreads(
       <AppProviders client={client}>
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
-          <AtAddress held={held} />
+          {/* The page's one watcher of the waiting read, which the page's providers draw over
+              the stage (`ProvidersSlot`), and Threads' header line reads. */}
+          <WaitingReadProvider issueKey={ISSUE.key} project={ISSUE.project}>
+            <AtAddress held={held} />
+          </WaitingReadProvider>
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>

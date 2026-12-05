@@ -6,6 +6,7 @@ import { NoTooltips } from "../NoTooltips";
 import { OutlineRequestProvider } from "../outline-request";
 import { OutlineWriterProvider } from "../outline-writer";
 import type { SlotProps } from "../slot-props";
+import { WaitingReadProvider } from "../threads/ThreadList";
 import { DocumentToolbarsProvider } from "../useDocumentToolbars";
 import { FirstFrameGate } from "./first-frame";
 
@@ -19,7 +20,11 @@ export function ProvidersSlot({
   // them (part G's R7, decisions 18 and 29). Inside `NoTooltips`, so it names a reply's target
   // as the page names an author.
   //
-  // Inside it, the outline's three: the node the reader's focus is on, which
+  // Inside it, the page's one watcher of the number of the reader's threads that wait on them
+  // (`WaitingReadProvider`), which the view row's Threads control and Threads' header line both
+  // read, so the two cannot differ and the header line opens no watcher of its own.
+  //
+  // Inside that, the outline's three: the node the reader's focus is on, which
   // the outline sets and Details reads, held for one issue (`focused-node.tsx`); what the
   // Contents list asks of the outline, and its Focus branch, which the pane, the sheet and the
   // outline share (`outline-request.tsx`); and each open document's toolbar, which the body's
@@ -39,16 +44,18 @@ export function ProvidersSlot({
       <NoTooltips>
         <OutlineWriterProvider issueKey={issue.key} openAsks={issue.open_asks}>
           {/* A later part adds the providers that two slots share here, by lines added. */}
-          <FocusedNodeProvider key={issue.key}>
-            <OutlineRequestProvider>
-              <DocumentToolbarsProvider>
-                <DocumentAdmissionProvider>
-                  {/* Each slot the root draws. */}
-                  {children}
-                </DocumentAdmissionProvider>
-              </DocumentToolbarsProvider>
-            </OutlineRequestProvider>
-          </FocusedNodeProvider>
+          <WaitingReadProvider issueKey={issue.key} project={issue.project}>
+            <FocusedNodeProvider key={issue.key}>
+              <OutlineRequestProvider>
+                <DocumentToolbarsProvider>
+                  <DocumentAdmissionProvider>
+                    {/* Each slot the root draws. */}
+                    {children}
+                  </DocumentAdmissionProvider>
+                </DocumentToolbarsProvider>
+              </OutlineRequestProvider>
+            </FocusedNodeProvider>
+          </WaitingReadProvider>
         </OutlineWriterProvider>
       </NoTooltips>
     </FirstFrameGate>

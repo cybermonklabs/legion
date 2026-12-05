@@ -80,7 +80,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
   const lists = useThreadLists(issue);
-  const waiting = useWaitingRead(issue.key, issue.project).count;
+  const waiting = useWaitingRead().count;
   const [newThread, setNewThread] = useState(false);
   // A record the reader opens takes the main column from New thread. Its choice is decided once
   // the view holds it (`placing`, below).
@@ -244,10 +244,10 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
 /**
  * Threads' header line (root R37, version 194; the design's part 5): the number of the rows of
  * Waiting on me, in words with its unit, "3 with new replies to you". It is the count the Threads
- * control of the view row draws (`useWaitingRead`, one read for both), so the two cannot differ,
- * and none where that count is 0 or its read has not answered, as the control draws none. It
- * scrolls away with the page, holds no control, and takes the place at the view's top that the
- * other views' headers take (`data-view-header`).
+ * control of the view row draws (`useWaitingRead`, one read for both, from the page's one watcher
+ * of that number), so the two cannot differ, and none where that count is 0 or its read has not
+ * answered, as the control draws none. It scrolls away with the page, holds no control, and takes
+ * the place at the view's top that the other views' headers take (`data-view-header`).
  */
 function ThreadsHeader({ count }: { count: number }): ReactNode {
   return (
