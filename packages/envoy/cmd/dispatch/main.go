@@ -1677,6 +1677,12 @@ func main() {
 	})
 
 	routesHandler, background := routes.New(appCtx)
+	if err := background.PrepareOpenAPI(); err != nil {
+		slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
+		cancel()
+		waitIntakes()
+		os.Exit(1)
+	}
 	postSystemMessage.Store(&background.PostSystemMessage)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
@@ -3027,7 +3033,7 @@ func dispatchHandler(handler http.Handler, registry *metrics.Registry, database 
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.Handle("GET /metrics", registry.Handler())
 	mux.Handle("/", handler)
-	return refuseContentSniffing(mux)
+	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
 // refuseContentSniffing writes `X-Content-Type-Options: nosniff` on every answer, before the
@@ -3187,16 +3193,17 @@ func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
 // It serves a read-only token (ciphertoken.Options.ServesReadOnly): one that holds read, which
 // the broker mints from a read entry or narrows when a trade asks for read. Dispatch is the one
 // service that asks for it, because its route table classes the GET rows such a token may call
-// (the read class its declaration states, internal/dispatch/api), and every other route answers it
-// 403 READ_ONLY_TOKEN before anything of the route runs. It serves a results token
-// (ciphertoken.Options.ServesResults) for the same reason: the scope results alone, which the
-// broker mints from a result entry for one CI run, reaches the routes whose declaration states
-// ResultsScope and every other route answers it 403 RESULTS_ONLY_TOKEN.
+// (the read class its declaration states, internal/dispatch/api). Other routes answer it
+// 403 READ_ONLY_TOKEN before anything of the route runs, unless marked for caller introspection.
+// It serves a results token (ciphertoken.Options.ServesResults) for the same reason: the scope
+// results alone, which the broker mints from a result entry for one CI run, reaches the routes
+// whose declaration states ResultsScope and the caller-introspection routes; elsewhere it gets
+// 403 RESULTS_ONLY_TOKEN.
 // It serves an approve-only token too
 // (ciphertoken.Options.ServesApproveOnly): the scope approve alone, which the broker mints for a
-// person's approve grant and spends through its proxy, never released. The routes whose
-// declaration states ApproveOnly are the routes such a token may call, and every other route
-// answers it 403 APPROVE_ONLY_TOKEN before anything of the route runs.
+// person's approve grant and spends through its proxy, never released. It reaches the routes
+// whose declaration states ApproveOnly, their /api/v2 successors and the caller-introspection
+// routes; every other route answers it 403 APPROVE_ONLY_TOKEN before anything of the route runs.
 //
 // A deployment with no broker gets nil: Dispatch then has no such credential kind, and a DPoP
 // presentation is refused as any non-bearer Authorization header has always been
@@ -3216,9 +3223,9 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		// (auth.ForwardedAddress).
 		Address: auth.ForwardedAddress,
 		// The read class, the results list, the approve list and their gate are Dispatch's own
-		// (internal/dispatch/api), so a read-only token reaches the reads of that class, a results
-		// token the routes its list names and an approve-only token the routes the approve list
-		// names, and no other route.
+		// (internal/dispatch/api). The gate admits all three token classes on caller-introspection
+		// routes. Elsewhere a read-only token reaches the reads of its class, a results token
+		// the routes its list names and an approve-only token the routes the approve list names.
 		ServesReadOnly:    true,
 		ServesResults:     true,
 		ServesApproveOnly: true,

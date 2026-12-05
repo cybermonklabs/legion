@@ -74,7 +74,9 @@ var (
 // drain keeps on the 413 it writes in place of a layer's answer: Deprecation, and Sunset while the
 // end is ahead, which the router sets before any route runs (routes/router.go, endAPIV1), and the
 // Link to the successor, which linkSuccessor sets again when the 413's status is written (R3.1,
-// R3.4 of dispatch://INFRA-4071/spec). A /api/v2 answer carries none of them.
+// R3.4 of dispatch://INFRA-4071/spec).
+// A /api/v2 answer carries neither Deprecation nor Sunset. Its Link instead keeps the service-desc
+// value routes.ServiceDescLink sets before any route runs.
 var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 
 // drainBeforeAnswer serves a route whose requests carry a body - every route but a GET - so that

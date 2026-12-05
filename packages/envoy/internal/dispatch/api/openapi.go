@@ -74,19 +74,30 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 	}
 	files := make([]OpenAPIFile, 0, len(documents))
 	for _, version := range []apiVersion{apiV1, apiV2} {
-		var rendered bytes.Buffer
-		encoder := json.NewEncoder(&rendered)
-		encoder.SetIndent("", "  ")
-		// SetEscapeHTML(false) leaves what the encoder writes itself unescaped, but the spec writes
-		// its own JSON (its MarshalJSON), which escapes `<`, `>` and `&` in a description as
-		// \u003c, \u003e and \u0026, so the documents carry those escapes.
-		encoder.SetEscapeHTML(false)
-		if err := encoder.Encode(documents[version].spec); err != nil {
-			return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
+		rendered, err := encodeOpenAPISpec(version, documents[version].spec)
+		if err != nil {
+			return nil, err
 		}
-		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered.Bytes()})
+		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered})
 	}
 	return files, nil
+}
+
+// encodeOpenAPISpec writes spec as a committed document is written: two-space indent, HTML left
+// unescaped by the encoder, and a final newline. The committed files and the served document share
+// it, so a server with the test hooks answers the committed v2 file byte for byte.
+func encodeOpenAPISpec(version apiVersion, spec *openapi31.Spec) ([]byte, error) {
+	var rendered bytes.Buffer
+	encoder := json.NewEncoder(&rendered)
+	encoder.SetIndent("", "  ")
+	// SetEscapeHTML(false) leaves what the encoder writes itself unescaped, but the spec writes
+	// its own JSON (its MarshalJSON), which escapes `<`, `>` and `&` in a description as
+	// \u003c, \u003e and \u0026, so the documents carry those escapes.
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(spec); err != nil {
+		return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
+	}
+	return rendered.Bytes(), nil
 }
 
 // openAPIDocumentPathOf is where the document of version is committed.
@@ -210,7 +221,28 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 // each hook's operation x-test-hook so a reader of the document can tell them apart
 // (openAPIHookRoutes).
 func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
-	routes := openAPIRoutes(version)
+	return openAPIDocumentFor(version, openAPIRoutes(version))
+}
+
+// renderV2OpenAPIDocument is the /api/v2 document of routes, the /api/v2 routes one server mounts,
+// written by the emitter RenderOpenAPI uses, each test hook among them marked x-test-hook. It fails
+// on the emitter's own failures. The checks over both documents of the tables (openAPIDocuments)
+// stay with RenderOpenAPI: they hold the tables, not one server's mounts.
+func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
+	emitter, spec, err := openAPIDocumentFor(apiV2, routes)
+	if err != nil {
+		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document: %w", err)
+	}
+	if failures := emitter.failures; len(failures) > 0 {
+		sort.Strings(failures)
+		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document:\n\t%s", strings.Join(slices.Compact(failures), "\n\t"))
+	}
+	return encodeOpenAPISpec(apiV2, spec)
+}
+
+// openAPIDocumentFor builds the document of version from routes: the table for a committed file
+// or a server's mounts for the served one. It marks the test hooks among them x-test-hook.
+func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	emitter, bothDirections := newOpenAPIEmitter(version, routes)
 	for _, body := range bothDirections {
 		emitter.fail("%s is reflected both as a request body and as a response, and one schema "+
@@ -969,6 +1001,17 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	if route.v2Bound() {
 		maps.Copy(extensions, openAPIV2Members(route))
 	}
+	if route.Version == apiV2 {
+		switch {
+		case len(route.CLI) > 0:
+			extensions["x-cli"] = map[string]any{"bindings": route.CLI}
+		case route.NoCommand != "":
+			extensions["x-cli"] = map[string]any{"no_command": route.NoCommand}
+		}
+		if len(route.DataChecks) > 0 {
+			extensions["x-data-checks"] = route.DataChecks
+		}
+	}
 	operation.WithMapOfAnything(extensions)
 
 	parameters, err := e.parameters(route, shape)
@@ -1063,10 +1106,11 @@ var callerCodes = []apicode.Code{
 //   - every route: the query decoder's (QUERY_KEY_UNKNOWN, INVALID_QUERY, and INVALID_LIMIT and
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
-//   - a route outside the read class: READ_ONLY_TOKEN; a read that holds no history
-//     (asOfNoHistory), which refuses a token that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route
-//     that does not state ResultsScope, which is every /api/v2 route: RESULTS_ONLY_TOKEN; a route
-//     the approve list does not name whole: APPROVE_ONLY_TOKEN;
+//   - a route without CallerIntrospection that is outside the read class: READ_ONLY_TOKEN;
+//     a read without that mark that holds no history (asOfNoHistory), which refuses a token
+//     that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route without the mark that does not state
+//     ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark that the approve list does not
+//     name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
@@ -1099,23 +1143,25 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
 	}
-	// A route the approve list names whole never answers it; one it names by state answers it for
-	// every other state (apiRoute.ApproveStates).
-	if !route.ApproveOnly || len(route.ApproveStates) > 0 {
-		codes = append(codes, apicode.ApproveOnlyToken)
+	if !route.CallerIntrospection {
+		// A route the approve list names whole never answers it; one it names by state answers it for
+		// every other state (apiRoute.ApproveStates).
+		if !route.ApproveOnly || len(route.ApproveStates) > 0 {
+			codes = append(codes, apicode.ApproveOnlyToken)
+		}
+		// The limited-token gate answers a results token on every route that states neither
+		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken).
+		if !route.ResultsScope {
+			codes = append(codes, apicode.ResultsOnlyToken)
+		}
+		if route.Read.Writes != readWritesNothing {
+			codes = append(codes, apicode.ReadOnlyToken)
+		} else if route.Read.AsOf == asOfNoHistory {
+			codes = append(codes, apicode.AsOfTokenNotServed)
+		}
 	}
 	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
-	}
-	// The limited-token gate answers a results token on every route that does not state
-	// ResultsScope (refuseLimitedToken), which no /api/v2 row does.
-	if !route.ResultsScope {
-		codes = append(codes, apicode.ResultsOnlyToken)
-	}
-	if route.Read.Writes != readWritesNothing {
-		codes = append(codes, apicode.ReadOnlyToken)
-	} else if route.Read.AsOf == asOfNoHistory {
-		codes = append(codes, apicode.AsOfTokenNotServed)
 	}
 	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
 	if route.Auth != authPublic || gated {

@@ -262,6 +262,11 @@ Each item below names a script, then what it proves.
   behind a trusted proxy each caller is logged and limited by the client the proxy appended, never by an entry it wrote, a peer in no range keeps the rightmost entry, and a range that is no network or trusts every peer refuses the start.
   Run against a base binary (`DISPATCH_BIN`) or the command of the commit before INFRA-5491 (`DISPATCH_CLI`), it is the change's negative control
 
+- [`dispatch-openapi-document.sh`](#dispatch-openapi-documentsh)
+
+  Dispatch serves its mounted `/api/v2` contract to every credential class, links it from `/api/v2` answers, and leaves the `/api/v1` route index unchanged from the base build.
+  The proof starts both builds and runs only by workflow dispatch on a branch.
+
 - `dispatch-two-builds.sh`
 
   text an older build of Dispatch writes gets this build's reference grammar with no edit and no command run, driven over HTTP through two real `envoy-dispatch` binaries against one loopback PostgreSQL the caller names — the build of the commit `--base-commit` names, taken with `git archive` into the run's own work directory, and the build of this checkout, the way a rolling release serves both at once:
@@ -2182,6 +2187,35 @@ LEGION_TEST_PG_DSN=… DISPATCH_CLI="$base/packages/envoy-client/bin/dispatch.ts
   bash scripts/e2e/dispatch-served-addresses.sh
 # → FAIL naming c-l-cli alone (old and b refused from a, old refused from b), exit 1
 ```
+
+## dispatch-openapi-document.sh
+
+```sh
+LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
+  bash scripts/e2e/dispatch-openapi-document.sh
+```
+
+`TestOpenAPIDocumentLive` starts real Dispatch processes on separate databases in the loopback PostgreSQL server with pgvector that `LEGION_TEST_PG_DSN` names.
+Its `document` subtest checks service-description links on HTTP answers, compares the served OpenAPI document with the server's route index, and checks both content codings and conditional requests.
+Its `introspection` subtest identifies each credential on a control route, reads the public document with each credential, and holds the limited-token refusal statuses, codes and results or approve lists to the base, whether or not the base already lists its caller-introspection routes.
+Its `index-docs` subtest reads the head's `/api/v2` guide name and compares `/api/v1` bytes with the base.
+When the base answers `404 NO_ROUTE` for `GET /api/v2/openapi`, the test also checks the base's old `/api/v2` guide name and absence of the service-description links.
+When the base already serves the document route, the test logs that fact and does not check those old answers.
+
+The script builds the checkout's `envoy-dispatch` and `dev-oidc-issuer` unless `DISPATCH_BIN` or `ISSUER_BIN` supplies the corresponding executable.
+By default it reads GitHub's anonymous compare of `main` with the checkout's commit, fetches the merge base from `origin` only if the checkout lacks it, and builds that commit in a directory of its own.
+Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without comparing, fetching or building it.
+It needs Go, Python 3 and libpq; building the base also needs Git and tar, and the default comparison uses curl and jq.
+
+The hosted proof runs only on request, since a nightly run at `main` has no distinct merge base:
+
+```sh
+gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=dispatch-openapi-document
+```
+
+A pass has `--- PASS: TestOpenAPIDocumentLive` and its three named subtest pass lines in the job log, followed by `dispatch openapi document e2e: PASS in <n>s: TestOpenAPIDocumentLive passed`.
+A failing local run names the failing step and prints the directory that holds its logs.
+For the negative control, use a base executable that predates the document route and set `DISPATCH_BIN` to that executable too: it lacks the discovery link and answers `404 NO_ROUTE` for `GET /api/v2/openapi`.
 
 ## verification-results.sh
 
@@ -5535,8 +5569,21 @@ The line must start with that exact text at its first column, and the text is fi
 awk's `index` matches the text, which awk reads from the environment of its one command rather than from `-v`, which reads backslash escapes in a value; grep would read a pattern.
 LOG reaches awk on stdin, never as an operand: awk reads an operand of `-` as its stdin, and one of the form `name=value` as a variable to set, after which it reads its stdin, so either would read the caller's stdin in place of LOG.
 
-[`controller-sweep-kind.sh`](#controller-sweep-kindsh) (each driver's check), `dispatch-broker.sh` (each test its mode selects), [`dispatch-served-addresses.sh`](#dispatch-served-addressessh) (its two tests) and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) (the `proof` check) call it.
+[`controller-sweep-kind.sh`](#controller-sweep-kindsh) (each driver's check), `dispatch-broker.sh` (each test its mode selects), [`dispatch-served-addresses.sh`](#dispatch-served-addressessh) (its two tests), [`dispatch-openapi-document.sh`](#dispatch-openapi-documentsh) (its one test) and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) (the `proof` check) call it.
 [`lib/go-tests-passed.test.ts`](lib/go-tests-passed.test.ts) (`bun test scripts/e2e/lib`) drives the function over the log of a run whose `-run` matched no test, a skip, a longer name's line and a subtest's line, over a LOG whose path awk would read as a `name=value` assignment while stdin holds the test's line and a LOG that does not exist, and over a call that names no test and one that names an empty test, and the code of the first two callers that reads its driver's output over a stand-in driver that exits 0: `drive` taken out of its script, and the whole of `dispatch-broker.sh` over stand-ins of `go`, `psql` and `python3`.
+
+## lib/merge-base.sh
+
+`merge_base_sha STATUS BODY` prints GitHub's `merge_base_commit.sha` only for HTTP `200` and a SHA of 40 lowercase hexadecimal digits.
+On any other answer it returns 1 with the status and the first 500 bytes of the response on stderr.
+It does not parse a non-`200` body.
+
+[`lib/merge-base.test.ts`](lib/merge-base.test.ts) reads the [captured comparisons](testdata/github-compare/) for a branch head one empty commit ahead of its merge base with `main`, and for an unknown commit:
+
+```sh
+curl -sS -D pushed-head.headers -o pushed-head.json -H 'Accept: application/vnd.github+json' 'https://api.github.com/repos/cybermonklabs/legion/compare/main...7036b1cf0892c61f6e93dfdfac343c0361b3d4b7'
+curl -sS -D unknown-commit.headers -o unknown-commit.json -H 'Accept: application/vnd.github+json' 'https://api.github.com/repos/cybermonklabs/legion/compare/main...0000000000000000000000000000000000000001'
+```
 
 ## lib/rig.sh
 
