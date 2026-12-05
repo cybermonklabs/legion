@@ -1,9 +1,14 @@
-/** The shell's live-view registry owns pane state, drafts, reading places and the mount budget. */
+/**
+ * The shell's live-view registry owns pane state, drafts, reading places and the mount budget.
+ * Its drafts are the `live` draft store's, which keeps each one in the tab for a reload by the
+ * same login (`draft-store.ts`). Each login has a registry of its own (`liveViewsSignedIn`).
+ */
 import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
+import { type DraftKind, draftStore } from "../inbox/draft-store";
 import { pageStorage, readEntry, shape } from "../writes/tab-storage";
 import { DEFAULT_PANE_SHARE } from "./workspace-width";
 
@@ -19,10 +24,44 @@ export interface LivePlace {
 /** The state word the workspace displays for each open session. */
 export type LiveViewState = "live" | "live 30s" | "asleep";
 
+interface LiveDraft {
+  readonly text: string;
+  readonly pendingAttachments: number;
+  readonly interruptedAttachment: boolean;
+}
+
+const EMPTY_DRAFT: LiveDraft = { interruptedAttachment: false, pendingAttachments: 0, text: "" };
+
+const LIVE_DRAFTS: DraftKind<LiveDraft> = {
+  empty: EMPTY_DRAFT,
+  fields: ({ interruptedAttachment, pendingAttachments }) => ({
+    unfinishedAttachment: interruptedAttachment || pendingAttachments > 0,
+  }),
+  isEmpty: ({ interruptedAttachment, pendingAttachments, text }) =>
+    text === "" && pendingAttachments === 0 && !interruptedAttachment,
+  kept: ({ text }) => text,
+  // A resumed write can store the file, but it cannot add the reference to the draft.
+  parse: (text, entry) => ({
+    interruptedAttachment: entry.unfinishedAttachment === true,
+    pendingAttachments: 0,
+    text,
+  }),
+  same: (left, right) =>
+    left.text === right.text &&
+    left.pendingAttachments === right.pendingAttachments &&
+    left.interruptedAttachment === right.interruptedAttachment,
+};
+
+/** What an upload press made in a session's view carries to its finish: one opening of that
+ *  view. A person's Close ends it, so an upload pressed before the Close adds nothing to the
+ *  draft of a later opening (`finishAttachment`). */
+export interface AttachmentTarget {
+  readonly sessionId: string;
+}
+
 /** One opened session's view, as this store holds it. */
 interface Entry {
   awake: boolean;
-  draft: string;
   place: LivePlace | null;
 }
 
@@ -71,10 +110,13 @@ interface PaneAssignment {
   right: string | null;
 }
 
-/** One registry per query client. The last assignment is a fallback for the workspace link. */
+/** One registry per login. The last assignment is a fallback for the workspace link. */
 export class LiveViews {
   readonly #entries = new Map<string, Entry>();
+  readonly #drafts = draftStore("live", LIVE_DRAFTS);
   readonly #listeners = new Set<() => void>();
+  /** The upload target of each open session's view, which a person's Close replaces. */
+  readonly #targets = new Map<string, AttachmentTarget>();
   #left: string | null = null;
   #right: string | null = null;
   #linger: number | undefined;
@@ -85,12 +127,23 @@ export class LiveViews {
   #open: readonly string[] = NOTHING_MOUNTED;
   #paneShare = DEFAULT_PANE_SHARE;
   #login: string | null = null;
+  /** Set once its person signs out or another login replaces it (`end`). Old composer and
+   *  upload callbacks still hold this registry, and it takes no write from them. */
+  #ended = false;
 
-  /** Restore the tab's workspace for this login. Every stored row starts asleep. */
+  /** A registry made for a login restores that login's workspace and drafts at once, so the
+   *  workspace's own `restore` finds it restored. */
+  constructor(login?: string) {
+    if (login === undefined) this.#drafts.signedIn(undefined);
+    else this.restore(login);
+  }
+
+  /** Restore the tab's workspace and drafts for this login. Every stored row starts asleep. */
   restore(login: string): void {
-    if (login === this.#login) return;
+    if (this.#ended || login === this.#login) return;
     this.#reset();
     this.#login = login;
+    this.#drafts.signedIn(login);
     const storage = pageStorage();
     if (storage !== undefined) {
       const stored = readEntry(storage, openStorageKey(login));
@@ -112,8 +165,26 @@ export class LiveViews {
     this.#changed();
   }
 
+  /** Whether this is the open registry of `login`. */
+  isFor(login: string): boolean {
+    return !this.#ended && this.#login === login;
+  }
+
+  /** `login` signed out. Its own registry ends; for another person, the tab drops the live
+   *  drafts it kept for them. */
   signOut(login: string): void {
-    if (login !== this.#login) return;
+    if (this.isFor(login)) this.end();
+    else this.#drafts.signedOut(login);
+  }
+
+  /** Ends this registry: its person signed out, or another login replaced it. It drops that
+   *  person's drafts and pending uploads, in the page and in the tab, and the open list, pane
+   *  assignment and pane share it holds in the page; the tab keeps those three under the login's
+   *  key. It takes no write after this. */
+  end(): void {
+    if (this.#ended) return;
+    this.#ended = true;
+    if (this.#login !== null) this.#drafts.signedOut(this.#login);
     this.#reset();
     this.#login = null;
     this.#changed();
@@ -124,6 +195,7 @@ export class LiveViews {
     this.#last = null;
     this.#paneShare = DEFAULT_PANE_SHARE;
     this.#entries.clear();
+    this.#targets.clear();
     this.#open = NOTHING_MOUNTED;
     this.#left = null;
     this.#right = null;
@@ -193,11 +265,15 @@ export class LiveViews {
     this.#changed();
   }
 
-  /** Explicit Close ends the view and drops its draft and place. Pins are not view entries. */
+  /** A person's Close ends the view: it drops the view's draft and pending uploads, in the page
+   *  and in the tab, and its place. An upload pressed before the Close still stores its file,
+   *  and adds no reference to any draft. Pins are not view entries. */
   close(sessionId: string): void {
     if (!this.#open.includes(sessionId)) return;
     this.#open = this.#open.filter((id) => id !== sessionId);
     this.#entries.delete(sessionId);
+    this.#targets.delete(sessionId);
+    this.#drafts.set(sessionId, EMPTY_DRAFT);
     if (this.#last?.left === sessionId) this.#remember(this.#last.right, null);
     else if (this.#last?.right === sessionId) this.#remember(this.#last.left, null);
     if (this.#preferredLinger === sessionId) {
@@ -296,18 +372,75 @@ export class LiveViews {
 
   /** What the person has written to `sessionId` and not sent. */
   draft(sessionId: string): string {
-    return this.#entries.get(sessionId)?.draft ?? "";
+    return this.#drafts.read(sessionId).text;
   }
 
-  /** Writes the unsent text without putting the session in the open list. */
+  /** Writes the view's unsent text without changing its attachment status or putting the
+   *  session in the open list. A composer saves once more as it unmounts, which must not
+   *  recreate a closed view's draft. */
   setDraft(sessionId: string, text: string): void {
-    // A composer saves once more as it unmounts. That must not recreate a closed entry.
-    const entry = this.#entries.get(sessionId);
-    if (entry === undefined || entry.draft === text) return;
-    entry.draft = text;
+    const draft = this.#drafts.read(sessionId);
+    if (draft.text !== text) this.#setDraft(sessionId, { ...draft, text });
+  }
+
+  pendingAttachments(sessionId: string): number {
+    return this.#drafts.read(sessionId).pendingAttachments;
+  }
+
+  hasInterruptedAttachment(sessionId: string): boolean {
+    return this.#drafts.read(sessionId).interruptedAttachment;
+  }
+
+  /** The target an upload press made in `sessionId`'s view now carries (`AttachmentTarget`). */
+  attachmentTarget(sessionId: string): AttachmentTarget {
+    let target = this.#targets.get(sessionId);
+    if (target === undefined) {
+      target = { sessionId };
+      this.#targets.set(sessionId, target);
+    }
+    return target;
+  }
+
+  /** Counts `count` uploads out for `sessionId`'s draft. A press made for an opening of the view
+   *  that a Close has ended counts for no draft. */
+  startAttachments(sessionId: string, count: number, target?: AttachmentTarget): void {
+    if (target !== undefined && target !== this.#targets.get(sessionId)) return;
+    const draft = this.#drafts.read(sessionId);
+    this.#setDraft(sessionId, { ...draft, pendingAttachments: draft.pendingAttachments + count });
+  }
+
+  /** Clears one pending attachment in the same write that appends its reference, if any. An
+   *  upload pressed for an opening of the view that a Close has ended changes no draft. */
+  finishAttachment(
+    sessionId: string,
+    target: AttachmentTarget,
+    append?: (text: string) => string
+  ): void {
+    if (target !== this.#targets.get(sessionId)) return;
+    const draft = this.#drafts.read(sessionId);
+    if (draft.pendingAttachments === 0) return;
+    this.#setDraft(sessionId, {
+      ...draft,
+      pendingAttachments: draft.pendingAttachments - 1,
+      text: append === undefined ? draft.text : append(draft.text),
+    });
+  }
+
+  dismissInterruptedAttachment(sessionId: string): void {
+    const draft = this.#drafts.read(sessionId);
+    if (draft.interruptedAttachment) {
+      this.#setDraft(sessionId, { ...draft, interruptedAttachment: false });
+    }
+  }
+
+  /** Writes the draft of an open session, here and in the tab; an ended registry, or a session
+   *  a Close has taken out of the open list, takes no draft. */
+  #setDraft(sessionId: string, draft: LiveDraft): void {
+    if (this.#ended || !this.#open.includes(sessionId)) return;
+    this.#drafts.set(sessionId, draft);
     const reported = window.__dispatchLiveViews?.views;
     if (reported !== undefined && Object.hasOwn(reported, sessionId)) {
-      reported[sessionId] = { draftChars: text.length, state: this.state(sessionId) };
+      reported[sessionId] = { draftChars: draft.text.length, state: this.state(sessionId) };
     }
     this.#notify();
   }
@@ -338,7 +471,7 @@ export class LiveViews {
   #entry(sessionId: string): Entry {
     let entry = this.#entries.get(sessionId);
     if (entry === undefined) {
-      entry = { awake: false, draft: "", place: null };
+      entry = { awake: false, place: null };
       this.#entries.set(sessionId, entry);
     }
     return entry;
@@ -385,7 +518,7 @@ export class LiveViews {
 
 const registries = new WeakMap<QueryClient, LiveViews>();
 
-/** The live views that live with `client`: one store per app, as there is one client. */
+/** The live views of this app. AuthGate sets the login before the authenticated shell mounts. */
 export function liveViewsOf(client: QueryClient): LiveViews {
   let views = registries.get(client);
   if (views === undefined) {
@@ -393,6 +526,22 @@ export function liveViewsOf(client: QueryClient): LiveViews {
     registries.set(client, views);
   }
   return views;
+}
+
+/** Reuses an open registry for the same login. A different login replaces it. */
+export function liveViewsSignedIn(client: QueryClient, login: string | undefined): void {
+  // A lapse leaves the registry and its drafts alone.
+  if (login === undefined) return;
+  const previous = registries.get(client);
+  if (previous?.isFor(login)) return;
+  previous?.end();
+  registries.set(client, new LiveViews(login));
+}
+
+/** Clears the signed-out person's live drafts from the page and the tab, and their workspace
+ *  from the page. */
+export function liveViewsSignedOut(client: QueryClient, login: string): void {
+  liveViewsOf(client).signOut(login);
 }
 
 export function useLiveViews(): LiveViews {

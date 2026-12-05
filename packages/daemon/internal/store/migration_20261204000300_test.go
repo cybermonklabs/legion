@@ -13,6 +13,10 @@ import (
 // through everything before it whatever lands beside it.
 const deliveryBranchVersion = 20261204000300
 
+// deliveryBranchRelease names the release whose way back the migration's header carries, as a
+// failure to read that block names it.
+const deliveryBranchRelease = "the delivery's branch"
+
 // The branch of the task a delivery's step is of (supervise.Delivery.Branch) reaches the store
 // with the delivery and comes back from it, through a re-put that replaces the delivery: a
 // restarted daemon sends what it reads back, and each send adopts the working copy of that
@@ -89,7 +93,7 @@ func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(
 		}
 	}
 
-	if _, err := store.pool.Exec(ctx, wayBackOf(t, deliveryBranchVersion, "the delivery's branch")); err != nil {
+	if _, err := store.pool.Exec(ctx, wayBackOf(t, deliveryBranchVersion, deliveryBranchRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}
 	if got := rowsAsText(t, store, `select (payload ? 'branch')::text || ' ' || (payload->>'task') from outbox where kind = 'supervise' order by id`); len(got) != 2 ||

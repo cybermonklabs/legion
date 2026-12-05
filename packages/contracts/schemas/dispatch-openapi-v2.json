@@ -1301,6 +1301,10 @@
                   "summary": {
                     "description": "what this version changed, trimmed",
                     "type": "string"
+                  },
+                  "upload_source": {
+                    "description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. Send exactly one value equal to `file-picker` to mark a file picker upload.",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -1411,6 +1415,125 @@
           "SESSION_SCOPE": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "session"
+      }
+    },
+    "/api/v2/agents/{session_id}/interrupts": {
+      "post": {
+        "description": "Stop the turn named by turn_id under the same caller rules as sending the session a message. Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER. On timeout, the turn may still stop. While serving, Dispatch accepts valid late answers for up to one minute after the timeout and records their withdrawals. Shutdown cancels late collection and recording. A relay failure is 503 STREAM_UNAVAILABLE.",
+        "operationId": "postApiV2AgentsBySessionIdInterrupts",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentInterruptInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentInterruptResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "AGENT_NO_ANSWER": 409,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INTERRUPT_INPUT": 400,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SESSION_ID_INPUT": 400,
+          "SESSION_SCOPE": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "STREAM_UNAVAILABLE": 503,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -10210,6 +10333,10 @@
                   "summary": {
                     "description": "what this version changed, trimmed",
                     "type": "string"
+                  },
+                  "upload_source": {
+                    "description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. Send exactly one value equal to `file-picker` to mark a file picker upload.",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -10636,7 +10763,7 @@
     },
     "/api/v2/issues/{key}/checks": {
       "get": {
-        "description": "The checks of the issue's Verification document in document order, each with its attributes, serves (the references of the statements its block's serves attribute names, each as the block writes it, in the block's order; absent where the block names none), its text - a link's text, never its target, and each dispatch:// address as written - the version its words last changed in and their digest, and results, the results recorded against it from any issue, newest first by when the recording transaction began. Each check carries compared_with, the commits and branches its results are compared with: for a before_merge check the pull request heads Dispatch holds for the check's issue, merged true on a merged pull request's final head: the open and merged pull requests attributed to the issue, and those its external links name (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) in a repository it does not resolve to, a linked one's head carrying that repository as repo (owner/name); for an after_merge check, merge_commit where Dispatch holds the work's merge on that branch, for the branch the issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch check the repository's default branch; a repository in which the issue links a merged pull request adds its own such branches after them, each carrying repo. Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A before_merge check compared with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull request of the issue, or with none open the final head of the newest merged one, the one that merged last; its state from the results at its own commit alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check stands only where one stands at each subject; where Dispatch cannot tell which merged pull request merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands (at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked repository is decided by that repository: a before_merge one by the pull request heads compared with, and an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, and retracted where a retraction stands against it, which makes it no evidence. A check CI proves carries ci, read from that check run at the head of each open pull request of the issue, each in that pull request's own repository, or with none open at the final head of the newest merged one: ci is the read of the open pull request of the highest number, each subject carries the read at its own head, and a result is derived from the run at each head on every read, standing at the head it was read at. at=\u003ccommit\u003e compares the checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY otherwise), and a check CI proves is then read at that commit too, in each repository where it heads an open or a merged pull request of the issue, and carries as ci the read at the first head that commit is (pass_stands, not ci, is the verdict at that commit), or where the commit heads no open or merged pull request of the issue no_result for the case not_derived_at, whose commit is that commit and whose detail names each head the check is derived at, and where the issue holds no open or merged pull request head at all no_result for the case no_head: either way Dispatch reads no check run at that commit. limit 1 to 200 (default 50) and offset; an issue with no Verification document answers no checks. A caller that sent Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, links and references kept, and each result's observed_tree, the tree its observed text is shown as. 404 ISSUE_NOT_FOUND.",
+        "description": "The checks of the issue's Verification document in document order, each with its attributes (ci_repo, the repository, owner/repo, whose CI runs the check's ci_check, served as written and absent where the block names none), serves (the references of the statements its block's serves attribute names, each as the block writes it, in the block's order; absent where the block names none), its text - a link's text, never its target, and each dispatch:// address as written - the version its words last changed in and their digest, and results, the results recorded against it from any issue, newest first by when the recording transaction began. Each check carries compared_with, the commits and branches its results are compared with: for a before_merge check the pull request heads Dispatch holds for the check's issue, merged true on a merged pull request's final head: the open and merged pull requests attributed to the issue, and those its external links name (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) in a repository it does not resolve to, a linked one's head carrying that repository as repo (owner/name); for an after_merge check, merge_commit where Dispatch holds the work's merge on that branch, for the branch the issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch check the repository's default branch; a repository in which the issue links a merged pull request adds its own such branches after them, each carrying repo. Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A before_merge check compared with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull request of the issue, or with none open the final head of the newest merged one, the one that merged last; its state from the results at its own commit alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check stands only where one stands at each subject; where Dispatch cannot tell which merged pull request merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands (at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked repository is decided by that repository: a before_merge one by the pull request heads compared with, and an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, and retracted where a retraction stands against it, which makes it no evidence. A check CI proves carries ci, read from that check run at the head of each open pull request of the issue, each in that pull request's own repository, or with none open at the final head of the newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in that repository alone, compared without case: the head of each open one there, or with none open there the final head of the one that merged last there; those heads alone are what it is compared with and its subjects, and Dispatch reads no check run of another repository for it. ci is the read of the open pull request of the highest number among its heads, each subject carries the read at its own head, and a result is derived from the run at each head on every read, standing at the head it was read at. Where Dispatch holds no head of the issue, or none in the check's ci_repo where it carries one (the case no_head), ci names no commit, and names the check's ci_repo as repo where the check carries one. at=\u003ccommit\u003e compares the checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY otherwise), and a check CI proves is then read at that commit too, in each repository where it heads an open or a merged pull request of the issue (in the check's ci_repo alone where it carries one), and carries as ci the read at the first head that commit is (pass_stands, not ci, is the verdict at that commit), or where the commit is none of its heads no_result for the case not_derived_at, whose commit is that commit and whose detail names each head the check is derived at and no other, and where the check's pull requests hold no open or merged head at all no_result for the case no_head: either way Dispatch reads no check run at that commit. limit 1 to 200 (default 50) and offset; an issue with no Verification document answers no checks. A caller that sent Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, links and references kept, and each result's observed_tree, the tree its observed text is shown as. 404 ISSUE_NOT_FOUND.",
         "operationId": "getApiV2IssuesByKeyChecks",
         "parameters": [
           {
@@ -12708,7 +12835,7 @@
     },
     "/api/v2/issues/{key}/results": {
       "post": {
-        "description": "Record one result of one check, a bearer naming its session in actor. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK, and a check CI proves 409 CHECK_PROVED_BY_CI. role is optional and never stored: the stored role is the role the recording session holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-set), and the empty string for a session that holds none and for a person. While the project of {key} records proven sessions (PATCH /api/v2/projects/\u003cproject\u003e), a session's role is taken only from a credential that proves that session, and a credential that proves no session, such as the shared token, records with no role whatever session it names. A role the request names is at most 32 characters of a-z and -, verdict pass or fail, commit 40 lowercase hex (400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch stores at the commit decides with no read), or by one in which the issue's external links name an open or merged GitHub pull request (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) and that Dispatch's GitHub App is installed on and can read; a record reads at most 10 linked pull requests. A commit no such repository holds is 400 RESULT_COMMIT_UNKNOWN, naming the commit, each repository asked and each linked pull request Dispatch could not read or set aside. A read of a linked pull request or a linked repository that did not answer (a rate limit, a 5xx, a transport failure), where no repository is shown to hold the commit, is 502 GITHUB_UNREADABLE naming that repository, and records nothing: record the result again, after the Retry-After a rate limit carries. An issue that resolves to no repository takes any commit, and one whose repository, or an attributed pull request's repository, Dispatch cannot read takes it unless such a linked read did not answer. A result at the commit of a linked or an attributed pull request's repository keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. A closed issue takes a result only for an after_merge or default_branch check (409 ISSUE_CLOSED). A check reworded by a document version at each of the two attempts this write makes is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, line the pull-request body line the result implies, and appends result.recorded on the check's issue; the answer carries role_notice where the request named a role, saying which role Dispatch recorded instead, and where a session's result is stored with no role, saying why (the project's proven-sessions setting where the credential does not prove the session, else that the session is not among the role holders the Legion daemon last published) and when a second record helps; role_not_taken is the named role where it is not the role stored. 404 ISSUE_NOT_FOUND.",
+        "description": "Record one result of one check, a bearer naming its session in actor. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK, and a check CI proves 409 CHECK_PROVED_BY_CI. role is optional and never stored: the stored role is the role the recording session holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-set), and the empty string for a session that holds none and for a person. While the project of {key} records proven sessions (PATCH /api/v2/projects/\u003cproject\u003e), a session's role is taken only from a credential that proves that session, and a credential that proves no session, such as the shared token, records with no role whatever session it names. A role the request names is at most 32 characters of a-z and -, verdict pass or fail, commit 40 lowercase hex (400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch stores at the commit decides with no read), or by one in which the issue's external links name an open or merged GitHub pull request (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) and that Dispatch's GitHub App is installed on and can read; a record reads at most 10 linked pull requests. A commit no such repository holds is 400 RESULT_COMMIT_UNKNOWN, naming the commit, each repository asked and each linked pull request Dispatch could not read or set aside. A read of a linked pull request or a linked repository that did not answer (a rate limit, a 5xx, a transport failure), where no repository is shown to hold the commit, is 502 GITHUB_UNREADABLE naming that repository, and records nothing: record the result again, after the Retry-After a rate limit carries. An issue that resolves to no repository takes any commit, and one whose repository, or an attributed pull request's repository, Dispatch cannot read takes it unless such a linked read did not answer. A result at the commit of a linked or an attributed pull request's repository keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. A closed issue takes a result only for an after_merge or default_branch check (409 ISSUE_CLOSED). A pass of a before_merge check states the negative control that would have caught its failure: one whose negative_control is empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, naming the field and the check's block id, asked after the closed-issue refusal; a pass of an after_merge or default_branch check and any fail may leave it empty. A check reworded by a document version at each of the two attempts this write makes is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, line the pull-request body line the result implies, and appends result.recorded on the check's issue; the answer carries role_notice where the request named a role, saying which role Dispatch recorded instead, and where a session's result is stored with no role, saying why (the project's proven-sessions setting where the credential does not prove the session, else that the session is not among the role holders the Legion daemon last published) and when a second record helps; role_not_taken is the named role where it is not the role stored. 404 ISSUE_NOT_FOUND.",
         "operationId": "postApiV2IssuesByKeyResults",
         "parameters": [
           {
@@ -12810,6 +12937,7 @@
           "KEY_IN_FLIGHT": 409,
           "KEY_REUSED": 422,
           "LOGIN_CHANGED": 409,
+          "NEGATIVE_CONTROL_REQUIRED": 400,
           "NO_IDENTITY": 401,
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
@@ -12934,6 +13062,7 @@
           "KEY_IN_FLIGHT": 409,
           "KEY_REUSED": 422,
           "LOGIN_CHANGED": 409,
+          "NEGATIVE_CONTROL_REQUIRED": 400,
           "NO_IDENTITY": 401,
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
@@ -19621,6 +19750,10 @@
                   "summary": {
                     "description": "what this version changed, trimmed",
                     "type": "string"
+                  },
+                  "upload_source": {
+                    "description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. Send exactly one value equal to `file-picker` to mark a file picker upload.",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -20203,7 +20336,7 @@
     },
     "/api/v2/projects/{key}/legion/board": {
       "get": {
-        "description": "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon and the stored per-issue Legion facts: thirteen columns (queue, design, planning, implementing, testing, reviewing, step, accepting, retro, merging, awaiting_children, awaiting_person, held, where step holds an issue at a step of a role the deployment defines), each card naming its issue's key, title, own priority, the priority it resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) with the key of the issue that comes from (priority_from, null where it is the issue's own), phase and when that phase began, the slot it holds and what it uses it for (slot_use), the roles in a turn now, the issues a blocker link holds it on (for a parent in awaiting_children, the open children the daemon lists it as blocked on), what it waits on from a person, why it waits and since when (waiting) and its place in the daemon's waiting line (waiting_place), its tree root and how many issues of its tree that have not started, on no card of their own, have it as the nearest card above them (children); an issues map carrying, by issue key, the stored facts of every open issue with Legion phase work and of every issue the board shows (each card's issue and every issue of a tree a card stands in), a closed issue being in the map only through its tree; and a header with the slots in use, the slot cap, the daemon's own number of P0 holders (p0_holders, which hold their slots outside the cap; null, never 0, where the daemon's newest recorded state gives none), the queue's length, the last read of the daemon with its failure, and how fresh the stored facts it serves are. 404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon and the stored per-issue Legion facts: fourteen columns (queue, design, planning, implementing, testing, reviewing, step, accepting, retro, merging, verifying, awaiting_children, awaiting_person, held, where step holds an issue at a step of a role the deployment defines and verifying a merged issue whose close waits for the checks of its Verification document), each card naming its issue's key, title, own priority, the priority it resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) with the key of the issue that comes from (priority_from, null where it is the issue's own), phase and when that phase began, the slot it holds and what it uses it for (slot_use), the roles in a turn now, the issues a blocker link holds it on (for a parent in awaiting_children, the open children the daemon lists it as blocked on), what it waits on from a person, why it waits and since when (waiting) and its place in the daemon's waiting line (waiting_place), its tree root and how many issues of its tree that have not started, on no card of their own, have it as the nearest card above them (children); an issues map carrying, by issue key, the stored facts of every open issue with Legion phase work and of every issue the board shows (each card's issue and every issue of a tree a card stands in), a closed issue being in the map only through its tree; and a header with the slots in use, the slot cap, the daemon's own number of P0 holders (p0_holders, which hold their slots outside the cap; null, never 0, where the daemon's newest recorded state gives none), the queue's length, the last read of the daemon with its failure, and how fresh the stored facts it serves are. 404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV2ProjectsByKeyLegionBoard",
         "parameters": [
           {
@@ -23112,6 +23245,10 @@
           },
           "state": {
             "type": "string"
+          },
+          "withdrawn_at": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "required": [
@@ -23333,6 +23470,47 @@
           "state",
           "open_asks",
           "last_activity"
+        ],
+        "type": "object"
+      },
+      "AgentInterruptInput": {
+        "properties": {
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn_id"
+        ],
+        "type": "object"
+      },
+      "AgentInterruptResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "enum": [
+              "stopped",
+              "nothing_to_stop",
+              "cannot_stop"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          },
+          "withdrawn": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "turn_id",
+          "outcome"
         ],
         "type": "object"
       },
@@ -27427,6 +27605,9 @@
             "$ref": "#/components/schemas/CheckCI"
           },
           "ci_check": {
+            "type": "string"
+          },
+          "ci_repo": {
             "type": "string"
           },
           "compared_nothing": {
@@ -35352,6 +35533,7 @@
               "accepting",
               "retro",
               "merging",
+              "verifying",
               "awaiting_children",
               "awaiting_person",
               "held"
@@ -36557,6 +36739,10 @@
             "type": "string"
           },
           "state": {
+            "type": "string"
+          },
+          "withdrawn_at": {
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -44221,6 +44407,7 @@
       "ACTOR_SESSION_MISMATCH": 403,
       "ADVANCES_INPUT": 400,
       "ADVANCES_REVISION": 409,
+      "AGENT_NO_ANSWER": 409,
       "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500,
       "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
       "AGENT_SECRETS_UNAVAILABLE": 503,
@@ -44349,6 +44536,7 @@
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
+      "INTERRUPT_INPUT": 400,
       "INVALID_ADVANCES": 400,
       "INVALID_ANCHOR": 400,
       "INVALID_ANSWER": 400,
@@ -44427,6 +44615,7 @@
       "MESSAGE_TARGET_CHANGED": 409,
       "NEAR_COPY_CHECK_ID_INPUT": 400,
       "NEAR_COPY_CHECK_NOT_FOUND": 404,
+      "NEGATIVE_CONTROL_REQUIRED": 400,
       "NOT_ANSWERER": 403,
       "NOT_AN_ISSUE_MESSAGE": 409,
       "NOT_APPROVER": 403,
