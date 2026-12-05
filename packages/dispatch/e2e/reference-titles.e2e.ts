@@ -303,10 +303,10 @@ for (const kind of KINDS) {
         );
       }
 
-      // The one-line preview the Answers page carries now that the Replies page is gone. The
-      // row is a record a reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so
-      // its references are live links, where a preview inside a control - the collapsed card
-      // above - draws them as spans.
+      // The one-line preview an answered ask's row carries in Done, which `/answers` opens, now
+      // that the Replies page is gone. The row is a record a reader reads
+      // (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its references are live links,
+      // where a preview inside a control - the collapsed card above - draws them as spans.
       await page.goto("/answers");
       for (const text of [target.address, `[${target.address}](${target.address})`]) {
         const preview = answeredQuestionPreview(page, seeded.written.get(text)?.ask ?? "");

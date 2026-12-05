@@ -6,6 +6,7 @@
  */
 import { CONTROL } from "../web/src/components/control-names";
 import { ASK_CARD_WORDS } from "../web/src/features/ask-body/ask-body-words";
+import { DONE_WORDS } from "../web/src/features/inbox/done-words";
 import {
   createAsk,
   createIssue,
@@ -15,7 +16,13 @@ import {
   withOpenedAsk,
 } from "./api";
 import { control } from "./filters";
-import { hidePhoneOptions, inboxSearchBox, openFilterFields } from "./inbox-filter";
+import {
+  assigneeValue,
+  hidePhoneOptions,
+  inboxSearchBox,
+  openFilterFields,
+  phoneOptions,
+} from "./inbox-filter";
 import {
   backToList,
   headControls,
@@ -283,15 +290,20 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
     await expect(inboxSearchBox(page)).toHaveCount(0);
     await expect(search).toBeFocused();
 
-    // Inbox options holds the bar's fields and controls under it.
+    // Inbox options holds the bar's fields and controls under it, as one field list (the panels
+    // design, 9): Done first, then the Filter fields under their heading, then View's groups.
     const options = bar.getByRole("button", { exact: true, name: "Inbox options" });
     await options.click();
-    for (const name of ["Filter", "View"]) {
-      await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
+    const sheet = phoneOptions(page);
+    await expect(sheet.locator("[data-done-control]")).toHaveText(new RegExp(DONE_WORDS.name));
+    for (const name of ["Filter by priority", "Filter by assignee"]) {
+      await expect(sheet.getByRole("button", { exact: true, name })).toBeVisible();
     }
-    await expect(page.getByRole("link", { exact: true, name: "Answered by you" })).toBeVisible();
+    for (const name of ["Filter", "List", "Threads"]) {
+      await expect(sheet.getByRole("group", { exact: true, name })).toBeVisible();
+    }
     await options.click();
-    await expect(page.getByRole("button", { exact: true, name: "Filter" })).toBeHidden();
+    await expect(sheet).toHaveCount(0);
   } finally {
     await recordNumbers(testInfo, numbers);
     await alice.close();
@@ -488,9 +500,10 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   }
 });
 
-// An address-narrowed list counts the filters on Inbox options while it is closed. The chips
-// stand in Filter, not under the bar. Removing them there leaves the search text alone.
-test("on a phone a narrowed Inbox counts its filters on Inbox options and lists the chips in Filter @phone @phone-only", async ({
+// An address-narrowed list counts the filters on Inbox options while it is closed. No chip stands
+// under the bar, and none in the sheet either: each narrowing stands in its own field there (the
+// panels design, F14). Taking them off there leaves the search text alone.
+test("on a phone a narrowed Inbox counts its filters on Inbox options and shows each in its field @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();
@@ -510,21 +523,29 @@ test("on a phone a narrowed Inbox counts its filters on Inbox options and lists 
     const clear = page.getByRole("button", { exact: true, name: "Clear filters" });
     await expect(clear).toHaveCount(0);
     const panel = await openFilterFields(page);
-    const chips = panel.getByRole("button", { name: /^Remove .* filter$/ });
-    await expect(chips).toHaveCount(3);
-    await expect(clear).toHaveCount(0);
+    // The agent's row with its ×, Type reading Question and Assignee Everyone, and Clear filters
+    // at the foot of the fields (F12), where the bar draws none on a phone.
+    await expect(control(panel, CONTROL.chip)).toHaveCount(0);
+    await expect(panel.locator("[data-inbox-agent-row]")).toBeVisible();
+    const type = panel.getByRole("button", { exact: true, name: "Filter by type" });
+    await expect(type).toContainText("Question");
+    await expect(assigneeValue(page)).toHaveText("Everyone");
+    await expect(panel.getByRole("button", { exact: true, name: "Clear filters" })).toHaveCount(1);
 
-    // The agent's chip stands with the other two. Remove it last: its own press also clears Type.
-    for (const name of [
-      "Remove Type: Question filter",
-      "Remove Assignee: everyone filter",
-      /^Remove Asks from .* filter$/,
-    ]) {
-      const chip = panel.getByRole("button", { exact: true, name });
-      await expect(chip).toBeVisible();
-      await chip.click();
-      await expect(chip).toHaveCount(0);
-    }
+    // Type is unticked in its field; the agent goes by its row's ×, and the sheet stays open;
+    // Clear filters takes the assignee back to the reader's own, and goes with the last narrowing.
+    await type.click();
+    await page
+      .getByRole("listbox", { name: "Type options" })
+      .getByRole("option", { name: /^Question,/ })
+      .click();
+    await expect(type).toContainText("Any");
+    await panel.getByRole("button", { exact: true, name: "Remove agent filter" }).click();
+    await expect(page).not.toHaveURL(/[?&]agent=/);
+    await expect(panel.locator("[data-inbox-agent-row]")).toHaveCount(0);
+    await panel.getByRole("button", { exact: true, name: "Clear filters" }).click();
+    await expect(assigneeValue(page)).toHaveText("You");
+    await expect(clear).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
     await hidePhoneOptions(page);

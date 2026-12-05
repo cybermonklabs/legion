@@ -845,6 +845,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           active ? `${selectedCardBg} ${selectedCardBorder}` : ""
         }`
       : `${rowBaseClassName} ${pageInkText} ${pageRowHoverBg} ${active ? pageMarkBg : ""}`;
+  // A choice row of a field list's open field (`placement="inline"`, `field-list.tsx`): the
+  // check row on the field list's muted surface, the row under the arrows filled.
+  const choiceRowClassName = (active: boolean) =>
+    `${FIELD_CHOICE} ${textSecondaryOnSurfaceMuted} ${active ? surfaceMutedBg : ""}`;
   // What a row draws: a single pick's mark of the picked value, or a multi-select's checkbox,
   // ticked where its value is picked, and then its words.
   const rowWords = (picked: boolean, words: string) => (
@@ -955,11 +959,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       <button
         aria-label={spokenDetail === undefined ? undefined : `${words}, ${spokenDetail}`}
         aria-selected={isSelected}
-        className={
-          inline
-            ? `${FIELD_CHOICE} ${textSecondaryOnSurfaceMuted} ${active ? surfaceMutedBg : ""}`
-            : rowClassName(active)
-        }
+        className={inline ? choiceRowClassName(active) : rowClassName(active)}
         disabled={disabled}
         id={optionId(option)}
         key={option}

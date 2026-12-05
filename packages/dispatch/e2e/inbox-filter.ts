@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
-import { control, openFilterPanel, rowControls } from "./filters";
+import { control, openDisplayMenu, openFilterPanel, rowControls } from "./filters";
 import { hasReadingPane } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
@@ -14,10 +14,18 @@ import { expandedState, settledState } from "./settled";
  * held responses the page is carrying survive it, where `page.goto` would lose them.
  */
 
-/** The filter's trigger, whatever its selection reads (`Assignee · you`, `· everyone`, `· 2`);
- *  absent until the bar's **Filter** panel is open. */
+/** The filter's row in the Filter fields (the field list's Assignee row), whatever its value
+ *  reads; absent until the bar's **Filter** panel, or a phone's Inbox options, is open. */
 export function assigneeFilter(page: Page): Locator {
   return page.getByRole("button", { name: "Filter by assignee" });
+}
+
+/** What the Assignee row says it holds, on its value track (the panels design, 4.3): "You" for
+ *  the reader's own list, "Everyone" for the cleared filter, else the people picked - joined
+ *  while they fit, "You +1" or a count ("3 people") where they do not, the whole list its
+ *  `title`. */
+export function assigneeValue(page: Page): Locator {
+  return assigneeFilter(page).locator(":scope > span").nth(1);
 }
 
 /** The popover's rows; absent while it is shut. */
@@ -45,27 +53,85 @@ export async function hidePhoneOptions(page: Page): Promise<void> {
   await expect(page.getByRole("dialog", { name: "Inbox options" })).toHaveCount(0);
 }
 
-/** Opens the page's five filter fields unless they are open already, and hands back the panel
- *  the row's one **Filter** trigger opens. On a phone the row is under Inbox options, which this
- *  opens first (`showPhoneOptions`). */
-export async function openFilterFields(page: Page): Promise<Locator> {
+/** Where the Inbox page's phone layout draws its controls: the Inbox options sheet, which holds
+ *  Done, the switch, the five filter fields and View's sections themselves, as one field list
+ *  (`ControlRow`'s `phone.fields`; the panels design, 9), with no Filter or View trigger. */
+export function phoneOptions(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: "Inbox options" });
+}
+
+/** Whether `within` is the Inbox page's phone layout, whose controls stand in the Inbox options
+ *  sheet (`phoneOptions`): below the split width, where no reading column is drawn. The drawer
+ *  keeps its own row. */
+function onPhonePage(page: Page, within: Locator | Page): boolean {
+  return within === page && !hasReadingPane(page);
+}
+
+/** Opens the five filter fields of the surface `within` unless they are open already, and hands
+ *  back what holds them: the panel the row's one **Filter** trigger opens, or on the page's phone
+ *  layout the Inbox options sheet, which this opens and which draws the fields itself. */
+export async function openFilterFields(
+  page: Page,
+  within: Locator | Page = page
+): Promise<Locator> {
+  if (!onPhonePage(page, within)) return openFilterPanel(page, within);
   await showPhoneOptions(page);
-  return openFilterPanel(page);
+  return phoneOptions(page);
+}
+
+/** Opens the **View** sections of the surface `within`, and hands back what holds them: the
+ *  View panel, or on the page's phone layout the Inbox options sheet, which draws them itself.
+ *  Each section is a row there (`openViewField`, `chooseViewField`). */
+export async function openViewFields(page: Page, within: Locator | Page = page): Promise<Locator> {
+  if (!onPhonePage(page, within)) return openDisplayMenu(page, "View", within);
+  await showPhoneOptions(page);
+  return phoneOptions(page);
+}
+
+/**
+ * Shows Done (`shown`) or the Inbox on the surface `within` - the page, or the Inbox drawer - by
+ * its one **Done** control (the panels design, 6.2), pressed unless it already says so
+ * (`aria-pressed`): at the end of the head's line, or of the drawer's, or on the page's phone
+ * layout the first row of the Inbox options sheet, which this opens and shuts again (a press of
+ * Done there shuts it itself). Waits until the page's address names the view.
+ */
+export async function showDone(
+  page: Page,
+  shown: boolean,
+  within: Locator | Page = page
+): Promise<void> {
+  const phone = onPhonePage(page, within);
+  if (phone) await showPhoneOptions(page);
+  const done = (phone ? phoneOptions(page) : within).locator("[data-done-control]");
+  await expect(done).toHaveCount(1);
+  if ((await done.getAttribute("aria-pressed")) === String(shown)) {
+    if (phone) await hidePhoneOptions(page);
+  } else {
+    await done.click();
+    if (phone) await expect(phoneOptions(page)).toHaveCount(0);
+    else await expect(done).toHaveAttribute("aria-pressed", String(shown));
+  }
+  if (within === page) {
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("show"))
+      .toBe(shown ? "done" : null);
+  }
 }
 
 /** How many rows the **Type** filter counts for one of its values, read off that option's own
  *  accessible name. `within` is the surface whose row opens the panel - the page itself, or the
- *  drawer; on a phone the page's row is under Inbox options, which the caller opens first
- *  (`showPhoneOptions`). Before this answers, the popover and then the panel are shut again, one
- *  Escape each, as `closeAssigneeFilter` shuts them. The panel can hang over the list's rows, so
- *  the next press or read of the list is not made through it. The fields themselves are portalled
- *  to the body, so they are read off the page rather than through `within`. */
+ *  drawer; on the page's phone layout the fields stand in the Inbox options sheet, which this
+ *  opens (`openFilterFields`). Before this answers, the field's choices and then the panel are
+ *  shut again, one Escape each, as `closeAssigneeFilter` shuts them. The panel can hang over the
+ *  list's rows, so the next press or read of the list is not made through it. The fields
+ *  themselves are portalled to the body, so they are read off the page rather than through
+ *  `within`. */
 export async function typeFilterCount(
   page: Page,
   name: string,
   within: Locator | Page = page
 ): Promise<number> {
-  const panel = await openFilterPanel(page, within);
+  const panel = await openFilterFields(page, within);
   const trigger = page.getByRole("button", { name: "Filter by type" });
   if ((await expandedState("the Type filter", trigger)) === "shut") await trigger.click();
   const options = page.getByRole("listbox", { name: "Type options" });
@@ -129,10 +195,16 @@ export async function searchInbox(page: Page, text: string): Promise<void> {
 
 /** Closes the popover the way a reader does, and the panel it is drawn in with it, waiting
  *  until both are gone so whatever they covered is reachable again. Escape is handled by the
- *  innermost layer the press comes from: the popover first, then the panel. */
+ *  innermost layer the press comes from: the field's choices first, then the panel - the Filter
+ *  panel, or on the page's phone layout the Inbox options sheet that holds the fields. */
 export async function closeAssigneeFilter(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(assigneeOptions(page)).toHaveCount(0);
+  if (onPhonePage(page, page)) {
+    await page.keyboard.press("Escape");
+    await expect(phoneOptions(page)).toHaveCount(0);
+    return;
+  }
   const panel = page.getByRole("dialog", { name: "Filter" });
   const panelTrigger = control(rowControls(page), CONTROL.panelTrigger);
   if ((await expandedState("the row's filter trigger", panelTrigger)) === "open") {

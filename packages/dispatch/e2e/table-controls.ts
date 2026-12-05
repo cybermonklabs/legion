@@ -775,7 +775,8 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   const options = bar.getByRole("button", { name: "Inbox options" });
   const panel = page.getByRole("dialog", { name: "Inbox options" });
   await options.click();
-  await expect(panel.getByRole("link", { name: "Answered by you" })).toBeVisible();
+  // The sheet is one field list (the panels design, 9): Done first, where Answered by you stood.
+  await expect(panel.locator("[data-done-control]")).toBeVisible();
   await expect(panel.getByRole("button", { exact: true, name: "All" })).toHaveAttribute(
     "aria-pressed",
     "true"
@@ -783,8 +784,11 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   const blocked = panel.getByRole("button", { name: `Blocked on you: ${scene.count} items` });
   await expect(blocked).toHaveText(`Blocked on you ${scene.count}`);
   await expect(blocked.getByText(String(scene.count), { exact: true })).toBeVisible();
-  for (const name of ["Filter", "Mark all read", "View"]) {
-    await expect(panel.getByRole("button", { exact: true, name })).toBeVisible();
+  // Mark all read stays a control of the sheet; the Filter fields and View's groups stand in it
+  // themselves, under their headings, with no Filter or View trigger.
+  await expect(panel.getByRole("button", { exact: true, name: "Mark all read" })).toBeVisible();
+  for (const name of ["Filter", "List", "Threads"]) {
+    await expect(panel.getByRole("group", { exact: true, name })).toBeVisible();
   }
   await expect(panel.getByRole("button", { exact: true, name: "New message" })).toHaveCount(0);
 
@@ -794,12 +798,19 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   await expect(options.locator("span[aria-hidden=true]")).toHaveText("3");
   await expect(bar.getByRole("button", { name: "Clear filters" })).toHaveCount(0);
   await options.click();
-  const filter = await openFilterPanel(page);
-  const removes = filter.getByRole("button", { name: REMOVE_CHIP });
-  await expect(removes).toHaveCount(3);
-  for (const name of [/Priority.*P0/i, /Urgency.*High/i, /Type.*Question/i]) {
-    await expect(removes.filter({ hasText: name })).toBeVisible();
+  // Each narrowing is the value of its own field in the sheet, with no chip (the panels design,
+  // F14), and Clear filters stands at the fields' foot (F12).
+  await expect(panel.getByRole("button", { name: REMOVE_CHIP })).toHaveCount(0);
+  for (const [field, word] of [
+    ["priority", "P0"],
+    ["urgency", "High"],
+    ["type", "Question"],
+  ] as const) {
+    await expect(
+      panel.getByRole("button", { exact: true, name: `Filter by ${field}` })
+    ).toContainText(word);
   }
+  await expect(panel.getByRole("button", { exact: true, name: "Clear filters" })).toHaveCount(1);
 }
 
 /** The `data-control` values `root` draws, each once and sorted: what a row compares against

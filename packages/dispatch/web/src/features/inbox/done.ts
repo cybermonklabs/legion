@@ -170,12 +170,12 @@ export function doneList({
     undefined
   );
   const atOf = (row: InboxListRow) => handled.get(rowId(row))?.at ?? "";
+  // A tie keeps the order the rows were pushed in (the sort is stable): each read's own, which
+  // for the dismissed threads breaks a tie by the thread's id, highest first, as the Dismissed
+  // view drew them (6.7: "as both of today's places order").
   const drawn = rows
     .filter((row) => bound === undefined || compareTimestamps(atOf(row), bound.at) >= 0)
-    .sort((left, right) => {
-      const byTime = compareTimestamps(atOf(right), atOf(left));
-      return byTime !== 0 ? byTime : rowId(left).localeCompare(rowId(right));
-    });
+    .sort((left, right) => compareTimestamps(atOf(right), atOf(left)));
   return {
     behind: bound?.read ?? (more.dismissed ? "dismissed" : more.answers ? "answers" : undefined),
     handled,

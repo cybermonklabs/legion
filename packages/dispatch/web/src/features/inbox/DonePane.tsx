@@ -37,10 +37,12 @@ export interface DoneAsk {
  *
  * Change answer on the record opens the card's change form in place (`mode="change"`), as the
  * Answered by you page opened it under its row: the read can outlast the press, so the form takes
- * the focus once, unless the reader has moved it elsewhere meanwhile. A saved answer puts the card
- * back as it was, and the answers read puts the new answer first, "current", and the old one
- * "replaced". A press on a reply of the record marks that reply in the card's thread and opens the
- * fold that holds it (`currentReplyId`), and shows it.
+ * the focus once, unless the reader has moved it elsewhere meanwhile. While the form is open the
+ * record offers no second Change answer; once it closes - saved, cancelled or refused, which the
+ * card tells this host (`onChangeClosed`) - the card is drawn as it was and the record offers
+ * Change answer again. A saved answer is put first by the answers read, "current", and the old
+ * one "replaced". A press on a reply of the record marks that reply in the card's thread and
+ * opens the fold that holds it (`currentReplyId`), and shows it.
  */
 export function DoneAskCard({ askId, inInbox, record, thread }: DoneAsk): ReactNode {
   const read = useQuery(askThreadQuery(askId));
@@ -106,7 +108,7 @@ export function DoneAskCard({ askId, inInbox, record, thread }: DoneAsk): ReactN
         // drew it, so the form opens seeded with the current answer.
         key={changing === null ? "answer" : "change"}
         mode={changing === null ? "answer" : "change"}
-        onAnswered={() => setChanging(null)}
+        onChangeClosed={() => setChanging(null)}
         record={
           <DoneRecord
             changing={changing !== null}

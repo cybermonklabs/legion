@@ -76,6 +76,10 @@ export interface AskCardProps {
   documentLink?: boolean;
   /** Called once the server has recorded the reader's answer from this card. */
   onAnswered?: (id: string) => void;
+  /** Called each time a change form this card opened closes (`useAskAnswerForm`'s
+   *  `onChangeClosed`), saved, cancelled or refused: Done's card, whose record draws Change
+   *  answer, passes it. Every other host draws its Change answer in the card and passes none. */
+  onChangeClosed?: () => void;
   /** `change` opens the seeded form when the viewer may replace the current answer. */
   mode?: "answer" | "change";
   /** The pressed row's one chance to give its focus to the form opened in `change` mode. */
@@ -160,6 +164,7 @@ export function AskCard({
   initialSelected,
   documentLink = true,
   onAnswered,
+  onChangeClosed,
   mode = "answer",
   takeInitialChangeFocus,
   markRead = false,
@@ -182,6 +187,7 @@ export function AskCard({
     initiallyChanging: mode === "change",
     initiallySelected: initialSelected,
     onAnswered,
+    onChangeClosed,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;

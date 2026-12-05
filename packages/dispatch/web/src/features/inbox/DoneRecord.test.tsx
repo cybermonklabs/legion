@@ -598,6 +598,62 @@ test("the record's Change answer opens the card's seeded form; after Save the re
   }
 });
 
+// The card draws no Change answer of its own in Done, and the record draws none while the card's
+// form is open, so the record has to hear the form close (`AskCard`'s `onChangeClosed`): without
+// that, a Cancel or a Save leaves no Change answer anywhere on the pane.
+test.each(["Cancel", "Save answer"] as const)(
+  "the record offers Change answer again once the card's change form closes by %s",
+  async (close) => {
+    const user = userEvent.setup();
+    const holdAnswer: AskAnswer = {
+      at: "2026-10-08T04:00:00Z",
+      selected: ["Hold"],
+      text: null,
+      user: "alice",
+    };
+    const after = answeredAsk(holdAnswer);
+    let changed = false;
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () =>
+      changed
+        ? page([
+            answerRow({ answer: holdAnswer, at: holdAnswer.at }),
+            answerRow({ current: false }),
+          ])
+        : page([answerRow()])
+    );
+    const getAsk = spyOn(api, "getAsk").mockImplementation(
+      async (): Promise<AskRead> =>
+        changed
+          ? askRead(after, [shipAnswer, holdAnswer])
+          : askRead(answeredAsk(shipAnswer), [shipAnswer])
+    );
+    const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+      changed = true;
+      return after;
+    });
+    const view = renderIn(<CardOverTheRead askId="ask-1" />);
+    try {
+      await user.click(await view.findByRole("button", { name: "Change answer" }));
+      expect(await view.findByRole("button", { name: "Save answer" })).toBeTruthy();
+      expect(view.queryByRole("button", { name: "Change answer" })).not.toBeInTheDocument();
+      if (close === "Save answer") await user.click(view.getByRole("radio", { name: "Hold" }));
+      await user.click(view.getByRole("button", { name: close }));
+
+      // The form is gone and the record offers Change answer again, which opens the form anew.
+      const again = await view.findByRole("button", { name: "Change answer" });
+      expect(view.queryByRole("button", { name: "Save answer" })).not.toBeInTheDocument();
+      expect(answerAsk).toHaveBeenCalledTimes(close === "Save answer" ? 1 : 0);
+      await user.click(again);
+      expect(await view.findByRole("button", { name: "Save answer" })).toBeTruthy();
+    } finally {
+      view.unmount();
+      listMyAnswers.mockRestore();
+      getAsk.mockRestore();
+      answerAsk.mockRestore();
+    }
+  }
+);
+
 test("a reply in the record whose comment was deleted reads as deleted and gives no part of its body", async () => {
   // With the engine loaded a body paints in the same pass as the deleted line, so a body the
   // entry drew would be on the page when the check below first passes.

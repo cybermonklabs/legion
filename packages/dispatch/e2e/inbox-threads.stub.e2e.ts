@@ -155,12 +155,27 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   expect(await counted("Reply")).toBe(4);
   expect(await counted("Agent message")).toBe(3);
 
-  // The search box narrows the values the popover lists.
-  const search = page.getByRole("combobox", { name: "Search type" });
-  await search.fill("rep");
-  await expect(options.getByRole("option")).toHaveCount(1);
-  await expect(options.getByRole("option").first()).toHaveAttribute("aria-label", "Reply, 4 rows");
+  // Type lists its five values whole, with no search line (the panels design, F9): each value
+  // stands in view in the open field.
+  await expect(page.getByRole("combobox", { name: "Search type" })).toHaveCount(0);
+  await expect(options.getByRole("option")).toHaveCount(5);
+  for (const option of await options.getByRole("option").all()) {
+    await expect(option, `${await option.getAttribute("aria-label")}`).toBeInViewport();
+  }
+
+  // Project keeps its search line, which narrows the values the field lists: CORE's nine rows,
+  // and No project's three Agent rows.
+  const projects = await openField(page, "project");
+  const search = page.getByRole("combobox", { name: "Search project" });
+  await search.fill("cor");
+  await expect(projects.getByRole("option")).toHaveCount(1);
+  await expect(projects.getByRole("option").first()).toHaveAttribute("aria-label", "CORE, 9 rows");
   await search.fill("");
+  await expect(projects.getByRole("option")).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(projects).toHaveCount(0);
+  // Back to Type, whose values the rest of this row presses (`options`).
+  await openField(page, "type");
 
   // Each value alone lists only its own rows.
   for (const [value, name, count] of [

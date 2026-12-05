@@ -10023,7 +10023,7 @@ test("row 49: a session with no title is named by the page's word, never by its 
 }) => {
   // The block's asking session gives itself no title, so every place that names it falls back
   // to its short address unless the page's own word stands there. The Inbox narrowed to that
-  // session names it in its filter chip, which is drawn whatever the list holds.
+  // session names it in its filter chip, or its Agent field, whatever the list holds.
   const seed = await seedDecisionBlock({ replies: 2 });
   // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
@@ -10031,12 +10031,15 @@ test("row 49: a session with no title is named by the page's word, never by its 
     await at(page, width);
     await page.goto(`/?agent=${seed.sessionId}&assignee=everyone`);
     // From 1280 px the head draws its own line and the narrowing's chips stand in it. Below that
-    // width the head is #6908's one control bar, which keeps the chips inside **Filter** (on a
-    // phone Filter is itself under Inbox options, which `openFilterFields` opens first), so the
-    // reader opens Filter to see what the list is narrowed to.
-    if (width < 1280) await openFilterFields(page);
-    const chip = page.getByText(`Asks from ${ASK_CARD_WORDS.unnamed_agent}`).first();
+    // width the head is #6908's one control bar, whose Filter fields name the agent the list is
+    // narrowed to in their Agent row (the panels design, 4.3 and F7; on a phone the fields stand
+    // in Inbox options, which `openFilterFields` opens), so the reader opens Filter to see it.
+    const chip =
+      width < 1280
+        ? (await openFilterFields(page)).locator("[data-inbox-agent-row]")
+        : page.getByText(`Asks from ${ASK_CARD_WORDS.unnamed_agent}`).first();
     await expect(chip, `${named}: the agent the list is narrowed to`).toBeVisible();
+    await expect(chip).toContainText(ASK_CARD_WORDS.unnamed_agent);
     await page.waitForLoadState("networkidle");
     // And no part of the page draws a session's address in place of a name.
     const addresses = await page.evaluate(() => {

@@ -147,16 +147,32 @@ export function askWaitingOnPerson(ask: Ask): string | null {
  * until somebody hands it on. A thread is the reader's own - the route answers nobody else's -
  * so it is held by whoever is reading, which is why the viewer is an argument here rather than
  * something this module could look up: the Inbox has it already, and a helper that read it again
- * would be a second answer to the same question. An answered ask is held as an ask row is, by the
- * person it waits on, which the answers read carries by the same rule (the panels design, 6.8).
+ * would be a second answer to the same question. An answered ask in Done counts as the reader's
+ * own too, as a thread does, so the Assignee filter's default, "You", keeps every ask the reader
+ * answered, whoever it waits on now (the panels design v5, 6.8, after INFRA-6758's architect,
+ * dispatch://INFRA-6758/comment/0b965381-062d-4efe-993b-89451a89f2e0): 6.3 keeps every such ask
+ * in Done for good, and Answered by you listed it with no filter.
  */
 export function rowAssignee(row: InboxListRow, viewer: string): string | null {
-  if (row.kind === "thread") return viewer;
-  if (row.kind === "answered") {
-    const person = row.answered.entries[0].waiting_on_person;
-    return person === undefined || person === "" ? null : person;
-  }
+  if (row.kind === "thread" || row.kind === "answered") return viewer;
   return askWaitingOnPerson(row.ask);
+}
+
+/**
+ * Every person the Assignee filter keeps the row for, `null` for nobody: who holds it
+ * (`rowAssignee`), and for an answered ask the person it waits on as well, by the rule the
+ * answers read shares with every read of an ask (`waiting_on_person`), since another person
+ * picked in Assignee still narrows an answered ask by the person it waits on (the panels design
+ * v5, 6.8). The filter keeps a row when any of them is picked, and the field's counts count a row
+ * under each of them (`inAssigneeFilter`, `filterCounts`). This is the one place that rule
+ * stands.
+ */
+export function rowAssignees(row: InboxListRow, viewer: string): readonly (string | null)[] {
+  const holder = rowAssignee(row, viewer);
+  if (row.kind !== "answered") return [holder];
+  const person = row.answered.entries[0].waiting_on_person;
+  const waitsOn = person === undefined || person === "" ? null : person;
+  return waitsOn === holder ? [holder] : [holder, waitsOn];
 }
 
 /** What kind of row this is. An ask is a decision when it was written as a document's typed

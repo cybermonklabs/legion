@@ -27,6 +27,7 @@ import {
   dismissedThreadsQuery,
   inboxQuery,
   inboxThreadsQuery,
+  myAnswersQuery,
   myRepliesCountQuery,
   myRepliesKey,
   whoAmIQuery,
@@ -111,6 +112,19 @@ function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): Qu
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
   client.setQueryData(myRepliesCountQuery().queryKey, rows.length);
   return client;
+}
+
+/** Seeds Done's two reads (the panels design, 6.3): `rows` as the dismissed threads' one page,
+ *  and an answers read that holds nothing, so Done draws the dismissed threads alone. */
+function seedDone(client: QueryClient, rows: readonly MyReplyRow[]): void {
+  client.setQueryData(dismissedThreadsQuery().queryKey, {
+    pageParams: [undefined],
+    pages: [threadsRead(rows)],
+  });
+  client.setQueryData(myAnswersQuery().queryKey, {
+    pageParams: [0],
+    pages: [{ limit: 50, offset: 0, rows: [], total: 0 }],
+  });
 }
 
 function renderInbox(client: QueryClient, address = "/"): void {
@@ -773,10 +787,7 @@ test("Select all in the paged Dismissed view sends the narrowing with that list'
   const dismissed = answerInboxDismisses();
   dismissed.mockResolvedValue({ dismissed: 2 });
   const client = seeded([]);
-  client.setQueryData(dismissedThreadsQuery().queryKey, {
-    pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
-  });
+  seedDone(client, [replyRow("c1"), replyRow("c9")]);
   renderInbox(client, "/?show=dismissed");
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
@@ -883,10 +894,7 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
     new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
   );
   const client = seeded([]);
-  client.setQueryData(dismissedThreadsQuery().queryKey, {
-    pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
-  });
+  seedDone(client, [replyRow("c1"), replyRow("c9")]);
   renderInbox(client, "/?show=dismissed");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));

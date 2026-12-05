@@ -184,16 +184,28 @@ test("each of the five fields filters, bands and orders the list @pr", async ({ 
       new Set(rows.filter((row) => String(row[field]) === chosen).map((row) => row.id))
     );
 
-    // Its search box narrows the values the popover lists.
-    const searchLabel = field === "assignee" ? "Search people" : `Search ${field}`;
-    const search = page.getByRole("combobox", { name: searchLabel });
-    await search.fill(chosenName.slice(0, 3));
-    // The search narrows the rows in a render of its own, which a count would not wait for.
-    await expect(offeredOptions).not.toHaveCount(offered);
-    const matching = await offeredOptions.count();
-    expect(matching, `${field} search`).toBeGreaterThan(0);
-    expect(matching, `${field} search`).toBeLessThan(offered);
-    await search.fill("");
+    if (field === "project" || field === "assignee") {
+      // Its search line narrows the values the field lists.
+      const searchLabel = field === "assignee" ? "Search people" : `Search ${field}`;
+      const search = page.getByRole("combobox", { name: searchLabel });
+      await search.fill(chosenName.slice(0, 3));
+      // The search narrows the rows in a render of its own, which a count would not wait for.
+      await expect(offeredOptions).not.toHaveCount(offered);
+      const matching = await offeredOptions.count();
+      expect(matching, `${field} search`).toBeGreaterThan(0);
+      expect(matching, `${field} search`).toBeLessThan(offered);
+      await search.fill("");
+    } else {
+      // Priority, Urgency and Type list their five values whole, with no search line (the
+      // panels design, F9): each value stands in view in the open field.
+      await expect(page.getByRole("combobox", { name: `Search ${field}` })).toHaveCount(0);
+      for (const option of await offeredOptions.all()) {
+        await expect(
+          option,
+          `${field}: ${await option.getAttribute("aria-label")}`
+        ).toBeInViewport();
+      }
+    }
 
     // Off again, so the next field counts the whole list.
     await options.getByRole("option", { name: new RegExp(`^${chosenName},`) }).click();
@@ -201,25 +213,25 @@ test("each of the five fields filters, bands and orders the list @pr", async ({ 
     await page.keyboard.press("Escape");
 
     // Banding by the field: one band per value, with its own count, in the field's order.
-    await chooseView(page, "Group by", field);
+    await chooseView(page, "Group", field);
     expect(await bandHeadings(page), `group by ${field}`).toEqual(
       values.map((value) => `${bandLabel(field, value)} (${counts.get(value)})`)
     );
 
     // Ordering by the field, over one list: the field's order, ties newest first.
-    await chooseView(page, "Group by", "none");
-    await chooseView(page, "Sort by", field);
+    await chooseView(page, "Group", "none");
+    await chooseView(page, "Sort", field);
     expect(await drawnIds(page), `sort by ${field}`).toEqual(sortedIds(rows, field, at));
-    await chooseView(page, "Sort by", "newest");
+    await chooseView(page, "Sort", "newest");
     expect(await drawnIds(page), "sort by newest").toEqual(sortedIds(rows, "newest", at));
-    await chooseView(page, "Group by", "priority");
+    await chooseView(page, "Group", "priority");
   }
 
-  // One list under Group by None, and today's turn bands under Waiting on.
-  await chooseView(page, "Group by", "none");
+  // One list under Group: None, and today's turn bands under Waiting on.
+  await chooseView(page, "Group", "none");
   expect(await bandHeadings(page)).toEqual([]);
   await expect(listed).toHaveCount(rows.length);
-  await chooseView(page, "Group by", "waiting-on");
+  await chooseView(page, "Group", "waiting-on");
   expect(await bandHeadings(page)).toEqual([
     `Waiting on a person (${rows.length - 1})`,
     "Waiting on agents (1)",

@@ -1,6 +1,6 @@
 import type { AskTurn } from "../../api/types";
 import { askTurn } from "./ask-turn";
-import { type InboxListRow, rowAssignee } from "./list-row";
+import { type InboxListRow, rowAssignee, rowAssignees } from "./list-row";
 import { isSnoozed } from "./snooze";
 
 /** Where a row sits: whose turn it is, or the Later band the reader deferred it into. */
@@ -24,8 +24,8 @@ const SECTION_TITLES: Record<InboxSection, string> = {
 };
 
 /** The viewer's own rows: asks the server says wait on their lowercase login
- *  (`askWaitingOnPerson`), answered asks that do (`rowAssignee`), and every thread row, which the
- *  route answers for the reader alone. */
+ *  (`askWaitingOnPerson`), and every thread row and answered ask, which count as the reader's own
+ *  (`rowAssignee`). */
 export function isMine(row: InboxListRow, viewer: string): boolean {
   return rowAssignee(row, viewer) === viewer;
 }
@@ -57,8 +57,9 @@ export const EVERYONE_FILTER_VALUE = "everyone";
  * nothing is unheld, so `unassigned` is a selection that keeps nothing.
  *
  * A thread row is the reader's own and nobody else's, so it survives a selection naming them
- * and no other: `unassigned` names nobody, so it drops the threads too. An answered ask is held
- * as an ask is, by the person it waits on (`rowAssignee`; the panels design, 6.8).
+ * and no other: `unassigned` names nobody, so it drops the threads too. An answered ask is the
+ * reader's own as well, and is also kept for the person it waits on (`rowAssignees`; the panels
+ * design v5, 6.8).
  */
 export function inAssigneeFilter(
   row: InboxListRow,
@@ -66,9 +67,9 @@ export function inAssigneeFilter(
   viewer: string
 ): boolean {
   if (selection.length === 0) return true;
-  const person = rowAssignee(row, viewer);
-  if (person === null) return selection.includes(UNASSIGNED_FILTER_VALUE);
-  return selection.includes(person);
+  return rowAssignees(row, viewer).some((person) =>
+    selection.includes(person ?? UNASSIGNED_FILTER_VALUE)
+  );
 }
 
 /** Whether the list is the reader's own: the one selection whose bands, empty state and

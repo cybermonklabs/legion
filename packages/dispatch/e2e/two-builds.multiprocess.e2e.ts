@@ -1,6 +1,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
+import { DONE_WORDS } from "../web/src/features/inbox/done-words";
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -312,10 +313,13 @@ function visits(seed: Seeded): readonly Visit[] {
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
+      // The Answered by you page's address opens the Inbox's Done (the panels design, 6.2): the
+      // Inbox's head with its Done control pressed, and Done's empty line.
       route: "/answers",
       shows: (page) => [
-        heading(page, "Answered by you"),
-        page.getByRole("region", { name: "Answers empty state" }),
+        heading(page, "Inbox"),
+        page.locator('[data-done-control][aria-pressed="true"]'),
+        page.getByText(DONE_WORDS.empty),
       ],
       url: "/answers",
     },

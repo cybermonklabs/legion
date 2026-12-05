@@ -24,8 +24,8 @@ import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { listTrigger, pickFromList } from "./filters";
 import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import {
-  assigneeFilter,
   assigneeOptions,
+  assigneeValue,
   clearAssigneeFilter,
   closeAssigneeFilter,
   openAssigneeFilter,
@@ -1330,7 +1330,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     await expect(alicePage.getByText("Nothing needs you")).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(alicePage);
-    await expect(assigneeFilter(alicePage)).toHaveText("Assignee · you");
+    await expect(assigneeValue(alicePage)).toHaveText("You");
     const shot = testInfo.outputPath(`inbox-own-work-${testInfo.project.name}.png`);
     await alicePage.screenshot({ path: shot, fullPage: true });
     await testInfo.attach(`the Inbox on the reader's own work (${testInfo.project.name})`, {
@@ -1355,7 +1355,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     await expect(alicePage.getByTestId(`ask-${theirsAsk.id}`)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
     await openFilterFields(alicePage);
-    await expect(assigneeFilter(alicePage)).toHaveText("Assignee · bob");
+    await expect(assigneeValue(alicePage)).toHaveText("bob");
 
     // And nothing of that visit is remembered: the bare address is her own work again.
     await alicePage.goto("/");
@@ -1459,7 +1459,9 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=alice&assignee=bob`);
     await pickAssignee(page, "carol");
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=alice&assignee=bob&assignee=carol`);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · 3");
+    // The row names the three people picked, or counts them where their names do not fit.
+    await expect(assigneeValue(page)).toHaveAttribute("title", "You, bob, carol");
+    await expect(assigneeValue(page)).toHaveText(/^(You, bob, carol|You \+2|3 people)$/);
     await closeAssigneeFilter(page);
     for (const ask of [hersAsk, theirsAsk, carolsAsk, documentAsk]) {
       await expect(inboxRow(page, ask.id)).toBeVisible();
@@ -1470,7 +1472,10 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     // person, so no question the server answers is held by nobody.
     await openAssigneeFilter(page);
     await pickAssignee(page, "Unassigned");
-    await expect(assigneeFilter(page)).toHaveText("Assignee · 4");
+    await expect(assigneeValue(page)).toHaveAttribute("title", "You, bob, carol, Unassigned");
+    await expect(assigneeValue(page)).toHaveText(
+      /^(You, bob, carol, Unassigned|You \+3|4 people)$/
+    );
     await closeAssigneeFilter(page);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
 
@@ -1490,7 +1495,7 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     await expect(page.getByText("Nothing matches this filter")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(page);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · nobody@example.invalid");
+    await expect(assigneeValue(page)).toHaveText("nobody@example.invalid");
   } finally {
     await alice.close();
   }
@@ -1531,7 +1536,7 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     // Cleared, the list holds every open question, the document's included.
     // The trigger is read while the panel it stands in is still open, then both are shut.
     await clearAssigneeFilter(page);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · everyone");
+    await expect(assigneeValue(page)).toHaveText("Everyone");
     await closeAssigneeFilter(page);
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=everyone`);
     for (const ask of [hersAsk, carolsAsk, documentAsk]) {

@@ -158,7 +158,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "answers",
     path: () => "/answers",
     pattern: "/answers",
-    ready: (page) => [page.getByRole("heading", { name: "Answered by you" })],
+    // The Answered by you page's address opens the Inbox's Done (the panels design, 6.2): the
+    // Done control stands pressed from the split width, and on a phone the bar's title names Done.
+    ready: (page) => [
+      page
+        .locator('[data-done-control][aria-pressed="true"]')
+        .or(page.locator("[data-inbox-phone-bar]").getByText("Done", { exact: true }))
+        .first(),
+    ],
   },
   {
     kind: "reviewed",

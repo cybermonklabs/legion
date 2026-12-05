@@ -437,7 +437,9 @@ function surfaces(seeded: Seeded): Surface[] {
       },
     },
     {
-      name: "the Answers page",
+      // Done, which `/answers` opens: its reading column opens its first row, the answered ask,
+      // whose record draws the answer (the panels design, 6.5).
+      name: "Done",
       show: async (page) => {
         await page.goto("/answers");
         await expect(bold(page, "answer")).toBeVisible();
