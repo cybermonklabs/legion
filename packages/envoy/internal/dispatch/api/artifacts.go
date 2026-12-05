@@ -252,16 +252,11 @@ type uploadRecovery struct {
 	Version    int    `json:"version"`
 }
 
-// replayUpload gives back the kept answer or reads the upload's artifact and version without
-// writing another version. Only a kept answer carries write advice.
+// replayUpload reads the upload's committed artifact and version without writing another version.
+// replayKeptOrRecovered replays a kept answer before reaching here; only that answer carries write
+// advice.
 func (s *server) replayUpload(buildBody func(context.Context, *http.Request, model.Artifact, model.Version) (any, error)) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
-	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
-		if stored != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write(stored)
-			return
-		}
+	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, _ []byte) {
 		ctx, pool := r.Context(), s.deps.Store.Pool
 		artifact, err := s.loadArtifact(ctx, pool, point.ArtifactID)
 		if err != nil {

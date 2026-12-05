@@ -174,11 +174,13 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 // (bindRequestKeyRecovery): it puts on its way whatever the write still owes, then answers what the
 // write made as it stands now, with the status the route's write answers - a stale success, in
 // Google AIP-155's words, never a second write. The status change's replay answers what its steps
-// stored instead, each issue as its step's write answered it (replayStatusChange). stored is the
-// first answer's body, or nil in five cases: when the first request never answered, when it
-// answered a refusal, when it answered more than a key keeps (storedSuccess), when a delete ended
-// the success it answered (answerEndedByDelete), and on a route that resumes (answerHeldKey).
-type keyedReplay func(w http.ResponseWriter, r *http.Request, recovery json.RawMessage, stored []byte)
+// stored instead, each issue as its step's write answered it (replayStatusChange). held is the
+// key's row, including its recovery point and the metadata needed to replay a kept answer
+// (replayKeptOrRecovered). stored is the first answer's body, or nil in five cases: when the first
+// request never answered, when it answered a refusal, when it answered more than a key keeps
+// (storedSuccess), when a delete ended the success it answered (answerEndedByDelete), and on a
+// route that resumes (answerHeldKey).
+type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 // keyedRoute is what the keyed layer knows of a keyed route. For a route that commits a recovery
 // point, it holds the route's keyedReplay, and whether a repeat resumes the route's write
@@ -210,7 +212,7 @@ type keyedRoute struct {
 // can read; and the status change, whose steps a repeat finishes.
 // Each key names a registered route (TestEveryKeyedRouteTableNamesARoute).
 func (s *server) keyedReplays() map[string]keyedRoute {
-	upload := replayRecovered(s, s.replayUpload(func(_ context.Context, _ *http.Request, a model.Artifact, v model.Version) (any, error) {
+	upload := replayKeptOrRecovered(s, s.replayUpload(func(_ context.Context, _ *http.Request, a model.Artifact, v model.Version) (any, error) {
 		return uploadBodyV1(a, v), nil
 	}))
 	return map[string]keyedRoute{
@@ -1215,7 +1217,7 @@ func (s *server) answerHeldKey(
 			}
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		route.replay(w, r, held.recovery, stored)
+		route.replay(w, r, held, stored)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
 	case keyInFlight:
@@ -1382,9 +1384,10 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 // header its handler set, and its body; on /api/v1, with the Link the first answer carried, from
 // the values its handler recorded for it (recordStoredSuccessorValues). The read of the row keeps
 // those values apart from the headers (readHeldRequestKey), so the two steps can run in either
-// order and no stored value reaches the client. held is keyAnswered, so its status is set. An
-// answer the key did not keep, and one a delete ended (ended, answerEndedByDelete), is answered
-// ANSWER_NOT_KEPT under the first answer's status instead, saying which of the two it is and
+// order and no stored value reaches the client. held has a stored status (keyAnswered, or a kept
+// success passed by replayKeptOrRecovered). An answer the key did not keep, and one a delete ended
+// (ended, answerEndedByDelete), is answered ANSWER_NOT_KEPT under the first answer's status instead,
+// saying which of the two it is and
 // what the request did as its key records it (committed, markRequestKeyCommitted): a request that
 // wrote ran, and its caller reads what it wrote to see the answer, where one that wrote nothing
 // can be sent again under a new key and answered afresh. A client takes a replayed 2xx reading
@@ -1798,13 +1801,30 @@ func queueRequestKeyRecovery[T recoveryPoint](ctx context.Context, b *store.Writ
 func replayRecovered[T recoveryPoint](
 	s *server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
 ) keyedReplay {
-	return func(w http.ResponseWriter, r *http.Request, recovery json.RawMessage, stored []byte) {
+	return func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte) {
 		var point T
-		if err := json.Unmarshal(recovery, &point); err != nil {
+		if err := json.Unmarshal(held.recovery, &point); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))
 			return
 		}
 		replay(w, r, point, stored)
+	}
+}
+
+// replayKeptOrRecovered replays a kept success through the ordinary keyed-answer path, preserving
+// its status, headers, successor values and access-log attribution. It recovers from the point
+// only when no replayable success remains. A route that still owes work before answering, such
+// as delivery or resuming committed steps, uses replayRecovered instead.
+func replayKeptOrRecovered[T recoveryPoint](
+	s *server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
+) keyedReplay {
+	recover := replayRecovered(s, replay)
+	return func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte) {
+		if stored != nil {
+			s.replayStoredAnswer(w, r, keyedRoute{}, held, false)
+			return
+		}
+		recover(w, r, held, nil)
 	}
 }
 
