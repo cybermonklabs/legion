@@ -26,10 +26,9 @@ func TestARunThatWaitsOnA429SaysUntilWhen(t *testing.T) {
 	t.Parallel()
 	t.Run("a wait the run's loop makes between its steps", func(t *testing.T) {
 		t.Parallel()
-		shed := agenttest.Reply{Status: http.StatusTooManyRequests, RetryAfter: "301", Error: `{"error":{"message":"rate_limit_error: priority shed; retry after 301 s"}}`}
-		fake := agenttest.New(t, func(*agenttest.Request) agenttest.Reply { return shed })
+		fake := agenttest.New(t, func(*agenttest.Request) agenttest.Reply { return shedReply })
 		server, client := newFakeServer(t, func(agentwire.CallRequest) agentwire.CallAnswer { return agentwire.CallAnswer{} })
-		watchShedRun(t, fake, client, 0)
+		watchShedRun(t, fake, client)
 		for _, end := range server.endsSoFar() {
 			t.Errorf("within %v of a 429 that names 301 s the run ended %s with %q, want it still waiting", shedWindow, end.State, end.Reason)
 		}

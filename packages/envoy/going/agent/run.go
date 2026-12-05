@@ -269,6 +269,11 @@ type worker struct {
 	withheld      map[int]string
 	filterRefused bool
 	emptyReplied  bool
+	// quotaRefused is whether the quota refused an HTTP attempt of the last model call, which was
+	// then never sent (modelCall.quotaRefused): runModel sets it as the call returns, and the step
+	// that made the call reads it once inFlight no longer holds the call (faulted). Only the run's
+	// goroutine writes it, between its model calls.
+	quotaRefused bool
 }
 
 // newWorker is the worker of run, its context ctx's, its slot freed by release.
@@ -692,18 +697,19 @@ const lastCallNote = "This is the last model call this run's level allows, and i
 // call of its level, since it answered nothing: it is made again as withhold says, which ends the
 // run once a call is refused with every result withheld, and a refusal of a run's last call would
 // otherwise end the run with no answer. A call the model service refused with a 429 that saved
-// no step, and one the quota could not pace inside its time (heldBack), spend the run's time and
-// no call of its level either, since neither drew an answer: each is made again after its wait
-// (faulted), so a run whose every call is held back never stops on its level's calls. A call
-// whose reply was empty (emptyReply) spends a call of its level and its time: it is made again
-// once where the level allows another call, and stops the run where it allows none (emptied).
-// Every other call that saved a step or ended on a fault spends a call of its level. The call is
-// the run's model call in flight (inFlight) until it returns, and adds its time from its request
-// to its last token to the run's model time: the time agentloop.Run took, where no token marked
-// its end (modelCall); and the time the pacer held its HTTP attempts to the run's pace time. The
-// tokens the call spent past those the pacer drew for it are charged to the pacer as it returns
-// (going.Pacer.Owe), the run given up or not. A wait agentloop's transport makes on a 429 before
-// it makes the call again is sent as the run's wait frame (waiting).
+// no step, and one the quota could not pace inside its time, which the pacer refused before it
+// was sent (charge), spend the run's time and no call of its level either, since neither drew an
+// answer (heldBack): each is made again after its wait (faulted), so a run whose every call is
+// held back never stops on its level's calls. A call whose reply was empty (emptyReply) spends a
+// call of its level and its time: it is made again once where the level allows another call,
+// and stops the run where it allows none (emptied). Every other call that saved a step or ended
+// on a fault spends a call of its level. The call is the run's model call in flight (inFlight)
+// until it returns, and adds its time from its request to its last token to the run's model time:
+// the time agentloop.Run took, where no token marked its end (modelCall); and the time the pacer
+// held its HTTP attempts to the run's pace time. The tokens the call spent past those the pacer
+// drew for it are charged to the pacer as it returns (going.Pacer.Owe), the run given up or not.
+// A wait agentloop's transport makes on a 429 before it makes the call again is sent as the
+// run's wait frame (waiting).
 func (w *worker) runModel(request agentloop.Request) (agentloop.Result, bool, error) {
 	stepCtx, cancel := context.WithCancel(w.ctx)
 	defer cancel()
@@ -731,8 +737,9 @@ func (w *worker) runModel(request agentloop.Request) (agentloop.Result, bool, er
 	w.used.PaceMS += held.Milliseconds()
 	w.turn.Tokens += result.Usage.Output
 	w.used.Tokens += result.Usage.Output
+	w.quotaRefused = call.quotaRefused.Load()
 	refused := result.Fault == agentloop.FaultContentFilter || errors.Is(err, errReplyFiltered)
-	unanswered := len(result.Steps) == 0 && heldBack(result)
+	unanswered := len(result.Steps) == 0 && heldBack(result, w.quotaRefused)
 	if !refused && !unanswered && (len(result.Steps) > 0 || result.Fault != "") {
 		w.turn.Calls++
 		w.used.Calls++
@@ -774,7 +781,7 @@ func (w *worker) faulted(result agentloop.Result) stepOutcome {
 	case agentloop.FaultLength:
 		return stepOutcome{state: agentwire.StateStopped, reason: w.level.cut(w.name), offers: []string{agentwire.OfferContinue}}
 	}
-	if heldBack(result) {
+	if heldBack(result, w.quotaRefused) {
 		return stepOutcome{retry: true, wait: result.RetryAfter}
 	}
 	detail := "the chat model answered no reply"
@@ -788,10 +795,10 @@ func (w *worker) faulted(result agentloop.Result) stepOutcome {
 }
 
 // heldBack reports whether result is a model call the model service or the quota held back: the
-// service refused it with a 429, or the quota could not pace it inside the time it had
-// (going.ErrQuotaPastDeadline), so it was never sent.
-func heldBack(result agentloop.Result) bool {
-	return result.Status == http.StatusTooManyRequests || strings.Contains(result.Detail, going.ErrQuotaPastDeadline.Error())
+// service refused it with a 429, or the quota could not pace it inside the time it had, which
+// quotaRefused says (modelCall.quotaRefused), so it was never sent.
+func heldBack(result agentloop.Result, quotaRefused bool) bool {
+	return result.Status == http.StatusTooManyRequests || quotaRefused
 }
 
 // urlQuery is the query of an address in a fault's detail, which faultDetail leaves out.
@@ -1046,28 +1053,35 @@ func (w *worker) sendFrame(name string, data json.RawMessage) error {
 }
 
 // charge adds the pacing of one HTTP attempt to the model call in flight (going.Pacer.Paced):
-// the tokens the pacer charged it, those it drew from its share and how long it held it.
+// the tokens the pacer charged it, those it drew from its share and how long it held it, and
+// whether the pacer refused it because the quota could not pace it inside the time the call had
+// (going.ErrQuotaPastDeadline), which makes the call one the quota held back (heldBack).
 // agentloop reads the endpoint's token, and so paces the attempt, inside the Run runModel makes
 // while the call is in flight.
 func (w *worker) charge(charge going.Charge) {
 	if call := w.inFlight.Load(); call != nil {
 		call.charge(charge.Tokens, charge.Drawn, charge.Held)
+		if errors.Is(charge.Err, going.ErrQuotaPastDeadline) {
+			call.quotaRefused.Store(true)
+		}
 	}
 }
 
-// modelCall is one model call of a run in flight (runModel): when it was asked, the times of its
-// first and last tokens, how long the pacer held its HTTP attempts, the tokens it charged them and
-// those it drew from its share for them, and the prose it streams (agentloop.Request.OnText),
-// which the first call frame of its step carries - the prose so far as that call starts, since
-// the stream and the step's tools run on goroutines of their own. Its first token is its first
-// delta of prose, none for a reply of tool calls alone. agentloop runs a step's tools once its
-// stream ended, and gives the step to OnStep once they ran, so its last token is the start of its
-// first tool call (toolRun), or the step's OnStep for a reply that calls none (saveReply), or the
+// modelCall is one model call of a run in flight (runModel): when it was asked, whether the quota
+// refused one of its HTTP attempts, which was then never sent (charge), the times of its first and
+// last tokens, how long the pacer held its HTTP attempts, the tokens it charged them and those it
+// drew from its share for them, and the prose it streams (agentloop.Request.OnText), which the
+// first call frame of its step carries - the prose so far as that call starts, since the stream
+// and the step's tools run on goroutines of their own. Its first token is its first delta of
+// prose, none for a reply of tool calls alone. agentloop runs a step's tools once its stream
+// ended, and gives the step to OnStep once they ran, so its last token is the start of its first
+// tool call (toolRun), or the step's OnStep for a reply that calls none (saveReply), or the
 // return of agentloop.Run for a call that drew no reply. The pacer holds an attempt inside
 // agentloop.Run, after the call was asked, so the call's time to its last token holds the pacer's
 // hold.
 type modelCall struct {
-	asked time.Time
+	asked        time.Time
+	quotaRefused atomic.Bool
 
 	mu                    sync.Mutex
 	text                  strings.Builder

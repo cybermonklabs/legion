@@ -109,8 +109,9 @@ func exitingAgent(client agentwire.Client) *agent {
 // stuck, the agent leaves its claim loop with errStuck and claims no run more. A run it claimed
 // then would start under an agent that is leaving, and a claim the server holds keeps the agent
 // from leaving for up to the server's claim wait (goingClaimWait, 25 s), so the server starts no
-// other agent meanwhile: c19's row "a tool and a model stream that ignore their context" saw no
-// second agent within its 90 s at 3d4dc487 in 1 of 5 runs.
+// other agent meanwhile, and the row "a tool and a model stream that ignore their context" of
+// cmd/dispatch's agent tests (requireTheWatchdogEndsAStuckAgent), which waits 90 s for the next
+// agent, can see none.
 func TestAnAgentThatMustExitClaimsNoMoreRuns(t *testing.T) {
 	t.Run("an exit signalled before the claim loop claims no run", func(t *testing.T) {
 		// Go's select picks at random among the cases that are ready, so a loop that waits on the
