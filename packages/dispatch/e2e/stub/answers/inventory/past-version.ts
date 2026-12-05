@@ -1,23 +1,23 @@
 /** Inventory entries of a markdown family's past-version row, in its state
  *  (`states/past-version.ts`): what an issue's spec page at `?v=1` reads of the issue, its spec,
- *  the spec's text and its first version, and the spec's live document that the page's hidden
- *  editor syncs.
+ *  the spec's text and its first version.
  *
  *  The version's `markdown_tree` is what the row's assertions read: the page draws it and parses
  *  nothing (`VersionView.tsx`). Both texts are the spec's markdown as the server stores it, which
  *  its writer respells from the corpus file the state wrote (`&#126;` for an unpaired tilde, for
  *  one), so `texts.json` holds that stored text under the reading each field is read in. The
  *  shell's reads and the issue's empty lists are the smoke, theme, polish and layout families'
- *  entries that name no id of a state (`rows/past-version.ts`). */
+ *  entries that name no id of a state (`rows/past-version.ts`).
+ *
+ *  The page's hidden live editor opens `/ws/doc/<spec>` behind the version view, and no row reads
+ *  what it draws. So the row is served no document entry, and the fixture routes no `/ws/doc` for
+ *  it, as the recording it replaced held no socket. */
 import { artifact, artifactText, artifactVersion } from "../builders/artifacts";
-import { docFrames } from "../builders/doc";
 import { issueCoverage, issueDetail } from "../builders/issues";
 import { defineGetEntry } from "../get-entry";
-import { type PastVersionState, pastVersionBlockIds } from "../states/past-version";
-import { displayText, type StubTreeName, textWithTree } from "../trees";
-import { defineDocEntry, type IdMap, type InventoryEntry } from "../types";
-
-const alice = { kind: "user", login: "alice" } as const;
+import type { PastVersionState } from "../states/past-version";
+import { type StubTreeName, textWithTree } from "../trees";
+import type { IdMap, InventoryEntry } from "../types";
 
 export function pastVersionEntries(
   state: PastVersionState,
@@ -149,23 +149,6 @@ export function pastVersionEntries(
       ],
       minted: ["/created_at"],
       path: (ids) => `/api/v1/artifacts/${ids.specId}/versions/1`,
-    }),
-    // The hidden live editor draws one node for each of the document's blocks, the first of
-    // which carries the first id `/blocks` lists.
-    defineDocEntry(state, {
-      id: `${def.family}-spec-document`,
-      answer: (ids) =>
-        docFrames({
-          artifactId: ids.specId,
-          markdown: displayText(def.specText).markdown,
-          blockIds: pastVersionBlockIds(ids),
-        }),
-      compare: [
-        { kind: "length", pointer: "/content" },
-        { kind: "value", pointer: "/content/0/attrs/blockId" },
-      ],
-      minted: [],
-      request: (ids) => ({ artifactId: ids.specId, principal: alice }),
     }),
   ];
 }

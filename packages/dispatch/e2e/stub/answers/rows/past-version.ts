@@ -36,7 +36,6 @@ export function pastVersionRow(def: {
       `${def.family}-artifact`,
       `${def.family}-artifact-text`,
       `${def.family}-artifact-version`,
-      `${def.family}-spec-document`,
     ],
   };
 }
