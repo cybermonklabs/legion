@@ -20,7 +20,7 @@ var openDocsDefaultMix []byte
 const (
 	openDocsMixSourceLog             = "Dispatch's access log in Cloud Logging: the `_Default` bucket (30 days), or the deployment's 90-day request-log view"
 	openDocsMixSourceViewAfter30Days = "For a day older than 30 days, pass -view projects/<project>/locations/global/buckets/<bucket>/views/<view>."
-	openDocsMixSourceSizes           = "Dispatch API GET /api/v1/artifacts/{id}: the size of the newest version with created_at <= peak.at (model.VersionSize)."
+	openDocsMixSourceSizes           = "Dispatch API GET /api/v1/artifacts/{id}: the size of the newest version with created_at <= peak.at (versions.SizeOf)."
 	openDocsMixRule                  = "A document is open while at least one document socket (GET /ws/doc/{room}, status=101) to it is open (open = time - elapsed_ms <= t < time), counted once across processes; readings every 15 s from day.from; peak is the highest reading (first on a tie)."
 )
 
