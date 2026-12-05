@@ -1,4 +1,5 @@
-/** The bar, the Board's columns and every key move and drop are read against the server's own
+/** @stack real
+ *  The bar, the Board's columns and every key move and drop are read against the server's own
  *  listing and board route, each write read back through the API, and a later read of the daemon
  *  reaches the Board over the live socket. */
 // Open's status bar and the Board as a layout of the view (dispatch://INFRA-3221, Verification k7

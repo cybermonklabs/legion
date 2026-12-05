@@ -1,4 +1,5 @@
-/** The reset puts back a served build that a row retired and never restored.
+/** @stack real
+ *  The reset puts back a served build that a row retired and never restored.
  *
  *  `retireTheServedBuild` (`e2e/seed.ts`) keeps the served build's own `dashboard_builds` values
  *  in a table of the stack's database, `e2e_retired_builds`, so that a row which times out, or

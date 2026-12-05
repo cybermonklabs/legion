@@ -1,4 +1,5 @@
-/** Time per phase is read against the board route's hours as the facts consumer writes them from
+/** @stack real
+ *  Time per phase is read against the board route's hours as the facts consumer writes them from
  *  role events, phase observations and an ask, with every board frame of the live socket
  *  rewritten in flight. */
 // Time per phase on the Issues tab (dispatch://INFRA-3221, Verification k8): its two modes, the

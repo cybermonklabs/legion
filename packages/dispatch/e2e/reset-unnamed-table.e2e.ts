@@ -1,4 +1,5 @@
-/** The control for the reset: a table the reset is never told about.
+/** @stack real
+ *  The control for the reset: a table the reset is never told about.
  *
  *  `e2e/seed.ts` reads the tables it empties from the schema and keeps a short list of the ones
  *  it must not empty. This row holds it to the reading a list of names cannot give: a table

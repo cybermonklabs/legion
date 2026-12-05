@@ -1,4 +1,5 @@
-/** Every change is another reader's write through the server, which reaches the open pages over
+/** @stack real
+ *  Every change is another reader's write through the server, which reaches the open pages over
  *  the live socket, and the Work time a facts write or a close moves is the facts consumer's row
  *  and the items route's. */
 // The Issues tab and the pages beside it hold still while another reader writes (dispatch://

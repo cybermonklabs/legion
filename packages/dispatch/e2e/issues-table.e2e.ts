@@ -1,3 +1,6 @@
+/** @stack real every row writes and then reads its own write: ranks and priorities patched
+ *  through the API and read back through `getIssue`, plus a refused write kept in the store and an
+ *  interrupted action finished after a reload */
 import {
   type FakeSession,
   listedSession,

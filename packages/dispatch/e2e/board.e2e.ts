@@ -1,3 +1,5 @@
+/** @stack real drag writes a rank, read back after a reload; rank writes; a drop on a stale board
+ *  is the server's rank, and its refusal of a closed issue's close is the assertion */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";

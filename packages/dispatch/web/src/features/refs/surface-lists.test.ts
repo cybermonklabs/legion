@@ -10,7 +10,7 @@ import {
 } from "@legion/contracts";
 import * as ts from "typescript";
 
-import { referencesLaneFiles } from "../../../../e2e/reference-lane";
+import { referencesLaneFiles } from "../../__tests__/reference-lane";
 import { stripComments } from "../../__tests__/strip-comments";
 
 /**
@@ -2174,11 +2174,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: "packages/dispatch/web/src/components/DisplayMenu.tsx",
     holds: "the host's own word for one choice of a display menu's section (`DisplayMenuOption`)",
     written: "option.label",
-  },
-  {
-    file: `${FEATURES}/agents/AgentsPage.tsx`,
-    holds: "a count of the group's agents, from the page's own selection of sessions",
-    written: "groupCountLabel(agents, selected)",
   },
   {
     file: `${FEATURES}/agents/AgentsPage.tsx`,

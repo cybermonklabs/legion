@@ -1,4 +1,5 @@
-/** The Legion columns, cards, filters and alerts are read against the board route and the items
+/** @stack real
+ *  The Legion columns, cards, filters and alerts are read against the board route and the items
  *  route as the sampler, the facts consumer and the eval refresher leave them, over the live
  *  socket; Start next's writes are read back through the API. */
 // The Issues tab against the Legion board route (dispatch://INFRA-3221, Verification k2, k5 and

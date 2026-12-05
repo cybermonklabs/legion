@@ -3454,7 +3454,7 @@ const LOWER_LINE = "shadow-[0_1px_0_var(--color-page-line)]";
 
 /** The class the title block draws that line and the soft shadow under it with. */
 const LINE_AND_SOFT_SHADOW =
-  "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]";
+  "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]";
 
 /** Leaves the page `y` pixels down, as a scroll leaves `window.scrollY`. */
 function placePage(y: number): void {

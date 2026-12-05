@@ -1,4 +1,5 @@
-/** The reset keeps the one row of each table that a migration seeds and the server reads as one
+/** @stack real
+ *  The reset keeps the one row of each table that a migration seeds and the server reads as one
  *  row.
  *
  *  A migration inserts the one row of each of the tables below, once, when it runs, and nothing

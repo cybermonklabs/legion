@@ -49,6 +49,7 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
@@ -356,9 +357,9 @@ const BoardCard = memo(function BoardCard({
   return (
     <article
       aria-label={`${issue.key} ${issue.title}`}
-      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${boardFocusRing} ${
-        isDragging ? "z-50 opacity-50" : ""
-      } ${drop.isOver && !isDragging ? selectedCardBorder : ""}`}
+      className={`relative cursor-grab rounded-xl border p-3 ${
+        drop.isOver && !isDragging ? `${surfaceBg} ${selectedCardBorder}` : card
+      } ${cardHoverBorder} ${boardFocusRing} ${isDragging ? "z-50 opacity-50" : ""}`}
       data-board-card={issue.key}
       data-board-place={place}
       ref={setCardRef}
@@ -475,9 +476,7 @@ const BoardColumnView = memo(function BoardColumnView({
       tabIndex={-1}
     >
       <header
-        className={`min-h-[52px] rounded-xl border px-3 py-2 ${borderDefault} ${surfaceMutedBg} ${
-          isOver ? selectedCardBorder : ""
-        }`}
+        className={`min-h-[52px] rounded-xl border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-header"
       >
         <div
@@ -534,9 +533,7 @@ const Rail = memo(function Rail({ cell }: { cell: BoardCell }): ReactNode {
       tabIndex={-1}
     >
       <div
-        className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-xl border px-1 py-3 ${borderDefault} ${surfaceMutedBg} ${
-          isOver ? selectedCardBorder : ""
-        }`}
+        className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-xl border px-1 py-3 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-rail"
       >
         {/* The Done rail stands for done issues the view does not list, so it has no count. */}
