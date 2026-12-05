@@ -1,10 +1,10 @@
-# Up-migration files present at commit adb512b4403114f05f77ab3ecb4dd338e617e359.
+# Up-migration files present at commit 0d344b8f44965d00c3d98bb776a955468bafc356.
 # Each non-comment line is `<file name> <sha256 hex of the file's bytes>`.
 # Generated from the repository root with:
-#   git ls-tree --name-only adb512b4 packages/envoy/internal/dispatch/store/migrations/ \
+#   git ls-tree --name-only 0d344b8f packages/envoy/internal/dispatch/store/migrations/ \
 #     | grep '\.up\.sql$' \
 #     | while IFS= read -r path; do
-#         sum=$(git show "adb512b4:$path" | sha256sum | cut -d' ' -f1)
+#         sum=$(git show "0d344b8f:$path" | sha256sum | cut -d' ' -f1)
 #         printf '%s %s\n' "${path##*/}" "$sum"
 #       done
 0001_init.up.sql f0605cf78543e68ef2cf6ce0f328e5a1cab0df692a5f5c4cb4b765a35117f7e2
@@ -460,3 +460,9 @@
 20261203101734_priority_members_fill.up.sql 17d7b538712cc2abaa18dea39eefdd307cd689417a8a481f6f71c141a21ba975
 20261204071104_embeddings_vector_model.up.sql d903aca00d24d15fffacf5dc8a53c80e11d03858dfc68735136432eaaad7b8cc
 20261204071105_embeddings_dead_model.up.sql d82af20bca0d9e112c7dc218cdc9ceca8385cc0db80f788603f5d49b9e9dc014
+20261204124950_issue_sessions.up.sql 1736b5b9b31a42115e149ba7363096911db698eb43d91a2d6aec9d322507b1c4
+20261204124951_events_issue_sessions.up.sql 715a4415c9d525731e5a8c096c005875f53315efaee20135b4b78b0aefb3364b
+20261204124952_issue_sessions_fill.up.sql f89e38779cdf3f080d8d5d0d5e9339c7c5e8cf5c2a25a88cf2bd0ffae50ac75f
+20261204124953_events_issue_ask_turns.up.sql 47d6f5a9080ab4979daf2752d8758d157b2306eb53e70319874f9b704d9b1e80
+20261204124954_events_issue_status_marks.up.sql f37f93534a3c53ff348499593461d8fc2064c6702a4e8cf255c74d257f96da04
+20261204150510_reference_excerpt_freshness.up.sql e82289f0977a7fc5d14b17e23d0ed152d00ef8a025c5c6c75503eae2892ae10b
