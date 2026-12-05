@@ -7,6 +7,7 @@ import { api } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
 import type { Agent, MessageRead } from "../api/types";
 import { AuthGate } from "../app";
+import { LIVE_FRONT, LIVE_TURN_CONTENT } from "../lib/browser-timing-live";
 import { identifyBrowserUser, observeBrowserTimings } from "../lib/browser-timings";
 import * as rum from "../lib/rum";
 import { TIMING_MARK } from "../lib/timing-contract";
@@ -39,7 +40,7 @@ const LIVE_PATH = `/agents/${SESSION}/live`;
 const OPEN_KEY = `dispatch.agents.open:${LOGIN}`;
 const LAST_LIVE_KEY = `dispatch.agents.last-live:${LOGIN}`;
 // `FIRST_SCREEN_TARGETS.live` in lib/browser-timings.ts: the front live view's drawn turn.
-const LIVE_CONTENT = "#main-content [data-front=true] [elementtiming=agent-live-content]";
+const LIVE_CONTENT = `#main-content ${LIVE_FRONT} ${LIVE_TURN_CONTENT}`;
 
 const agent: Agent = {
   capabilities: ["aside", "btw", "steer"],

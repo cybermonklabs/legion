@@ -25,7 +25,7 @@ test.each([
 ] as const)(
   "a live first screen where %s reports the first front paint",
   async (_, first, expected) => {
-    // A static import would share the first-visit flag and the page-lifetime observer across cases.
+    // A static import would share the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?remounted-${first}`);
     const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
     const mark = spyOn(rum, "rumMark").mockImplementation(() => {});

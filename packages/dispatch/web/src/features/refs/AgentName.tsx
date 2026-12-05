@@ -28,8 +28,9 @@ import { Timestamp } from "./Timestamp";
  * module of its own). The two own the SPA's use of the contracts naming functions; the
  * reference short form in `routes.ts` is the one other reader, and it does not show an agent.
  * The root `biome.json` restricts those imports in `web/src`. It also restricts `AGENT_LIVE_PATH`
- * from `app-route-paths.ts`: `app.tsx` mounts the route, `page-routes.ts` matches it, and
- * `SessionName.tsx` builds links to it. Lint misses namespace member use, so review the hits
+ * from `app-route-paths.ts`: `app.tsx` mounts the route, `page-routes.ts` matches it,
+ * `lib/browser-timings.ts` compares a visit's route pattern with it, and `SessionName.tsx`
+ * builds links to it. Lint misses namespace member use, so review the hits
  * from this search at the repository root:
  *
  *     rg -n --glob '!*.test.*' 'liveDotBg|offlineDotBorder|stalledDotBorder|unknownDotBorder|/live`|AGENT_LIVE_PATH|actorAttribution|actorLabel|actorName|sessionLabel|shortSessionId|session_title' packages/dispatch/web/src

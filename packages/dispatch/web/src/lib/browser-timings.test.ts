@@ -774,7 +774,7 @@ test.each([
 test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-out"] as const)(
   "first-screen mark on %s uses only an observed paint or a saved frame bound",
   async (outcome) => {
-    // A static import would share the first-visit flag and the page-lifetime observer across cases.
+    // A static import would share the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?${outcome}`);
     const main = document.createElement("main");
     main.id = "main-content";

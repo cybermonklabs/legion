@@ -11,7 +11,7 @@ import type * as BrowserTimings from "./browser-timings";
 test.each(["after the frame bound", "before the frame bound"] as const)(
   "a first screen whose main content scrolls away %s keeps its Element Timing paint",
   async (when) => {
-    // A static import would share the first-visit flag and the page-lifetime observer across cases.
+    // A static import would share the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?scrolled-${when}`);
     const main = document.createElement("main");
     main.id = "main-content";
