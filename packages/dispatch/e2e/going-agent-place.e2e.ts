@@ -135,11 +135,13 @@ test("Open in panel on the card, pressed from the keyboard, starts one run and h
     ).toHaveCount(0);
 
     // The person reaches the button from where they are, the bar's box, with Tab: the box's own
-    // Filter trigger, then the card under the box, whose answer cites nothing, so its one control
-    // is Open in panel.
+    // Filter trigger, then the bar's mode menu, then the card under the box, whose answer cites
+    // nothing, so its one control is Open in panel.
     await expect(searchBox(page)).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(bar(page).getByRole("button", { name: "Filter" })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(bar(page).getByTestId("going-level-button")).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(open).toBeFocused();
     await page.keyboard.press("Enter");
