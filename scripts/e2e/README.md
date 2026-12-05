@@ -160,6 +160,12 @@ Each item below names a script, then what it proves.
   A session on the released pi-envoy shows the restart notice.
   A switch is stored under the person who sent it
 
+- [`live-conversation.ts`](#live-conversationts)
+
+  Drives the live conversation event inventory through real Oh My Pi and Claude Code on the loopback delivery stack.
+  One Chromium browser checks sender, exact event text, collapsed and expanded bodies, transcript order, duplicates, and both live delivery and replay.
+  Run the same driver against the pinned baseline for the negative control.
+
 - `dispatch-live-stop.sh`
 
   Chromium presses Stop on a real Oh My Pi session, then sends another message to the same process.
@@ -4587,6 +4593,233 @@ Envoy is an address nothing listens on, so no role topic, message or notice reac
 and `skill://legion-worker` resolves to the `skills/legion-worker/SKILL.md` installed on the box, never this checkout's, so a change to that file is read by this drive rather than driven by it.
 With `--tasks 2`, a run whose two files name the same design does not say whether the session read the plan again, only that the second file carries no newer design.
 Two arms over a few runs are a reproduction and a control, not a rate.
+
+## live-conversation.ts
+
+This checks that the live view shows native conversation events in transcript order, live and after reload.
+It uses [`envoy-session-delivery.sh --serve`](#envoy-session-deliverysh), a local database, the pinned runtimes, and the same Playwright package as the Dispatch browser tests.
+Set `LEGION_TEST_PG_DSN`, `SESSION_DELIVERY_OMP` (or the pod's `LEGION_OMP_PATH`), and the delivery stack's model settings.
+Pass a Chromium executable with `--chromium` or use Playwright's installed Chromium.
+Put `TMPDIR` on a volume with room for the evidence and build outputs.
+Go and Bun have separate caches.
+
+From the head checkout, install the locked dependencies first.
+The driver loads the Dispatch Playwright package before it starts the stack.
+
+```sh
+export GOCACHE="$TMPDIR/go-build" GOMODCACHE="$TMPDIR/go-mod"
+export BUN_INSTALL_CACHE_DIR="$TMPDIR/bun-cache"
+mkdir -p "$GOCACHE" "$GOMODCACHE" "$BUN_INSTALL_CACHE_DIR"
+bun install --frozen-lockfile
+bunx tsc --noEmit -p scripts/e2e/lib
+```
+
+Reuse the same caches and run the two commands in sequence, not at the same time:
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM"             # expect exit 0
+```
+
+The baseline builds both plugins and the web app from [the pinned main revision](https://github.com/cybermonklabs/legion/commit/ea1a15a6dd7ff40fe98228008d979e5071fe235e).
+It uses the same driver, fixtures, and loopback services as the head run.
+`--plugins-from REV` selects another revision.
+`--web-dist DIR` accepts a prebuilt dashboard under `TMPDIR`.
+For the baseline, build that dashboard from the same revision as the plugins.
+Neither command switches branches or replaces the checkout's `web/dist`.
+
+One Chromium page sends in Dispatch's Send mode and observes its own live subscription.
+The driver opens no second subscription.
+The other inputs use Envoy's delivery API and the runtimes' native input and extension APIs.
+The Oh My Pi cases cover all 45 indexed custom kinds, 28 additional kinds from pinned writers, and the historical `native-legacy-probe`.
+The fixture uses `pi.sendMessage` for kinds without a dedicated runtime case.
+The context and custom-event commands await each queued custom-message send before the next send or command completion.
+The host writes those messages to its journal and the driver uses their native entry IDs.
+The IRC case checks the sender and words separately from the runtime envelope.
+The collaboration case checks the guest's exact name and literal punctuation, including a backslash and a literal entity.
+Kinds with unknown producers keep the generic plug-in heading.
+
+The native mode cases use `/prewalk anthropic/claude-fable-5-1` and the pinned host's `AgentSession.setVibeModeState`, not `pi.sendMessage`.
+Keep the session on a different primary model, such as the default Haiku, because Prewalk skips a target that matches the primary model and effort.
+The fixture disables tools for these prompts so Prewalk cannot continue through repeated tool calls.
+It restores the previous tool roster and mount positions before the next case.
+A separate observer counts one Prewalk plan and two equal-text Vibe notes from native `message_end` events.
+Chromium compares each mode row with its neighboring user rows in that native order, not with the physical append order of the display metadata.
+On head, each admission has its own display-only journal ID and one exact public row with the same wire ID live and after reload.
+Both Vibe rows must start folded each time.
+The pinned baseline must omit all three rows even though the same native observer sees the admissions.
+The driver turns off both modes with `/prewalk off` and the same Vibe setter.
+`report.json` records the exact control turn and its provider requests, which must carry neither the prior mode text nor its display metadata.
+
+The instruction-section notice is a privacy control, not a visible event.
+The extension sends a unique synthetic marker and the check requires its journal entry.
+The marker must be absent from the wire and rendered thread both live and after reload.
+A separate hidden custom notice must still appear on the head.
+The fixture does not emit terminal-only `irc:relay` or `irc:workpool` observations.
+It does not turn `source_session_init` or `task-launch-discarded` bookkeeping into messages.
+
+The fixture tells the Oh My Pi model to give a fixed acknowledgement if the answer to the color ask starts a turn.
+The driver still checks the native Dispatch answer record and does not ignore any browser errors.
+
+An ordinary Pi prompt enters through the host's typed-input API.
+The driver also submits a real `/skill:conversation-test-fixture` command and compares its person row with the agent's `skill-prompt` event.
+After the unmanaged cases, the fixture claims a Legion role through Envoy.
+Native RPC input appears under `Legion daemon`.
+Native typed input with the controller tag appears under `Legion controller`.
+The real composer sends different words into that same managed session, where they retain the stored Dispatch ID and person style.
+The consumed fixture commands do not become their own conversation rows.
+
+The Claude foreground Bash prompt enters through the native bridge and appears under `Legion`.
+The real Claude composer Send remains a separate person row with its stored Dispatch ID.
+For the followed-issue case, the driver asks Claude Code to call its native Envoy subscribe tool and confirms the follow in the listener.
+The fixture person posts an issue message with no target or delivery mode.
+The driver finds its `message.created` card in Claude's journal by the message ID that Dispatch returned.
+On head, the wire and the rendered row must show the exact source heading, live and after reload.
+Both must match the journal card's author, issue, kind, and exact body.
+The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket.
+It checks the native user image block, the wire's `[image]` part, and the rendered placeholder.
+It checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
+The runner creates its synthetic skill in a private copy of the Claude Code fixture plugin for that run.
+It checks the queued turn's `task_reminder` and the post-`/compact` `invoked_skills` as distinct attachments.
+The compaction row takes its ID from `compact_boundary` and its body from the linked `isCompactSummary` record.
+The only seeded journal is an invented Oh My Pi version-2 session with a `hookMessage` entry.
+The driver opens the view before it resumes that session and does not edit the journal after resume.
+
+The Oh My Pi roster case uses `anthropic/claude-fable-5-1` for two turns.
+This model keeps the original prompt when the tool roster changes, so the runtime sends a roster notice.
+
+The Oh My Pi background Bash case waits on a private FIFO made with `mkfifo`.
+The driver releases it only after the original prompt yields and the first assistant reply exactly acknowledges the linked Bash job.
+The job must deliver the matching command's exact output, and the second exact acknowledgement must follow the result row.
+
+The Claude Code fixture enables the runtime's token-count reminder.
+
+Set `ANTHROPIC_BASE_URL` to the model gateway for the continued-turn reminder case.
+The loopback proxy forwards real model output, then closes the marked response after its first text delta.
+It records the interruption but not the model output.
+Without a gateway URL, the driver tries an abort and `/retry`.
+The case fails if the transcript contains no reminder.
+
+Read `report.json` for the native journal line and ID, the settled wire IDs, the rendered row count and content digest, the source, and the order.
+For each event, the driver checks the ordered wire parts and matches the visible source and exact body in the sender-styled row.
+If an attachment contains no conversation words, the driver expects a source with no body.
+For the event over 16,000 characters, it checks the initial folded preview, opens the disclosure, and compares the entire body through the final words, live and again after reload.
+The person's message still uses the person row, and each stored Dispatch Send appears once.
+The exclusions are the synthetic raw metadata, complete system prompt, image bytes, tool bookkeeping, and output meant only for the terminal.
+New Dispatch-first journal markers store the instructions inserted into the conversation; readers still show the source for older markers with no body.
+The fixture's provider-input hook independently records the session, turn, request and digest of the actual inserted instructions.
+For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited.
+Exit 1 proves the baseline: the expected omissions, old user attribution, and ordinary checks hold live and after reload.
+The old user attribution checks include the task notification, both Pi Legion turns, the Claude bridge prompt, and the followed-issue card.
+The pinned release must show their native text as a person message, not omit it.
+For the followed-issue card, the pinned release puts the whole card in a person row without a source heading.
+The head must show the exact event heading and journal-derived ID for each.
+Exit 2 means the proof failed.
+A missing witness, an unexpected attribution, a browser or stack error, and a failed head assertion all produce exit 2.
+The driver saves `head-trace.zip` or `baseline-trace.zip` in the directory it prints, even when an assertion fails.
+The trace contains synthetic session data, not production data.
+Do not attach the raw stack directory or its credentials.
+
+### Focused Claude Code attachment proof
+
+Use the same setup above, but no model key or gateway is needed for these four commands.
+For both `normal` commands, use the Oh My Pi release selected by this checkout's `.omp-pin`.
+Set `SESSION_DELIVERY_OMP` to the absolute path of that release's `bin/omp`.
+Use that same binary for the head and baseline, even if the pod's `LEGION_OMP_PATH` points to an older build.
+With mise, set the path from the checkout before running the commands:
+
+```sh
+omp_pin=$(cat .omp-pin)
+mise install "$omp_pin"
+export SESSION_DELIVERY_OMP="$(mise where "$omp_pin")/bin/omp"
+```
+
+Run them in sequence: each starts one Chromium browser and a fresh loopback stack.
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments plan --baseline    # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments plan               # expect exit 0
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments normal --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments normal             # expect exit 0
+```
+
+Both sides use the CI pin, Claude Code **2.1.311**, and the same scripted loopback model responses.
+The scripts return text and native tool requests to Claude Code; they write no journal rows or conversation frames.
+On exit from either profile, the stack stops its client sessions, then stops the loopback Claude model provider and waits for it to exit.
+The baseline builds both plugins and the web app from `ea1a15a6dd7ff40fe98228008d979e5071fe235e`.
+The regular proof above keeps its own inputs and cases.
+
+| Profile | Native append | What makes Claude Code write it |
+| --- | --- | --- |
+| `plan` | `plan_mode` | `--permission-mode plan` and the bridge's startup prompt |
+| `plan` | `todo_reminder` | A real `TodoWrite` and more than ten subsequent steps without another write |
+| `normal` | `nested_memory` | Two `Read` calls on files next to different synthetic `CLAUDE.md` files |
+| `normal` | `hook_blocking_error` | A Bash call with a PostToolUse hook that writes fixture text to stderr and exits 2 |
+| `normal` | `async_hook_response` | A Bash call with an asynchronous PostToolUse hook and a later prompt that admits `additionalContext` |
+| `normal` | `diagnostics` | A `Write` call, a diagnostic from a test language server, and a later prompt that admits it |
+| `normal` | `relevant_memories` | A `Read` call and a native memory selector request that chooses `rehearsal-color.md` |
+| `normal` | `mcp_resource` | A real terminal submits an `@` reference to a resource from a local Model Context Protocol server |
+| `normal` | `instructions` | The terminal admits its synthetic `MEMORY.md` under the local memory settings |
+| `normal` | `output_style_instructions` and `output_style` | Claude Code starts and takes turns with the Explanatory style |
+| `normal` | `language` | Claude Code starts with Japanese as the response language |
+| `normal` | `budget_usd` | A turn has a synthetic maximum spend of 50 cents |
+| `normal` | `hook_success` | The startup hook sends the authored-ask summary to the model |
+
+One nested memory row fits exactly in 16,000 UTF-16 code units after the path is removed.
+The other keeps up to 16,000 code units of its text, then adds `… truncated` instead of showing its native tail marker.
+The hook headings name `SessionStart` and `PostToolUse`.
+The blocking hook row shows stderr without the renderer's hook-name prefix or the command line.
+The memory row shows the selected memory, not the index.
+
+The driver joins each case to `e:<append UUID>`, compares the exact public words and sender on the page and its socket, and checks the append order against neighboring assistant replies.
+The driver checks startup rows in opening replay and later rows live.
+It checks both groups again after reload.
+The baseline must omit these rows even though the same native appends exist.
+Both profiles also require a real `prompt_snapshot` append and check that it stays off the wire and page.
+Private path fields stay out of the public text.
+
+Each run prints the directory holding `<head|baseline>-native-<plan|normal>-trace.zip` and `<head|baseline>-native-<plan|normal>-receipt.json`.
+The receipt records the reported binary version, whether it matches the exact pin, and whether the exact append UUIDs were observed.
+Its inventory records other real attachment IDs without claiming that Chromium checked their bodies.
+The startup kinds already covered by the regular proof use that proof's assertions.
+
+The `normal` profile also starts an isolated Claude Code terminal on the same stack.
+The terminal waits for the fixture server to list its resource before it types the reference.
+The model stand-in only replies to that prompt if Claude Code includes the resource text in its request.
+The headless bridge does not use the terminal's resource catalogue.
+Calling `ReadMcpResourceTool` through the bridge returns a tool result, not a resource attachment.
+
+The `normal` profile primes a native Oh My Pi journal with `bash` and `write` using a synthetic provider bound to `127.0.0.1`.
+A second Oh My Pi process resumes that journal with the selected release's packed Envoy plugin, a changed system section, and `read` added.
+The browser watches the session before the second prompt.
+The proof checks that the second provider request carries the changed private section and the `read` declaration.
+On the head, the browser shows `The system prompt changed.` and `Added tools: read.` from `Oh My Pi runtime`.
+The proof joins the two rows to the exact native journal IDs and checks that they appear before the ordinary second reply.
+On the baseline, the same native journal appends occur, but the two rows are absent and the ordinary reply is shown.
+Both runs check live frames and replay after reload.
+They require the private section name and words and the three state records to stay off the wire and page.
+The receipt records the provider request count and added tool names, not the private section.
+
+### Native file and directory mentions
+
+The `mentions` profile uses the same pinned Claude Code binary and scripted loopback model.
+It needs no model key or gateway.
+Run the head and baseline in sequence, with the same Oh My Pi binary selected above:
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments mentions --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments mentions             # expect exit 0
+```
+
+A real Claude Code terminal submits `@` mentions for an exact-cap text file, a longer text file, a directory, and a PNG.
+The local model provider accepts the turn only after it receives both complete files, all 32 authored directory entries, and the exact PNG.
+The browser joins each mention to its distinct native attachment UUID.
+It checks relative names, exact public text, the picture placeholder, folding, truncation, neighboring replies, and order live and after reload.
+Whole-page and all-frame checks exclude all four absolute attachment paths and the PNG bytes.
+The shared terminal's resource and instructions cases run too.
+
+Each run writes `<head|baseline>-native-mentions-receipt.json` and `<head|baseline>-native-mentions-trace.zip`.
+The receipt includes the model-admission result, attachment UUIDs, and privacy-check counts without copying private content.
 
 ## envoy-session-delivery.sh
 

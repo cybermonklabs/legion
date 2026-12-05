@@ -68,6 +68,8 @@ export interface SessionContext {
     readonly ensureOnDisk: () => Promise<void>;
     /** Entries of the active branch; non-empty at session_start on resume. */
     readonly getBranch?: () => readonly unknown[];
+    /** The active branch's leaf without walking its entries. */
+    readonly getLeafId?: () => string | null;
     /**
      * Every entry the session holds, on every branch of its tree, in the order they were written
      * (the header excluded; `ReadonlySessionManager.getEntries`). An entry `pi.appendEntry` wrote
@@ -831,7 +833,7 @@ export interface PiApi {
   readonly sendUserInput?: (
     text: string,
     options?: {
-      readonly deliverAs?: "aside";
+      readonly deliverAs?: "aside" | "followUp";
       readonly tag?: string;
       /** `"outside"` when the text is a person's own turn the extension relays, a bridge's typed
        *  Send: the host hands it on to the prompt, skill or built-in the input runs, and a prompt

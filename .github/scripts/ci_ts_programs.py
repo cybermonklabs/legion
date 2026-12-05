@@ -162,4 +162,8 @@ LISTED = [
      "the job's browser half runs the SPA built from packages/dispatch and the Playwright config and e2e helpers "
      "of packages/dispatch/e2e, which load the contracts modules dispatch_ui's programs compile, and its Go step "
      "runs the dispatch command whose bundle dispatch_two_builds_go's row builds; no step loads any other"),
+    ("tooling_checks", "packages/dispatch/web/src", ("tooling_checks",),
+     "the e2e scripts import the dashboard's frame validator and API types "
+     "(`scripts/e2e/lib/live-conversation-check.ts#assess` and `packages/dispatch/e2e/api.ts`); "
+     "the tooling typechecks compile those imports and the web modules they reach"),
 ]

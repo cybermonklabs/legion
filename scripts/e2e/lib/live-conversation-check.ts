@@ -1,0 +1,930 @@
+import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/conversation";
+import {
+  type AttachmentExpectation,
+  type AttachmentReceipt,
+  containsPrivatePath,
+  type ExpectedClaudeAttachment,
+  expectedClaudeAttachment,
+} from "./live-conversation-attachments";
+import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
+import {
+  blocks,
+  digest,
+  type Fields,
+  fields,
+  fixturePng,
+  isPiModeKind,
+  type Journal,
+  type PiModeKind,
+  piInstructionMarker,
+  piLongTail,
+  piModePrefixChars,
+  piRawMarker,
+  readObject,
+  type TranscriptRow,
+  text,
+  WaitTimeout,
+  waitFor,
+} from "./live-conversation-runtime";
+
+export type Baseline = "shown" | "missing" | "wrong source" | "withheld";
+type PostModeRequest = {
+  request: number;
+  modeInputs: number;
+  displayMetadataInputs: number;
+  bodyMatches: string[];
+};
+export type HookWitness =
+  | {
+      kind: "context hook";
+      session: string;
+      turn: string;
+      request: number;
+      bodyDigest: string;
+    }
+  | {
+      kind: "native message_end";
+      mode: PiModeKind;
+      timestamp: number;
+      session: string;
+      turn: string;
+      turnTimestamp: number;
+      position: number;
+      userPosition: number;
+      bodyDigest: string;
+      bodyLength: number;
+      prefixDigest: string;
+    }
+  | {
+      kind: "post-mode context hook";
+      session: string;
+      turn: string;
+      turnTimestamp: number;
+      promptDigest: string;
+      requests: PostModeRequest[];
+      displayRecordIds: string[];
+      modelJournalEntries: number;
+    };
+type NativeWitness = { kind: "journal"; line: number; id?: string; type: string };
+type Tool = { name: string; command: string; id: string } & (
+  | { kind: "call" }
+  | { kind: "result"; output: string }
+);
+type QueueWitness = { eventId: string; callId: string; callRow: string; bridgeLogLine: number };
+export type Check = {
+  kind: string;
+  operation: string;
+  baseline: Baseline;
+  select?: (rows: TranscriptRow[]) => TranscriptRow | undefined;
+  hook?: (rows: TranscriptRow[]) => Promise<HookWitness | undefined>;
+  id?: string | ((row: TranscriptRow) => string);
+  baselinePersonId?: (row: TranscriptRow, at: unknown) => string;
+  eventBody?: (row: TranscriptRow) => string[] | undefined;
+  attachment?: AttachmentExpectation;
+  bodyRow?: (row: TranscriptRow, rows: TranscriptRow[]) => TranscriptRow | undefined;
+  source?: string;
+  piCard?: boolean;
+  foldInitially?: boolean;
+  foldLong?: boolean;
+  marker?: string;
+  exactPart?: string;
+  personText?: string;
+  role?: "assistant" | "user";
+  testId?: string;
+  tool?: (row: TranscriptRow, rows: TranscriptRow[]) => Tool | undefined;
+  dispatch?: StoredSend;
+  queue?: QueueWitness;
+  reasoning?: boolean;
+  nativeOrder?: number;
+};
+
+type Selected = {
+  row?: TranscriptRow;
+  hook?: HookWitness;
+  tool?: Tool;
+  body?: string[];
+  attachment?: ExpectedClaudeAttachment;
+  bodyRow?: TranscriptRow;
+};
+type Captured = { messages: Map<string, Fields>; results: Map<string, Fields> };
+type Observation = {
+  exposed: boolean;
+  results: Result[];
+  settled: boolean;
+  capturedFrames: number;
+};
+
+export const DISPATCH_ANSWER = "CONVERSATION-DISPATCH-ANSWER-PRIVATE";
+export const DISPATCH_ANSWERS_SOURCE = "Envoy Dispatch answers context";
+const excludedMarkers = [
+  "CONVERSATION-SHELL-EXCLUDED",
+  "CONVERSATION-SYSTEM-PROMPT-ONLY",
+  piRawMarker,
+  fixturePng,
+  "<irc>",
+  "<local-command-stdout>",
+  "<local-command-stderr>",
+  "/conversation-typed ",
+  "/conversation-controller-start ",
+  "/conversation-claim",
+  "/conversation-vibe ",
+];
+const eventOnlyMarkers = [
+  "<dispatch-first-skill>",
+  DISPATCH_ANSWER,
+  "CONVERSATION-CTX-HIDDEN",
+  "CONVERSATION-CTX-VISIBLE",
+  "CONVERSATION-CTX-ENVOY-HIDDEN",
+  "CONVERSATION-CTX-NOTE",
+  "CONVERSATION-CTX-FILE",
+  "CONVERSATION-DEVELOPER-PRIVATE",
+  "CONVERSATION-LEGACY-HOOK-PRIVATE",
+  "CONVERSATION-CLAUDE-HOOK-PRIVATE",
+  "CONVERSATION-CLAUDE-PLUGIN-NOTE",
+  "CONVERSATION-CLAUDE-SKILL-PRIVATE",
+  "CONVERSATION-PYTHON-PRIVATE",
+];
+const taskBookkeeping = ["<task-id>", "<tool-use-id>", "<output-file>"];
+const eventRow = "agent-message-event";
+const personRow = "agent-message-user";
+
+const LEGACY_TASK = "<task-notification>";
+const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
+const asText = (parts: Fields[]) =>
+  parts.filter((part) => part.type === "text").map((part) => text(part.text));
+
+function currentFrames(wires: Wire[], mode: Wire["mode"]): Captured {
+  // Keep final snapshots, including malformed ones: newer output cannot be excused by an
+  // earlier, valid frame for the same ID. Never compare the transport sequence across reloads.
+  const messages = new Map<string, Fields>();
+  const results = new Map<string, Fields>();
+  for (const { frame, mode: actual } of wires) {
+    if (actual !== mode) continue;
+    const map = frame.kind === "message" ? messages : frame.kind === "tool-result" ? results : null;
+    if (map === null) continue;
+    const id = text(
+      frame.kind === "message" ? fields(frame.message).id : fields(frame.result).toolCallId
+    );
+    const before = map.get(id);
+    if (!before || Number(frame.seq) >= Number(before.seq)) map.set(id, frame);
+  }
+  return { messages, results };
+}
+
+function assess(
+  check: Check,
+  selected: Selected,
+  rows: Row[],
+  frames: Captured,
+  expected: Baseline,
+  modeIds: ReadonlySet<string>,
+  baseline: boolean
+): Result {
+  const { row, hook, tool, body } = selected;
+  if (!row && !hook) {
+    return { count: 0, index: -1, source: false, wireKeys: [], transport: false };
+  }
+  const nativeId = typeof check.id === "string" ? check.id : row && check.id?.(row);
+  const baselinePersonId = expected === "wrong source" ? check.baselinePersonId : undefined;
+  const event = check.source !== undefined;
+  const styledEvent = event && !baseline;
+  const uuid = text(row?.uuid);
+  const dispatch = check.dispatch;
+  const marker = check.marker;
+  // On head, two native rows can legitimately have the same text (for example, a style reminder).
+  // The baseline's negative control also looks for the words under an unrelated identity.
+  const attachmentWords =
+    expected === "missing" && check.attachment?.version !== undefined
+      ? check.attachment.first
+      : undefined;
+  const matchesMarker = (part: string): boolean =>
+    marker !== undefined && (check.exactPart === marker ? part === marker : part.includes(marker));
+  const label = check.source === undefined ? undefined : `${check.source}:`;
+  const modeEnd = hook?.kind === "native message_end" ? hook : undefined;
+  // Still refuse the old generic heading in the baseline, even under a different row ID.
+  const oldAttachmentLabel =
+    baseline && check.attachment?.version !== undefined
+      ? `Claude Code ${check.attachment.kind}:`
+      : undefined;
+  const matchesMissingSource = (value: unknown): boolean =>
+    !modeEnd &&
+    expected === "missing" &&
+    label !== undefined &&
+    (value === label || (oldAttachmentLabel !== undefined && value === oldAttachmentLabel));
+  const modeHeading = modeEnd ? `${label}\n\n` : "";
+  const matchesModeBody = (value: string | null | undefined): boolean =>
+    modeEnd !== undefined &&
+    typeof value === "string" &&
+    value.length >= piModePrefixChars &&
+    digest(value.slice(0, piModePrefixChars)) === modeEnd.prefixDigest;
+  const matches = [...frames.messages.values()].filter(({ message: value }) => {
+    const message = fields(value);
+    const parts = blocks(message.parts);
+    if (tool) {
+      return parts.some((part) => part.type === "tool-call" && part.toolCallId === tool.id);
+    }
+    if (
+      (nativeId !== undefined && message.id === nativeId) ||
+      (row && baselinePersonId && message.id === baselinePersonId(row, message.at)) ||
+      (event && uuid !== "" && text(message.id).endsWith(`:${uuid}`)) ||
+      matchesMissingSource(parts[0]?.text) ||
+      (attachmentWords !== undefined &&
+        message.role === "user" &&
+        asText(parts).some((part) => part.includes(attachmentWords))) ||
+      (dispatch &&
+        (message.dispatchMessageId === dispatch.id ||
+          (message.role === "user" &&
+            parts.some((part) => part.type === "text" && part.text === dispatch.body))))
+    ) {
+      return true;
+    }
+    if (modeEnd && !modeIds.has(text(message.id))) {
+      return parts.some((part) => {
+        if (part.type !== "text") return false;
+        const body = text(part.text);
+        return matchesModeBody(
+          body.startsWith(modeHeading) ? body.slice(modeHeading.length) : body
+        );
+      });
+    }
+    return (
+      message.role === check.role &&
+      // A separate runtime event can quote the input, such as a file mention or an answer context.
+      (event || !text(message.id).startsWith("e:")) &&
+      asText(parts).some(matchesMarker)
+    );
+  });
+  const ids = new Set(matches.map(({ message }) => text(fields(message).id)));
+  const wire = matches[0];
+  const message = fields(wire?.message);
+  const parts = blocks(message.parts);
+  const wireText = asText(parts);
+  const callParts = parts.filter((part) => part.type === "tool-call");
+  const slot = tool ? callParts.findIndex((part) => part.toolCallId === tool.id) : -1;
+  const call = callParts[slot];
+  const resultFrame = tool?.kind === "result" ? frames.results.get(tool.id) : undefined;
+  const result = fields(resultFrame?.result);
+  const matchesDom = rows.flatMap((shown, index) => {
+    if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
+    if (dispatch && shown.id === `dispatch:${dispatch.id}`) return [index];
+    if (
+      attachmentWords !== undefined &&
+      (shown.testId === eventRow ||
+        shown.testId === personRow ||
+        shown.testId === "agent-message-other") &&
+      [shown.event.body, ...shown.text].some((part) => part?.includes(attachmentWords))
+    ) {
+      return [index];
+    }
+    if (
+      modeEnd &&
+      !modeIds.has(shown.id) &&
+      (matchesModeBody(shown.event.body) || shown.text.some(matchesModeBody))
+    ) {
+      return [index];
+    }
+    if (
+      matchesMissingSource(shown.event.source) ||
+      matchesMissingSource(normalize(shown.text[0] ?? ""))
+    ) {
+      return [index];
+    }
+    if (
+      (marker !== undefined &&
+        ((shown.testId === check.testId && shown.text.some(matchesMarker)) ||
+          (event && shown.event.body?.includes(marker)))) ||
+      (dispatch !== undefined && shown.event.body === dispatch.body)
+    ) {
+      return [index];
+    }
+    return [];
+  });
+  const index = matchesDom[0] ?? -1;
+  const dom = rows[index];
+  const domText = dom?.text.map(normalize) ?? [];
+  const first = wireText[0];
+  const displayBody = body?.join("\n") || null;
+  const preview = dom?.foldedBody;
+  const openedFromFolded =
+    dom?.event.expanded === "true" &&
+    preview !== undefined &&
+    preview.endsWith("…") &&
+    preview.length > 1 &&
+    displayBody !== null &&
+    preview.length < displayBody.length &&
+    displayBody.startsWith(preview.slice(0, -1)) &&
+    !preview.includes(piLongTail);
+  let source = false;
+  if (
+    dom &&
+    !dom.pending &&
+    wire &&
+    isRenderableFrame(wire) &&
+    wire.kind === "message" &&
+    wire.message.streaming !== true &&
+    dom.testId === (styledEvent ? eventRow : check.testId)
+  ) {
+    if (tool) {
+      // The card has no call-ID attribute. Join by the exact wire turn and its tool-part slot,
+      // and check that the card at that slot renders that call's name, command and result.
+      const card = dom.tools[slot];
+      const args = text(call?.argsText);
+      source =
+        ids.has(dom.id) &&
+        dom.model !== "" &&
+        dom.model === message.model &&
+        callParts.filter((part) => part.toolCallId === tool.id).length === 1 &&
+        call?.toolName === tool.name &&
+        readObject(args).command === tool.command &&
+        card?.name === tool.name &&
+        normalize(card.args) === normalize(args) &&
+        (tool.kind === "call" ||
+          (isRenderableFrame(resultFrame) &&
+            normalize(tool.output) !== "" &&
+            normalize(text(result.output)) === normalize(tool.output) &&
+            normalize(card.output) === normalize(tool.output)));
+    } else if (styledEvent) {
+      const wanted =
+        label === undefined || body === undefined
+          ? undefined
+          : check.piCard
+            ? [`${label}\n\n${displayBody ?? ""}`]
+            : [label, ...body];
+      source =
+        message.role === "user" &&
+        ids.has(dom.id) &&
+        message.id === nativeId &&
+        wanted !== undefined &&
+        parts.length === wanted.length &&
+        parts.every((part, index) => part.type === "text" && part.text === wanted[index]) &&
+        dom.event.source === label &&
+        dom.event.body === displayBody &&
+        (check.foldInitially !== true || openedFromFolded) &&
+        (check.foldLong !== true ||
+          (displayBody !== null &&
+            displayBody.length > 16000 &&
+            displayBody.endsWith(piLongTail) &&
+            openedFromFolded));
+    } else if (baselinePersonId && row) {
+      source =
+        message.role === "user" &&
+        message.dispatchMessageId === undefined &&
+        message.id === baselinePersonId(row, message.at) &&
+        dom.id === message.id &&
+        parts.length === 1 &&
+        parts[0]?.type === "text" &&
+        body?.length === 1 &&
+        first === body[0] &&
+        domText.join(" ") === normalize(check.personText ?? body[0] ?? "");
+    } else if (expected === "wrong source") {
+      const actualFirst = parts[0]?.type === "text" ? first : undefined;
+      source =
+        message.role === "user" &&
+        ids.has(dom.id) &&
+        text(message.id).startsWith("u") &&
+        text(actualFirst).startsWith(LEGACY_TASK) &&
+        actualFirst === fields(row?.message).content &&
+        domText[0] === normalize(text(actualFirst));
+    } else if (dispatch) {
+      source =
+        message.role === "user" &&
+        message.dispatchMessageId === dispatch.id &&
+        parts.length === 1 &&
+        parts[0]?.type === "text" &&
+        first === dispatch.body &&
+        dom.id === `dispatch:${dispatch.id}` &&
+        domText.join(" ") === normalize(dispatch.body);
+    } else {
+      source =
+        ids.has(dom.id) &&
+        (nativeId === undefined ||
+          message.id === nativeId ||
+          (baseline && event && uuid !== "" && text(message.id).endsWith(`:${uuid}`))) &&
+        message.role === check.role &&
+        marker !== undefined &&
+        wireText.some((part) => part.includes(marker)) &&
+        domText.some((part) => part.includes(marker)) &&
+        (check.exactPart === undefined ||
+          (wireText.includes(check.exactPart) && domText.includes(check.exactPart))) &&
+        (check.personText === undefined ||
+          (parts.length === 1 &&
+            first === check.personText &&
+            domText.join(" ") === check.personText)) &&
+        (check.role !== "assistant" ||
+          (dom.model !== "" &&
+            dom.model === message.model &&
+            (check.reasoning !== true ||
+              (dom.reasoning.some((part) => part.trim() !== "") &&
+                parts.some((part) => part.type === "reasoning" && text(part.text) !== "")))));
+    }
+  }
+  const projected = dom
+    ? JSON.stringify({
+        text: domText,
+        model: dom.model,
+        reasoning: dom.reasoning.map(normalize),
+        testId: dom.testId,
+        ...(styledEvent && { event: dom.event }),
+        ...(tool && { card: dom.tools[slot] }),
+      })
+    : undefined;
+  return {
+    count: matchesDom.length,
+    index,
+    source,
+    wireKeys: [...ids].sort(),
+    transport: tool?.kind === "result" ? resultFrame !== undefined : matches.length > 0,
+    ...(dom && { domId: dom.id }),
+    ...((check.foldLong || check.foldInitially) &&
+      dom && {
+        bodyLength: dom.event.body?.length ?? 0,
+        openedFromFolded,
+      }),
+    ...(projected && { domDigest: new Bun.CryptoHasher("sha256").update(projected).digest("hex") }),
+  };
+}
+
+type Result = {
+  count: number;
+  index: number;
+  source: boolean;
+  wireKeys: string[];
+  transport: boolean;
+  domId?: string;
+  bodyLength?: number;
+  openedFromFolded?: boolean;
+  domDigest?: string;
+};
+
+function nativeWitness(row: TranscriptRow): NativeWitness {
+  return {
+    id: text(row.id) || text(row.uuid) || undefined,
+    kind: "journal",
+    line: row.line,
+    type: text(row.type),
+  };
+}
+
+export type Report = {
+  phase: string;
+  kind: string;
+  operation: string;
+  source?: string;
+  bodyWitness?: NativeWitness;
+  hook?: HookWitness;
+  baseline: Baseline;
+  verdict?: "shown" | "omission witnessed" | "misattribution witnessed" | "withheld";
+  beforeReload?: Result;
+  afterReload?: Result;
+  witness?: NativeWitness | HookWitness;
+  nativeAttachment?: AttachmentReceipt & { beforeReloadMode: Wire["mode"] };
+  nativeOrder?: number;
+  toolCallId?: string;
+  queue?: QueueWitness;
+  privacy?: {
+    guardedValues: number;
+    beforeReloadFrames: number;
+    afterReloadFrames: number;
+    wholeDom: true;
+    allFrameKinds: true;
+  };
+  failures: string[];
+};
+
+function problems(observed: Result, expected: Baseline): string[] {
+  if (expected === "missing" || expected === "withheld") {
+    if (observed.count === 0 && !observed.transport) return [];
+    return [
+      expected === "withheld"
+        ? "the protected notice reached the conversation"
+        : "the baseline was expected to omit this native event",
+    ];
+  }
+  const failures: string[] = [];
+  if (!observed.transport) failures.push("no matching frame");
+  if (observed.count !== 1) failures.push(`${observed.count} matching rendered rows, expected one`);
+  if (observed.count > 0 && !observed.source) {
+    failures.push(
+      expected === "wrong source"
+        ? "expected the exact native text under the old user attribution"
+        : "wrong frame shape, source or rendered content"
+    );
+  }
+  if (observed.wireKeys.length > 1) failures.push("duplicate wire identities");
+  return failures;
+}
+
+/** Every string in a wire value, decoded, so a guard reads words rather than JSON escapes. */
+function stringLeaves(value: unknown): string {
+  if (typeof value === "string") return value;
+  return value !== null && typeof value === "object"
+    ? Object.values(value).map(stringLeaves).join("\n")
+    : "";
+}
+
+export async function checkPhase({
+  view,
+  journal,
+  scope,
+  phase,
+  cases,
+  mode,
+  baseline,
+  globalPrivateValues,
+}: {
+  view: ConversationPage;
+  journal: Journal;
+  scope: (rows: TranscriptRow[]) => TranscriptRow[];
+  phase: string;
+  cases: Check[];
+  mode: Wire["mode"];
+  baseline: boolean;
+  globalPrivateValues?: readonly string[];
+}): Promise<Report[]> {
+  const expected = cases.map((check) =>
+    baseline || check.baseline === "withheld" ? check.baseline : "shown"
+  );
+  const observesAbsence = expected.includes("missing") || expected.includes("withheld");
+  let selected: Selected[] = [];
+  let excludedIds = new Set<string>();
+  try {
+    await waitFor(
+      "this phase's native witnesses",
+      async () => {
+        const rows = scope(await journal.read());
+        excludedIds = new Set(
+          rows.flatMap((row) => {
+            const id = text(row.uuid) || text(row.id);
+            if (!id) return [];
+            const message = fields(row.message);
+            const parts = blocks(message.content);
+            const toolOutput =
+              message.role === "toolResult" ||
+              (parts.length > 0 && parts.every((part) => part.type === "tool_result"));
+            const terminal = /^<local-command-(?:stdout|stderr)>/.test(text(message.content));
+            return toolOutput || terminal ? [id] : [];
+          })
+        );
+        selected = await Promise.all(
+          cases.map(async (check) => {
+            const row = check.select?.(rows);
+            const bodyRow = row && check.bodyRow?.(row, rows);
+            const bodyInput = check.bodyRow ? bodyRow : row;
+            const attachment =
+              row && check.attachment ? expectedClaudeAttachment(row, check.attachment) : undefined;
+            return {
+              hook: await check.hook?.(rows),
+              row,
+              tool: row && check.tool?.(row, rows),
+              body: attachment?.body ?? (bodyInput && check.eventBody?.(bodyInput)),
+              attachment,
+              bodyRow,
+            };
+          })
+        );
+        return selected.every(
+          ({ row, hook, bodyRow }, index) =>
+            (row || (baseline && hook)) &&
+            (!cases[index]?.hook || hook) &&
+            (!cases[index]?.bodyRow || bodyRow)
+        )
+          ? true
+          : undefined;
+      },
+      12000,
+      view.signal
+    );
+  } catch (error) {
+    if (!(error instanceof WaitTimeout)) throw error;
+  }
+
+  const privateByUuid = new Map(
+    selected.flatMap(({ row, attachment }) =>
+      row &&
+      attachment &&
+      (attachment.privateValues.length > 0 || attachment.guardValues.length > 0)
+        ? [[text(row.uuid), attachment] as const]
+        : []
+    )
+  );
+  const reveals = (found: ExpectedClaudeAttachment | undefined, value: string) =>
+    found !== undefined &&
+    (found.privateValues.some((path) => containsPrivatePath(value, path)) ||
+      found.guardValues.some((guard) => value.includes(guard)));
+  // Opt-in fixture guards apply to every captured frame and the whole DOM, not only joined UUIDs.
+  const globalGuards =
+    globalPrivateValues === undefined
+      ? []
+      : [
+          ...new Set([
+            ...globalPrivateValues,
+            ...selected.flatMap(({ attachment }) =>
+              attachment ? [...attachment.privateValues, ...attachment.guardValues] : []
+            ),
+          ]),
+        ].filter((value) => value !== "");
+  const wireGuards = globalGuards.map((value) => JSON.stringify(value).slice(1, -1));
+  const exposes = (id: string, value: string, event: boolean) =>
+    excludedIds.has(id.slice(id.lastIndexOf(":") + 1)) ||
+    reveals(privateByUuid.get(id.slice(id.lastIndexOf(":") + 1)), value) ||
+    excludedMarkers.some((marker) => value.includes(marker)) ||
+    (!event &&
+      eventOnlyMarkers.some(
+        (marker) =>
+          value.includes(marker) &&
+          // An answered ask also arrives as an ordinary, independently visible Envoy card.
+          !(marker === DISPATCH_ANSWER && /^c\d+:/.test(id))
+      )) ||
+    (!baseline &&
+      value.includes(LEGACY_TASK) &&
+      taskBookkeeping.some((marker) => value.includes(marker)));
+  const expandTools = cases.some((check) => check.tool !== undefined);
+  const eventIds = new Set<string>();
+  const modeIds = new Set<string>();
+  if (!baseline) {
+    for (const [index, check] of cases.entries()) {
+      const row = selected[index]?.row;
+      if (!check.source || !row) continue;
+      const id = typeof check.id === "string" ? check.id : check.id?.(row);
+      if (id === undefined) continue;
+      eventIds.add(id);
+      if (selected[index]?.hook?.kind === "native message_end") modeIds.add(id);
+    }
+  }
+  const inspect = async (transport: Wire["mode"]): Promise<Observation> => {
+    let results: Result[] = [];
+    let exposed = false;
+    let settled = false;
+    let previous = "";
+    let settledAt: number | undefined;
+    try {
+      await waitFor(
+        "the browser to draw this phase's settled rows",
+        async (budget) => {
+          const frames = currentFrames(view.frames, transport);
+          // Event IDs come from native rows, so the browser opens only disclosures under test.
+          const rows = await view.rows(budget, expandTools, eventIds);
+          if (globalGuards.length > 0) {
+            const dom = await view.page
+              .locator("html")
+              .evaluate(
+                (root) =>
+                  [
+                    root.textContent,
+                    ...Array.from(root.querySelectorAll("*"), (node) =>
+                      Array.from(node.attributes, (attribute) => attribute.value).join("\n")
+                    ),
+                  ].join("\n"),
+                undefined,
+                { timeout: budget.remaining() }
+              );
+            exposed ||= globalGuards.some((value) => dom.includes(value));
+            exposed ||= view.frames.some(({ frame }) => {
+              const raw = JSON.stringify(frame);
+              return wireGuards.some((value) => raw.includes(value));
+            });
+          }
+          results = cases.map((check, index) =>
+            assess(
+              check,
+              selected[index] ?? {},
+              rows,
+              frames,
+              expected[index] ?? "shown",
+              modeIds,
+              baseline
+            )
+          );
+          // The section notice must be absent everywhere. The other input guards still
+          // allow a model to quote context in its own reply.
+          exposed ||= rows.some((row) => {
+            const value = [row.event.source, row.event.body, ...row.text].join("\n");
+            if (value.includes(piInstructionMarker)) return true;
+            return (
+              (row.testId === personRow ||
+                row.testId === "agent-message-other" ||
+                row.testId === eventRow) &&
+              exposes(row.id, value, row.testId === eventRow)
+            );
+          });
+          exposed ||= view.frames.some(({ frame }) => {
+            if (frame.kind !== "message")
+              return JSON.stringify(frame).includes(piInstructionMarker);
+            const message = fields(frame.message);
+            const id = text(message.id);
+            const raw = JSON.stringify(message);
+            if (raw.includes(fixturePng) || raw.includes(piInstructionMarker)) return true;
+            const found = privateByUuid.get(id.slice(id.lastIndexOf(":") + 1));
+            if (found && reveals(found, stringLeaves(message))) return true;
+            return message.role === "user" && exposes(id, raw, id.startsWith("e:"));
+          });
+          if (
+            results.some(
+              (result, index) =>
+                (selected[index]?.row || selected[index]?.hook) &&
+                problems(result, expected[index] ?? "shown").length > 0
+            )
+          ) {
+            settledAt = undefined;
+            return undefined;
+          }
+          // Omitted cases have no arrival to wait for. Give them one collective observation
+          // window after the ordinary controls settle, then require the same result on replay.
+          const projection = JSON.stringify(
+            results.map(({ domId, domDigest, wireKeys }) => [domId, domDigest, wireKeys])
+          );
+          const now = performance.now();
+          if (settledAt === undefined || projection !== previous) {
+            settledAt = now;
+            previous = projection;
+          } else if (!observesAbsence || now - settledAt >= 900) {
+            return true;
+          }
+          return undefined;
+        },
+        12000,
+        view.signal
+      );
+      settled = true;
+    } catch (error) {
+      if (!(error instanceof WaitTimeout)) throw error;
+    }
+    return { exposed, results, settled, capturedFrames: view.frames.length };
+  };
+
+  const live = await inspect(mode);
+  let replay: Observation | undefined;
+  try {
+    await view.reload();
+    replay = await inspect("replay");
+  } catch (error) {
+    view.signal.throwIfAborted();
+    if (!(error instanceof WaitTimeout)) throw error;
+  }
+  view.clearCapture();
+
+  const reports = cases.map((check, index): Report => {
+    const { row, hook, tool, bodyRow, attachment } = selected[index] ?? {};
+    const before = live.results[index];
+    const after = replay?.results[index];
+    const wants = expected[index] ?? "shown";
+    const failures: string[] = [];
+    if (!row && !(baseline && check.hook)) failures.push("no native journal witness");
+    if (attachment) failures.push(...attachment.failures);
+    if (check.hook && !hook) {
+      failures.push(
+        isPiModeKind(check.kind)
+          ? "no independent Pi mode message_end witness"
+          : "no native provider-input hook witness"
+      );
+    }
+    if (hook?.kind === "post-mode context hook") {
+      if (
+        hook.requests.some(
+          (item) =>
+            item.modeInputs !== 0 || item.displayMetadataInputs !== 0 || item.bodyMatches.length > 0
+        )
+      ) {
+        failures.push("a post-mode provider request carried prior mode context");
+      }
+      const ids = hook.displayRecordIds;
+      if (
+        ids.length !== (baseline ? 0 : 3) ||
+        ids.includes("") ||
+        new Set(ids).size !== ids.length ||
+        hook.modelJournalEntries !== 0
+      ) {
+        failures.push("the journal did not keep exactly the expected display-only mode records");
+      }
+    }
+    if (check.bodyRow && !bodyRow) failures.push("no linked native body witness");
+    if (check.kind === "Dispatch Send" && !check.dispatch) failures.push("no stored Dispatch Send");
+    if (check.tool && !tool) failures.push("no exact native tool call ID");
+    if (row || hook) {
+      for (const [when, observed] of [
+        [mode === "frame" ? "live" : "opening replay", before],
+        ["reload replay", after],
+      ] as const) {
+        if (!observed) failures.push(`${when}: no observation`);
+        else {
+          for (const problem of problems(observed, wants)) failures.push(`${when}: ${problem}`);
+        }
+      }
+      if (
+        before &&
+        after &&
+        (before.domId !== after.domId ||
+          before.domDigest !== after.domDigest ||
+          JSON.stringify(before.wireKeys) !== JSON.stringify(after.wireKeys))
+      ) {
+        failures.push("reload changed a settled wire identity or rendered row");
+      }
+    }
+    return {
+      afterReload: after,
+      baseline: check.baseline,
+      beforeReload: before,
+      failures,
+      kind: check.kind,
+      nativeOrder: check.nativeOrder,
+      nativeAttachment: check.attachment && {
+        kind: check.attachment.kind,
+        exactUuidObserved: false,
+        beforeReloadMode: mode,
+        ...attachment?.receipt,
+      },
+      operation: check.operation,
+      phase,
+      queue: check.queue,
+      source: check.source,
+      toolCallId: tool?.id,
+      hook: row ? hook : undefined,
+      witness: row ? nativeWitness(row) : hook,
+      bodyWitness: bodyRow && nativeWitness(bodyRow),
+    };
+  });
+  for (const [label, observed] of [
+    ["before reload", live.results],
+    ["after reload", replay?.results ?? []],
+  ] as const) {
+    // Tool results are nested in the earlier call's card, not placed at the later journal line.
+    const inOrder = selected
+      .flatMap(({ row, hook, tool }, index) => {
+        const shown = observed[index]?.index ?? -1;
+        return row && hook?.kind !== "native message_end" && tool?.kind !== "result" && shown >= 0
+          ? [{ line: row.line, index, shown }]
+          : [];
+      })
+      .sort((a, b) => a.line - b.line);
+    for (const [index, current] of inOrder.entries()) {
+      const previous = inOrder[index - 1];
+      if (previous && previous.line < current.line && previous.shown >= current.shown) {
+        reports[current.index]?.failures.push(
+          `${label}: transcript order reversed against ${cases[previous.index]?.kind}`
+        );
+      }
+    }
+    // Mode metadata can be appended before its host predecessor has been written.
+    const nativeOrder = cases
+      .flatMap(({ nativeOrder }, index) => {
+        const shown = observed[index]?.index ?? -1;
+        return nativeOrder !== undefined && shown >= 0 ? [{ index, nativeOrder, shown }] : [];
+      })
+      .sort((a, b) => a.nativeOrder - b.nativeOrder);
+    for (const [index, current] of nativeOrder.entries()) {
+      const previous = nativeOrder[index - 1];
+      if (previous && previous.shown >= current.shown) {
+        reports[current.index]?.failures.push(
+          `${label}: native message_end order reversed against ${cases[previous.index]?.kind}`
+        );
+      }
+    }
+  }
+  if (!live.settled || !replay?.settled) {
+    reports.push({
+      baseline: "shown",
+      failures: [
+        ...(!live.settled ? ["the live observation did not settle"] : []),
+        ...(!replay?.settled ? ["the reload observation did not settle"] : []),
+      ],
+      kind: "settled conversation",
+      operation: "inspect rendered thread",
+      phase,
+    });
+  }
+  if (live.exposed || replay?.exposed || globalPrivateValues !== undefined) {
+    reports.push({
+      baseline: "shown",
+      failures:
+        live.exposed || replay?.exposed
+          ? ["the stream or thread exposed excluded fixture data"]
+          : [],
+      ...(globalPrivateValues !== undefined && {
+        privacy: {
+          guardedValues: globalGuards.length,
+          beforeReloadFrames: live.capturedFrames,
+          afterReloadFrames: replay?.capturedFrames ?? 0,
+          wholeDom: true as const,
+          allFrameKinds: true as const,
+        },
+      }),
+      kind: "guarded content",
+      operation: "inspect rendered thread",
+      phase,
+    });
+  }
+  for (const [index, report] of reports.entries()) {
+    if (report.failures.length === 0) {
+      const wants = expected[index];
+      report.verdict =
+        wants === "missing"
+          ? "omission witnessed"
+          : wants === "wrong source"
+            ? "misattribution witnessed"
+            : wants === "withheld"
+              ? "withheld"
+              : "shown";
+    }
+  }
+  return reports;
+}

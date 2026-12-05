@@ -398,6 +398,8 @@ export type ModEvent =
       readonly kind: "step"
       readonly turnId: string
       readonly index: number
+      /** When this step first had a snapshot, on the mod's clock. Older mods omit it. */
+      readonly at?: number
       readonly model: string
       /** The effort the request carried: what Claude Code named for its model, with the
        *  `set-effort` pick over it where there was one. Absent for a model Claude Code names no
@@ -418,6 +420,8 @@ export type ModEvent =
   | {
       readonly kind: "append"
       readonly uuid: string
+      /** When the mod handled the append, before its socket queue. Older mods omit it. */
+      readonly at?: number
       readonly door: ModAppendDoor
       readonly origin: ModAppendOrigin
       readonly message: ModAppendMessage

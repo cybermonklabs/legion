@@ -1,0 +1,5 @@
+{
+  "description": "Local conversation check: add synthetic model-only hook context",
+  "name": "live-conversation",
+  "version": "1.0.0"
+}

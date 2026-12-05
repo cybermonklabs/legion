@@ -40,6 +40,7 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
   errorFrame,
@@ -62,6 +63,7 @@ import { liveSocketFor } from "../../api/live-socket";
 import type { Agent, Message, MessageRead, UserAgentStates } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
@@ -1199,6 +1201,125 @@ function userFrame(seq: number, at: number, text: string, dispatchMessageId?: st
   } as const satisfies AgentStreamFrame;
 }
 
+test("runtime events and Pi cards name their senders and keep their full folded words after replay", async () => {
+  const at = Date.parse("2026-09-27T21:16:15.120Z");
+  const eventFrame = (seq: number, id: string, ...parts: string[]) => {
+    const frame = userFrame(seq, at + seq - 1, "");
+    return {
+      ...frame,
+      message: {
+        ...frame.message,
+        id,
+        parts: parts.map((text) => ({ text, type: "text" as const })),
+      },
+    } satisfies AgentStreamFrame;
+  };
+  const shortSource = "Oh My Pi plug-in **R&D** [source](dispatch://CORE-1) <native>:";
+  const shortBody =
+    "  Notice: **literal** [web](https://example.test/path) [issue](dispatch://CORE-1)\n<img src=x onerror=alert(1)>";
+  const short = eventFrame(1, "e:omp:short", shortSource, shortBody);
+  const longSource = "Claude Code background result:";
+  const longBody = `Opening words.\n${"  line with café and 🚀\r\n".repeat(4_000)}Final words.  `;
+  const longPreview = `${longBody.split("\n", 6).join("\n")}…`;
+  const long = eventFrame(2, "e:claude:long", longSource, longBody);
+  const cardSource = "Envoy message from ExpertPathReport:";
+  const cardBody = "envoy:\n  from: ExpertPathReport\n  message: <script>ignored()</script>";
+  const piCard = eventFrame(3, `c${at + 2}:notice`, `${cardSource}\n\n\`\`\`\n${cardBody}\n\`\`\``);
+  const live = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [],
+  });
+  live.frame(short);
+  live.frame(long);
+  live.frame(piCard);
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByRole("heading", { name: cardSource });
+  const rows = () => thread.getAllByTestId("agent-message-event");
+  const ids = [short.message.id, long.message.id, piCard.message.id];
+  const [shortRow, longRow, cardRow] = rows();
+  if (shortRow === undefined || longRow === undefined || cardRow === undefined) {
+    throw new Error("the live stream did not draw all three event rows");
+  }
+  const sourceOf = (row: HTMLElement) => within(row).getByRole("heading").textContent;
+  const bodyOf = (row: HTMLElement) => within(row).getByTestId("agent-event-body");
+  expect(rows().map((row) => row.getAttribute("data-message-id"))).toEqual(ids);
+  expect(sourceOf(shortRow)).toBe(shortSource);
+  expect(bodyOf(shortRow).textContent).toBe(shortBody);
+  expect(shortRow.querySelector("a, img, strong")).toBeNull();
+  expect(within(shortRow).queryByRole("button")).toBeNull();
+  expect(sourceOf(longRow)).toBe(longSource);
+  expect(sourceOf(cardRow)).toBe(cardSource);
+  expect(bodyOf(cardRow).textContent).toBe(cardBody);
+  expect(bodyOf(cardRow).tagName).toBe("PRE");
+  expect(cardRow.querySelector("script")).toBeNull();
+  expect(thread.queryByTestId("agent-message-user")).toBeNull();
+
+  const toggle = within(longRow).getByRole("button", { name: "Show full event" });
+  const targetId = bodyOf(longRow).id;
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveAttribute("aria-controls", targetId);
+  expect(document.getElementById(targetId)).toBe(bodyOf(longRow));
+  expect(bodyOf(longRow).textContent).toBe(longPreview);
+  const user = userEvent.setup();
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(bodyOf(longRow).textContent).toBe(longBody);
+
+  // A turn present only in the new replay proves the runtime applied the rebuilt transcript.
+  const human = userFrame(4, at + 3, "A human prompt.");
+  answer(sockets.latest(), [short, long, piCard, human]);
+  expect((await thread.findByTestId("agent-message-user")).textContent).toBe("A human prompt.");
+  expect(rows().map((row) => row.getAttribute("data-message-id"))).toEqual(ids);
+  expect(rows()[1]).toBe(longRow);
+  expect(within(longRow).getByRole("button", { name: "Hide full event" })).toBe(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(toggle).toHaveAttribute("aria-controls", targetId);
+  expect(document.getElementById(targetId)).toBe(bodyOf(longRow));
+  expect(bodyOf(longRow).textContent).toBe(longBody);
+  expect(sourceOf(shortRow)).toBe(shortSource);
+  expect(bodyOf(shortRow).textContent).toBe(shortBody);
+  expect(sourceOf(cardRow)).toBe(cardSource);
+  expect(bodyOf(cardRow).textContent).toBe(cardBody);
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(bodyOf(longRow).textContent).toBe(longPreview);
+});
+
+test("the live thread keeps journal order when it merges stored messages", async () => {
+  const at = Date.parse("2026-09-27T21:16:15.120Z");
+  const first = userFrame(1, at, "Context first");
+  const second = userFrame(2, at - 2, "Previously timestamped card");
+  renderLiveView({
+    agentState: {},
+    messages: [
+      {
+        message: message("later", "Stored later", { created_at: "2026-09-27T21:16:15.1208Z" }),
+        replies: [],
+      },
+      {
+        message: message("earlier", "Stored earlier", { created_at: "2026-09-27T21:16:15.1201Z" }),
+        replies: [],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      { ...second, message: { ...second.message, order: 2, sortAt: at } },
+      { ...first, message: { ...first.message, order: 1 } },
+    ],
+  });
+
+  const thread = await screen.findByTestId("agent-thread");
+  await within(thread).findByText("Previously timestamped card");
+  expect(
+    within(thread)
+      .getAllByTestId("agent-message-user")
+      .map((node) => node.textContent)
+  ).toEqual(["Context first", "Previously timestamped card", "Stored earlier", "Stored later"]);
+});
+
 // A person's direct message becomes the session's own user turn, so the session streams it as a
 // user message tagged with its Dispatch id, and Dispatch stores it too. It shows once, where the
 // session took it, and a message another person sent still names its author.
@@ -2075,6 +2196,75 @@ function assistantFrame(seq: number, at: number, text: string, model?: string, s
     v: 1,
   } as const satisfies AgentStreamFrame;
 }
+
+test("draft Dispatch references stay inert until the assistant turn settles", async () => {
+  const askId = "41000000-0000-4000-8000-000000000001";
+  const askAddress = "dispatch://CORE-1/ask/";
+  const prefix = `${askAddress}${askId.slice(0, 8)}`;
+  const getAsk = mockAskReads([issueAsk({ id: askId })]);
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: askId, kind: "ask", ref: `${askAddress}${askId}` }),
+  });
+  spies.push(getAsk, getReferences);
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const send = (seq: number, id: string, streaming: boolean): void => {
+    const address = `${askAddress}${id}`;
+    const frame = assistantFrame(
+      seq,
+      at,
+      `**Review** the [guide](https://example.com/guide).\n\n${address}`,
+      undefined,
+      streaming
+    );
+    view.frame({
+      ...frame,
+      message: {
+        ...frame.message,
+        parts: [
+          { text: `See [*the question*](${address}) and ${prefix}`, type: "reasoning" },
+          ...frame.message.parts,
+        ],
+      },
+    });
+  };
+
+  try {
+    await screen.findByTestId("agent-footer-machine");
+    send(1, "41", true);
+    const turn = within(await screen.findByTestId("agent-message-assistant"));
+    expect(turn.getByTestId("agent-message-running")).toBeInTheDocument();
+    expect(turn.getByText("Review", { selector: "strong" })).toBeVisible();
+    expect(turn.getByText("the question", { selector: "em" })).toBeVisible();
+    expect(turn.getByText(`${askAddress}41`)).toBeVisible();
+    const guide = turn.getByRole("link", { name: "guide" });
+    expect(guide).toHaveAttribute("href", "https://example.com/guide");
+    expect(turn.getAllByRole("link")).toEqual([guide]);
+    expect(getAsk).not.toHaveBeenCalled();
+    expect(getReferences).not.toHaveBeenCalled();
+
+    send(2, askId, false);
+    const href = `/issues/CORE-1/asks/${askId}`;
+    await waitFor(() => {
+      expect(turn.queryByTestId("agent-message-running")).not.toBeInTheDocument();
+      expect(turn.getByRole("link", { name: "the question" })).toHaveAttribute("href", href);
+      // The explicit link, the final bare address, and the resolved compact prefix.
+      const links = turn.getAllByRole("link");
+      expect(links.filter((link) => link.getAttribute("href") === href)).toHaveLength(3);
+      expect(getAsk).toHaveBeenCalledWith(askId);
+    });
+    expect(getReferences).toHaveBeenCalledWith(prefix);
+    expect(getAsk).not.toHaveBeenCalledWith("41");
+  } finally {
+    cleanup();
+  }
+});
 
 // The live view names the model next to the session's title, from its most recent turn, and
 // marks the turn itself in the transcript (LEGION-548).

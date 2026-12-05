@@ -1,0 +1,29 @@
+kind: Fixed
+body: |-
+    The Dispatch live view shows Claude Code's rendered conversation attachments, including new
+    kinds, alongside background notifications, plugin notes, tool context, and compaction
+    summaries. Replay keeps their order. The view leaves out system prompts, private paths and
+    hook commands, raw attachment data, and task bookkeeping. It marks attachment text that
+    exceeds the stream's text limit.
+    Hook headings name the public hook event. The view removes the renderer's hook-name prefix
+    and keeps the hook's own words. Redaction skips a path that is only a root, such as `/` or
+    `~`, so a working directory of `/` keeps the slashes and tildes in the row's links and
+    other words. A private path of two or more names, or one whose first name is a user (`~bob`)
+    or a host (`\\server`), is hidden wherever it appears, and so is a hook command. A one-name
+    path such as `/app` is hidden only where it stands as a whole path, so it never changes words
+    such as `src/app/main.ts`.
+    File and directory context rows show relative mention names and safe file contents or listings.
+    Pictures use placeholders. A request-prefix or system-prompt change shows a notice without its text.
+    Claude Code poll events that enter the conversation appear in order with a notice that
+    Claude Code saved no text for them. The view hides transport markers and raw poll data.
+    The mod keeps the original input and step times when it sends them in a batch. Clearing a
+    conversation under a fixed Envoy ID replaces the history in both the live view and replay.
+    Envoy cards in Legion panes show the sender and their words once, live and on replay,
+    instead of appearing as input the viewer wrote.
+    Dispatch event cards also keep the author, issue, event kind, exact message text, and card notes.
+    Envoy notices in Legion panes also appear once under Envoy, with their original text.
+    Daemon tasks and phase-hook inbox prompts appear under Legion, live and on replay.
+    Messages sent from Dispatch keep their Dispatch ID when the Send router identifies them.
+time: 2026-12-04T17:22:33.829115677Z
+custom:
+    Issue: pr6995
