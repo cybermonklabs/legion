@@ -133,10 +133,12 @@ jobs:
     # (.github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget says why).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 29 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 17 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -147,6 +149,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 4 s
         with:
           path: |
             ~/go/pkg/mod
@@ -154,9 +157,10 @@ jobs:
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 3 s
       - name: Run bun install --frozen-lockfile
-        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
-        run: .github/scripts/install-frozen-bun.sh 90
+        timeout-minutes: 4 # 2 × (105 + 5) + 10 = 230 s
+        run: .github/scripts/install-frozen-bun.sh 105
       # The step of this name in .github/workflows/dispatch-browser.yaml's shard job, for the reason
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       # gives: Playwright's Node runner reads `@legion/contracts` out of a build this
@@ -174,7 +178,7 @@ jobs:
         working-directory: packages/dispatch
       # Chromium alone: both stub projects launch it (`stub-phone` is an iPhone 13 on Chromium).
       - name: Install Playwright Chromium
-        timeout-minutes: 4
+        timeout-minutes: 2 # 1.5 × 23 s
         run: bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Re-record every stubbed row against the real harness

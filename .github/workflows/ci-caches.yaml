@@ -35,6 +35,7 @@ permissions:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # go-daemon: typecheck's build on both legs, daemon-go's on the x86_64 leg.
   # why: .github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
@@ -55,11 +56,13 @@ jobs:
       go-daemon-arm64: ${{ steps.saved.outputs.go-daemon-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 32 s
         with:
           persist-credentials: false
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 29 s
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -72,6 +75,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-daemon
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 3 # 1.5 × 100 s
         with:
           path: |
             ~/go/pkg/mod
@@ -129,11 +133,13 @@ jobs:
       go-notices-arm64: ${{ steps.saved.outputs.go-notices-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 32 s
         with:
           persist-credentials: false
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 12 s
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -145,6 +151,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-notices
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5 # 1.5 × 183 s
         with:
           path: |
             ~/go/pkg/mod
@@ -160,6 +167,9 @@ jobs:
       # lint's notices step's own script, not a copy of its loops, so a target lint gains is
       # warmed here too.
       - name: Write every Go release archive's third-party notices and cross-build the commands
+        timeout-minutes: 12 # 1.5 × 460 s
+        env:
+          STEP_TIMEOUT_MINUTES: 12
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
@@ -196,11 +206,13 @@ jobs:
       go-envoy-arm64: ${{ steps.go-envoy-saved.outputs.go-envoy-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 36 s
         with:
           persist-credentials: false
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 57 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -211,6 +223,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 12 s
         with:
           path: |
             ~/go/pkg/mod
@@ -264,11 +277,13 @@ jobs:
       go-envoy-test-arm64: ${{ steps.go-envoy-test-saved.outputs.go-envoy-test-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 39 s
         with:
           persist-credentials: false
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 22 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -279,6 +294,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy-test
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 56 s
         with:
           path: |
             ~/go/pkg/mod
@@ -356,11 +372,13 @@ jobs:
       go-envoy-smoke-x64: ${{ steps.saved.outputs.go-envoy-smoke-x64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 37 s
         with:
           persist-credentials: false
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 11 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -371,6 +389,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy-smoke
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 37 s
         with:
           path: |
             ~/go/pkg/mod
@@ -419,11 +438,13 @@ jobs:
       go-envoy-race-arm64: ${{ steps.saved.outputs.go-envoy-race-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 28 s
         with:
           persist-credentials: false
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 13 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -433,6 +454,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy-race
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 49 s
         with:
           path: |
             ~/go/pkg/mod
@@ -481,11 +503,13 @@ jobs:
       go-envoy-darwin-vet-x64: ${{ steps.saved.outputs.go-envoy-darwin-vet-x64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 32 s
         with:
           persist-credentials: false
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 15 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -495,6 +519,7 @@ jobs:
       # The module cache the vet reads, from go-envoy's newest entry, as envoy-go-build has it.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 12 s
         with:
           path: |
             ~/go/pkg/mod
@@ -506,6 +531,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy-darwin-vet
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 42 s
         with:
           path: ${{ runner.temp }}/go-build-darwin
           key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
@@ -558,6 +584,7 @@ jobs:
       go-browser-binaries-x64: ${{ steps.saved.outputs.go-browser-binaries-x64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 35 s
         with:
           persist-credentials: false
 
@@ -568,6 +595,7 @@ jobs:
       # jobs pair.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 13 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -577,6 +605,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-browser-binaries
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 21 s
         with:
           path: |
             ~/go/pkg/mod
@@ -651,6 +680,7 @@ jobs:
       # public, so the checkout needs no scope beyond the one the deletes need.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs[matrix.job].outputs[format('{0}-{1}', matrix.family, matrix.arch)] != ''
+        timeout-minutes: 2 # 1.5 × 11 s
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -675,11 +705,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 30 s
         with:
           persist-credentials: false
 
       - name: Fill the architecture-check action's cache and check main's notes
         uses: ./.github/actions/architecture-check
+        timeout-minutes: 2 # 1.5 × 24 s
 
   # spec-check-<os>-<arch>-go<version>-<hash>, filled as architecture-check fills its own.
   # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
@@ -689,11 +721,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3 # 1.5 × 115 s
         with:
           persist-credentials: false
 
       - name: Fill the spec-check action's cache and check main's spec files
         uses: ./.github/actions/spec-check
+        timeout-minutes: 2 # 1.5 × 22 s
         with:
           allow-empty: 'true'
 
@@ -717,11 +751,13 @@ jobs:
       filled-arm64: ${{ steps.leg.outputs.filled-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 32 s
         with:
           persist-credentials: false
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 40 s
         with:
           go-version-file: packages/envoy/infra/go.mod
           go-download-base-url: https://go.dev/dl
@@ -730,6 +766,7 @@ jobs:
 
       - id: go-envoy-infra
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 1 s
         with:
           path: |
             ~/go/pkg/mod
@@ -803,6 +840,7 @@ jobs:
       # public, so the checkout needs no scope beyond the one the deletes need.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.envoy-infra.outputs[format('filled-{0}', matrix.arch)] == 'true'
+        timeout-minutes: 2 # 1.5 × 3 s
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -832,11 +870,13 @@ jobs:
     steps:
       # The whole history and the tags: build-dispatch-build.sh resolves the release from them.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 15 # 1.5 × 589 s
         with:
           persist-credentials: false
           fetch-depth: 0
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 4 # 1.5 × 150 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -844,16 +884,19 @@ jobs:
           cache: false
 
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 5 s
 
       # dispatch-two-builds' step of this name, so the commit in the key is the one it restores.
       - name: Resolve the previous build's commit
         id: previous
+        timeout-minutes: 2 # 1.5 × 1 s
         run: |
           commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - id: dispatch-previous
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 1 s
         with:
           path: |
             ${{ runner.temp }}/dispatch-previous
@@ -862,6 +905,7 @@ jobs:
 
       - name: Build the previous build
         if: steps.dispatch-previous.outputs.cache-hit != 'true'
+        timeout-minutes: 9 # 200 s + 1.5 × 193 s
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
@@ -888,6 +932,7 @@ jobs:
 
       - id: dispatch-first-rollout
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 1 s
         with:
           path: |
             ${{ runner.temp }}/dispatch-first-rollout
@@ -896,6 +941,7 @@ jobs:
 
       - name: Build the first-rollout build
         if: steps.dispatch-first-rollout.outputs.cache-hit != 'true'
+        timeout-minutes: 6 # 200 s + 1.5 × 77 s
         env:
           FIRST_ROLLOUT_COMMIT: ${{ steps.first-rollout.outputs.commit }}
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
@@ -928,6 +974,7 @@ jobs:
       # public, so the checkout needs no scope beyond the one the deletes need.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.dispatch-builds.outputs[matrix.build] != ''
+        timeout-minutes: 2 # 1.5 × 5 s
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -950,11 +997,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 30 s
         with:
           persist-credentials: false
 
       - id: elan-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 1 s
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
@@ -962,6 +1011,7 @@ jobs:
 
       - if: steps.elan-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-elan
+        timeout-minutes: 7 # 380 s + 1.5 × 2 s
 
       # The build is what downloads the toolchain lean-toolchain names, so the entry holds what
       # airlock-lean will find rather than elan alone.

@@ -51,6 +51,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3 # 1.5 × 92 s
         with:
           persist-credentials: false
 
@@ -81,6 +82,7 @@ jobs:
       # programs, so they read the very file the paths-filter step read.
       - name: Fetch the filters the changes job selected this run's jobs by
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 5 # 1.5 × 182 s
         with:
           name: ci-filters
           path: ${{ runner.temp }}/ci-filters
@@ -91,6 +93,7 @@ jobs:
         run: .github/scripts/check-image-trigger-paths.sh
 
       - name: Check every image a CI job fetches is a row of .github/ci-images.yaml
+        timeout-minutes: 2 # 1.5 × 3 s
         run: .github/scripts/check-ci-images.sh tree
 
       - name: Check every tool asset of .github/ci-tools.yaml agrees with its pin
@@ -142,6 +145,9 @@ jobs:
       # which this check reads: a fragment of any other package is rendered nowhere and nothing
       # would report it, so it is refused here, on every pull request.
       - name: Check every changelog fragment belongs to a listed package
+        timeout-minutes: 2 # 1.5 × 3 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           # shellcheck disable=SC2046 # the file is the package list, split on purpose
           .github/scripts/release-push.sh fold-orphans $(<.github/changelog-packages)
@@ -153,6 +159,7 @@ jobs:
       # which the release-path check reads too.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 41 s
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -188,6 +195,7 @@ jobs:
       # this key stops reading it.
       - if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 9 # 1.5 × 336 s
         with:
           path: |
             ~/go/pkg/mod
@@ -211,6 +219,7 @@ jobs:
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 16 s
 
       - name: Install dependencies
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
@@ -233,6 +242,7 @@ jobs:
       # --lockfile-only writes the lockfile the manifests imply and installs nothing, so a
       # difference here is what a reader's own `bun install` would write.
       - name: Check bun.lock agrees with the workspace manifests
+        timeout-minutes: 2 # 1.5 × 5 s
         run: |
           bun install --lockfile-only
           if ! git diff --exit-code bun.lock; then
@@ -247,6 +257,7 @@ jobs:
       # file Biome skips for its size, which Biome reports only in a warning while it exits 0.
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Check the whole tree with Biome
+        timeout-minutes: 2 # 1.5 × 20 s
         run: .github/scripts/check-biome-tree.sh
 
       # The listener and the Legion daemon refuse a nats-server below packages/envoy/natsversion's
@@ -305,6 +316,9 @@ jobs:
       # the notices step.
       - name: Check the legion release's version paths cover every package the binary links
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        timeout-minutes: 2 # 1.5 × 9 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/check-legion-release-paths.sh
 
       # Every Go archive a release ships carries THIRD_PARTY_NOTICES, written at build time with
@@ -327,6 +341,9 @@ jobs:
       # step restores: one script, so the fill cannot warm anything but what this step builds.
       - name: Check every Go release archive's third-party notices can be written and the cross-built commands compile
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        timeout-minutes: 24 # 1.5 × 957 s
+        env:
+          STEP_TIMEOUT_MINUTES: 24
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
@@ -344,7 +361,9 @@ jobs:
       # 4 GiB each, as many at once as the available memory holds and no more than the CPUs.
       - name: Check every shell file the change adds or edits with ShellCheck at error severity
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        timeout-minutes: 9 # 1.5 × 355 s
         env:
+          STEP_TIMEOUT_MINUTES: 9
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           CHECK: 'for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
@@ -429,6 +448,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 73 s
         with:
           persist-credentials: false
 

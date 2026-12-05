@@ -523,13 +523,14 @@ check "tags once and passes on its second read, 5 s after the first" \
   "$(is "$rc|$(wc -l < "$d/state/tag.log" | tr -d ' ')|$(reads "$d")|$(waits "$d")" '0|1|2|5 ')"
 check "and records the image's size from that read" "$(contains "$out" '^compressed size: 42 bytes in 2 layers$')"
 
-echo "case: browser-image's record step answered manifest unknown to the end stops when its 120 s are spent"
+echo "case: browser-image's record step answered manifest unknown to the end stops when its 40 s are spent"
+# Its two reads share the step's 2 minutes, so each reads within a window of 40 s (--window 40).
 d="$work/record-unknown"
 setup_step_harness "$d"
 printf 'err %s\n' "$fixtures/crane-manifest-unknown.stderr" > "$d/state/inspect.plan"
 run_record "$d" true
-check "fails after its sixth read, 115 stand-in seconds after its first" \
-  "$(is "$rc|$(reads "$d")|$(read_span "$d")|$(waits "$d")" '1|6|115|5 10 20 40 40 ')"
+check "fails after its fourth read, 35 stand-in seconds after its first" \
+  "$(is "$rc|$(reads "$d")|$(read_span "$d")|$(waits "$d")" '1|4|35|5 10 20 ')"
 
 echo "case: browser-image's record step answered a denial after its tag makes one read"
 d="$work/record-denied"
@@ -855,8 +856,9 @@ binaries_guard=$(step_field "$browser_wf" shard binaries-cut run)
 dashboard_guard=$(step_field "$browser_wf" shard dashboard-cut run)
 dashboard_second_if=$(step_field "$browser_wf" shard "Download the dashboard again, after a first attempt that did not complete" if)
 dashboard_second=$(step_field "$browser_wf" shard "Download the dashboard again, after a first attempt that did not complete" run)
-binaries_line="The action 'Download the binaries, first read' has timed out after 2 minutes."
-dashboard_line="The action 'Download the dashboard, first read' has timed out after 2 minutes."
+# Each timeout line names its first read's own limit, as the runner writes it.
+binaries_line="The action 'Download the binaries, first read' has timed out after $(step_field "$browser_wf" shard binaries timeout-minutes) minutes."
+dashboard_line="The action 'Download the dashboard, first read' has timed out after $(step_field "$browser_wf" shard dashboard timeout-minutes) minutes."
 
 # cut_runner <dir> <timeout line>...: the stand-in runner of a case, its directory under <dir>/home
 # and its Runner.Listener and Runner.Worker in <dir>/proc, its trace holding each line given, and

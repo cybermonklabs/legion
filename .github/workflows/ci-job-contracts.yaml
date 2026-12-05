@@ -29,9 +29,11 @@ jobs:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 74 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 7 s
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
@@ -41,6 +43,9 @@ jobs:
       # scripts/adopt-api-layout.test.ts runs the real jj in scratch repositories for two cases, and
       # refuses on GitHub Actions without one.
       - uses: ./.github/actions/install-jj
+        timeout-minutes: 9 # 525 s + 1.5 × 10 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 105 # 3 ladders × (105 + 10 + 60 s) = 525 s, so with its run it fits the job's 10 min less 1
       - name: Test contracts
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/contracts

@@ -122,4 +122,95 @@ check "the unrecognised-refusal reading says what it read" \
   "$(contains "$out" "so this job arranged a refusal whose shape the stand-in curl does not recognise")"
 check "no refusal speaks beside those two" "$(is "$(error_count "$out")" 2)"
 
-summary "ci-tools-proof.sh ladder-report"
+
+# run_case <seconds the install took> <the install step's timeout-minutes>: `report` over a case
+# whose own `corrupt` wrote its mark that many seconds ago, as the install step before it
+# refused, with nothing served and nothing faulted.
+run_case() {
+  local case_dir
+  case_dir=$(mktemp -d "$work/case.XXXXXX")
+  mkdir -p "$case_dir/ci-tools-proof"
+  printf 'started=%s\norigin=0\nfault=0\n' "$(($(date +%s) - $1))" > "$case_dir/ci-tools-proof/mark"
+  set +e
+  out=$(RUNNER_TEMP="$case_dir" "$rig" report crane-second-source --outcome failure --row crane \
+    --limit-minutes "$2" 2>&1)
+  status=$?
+  set -e
+}
+
+echo "case: each case's bound is its install's own limit less 60 s"
+check "a 4-minute install is read against 180 s" "$(is "$("$rig" install-bound 4)" 180)"
+check "a 10-minute install against 540 s" "$(is "$("$rig" install-bound 10)" 540)"
+set +e
+out=$("$rig" install-bound 1 2>&1)
+status=$?
+set -e
+check "a 1-minute limit, which leaves no second, is refused" \
+  "$(is "$status:$(contains "$out" "a limit of 1 minutes leaves no second under the 60s")" 1:true)"
+set +e
+out=$("$rig" install-bound '4m' 2>&1)
+status=$?
+set -e
+check "a limit that is no whole number of minutes is refused" \
+  "$(is "$status:$(contains "$out" "'4m' is no whole number of minutes")" 1:true)"
+
+echo "case: a refusal just under its case's bound reads as a refusal"
+# The setup-bun cases' 4-minute limit leaves 180 s; 5 s under it, so the second the report takes
+# to run cannot carry the reading past it.
+run_case 175 4
+check "exits 0" "$(is "$status" 0)"
+check "it reads the install against the bound its own limit leaves" \
+  "$(contains "$out" "the install of this case took 17[5-9]s, against the 180s its step's limit of 4 minutes leaves it")"
+check "and the case reads as it must" "$(contains "$out" "the case reads as it must")"
+
+echo "case: an install the runner cut at its limit reads as a hang"
+run_case 240 4
+check "exits 1" "$(is "$status" 1)"
+check "names the bound it reached and the limit it comes from" \
+  "$(contains "$out" "the install took 24[0-9]s, which reaches the 180s its step's limit of 4 minutes leaves it, so the runner ended that step at its own timeout-minutes")"
+check "the same 240 s under a 10-minute limit reads as a refusal" "$(run_case 240 10; is "$status" 0)"
+
+echo "case: report refuses a case read against no limit"
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+mkdir -p "$case_dir/ci-tools-proof"
+printf 'started=%s\n' "$(date +%s)" > "$case_dir/ci-tools-proof/mark"
+set +e
+out=$(RUNNER_TEMP="$case_dir" "$rig" report crane-second-source --outcome failure --row crane 2>&1)
+status=$?
+set -e
+check "exits 1 naming --limit-minutes" \
+  "$(is "$status:$(contains "$out" "report: --limit-minutes, the install step's own timeout-minutes, is required")" 1:true)"
+
+echo "case: the control reads each install with nowhere to go against its own limit's bound"
+# nowhere <bun's window in seconds> <bun's limit>: the control over nine failed installs whose
+# marks are 10 s apart but bun's, which is the given window; the check itself runs 5 s after
+# the last mark. Run from the repository root, as the job's step runs it.
+nowhere() {
+  local now t names=(CRANE CHANGIE GOTESTSUM JJ BUN ELAN UV PULUMI_DOCKER PULUMI_CLI) name
+  local -a env=()
+  now=$(date +%s)
+  t=$((now - 5 - 7 * 10 - $1))
+  for name in "${names[@]}"; do
+    env+=("$name=failure" "${name}_AT=$t" "${name}_LIMIT_MINUTES=7")
+    if [ "$name" = BUN ]; then t=$((t + $1)); else t=$((t + 10)); fi
+  done
+  env+=("BUN_LIMIT_MINUTES=$2")
+  set +e
+  out=$(cd "$script_dir/../.." && env "${env[@]}" .github/scripts/tool-fallback-nowhere-controls.sh 2>&1)
+  status=$?
+  set -e
+}
+nowhere 175 4
+check "bun's 175 s under its 4-minute limit's 180 s: exits 0" "$(is "$status" 0)"
+check "it names each install's bound" \
+  "$(contains "$out" "no install with nowhere to go for bun may reach the 180s its step's limit of 4 minutes leaves it")"
+nowhere 240 4
+check "bun cut at its 4-minute limit: exits 1, naming bun" \
+  "$(is "$status:$(contains "$out" "the install with nowhere to go for bun reached the bound its own step's limit leaves it")" 1:true)"
+nowhere 240 7
+check "the same 240 s under a 7-minute limit: exits 0" "$(is "$status" 0)"
+nowhere 10 ''
+check "an install with no limit in the env: exits 1, naming it" \
+  "$(is "$status:$(contains "$out" "the install with nowhere to go for bun has the limit '' in this step's env")" 1:true)"
+
+summary "ci-tools-proof.sh ladder-report, report and install-bound, and the nowhere control"

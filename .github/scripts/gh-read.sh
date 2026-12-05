@@ -137,6 +137,13 @@
 # the ladder starts no wait that would end past it and no attempt after it, and runs each attempt
 # under `timeout` to the seconds left, so a stalled connection is cut and the step fails by the
 # helper's own return within its limit, not at it.
+# Two options, before the command, size one call's ladder for a step whose limit leaves no room
+# for the whole window: `gh_read --window <seconds>` starts no new attempt past that many seconds
+# (a whole number from 30 to GH_READ_WINDOW, in place of GH_READ_WINDOW), and `gh_read --bound
+# <seconds>` runs each attempt under `timeout` to that many seconds, or to the seconds the deadline
+# leaves where they are fewer. registry_read passes both on. A value of either that is no whole
+# number in its range makes no request: gh_read names it and returns 1.
+# `.github/scripts/step-limits.py#registry_reads` sizes a step from the windows its reads name.
 #
 # A `git clone` goes through it as one command that empties its target first (`gh_read bash -c
 # 'rm -rf -- "$1" && git clone … "$1"' _ <dir>`), so an attempt a timeout cut leaves nothing the
@@ -303,8 +310,24 @@ gh_wait_reset() {
 
 gh_read() {
   local attempt=0 status=0 output verdict class kind limit deadline='' left wait reads=0 scale
-  local started credit=0 before
+  local started credit=0 before window=$GH_READ_WINDOW own_bound=''
   local -a bound
+  while [ "$#" -ge 2 ]; do
+    case $1 in
+      --window) window=$2 ;;
+      --bound) own_bound=$2 ;;
+      *) break ;;
+    esac
+    shift 2
+  done
+  if ! [[ $window =~ ^[1-9][0-9]*$ ]] || [ "$window" -lt 30 ] || [ "$window" -gt "$GH_READ_WINDOW" ]; then
+    echo "::error::gh-read.sh: gh_read --window '$window': the window a read may start a new attempt in is a whole number of seconds from 30 to $GH_READ_WINDOW, so no request was made" >&2
+    return 1
+  fi
+  if [ -n "$own_bound" ] && ! [[ $own_bound =~ ^[1-9][0-9]*$ ]]; then
+    echo "::error::gh-read.sh: gh_read --bound '$own_bound': the bound of one attempt is a whole number of seconds above 0, so no request was made" >&2
+    return 1
+  fi
   scale=${GH_RETRY_SECONDS:-10}
   [[ $scale =~ ^[0-9]+$ ]] || scale=10
   verdict=$(mktemp) || return 1
@@ -315,10 +338,11 @@ gh_read() {
   while :; do
     attempt=$((attempt + 1))
     bound=()
+    [ -z "$own_bound" ] || bound=(--bound "$own_bound")
     if [ -n "$deadline" ]; then
       left=$((deadline - $(date +%s)))
       if [ "$left" -gt 0 ]; then
-        bound=(--bound "$left")
+        [ -n "$own_bound" ] && [ "$own_bound" -lt "$left" ] || bound=(--bound "$left")
       elif [ "$attempt" -gt 1 ]; then
         break
       fi
@@ -346,7 +370,7 @@ gh_read() {
     else
       wait=${GH_READ_WAITS[reads]:-${GH_READ_WAITS[-1]}}
       reads=$((reads + 1))
-      if [ $(($(_gh_read_micros) - started + credit + wait * 1000000)) -ge $((GH_READ_WINDOW * 1000000)) ]; then
+      if [ $(($(_gh_read_micros) - started + credit + wait * 1000000)) -ge $((window * 1000000)) ]; then
         break
       fi
     fi
@@ -362,17 +386,28 @@ gh_read() {
   [ "$status" -ne 75 ] || return 75
   return 1
 }
-# registry_read [--after-write] <command>...: gh_read for a container-registry read (crane, docker
-# buildx imagetools inspect), on the read ladder and deadline with gh_read_registry_answer, which
-# reads `manifest unknown` and `not found` as a fault of the network after --after-write (the
-# header says why).
+# registry_read [--after-write] [--bound <seconds>] [--window <seconds>] <command>...: gh_read for a
+# container-registry read (crane, docker buildx imagetools inspect), on the read ladder and deadline
+# with gh_read_registry_answer, which reads `manifest unknown` and `not found` as a fault of the
+# network after --after-write (the header says why). --bound and --window go to gh_read as they are.
 registry_read() {
   local _GH_READ_REGISTRY=read
-  if [ "${1:-}" = --after-write ]; then
-    _GH_READ_REGISTRY=written
-    shift
-  fi
-  gh_read "$@"
+  local -a own=()
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --after-write)
+        _GH_READ_REGISTRY=written
+        shift
+        ;;
+      --bound | --window)
+        [ "$#" -ge 2 ] || break
+        own+=("$1" "$2")
+        shift 2
+        ;;
+      *) break ;;
+    esac
+  done
+  gh_read ${own[@]+"${own[@]}"} "$@"
 }
 
 # gh_read_class <command>...: `read` or `write`, the class gh_read's ladder gives the command, from

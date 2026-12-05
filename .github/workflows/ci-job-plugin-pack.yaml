@@ -92,6 +92,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 53 s
         with:
           persist-credentials: false
 
@@ -99,6 +100,7 @@ jobs:
       # installed workspace and t.Fatal rather than skips when the pack fails.
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+        timeout-minutes: 5 # 190 s + 1.5 × 37 s
 
       - name: Install dependencies
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
@@ -106,6 +108,7 @@ jobs:
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 4 # 1.5 × 153 s
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -113,12 +116,14 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 7 # 380 s + 1.5 × 15 s
 
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
       # compiles internal/daemon's test binary, with no race detector, on the dependencies that
       # entry holds.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 9 # 1.5 × 321 s
         with:
           path: |
             ~/go/pkg/mod
@@ -130,6 +135,7 @@ jobs:
       # one (internal/testbin's OMP). The pin is read from .omp-pin, the repository's one copy of
       # it (.github/actions/install-omp).
       - uses: ./.github/actions/install-omp
+        timeout-minutes: 4 # 190 s + 1.5 × 33 s
 
       # The three tests, by name. .github/scripts/ci_job_reads.py builds this text and the
       # daemon-go race step's `-skip` from PLUGIN_PACK_TESTS and holds both steps to what it
@@ -216,6 +222,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 60 s
         with:
           persist-credentials: false
 
@@ -224,6 +231,7 @@ jobs:
       # * The claude-envoy build each tester pane loads.
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 5 s
 
       - name: Install dependencies
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
@@ -231,6 +239,7 @@ jobs:
 
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 3 # 1.5 × 113 s
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -243,6 +252,7 @@ jobs:
       # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 11 # 1.5 × 405 s
         with:
           path: |
             ~/go/pkg/mod
@@ -252,19 +262,23 @@ jobs:
 
       # The test seeds each issue's workspace with the real jj.
       - uses: ./.github/actions/install-jj
+        timeout-minutes: 11 # 570 s + 1.5 × 36 s
 
       # The implementer panes run the pinned Oh My Pi (testbin.OMP), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_OMP.
       - uses: ./.github/actions/install-omp
+        timeout-minutes: 4 # 190 s + 1.5 × 21 s
 
       # The tester panes run the pinned Claude Code (testbin.Claude), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_CLAUDE.
       - uses: ./.github/actions/install-claude-code
+        timeout-minutes: 12 # 1.5 × 454 s
 
       # The broker the test's daemon consumes is the package's own (testnats.Image), pulled first
       # for the reason the action gives.
       - name: Pull the NATS test container images
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 5 # 120 s + 1.5 × 111 s
         with:
           consts: |
             packages/daemon/internal/testnats/nats.go Image
@@ -272,7 +286,7 @@ jobs:
       # The settings the service's command: line asks for, read back from the server.
       # .github/scripts/postgres-service-settings.sh's header says why each one is set.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}

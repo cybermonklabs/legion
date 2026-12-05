@@ -9,6 +9,7 @@ on: delete
 
 permissions: {}
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # why: .github/ci-notes/merge-group-removed.md#what-the-job-does-and-what-it-holds
   cancel-removed-group:
@@ -26,11 +27,14 @@ jobs:
       # For .github/scripts/cancel-started-act.sh and the scripts it runs. A delete run checks out
       # the default branch's last commit (github.sha), so no code of a pull request runs here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 7 s
         with:
           sparse-checkout: .github
           persist-credentials: false
       - name: Cancel the removed group's ci.yaml run
+        timeout-minutes: 2 # 1.5 × 24 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           GH_TOKEN: ${{ github.token }}
           REMOVED_REF: ${{ github.event.ref }}
         run: .github/scripts/cancel-started-act.sh

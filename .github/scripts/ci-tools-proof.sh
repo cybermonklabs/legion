@@ -186,14 +186,14 @@
 #       holds, so a case about the bytes mise installed would spend the outage downloading
 #       through a 504, and the job that proves the outage survivable would fail in it.
 #
-#   install-bound
-#       The seconds no timed install may reach, printed and nothing else.
-#       INSTALL_BOUND below is the one place that number is written, and the `tool-fallback`
-#       job's control over its nine installs with nowhere to go reads it through this verb, so
-#       the bound the rig holds the twenty corrupted cases to and the bound that step holds
-#       those nine installs to cannot drift apart.
+#   install-bound <minutes>
+#       The seconds no timed install whose step carries `timeout-minutes: <minutes>` may reach,
+#       printed and nothing else. install_bound below is the one place that arithmetic is
+#       written, and the `tool-fallback` job's control over its nine installs with nowhere to go
+#       reads each install's bound through this verb, so the bound the rig holds a corrupted case
+#       to and the bound that step holds an install with nowhere to go to cannot drift apart.
 #
-#   report <case> --outcome <the step's outcome> --row <row>
+#   report <case> --outcome <the step's outcome> --row <row> --limit-minutes <minutes>
 #          [--expect-source <name>] [--expect-untried <name>]
 #       Prints the case, the outcome the install step reached, the lines the origin logged for
 #       this case and the lines the fault proxy logged for it, and then decides the case.
@@ -201,12 +201,15 @@
 #       step of a case carries `continue-on-error: true`, so the job reads each case rather than
 #       stopping at the first install that refuses.
 #       Every case of this job is a refusal, so the outcome it holds the step to is `failure`;
-#       the row the case is about is given rather than worked out of the case's name.
-#       It fails when the step did not fail, when the install took INSTALL_BOUND seconds or more
-#       — the reading that tells a step the runner ended at its `timeout-minutes` from a step
-#       that refused the payload, since both leave `outcome=failure` behind them — when
-#       `--expect-source` names a source this case's reading does not, and when
-#       `--expect-untried` names a source the origin served for this case's row after all.
+#       the row the case is about is given rather than worked out of the case's name, and so is
+#       the install step's own `timeout-minutes`, as --limit-minutes, which
+#       `python3 .github/scripts/step-limits.py pairs` holds equal to that step's.
+#       It fails when the step did not fail, when the install took its bound (install_bound of
+#       --limit-minutes) or more — the reading that tells a step the runner ended at its
+#       `timeout-minutes` from a step that refused the payload, since both leave
+#       `outcome=failure` behind them — when `--expect-source` names a source this case's
+#       reading does not, and when `--expect-untried` names a source the origin served for this
+#       case's row after all.
 #
 #   ladder-report
 #       Every fetch the stand-in above measured, printed as the host, the decision, curl's
@@ -367,26 +370,26 @@ RESERVED_SUFFIX=".invalid"
 # all, which is the reading the probe refuses the job for.
 PROBE_BOUND=15
 
-# The seconds no timed install may reach, read by `report` over the mark `corrupt` wrote. The
-# twenty-nine installs whose control accepts a failure are the timed ones; the head's own ten,
-# which no control lets fail, are not checked against it.
-# Every install of a case carries `continue-on-error: true` and `timeout-minutes: 11`, and a
-# step the runner ends at that bound leaves `outcome=failure` behind it, which is the outcome
-# `report` holds a case to, so a hung install would otherwise pass as a refusal.
-# A step held to its bound takes about 660 to 672 s. The longest single install measured over
-# 2422 executions between 2026-11-09T19:38Z and 2026-11-10T10:51Z, before the ladders stopped
-# sleeping (dispatch://INFRA-2621), is 326 s (`install-jj` on slow runs), so this leaves 274 s
-# over the slowest healthy install there has been and at least 60 s under the fastest a held
-# step can be, and it reads no ladder's length. Since the ladders stopped sleeping, the slowest
-# timed install is far shorter: 42 s, the Bun second-source case, in job 130289341628.
-# It is the one wall-clock bound `report` and the control step judge an install by, and this line
-# is the one place it is written. Two other bounds are not it: `timeout-minutes: 11`, which the
-# runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which
-# bounds the probe's two requests. The `tool-fallback` job holds its nine
-# installs with nowhere to go to the same seconds, and its control step reads them from here
-# through the `install-bound` verb rather than writing a second number that nothing keeps equal
-# to this one.
-INSTALL_BOUND=600
+# The seconds under its own `timeout-minutes` that no timed install may reach, read by
+# install_bound below. The twenty-nine installs whose control accepts a failure are the timed
+# ones; the head's own ten, which no control lets fail, are not checked against it.
+# Every install of a case carries `continue-on-error: true` and a `timeout-minutes` of its own,
+# the limit .github/scripts/step-limits.py sizes from the ladders its action runs, and a step the
+# runner ends at that limit leaves `outcome=failure` behind it, which is the outcome `report`
+# holds a case to, so a hung install would otherwise pass as a refusal. A step held to its
+# limit runs for that whole limit, and the runner ends it about 12 s late, so a bound this many
+# seconds under the limit is under the fastest a held step can be.
+# Over the 7 days before 2026-12-04T17:00:00Z, the slowest install of a case that refused as
+# arranged was `jj-second-source`, 197 s (job 142023077773), one whole ladder of the faulted mise
+# release asset, against the 540 s its 10-minute limit gives it; the setup-bun cases' slowest,
+# whose 4-minute limit gives them 180 s, were `bun-second-source`'s 45 s and `base-bun`'s 42 s;
+# every other case took 7 s or less. Each case's bound follows its own limit, so a limit that
+# step-limits.py changes moves its case's bound with it, and `step-limits.py pairs` holds each
+# reader's --limit-minutes, and the control step's <NAME>_LIMIT_MINUTES, equal to the limit of
+# the install it reads. Two other bounds are not this one: the `timeout-minutes` itself, which the
+# runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which bounds
+# the probe's two requests.
+HELD_MARGIN=60
 
 # shellcheck source=.github/scripts/ci-tools.sh
 . "$root/.github/scripts/ci-tools.sh"
@@ -1493,11 +1496,20 @@ seed_mise_jj() {
   sha256sum -- "$dir/jj"
 }
 
-# install_bound: the bound above, printed and nothing else, for the one reader outside this
-# script: the step of the `tool-fallback` job that holds the nine installs with nowhere to go
-# to the same seconds `report` holds a case's install to.
+# install_bound <minutes>: the seconds no timed install whose step carries
+# `timeout-minutes: <minutes>` may reach, that limit less HELD_MARGIN, printed and nothing else:
+# for `report`, and for the one reader outside this script, the step of the `tool-fallback` job
+# that holds each of its nine installs with nowhere to go to the same arithmetic. A limit that is
+# no whole number of minutes, or one that leaves no second for an install, stops the rig: a case
+# read against no bound is exactly the case this bound exists to catch.
 install_bound() {
-  printf '%s\n' "$INSTALL_BOUND"
+  [ "$#" -eq 1 ] || die "install-bound takes the install step's timeout-minutes, and this call gave $# arguments"
+  case $1 in
+    '' | *[!0-9]*) die "install-bound: '$1' is no whole number of minutes, so no install can be read against it" ;;
+  esac
+  [ "$(($1 * 60))" -gt "$HELD_MARGIN" ] ||
+    die "install-bound: a limit of $1 minutes leaves no second under the ${HELD_MARGIN}s a held install is read against"
+  printf '%s\n' "$(($1 * 60 - HELD_MARGIN))"
 }
 
 case_lines() {
@@ -1539,7 +1551,7 @@ route_of() {
 
 report() {
   [ "$#" -ge 1 ] || die "report takes a case name and its expectations"
-  local name=$1 outcome="" row="" expect_source="" expect_untried=""
+  local name=$1 outcome="" row="" expect_source="" expect_untried="" limit=""
   shift
   while [ "$#" -gt 0 ]; do
     case $1 in
@@ -1559,11 +1571,18 @@ report() {
         expect_untried=$2
         shift 2
         ;;
+      --limit-minutes)
+        limit=$2
+        shift 2
+        ;;
       *) die "report: unknown argument '$1'" ;;
     esac
   done
   [ -n "$outcome" ] || die "report: --outcome is required"
   [ -n "$row" ] || die "report: --row is required"
+  [ -n "$limit" ] || die "report: --limit-minutes, the install step's own timeout-minutes, is required"
+  local bound
+  bound=$(install_bound "$limit")
   ci_tools_field "$row" digest > /dev/null ||
     die "report: '$row' is no row of .github/ci-tools.yaml"
   [ -f "$mark" ] ||
@@ -1601,14 +1620,14 @@ report() {
   else
     echo "    nothing: this case asked no faulted host"
   fi
-  echo "  the install of this case took ${elapsed}s, against the ${INSTALL_BOUND}s no timed install may reach"
+  echo "  the install of this case took ${elapsed}s, against the ${bound}s its step's limit of ${limit} minutes leaves it"
 
   if [ "$outcome" != "$wanted" ]; then
     echo "::error::ci-tools-proof: case $name: the install step's outcome is $outcome, and this case is the proof that the install reaches $wanted: read the step's own log above for what it did instead." >&2
     problems=$((problems + 1))
   fi
-  if [ "$elapsed" -ge "$INSTALL_BOUND" ]; then
-    echo "::error::ci-tools-proof: case $name: the install took ${elapsed}s, which reaches the ${INSTALL_BOUND}s no timed install may, so the runner ended that step at its own timeout-minutes rather than the step refusing the payload: a step the runner ends leaves outcome=failure behind it, which the reading above accepts, so the wall time is the only reading that tells the two apart; read this job's step record (gh api repos/<owner>/<repo>/actions/jobs/<id> --jq .steps[]) for the step that ran to its bound, and that step's log for 'The action has timed out.'" >&2
+  if [ "$elapsed" -ge "$bound" ]; then
+    echo "::error::ci-tools-proof: case $name: the install took ${elapsed}s, which reaches the ${bound}s its step's limit of ${limit} minutes leaves it, so the runner ended that step at its own timeout-minutes rather than the step refusing the payload: a step the runner ends leaves outcome=failure behind it, which the reading above accepts, so the wall time is the only reading that tells the two apart; read this job's step record (gh api repos/<owner>/<repo>/actions/jobs/<id> --jq .steps[]) for the step that ran to its bound, and that step's log for 'The action has timed out.'" >&2
     problems=$((problems + 1))
   fi
   if [ -n "$expect_source" ]; then

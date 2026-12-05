@@ -42,6 +42,9 @@ Each run's files, and the command that captured each:
 
 - `runs/<run>.json`: from `gh api repos/cybermonklabs/legion/actions/runs/<run>`, the fields `read` keeps of a listed run (`id`, `node_id`, `path`, `event`, `status`, `conclusion`, `created_at`, `run_attempt`, `head_sha`, `head_branch`).
 
+- `run-objects/46801611985.json`: a `pull_request` run of `ci.yaml` whose `referenced_workflows` name its merge commit, the commit whose workflow files the run ran, not its `head_sha`, captured on 2026-12-05 with `gh api repos/cybermonklabs/legion/actions/runs/46801611985 --jq '{id, node_id, path, event, head_sha, head_branch, referenced_workflows}'`.
+  Its head is `f96db88a`, and each of its 45 referenced workflows names `959b95fd` at `refs/pull/6420/merge`.
+
 - `jobs/<run>.json`: the REST jobs, `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<run>/jobs?filter=all&per_page=100'` (for run 47336879925, `per_page=30`), its pages one after another as gh prints them, each page holding the kept jobs alone and a page that holds none left out.
 
 - `steps/<run>-1.json`: the first page of the GraphQL steps, `gh api graphql -F id="$(gh api repos/cybermonklabs/legion/actions/runs/<run> --jq .node_id)" -f query='query($id: ID!) { node(id: $id) { ... on WorkflowRun { databaseId runNumber checkSuite { checkRuns(first: 100, filterBy: {checkType: ALL}) { pageInfo { hasNextPage endCursor } nodes { name databaseId steps(first: 100) { nodes { number name status conclusion startedAt completedAt } } } } } } } }'`.

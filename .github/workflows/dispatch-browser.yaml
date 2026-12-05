@@ -56,10 +56,12 @@ jobs:
       connections: ${{ steps.connections.outputs.connections }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 66 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 60 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -69,6 +71,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 72 s
         with:
           path: |
             ~/go/pkg/mod
@@ -105,9 +108,11 @@ jobs:
     timeout-minutes: 6 # 110 s + 220 s for Bun (2 × (105 s + 5 s)) = 330 s < 360 s.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3 # 1.5 × 84 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 19 s
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (105 + 5) + 10 = 230 s
         run: .github/scripts/install-frozen-bun.sh 105
@@ -144,13 +149,14 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 16 # 1.5 × 632 s
         with:
           persist-credentials: false
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-job-downloads-in-place-of-a-go-build
       - id: binaries
         name: Download the binaries, first read
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
+        timeout-minutes: 3 # 1.5 × 117 s
         continue-on-error: true
         with:
           name: ${{ inputs.job }}-binaries
@@ -159,11 +165,11 @@ jobs:
       - id: binaries-cut
         name: Read whether the binaries' first read was cut at its limit
         if: steps.binaries.outcome != 'success'
-        run: .github/scripts/first-try-cut.sh 'Download the binaries, first read' 2
+        run: .github/scripts/first-try-cut.sh 'Download the binaries, first read' 3
       # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
       - name: Download the binaries again, after a first attempt that did not complete
         if: steps.binaries-cut.outputs.cut == 'true'
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 24 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
@@ -180,6 +186,7 @@ jobs:
       - name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 5 # 190 s + 1.5 × 58 s
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
@@ -191,7 +198,7 @@ jobs:
       - id: dashboard
         name: Download the dashboard, first read
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 26 s
         continue-on-error: true
         with:
           name: ${{ inputs.job }}-dashboard
@@ -203,7 +210,7 @@ jobs:
         run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard-cut.outputs.cut == 'true'
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 3 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
@@ -306,13 +313,14 @@ jobs:
           - chromium-bus
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 68 s
         with:
           persist-credentials: false
       # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-downloads-in-place-of-a-go-build
       - id: binaries
         name: Download the binaries, first read
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
+        timeout-minutes: 3 # 1.5 × 89 s
         continue-on-error: true
         with:
           name: ${{ inputs.job }}-binaries
@@ -321,11 +329,11 @@ jobs:
       - id: binaries-cut
         name: Read whether the binaries' first read was cut at its limit
         if: steps.binaries.outcome != 'success'
-        run: .github/scripts/first-try-cut.sh 'Download the binaries, first read' 2
+        run: .github/scripts/first-try-cut.sh 'Download the binaries, first read' 3
       # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
       - name: Download the binaries again, after a first attempt that did not complete
         if: steps.binaries-cut.outputs.cut == 'true'
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 35 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
@@ -341,6 +349,7 @@ jobs:
       - name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 6 # 190 s + 1.5 × 112 s
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
@@ -352,7 +361,7 @@ jobs:
       - id: dashboard
         name: Download the dashboard, first read
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 25 s
         continue-on-error: true
         with:
           name: ${{ inputs.job }}-dashboard
@@ -364,7 +373,7 @@ jobs:
         run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard-cut.outputs.cut == 'true'
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 2 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
@@ -420,10 +429,12 @@ jobs:
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 55 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 67 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -433,6 +444,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 4 # 1.5 × 133 s
         with:
           path: |
             ~/go/pkg/mod
@@ -440,6 +452,7 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 10 s
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
@@ -451,7 +464,7 @@ jobs:
       - id: dashboard
         name: Download the dashboard, first read
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 21 s
         continue-on-error: true
         with:
           name: ${{ inputs.job }}-dashboard
@@ -463,7 +476,7 @@ jobs:
         run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard-cut.outputs.cut == 'true'
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 2 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
@@ -486,12 +499,13 @@ jobs:
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#why-the-chromium-install-takes-no-apt-and-no-cache-and-what-its-budget-is
-        timeout-minutes: 4
+        timeout-minutes: 3 # 1.5 × 100 s
         run: bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Pull the multiprocess stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-pulls-its-stacks-postgres-image
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 6 # 120 s + 1.5 × 137 s
         with:
           images: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
       - name: Read the connections the multiprocess stack's Postgres must allow
@@ -538,10 +552,12 @@ jobs:
     timeout-minutes: 19
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 78 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 67 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -552,6 +568,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 20 s
         with:
           path: |
             ~/go/pkg/mod
@@ -559,6 +576,7 @@ jobs:
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 29 s
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
@@ -570,7 +588,7 @@ jobs:
       - id: dashboard
         name: Download the dashboard, first read
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 10 s
         continue-on-error: true
         with:
           name: ${{ inputs.job }}-dashboard
@@ -582,7 +600,7 @@ jobs:
         run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard-cut.outputs.cut == 'true'
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 2 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
@@ -601,12 +619,13 @@ jobs:
       - name: Install Playwright Chromium
         # Browsers only, no apt: .github/ci-notes/dispatch-browser.md#why-the-chromium-install-takes-no-apt-and-no-cache-and-what-its-budget-is
         # says why that list is not needed and what the 4 minutes are.
-        timeout-minutes: 4
+        timeout-minutes: 6 # 1.5 × 231 s
         run: bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Pull the embedder stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-pulls-its-stacks-postgres-image
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 6 # 120 s + 1.5 × 133 s
         with:
           images: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
       - name: Read the connections the embedder stack's Postgres must allow
@@ -642,10 +661,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 49 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 56 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -655,6 +676,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 6 # 1.5 × 230 s
         with:
           path: |
             ~/go/pkg/mod
@@ -662,6 +684,7 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 10 s
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
@@ -673,7 +696,7 @@ jobs:
       - id: dashboard
         name: Download the dashboard, first read
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 23 s
         continue-on-error: true
         with:
           name: ${{ inputs.job }}-dashboard
@@ -685,7 +708,7 @@ jobs:
         run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard-cut.outputs.cut == 'true'
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 2 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
@@ -701,11 +724,13 @@ jobs:
       - name: Pull the pinned Playwright copy
         # why: .github/ci-notes/dispatch-browser.md#why-the-visual-job-pulls-the-pinned-playwright-copy-first
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 7 # 120 s + 1.5 × 166 s
         with:
           images: ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
       - name: Pull the stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#the-stacks-postgres-image-pulled-here-for-the-same-reason
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 4 # 120 s + 1.5 × 56 s
         with:
           images: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
       # The stack's connection limit, read outside the browser step's budget, where
@@ -749,9 +774,11 @@ jobs:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 73 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 27 s
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
@@ -759,6 +786,7 @@ jobs:
       - name: Download every leg's blob report
         id: download-blobs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 4 # 1.5 × 186 s
         with:
           pattern: ${{ inputs.job }}-blob-*
           path: ${{ runner.temp }}/blobs

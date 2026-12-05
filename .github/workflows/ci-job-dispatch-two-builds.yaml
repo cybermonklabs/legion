@@ -148,7 +148,7 @@ jobs:
       - id: checkout
         name: Check out the change, first try
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 62 s
         continue-on-error: true
         with:
           persist-credentials: false
@@ -184,11 +184,11 @@ jobs:
       - name: Check out again, after a first attempt that did not complete
         if: steps.checkout-cut.outputs.cut == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 58 s (actions/checkout, the spec's table)
         with:
           persist-credentials: false
       - name: Fetch main's history and the release tags, without their files
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 20 s
         env:
           STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, for gh-read.sh's ladder
         run: |
@@ -200,6 +200,7 @@ jobs:
           echo "$(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 3 # 1.5 × 105 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -208,9 +209,11 @@ jobs:
       - name: Install gotestsum
         if: inputs.dispatch_two_builds_go == 'true'
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 7 # 380 s + 1.5 × 16 s
       # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 8 # 1.5 × 305 s
         with:
           path: |
             ~/go/pkg/mod
@@ -218,6 +221,7 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 25 s
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
@@ -227,6 +231,7 @@ jobs:
       # carries, for the reader of this log.
       - name: Resolve the previous build's commit
         id: previous
+        timeout-minutes: 2 # 1.5 × 6 s
         env:
           PREVIOUS: ${{ inputs.previous }}
         run: |
@@ -246,6 +251,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the previous build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 27 s
         with:
           path: |
             ${{ runner.temp }}/dispatch-previous
@@ -254,6 +260,7 @@ jobs:
       # is. The runner context is not available in a job's env, so each step that reads the build's
       # directory names it in its own.
       - name: Build the previous build
+        timeout-minutes: 7 # 200 s + 1.5 × 118 s
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
@@ -267,6 +274,7 @@ jobs:
       # restore below and ci-caches.yaml's dispatch-builds job both key the entry on.
       - name: Resolve the first-rollout build's commit
         id: first-rollout
+        timeout-minutes: 2 # 1.5 × 6 s
         run: |
           resolved=$(packages/envoy/scripts/build-dispatch-build.sh --commit legion-envoy-v30.20.2 --resolve)
           if [[ "$resolved" != "$FIRST_ROLLOUT_COMMIT" ]]; then
@@ -278,18 +286,20 @@ jobs:
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the first-rollout build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 15 s
         with:
           path: |
             ${{ runner.temp }}/dispatch-first-rollout
           key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.first-rollout.outputs.commit }}
       - name: Build the first-rollout build
+        timeout-minutes: 6 # 200 s + 1.5 × 85 s
         env:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD"
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 5 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
@@ -347,7 +357,7 @@ jobs:
         # dispatch-browser-multiprocess job's step of the same name measured both and says so, and
         # with the apt work gone this step's removal of the runner image's chrome-stable apt
         # source goes with it. The 4-minute budget is that step's, for the same download.
-        timeout-minutes: 4
+        timeout-minutes: 4 # 1.5 × 121 s
         run: bunx playwright install chromium
         working-directory: packages/dispatch
       # The stack's connection limit, read outside the browser steps, where
@@ -476,7 +486,7 @@ jobs:
       - id: checkout
         name: Check out the change, first try
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 31 s
         continue-on-error: true
         with:
           persist-credentials: false
@@ -512,11 +522,11 @@ jobs:
       - name: Check out again, after a first attempt that did not complete
         if: steps.checkout-cut.outputs.cut == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 58 s (actions/checkout, the spec's table)
         with:
           persist-credentials: false
       - name: Fetch main's history and the release tags, without their files
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 16 s
         env:
           STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, for gh-read.sh's ladder
         run: |
@@ -528,6 +538,7 @@ jobs:
           echo "$(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 35 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -535,9 +546,11 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 7 # 380 s + 1.5 × 2 s
       # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 3 # 1.5 × 91 s
         with:
           path: |
             ~/go/pkg/mod
@@ -545,19 +558,21 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 7 s
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       - name: Run bun install --frozen-lockfile
         timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       # No cache: the head is a new commit in every run.
       - name: Build this tree as the previous build
+        timeout-minutes: 7 # 200 s + 1.5 × 111 s
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
         run: packages/envoy/scripts/build-dispatch-build.sh --commit HEAD --out "$DISPATCH_PREVIOUS_BUILD"
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}

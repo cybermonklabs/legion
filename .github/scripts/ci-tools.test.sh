@@ -770,6 +770,32 @@ check "and its record carries that bound and that row's own URL, so --max-time f
   "$(is "$other_ladder" "$(whole_record "$other_bound" "$base/$PLUGIN_ASSET_PATH")")"
 check "and neither fetch left a temporary file" "$(is "$(temporary_files)" "")"
 
+echo "case: CI_TOOLS_RETRY_WINDOW shortens the window a ladder starts new attempts in"
+# A step whose job's limit leaves no room for the whole 120 s sets a shorter window; the fetch is
+# the one above, so its record is that ladder with the step's window in place of 120.
+origin curl-window
+dest="$work/dest/curl-window"
+export CI_TOOLS_RETRY_WINDOW=45
+run ci_tools_fetch tarred "$dest"
+unset CI_TOOLS_RETRY_WINDOW
+check "the fetch exits 0" "$(is "$status" 0)"
+check "and its record is the pinned ladder with --retry-max-time 45" \
+  "$(is "$(recorded_ladder)" "$(whole_record "$bound" "$base/$ASSET_PATH" | sed 's/^120$/45/')")"
+
+echo "case: a CI_TOOLS_RETRY_WINDOW out of range is refused by name and makes no request"
+for window in 29 121 4m 045; do
+  origin "curl-window-$window"
+  dest="$work/dest/curl-window-$window"
+  export CI_TOOLS_RETRY_WINDOW=$window
+  run ci_tools_fetch tarred "$dest"
+  unset CI_TOOLS_RETRY_WINDOW
+  check "$window: the fetch fails" "$(is "$([ "$status" -ne 0 ] && echo failed)" failed)"
+  check "$window: names the variable, its value and the range" \
+    "$(contains "$out" "^ci-tools: CI_TOOLS_RETRY_WINDOW is '$window', and the window a ladder may start a new attempt in is a whole number of seconds from 30 to 120, so no request was made$")"
+  check "$window: no source was asked" "$(is "$(asked_for "$log" "/")" false)"
+  check "$window: and nothing was installed" "$(is "$(nothing_at "$dest")" true)"
+done
+
 echo "case: ghcr-mirror — the primary refuses and the copy serves the bytes"
 origin primary-refuses
 rm -- "$root/$ASSET_PATH"
