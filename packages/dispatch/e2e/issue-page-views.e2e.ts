@@ -5836,6 +5836,8 @@ interface TypefaceHold {
   /** When it let each held request go on, in ms on the requesting page's clock, rounded as
    *  `RowFrame.time` is, in the order they went. */
   readonly letThrough: readonly number[];
+  /** The rule it lets a held request go on by. */
+  readonly release: TypefaceRelease;
 }
 
 /** Holds each request of the typeface's file, while `holding` is on, until `release` lets it go
@@ -5843,7 +5845,7 @@ interface TypefaceHold {
 async function holdTypeface(page: Page, release: TypefaceRelease): Promise<TypefaceHold> {
   let held = 0;
   const letThrough: number[] = [];
-  const hold: TypefaceHold = { held: () => held, holding: false, letThrough };
+  const hold: TypefaceHold = { held: () => held, holding: false, letThrough, release };
   await page.route(TYPEFACE_FILE, async (route) => {
     if (hold.holding) {
       held += 1;
@@ -5885,19 +5887,52 @@ interface TypefaceLoad {
   readonly either: RowFrame | undefined;
 }
 
-/** One cold load of `view` for A31, its frames read once the typeface has arrived. */
+/** How long a load's wait for the typeface lasts past the latest its file may be held, in ms: the
+ *  file's fetch once let through, with room to spare, so no wait of the load ends while the file
+ *  may still be held. */
+const TYPEFACE_AFTER_HOLD_MS = 30_000;
+
+/** One cold load of `view` for A31, its frames read once the typeface has arrived and the load
+ *  has settled. `heldUpTo` is the latest the typeface's file may be held, in ms from the
+ *  navigation's start, 0 for a load whose file is not held. Until the typeface has arrived the
+ *  load waits for nothing else: the load event waits for a held file, and `openView`'s wait for
+ *  a quiet page counts it in flight and gives up after 30 s, before a hold of up to 60 s ends. */
 async function typefaceLoad(
   page: Page,
   seed: ViewsSeed,
   view: View,
-  where: string
+  where: string,
+  heldUpTo: number
 ): Promise<TypefaceLoad> {
-  await openView(page, seed, view);
+  const traffic = watchApiRequests(page);
+  await page.goto(presetPath(seed.key, view), { waitUntil: "commit" });
+  // The typeface arrives only once the route lets its file go, at `heldUpTo` at the latest.
   await expect
     .poll(() => page.evaluate((family) => document.fonts.check(`1em "${family}"`), TYPEFACE), {
       message: `${where}: document.fonts.check('1em "${TYPEFACE}"') never answered true once the file was let through`,
+      timeout: heldUpTo + TYPEFACE_AFTER_HOLD_MS,
     })
     .toBe(true);
+  // With the file through, the load settles as `openView`'s does: its reads go quiet, the page
+  // draws the view row's controls and the view's rows (a page that waits for the typeface only
+  // now), and the outline draws the rest of its rows, so the next load starts from a quiet page.
+  await expectLoadSettled(traffic);
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            window.__rowRecord?.frames.some(
+              (frame) => frame.controls.length > 0 && frame.rows > 0
+            ) === true
+        ),
+      {
+        message: `${where}: the view row's recorder held no frame with both the view row's controls and the view's rows within ${SEED_ROWS_MS} ms of the typeface's arrival`,
+        timeout: SEED_ROWS_MS,
+      }
+    )
+    .toBe(true);
+  await expectRowsDrawn(page, SEED_ROWS_MS);
   const { frames } = await viewRowRecord(page);
   return {
     arrived: frames.find((frame) => frame.fonts),
@@ -5924,7 +5959,7 @@ async function heldLoad(
 ): Promise<HeldLoad> {
   const heldBefore = hold.held();
   const wentBefore = hold.letThrough.length;
-  const load = await typefaceLoad(page, seed, view, where);
+  const load = await typefaceLoad(page, seed, view, where, hold.release.cap);
   return { ...load, held: hold.held() > heldBefore, letThrough: hold.letThrough[wentBefore] };
 }
 
@@ -6044,7 +6079,7 @@ test("A31 timed: with the typeface's file held well past 2 s after the navigatio
           hold.holding = false;
           for (let at = 1; at <= LOADS_EACH_WAY; at += 1) {
             const where = `${view} at ${sizeName(size)}, unheld load ${at}`;
-            const { both } = await typefaceLoad(page, seed, view, where);
+            const { both } = await typefaceLoad(page, seed, view, where, 0);
             if (both === undefined) {
               failures.push(
                 `${where}: no frame held both the view row's controls and the view's rows`
