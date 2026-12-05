@@ -43,6 +43,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -309,11 +310,12 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 // write, every unconfirmed approval of the repositories after it has its reviews marked unread,
 // and every link's read it did not end stays owed. Any other failure of one read leaves the other
 // reads to run. Run calls it under the lease; a caller that runs no Run, a test harness, may call
-// it directly.
+// it directly. Its calls to GitHub count under mergewindow.GitHubCaller.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
+	ctx = githubrate.WithCaller(ctx, mergewindow.GitHubCaller)
 	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
 	defer cancel()
 	var errs []error
@@ -412,11 +414,12 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...stri
 
 // Pass reads every repository once, within windowPassTimeout. A repository whose read
 // fails does not stop the others, except on a rate limit, which ends the pass (githubapp's
-// ledger records it).
+// ledger records it). Its calls to GitHub count under mergewindow.GitHubCaller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
+	ctx = githubrate.WithCaller(ctx, mergewindow.GitHubCaller)
 	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
 	defer cancel()
 	start := r.now()

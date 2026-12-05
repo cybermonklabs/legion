@@ -1,65 +1,3 @@
-// Package redeliver asks GitHub to redeliver the App webhook's failed deliveries.
-//
-// GitHub does not redeliver a webhook delivery the receiver failed: a delivery the Envoy
-// listener did not answer 2xx (starting up, a CI-store write that ran out of retries, a publish
-// NATS refused) or that GitHub could not complete (the listener down, a reply slower than ten
-// seconds) is lost to every consumer unless someone asks for it again. The sweep is GitHub's
-// documented remedy: list the App webhook's failed attempts, and redeliver each delivery that has
-// no answered attempt, through `POST /app/hook/deliveries/{id}/attempts`. A redelivery carries the
-// original X-GitHub-Delivery GUID, and the listener publishes GitHub envelopes under a JetStream
-// MsgId of that GUID's dedupe key, so asking again for a delivery that did reach the stream adds
-// nothing to it.
-//
-// A delivery is asked for again, on a doubling backoff, whatever status code its failed attempts
-// carry, until GitHub records an OK attempt for it or 72 hours have passed since the first failed
-// attempt the sweep saw: GitHub keeps a delivery 72 hours, and a 404 to the request says it no
-// longer has it.
-//
-// The listing takes every attempt and judges each GUID as GitHub's own redelivery script does: a
-// GUID with an OK attempt is delivered, whatever its failures, and every attempt whose status is
-// not OK is a failure. GitHub's status=failure filter takes only status codes from 400 to 599, and
-// nothing shows that GitHub gives an attempt that got no HTTP answer (a timeout, a refused or reset
-// connection) a code in that range.
-//
-// GitHub rate-limits the App: redelivery requests are paced (Sweeper.Pace), and a rate-limited
-// answer to any request stops the sweep, which then sends GitHub nothing until the time GitHub
-// gave, at least a minute doubled for every limit since a sweep last finished clear. That backoff
-// is the sweep's own scope (redeliveryScope) in the GitHub rate limits every Dispatch process
-// shares (githubapp/ratelimit), judged by the database's clock.
-//
-// The running sweep reads the deliveries it must decide from an index of its records, keyed by the
-// minute each next needs a sweep (index.go), rather than from every record the bucket holds, so
-// what one sweep costs follows what is due and not what three days of deliveries left behind. The
-// summary line's deliveries= counts the listing's deliveries and the ones the index says are due,
-// so a delivery waiting out its backoff outside the listing's window is not among them; waiting is
-// counted for a delivery the listing does return before its next request is due, for one whose
-// index entry is keyed to the sweep's own minute with its request later in that minute, since an
-// entry is keyed by the minute and a sweep's window reaches to its own (openDue), and for one
-// whose entry the sweep adopts because a build without the index rewrote its record: the sweep
-// gives that record an entry of its own and then waits out a request still ahead, from whatever
-// minute the adopted entry was keyed to (decide). A listed delivery whose GUID the bucket cannot
-// key is not among them either: it is left out of the sweep with a WARN line (keyRefusal).
-//
-// A delivery's GUID, event and action are GitHub's text, and so is every key that holds a GUID, so
-// each line and error of this package shows them as githubapp.ShownBody shows GitHub's text: whole
-// up to 512 runes, and past that its first 512 runes and its size. An error the bucket answered
-// quotes the key it refused. githubapp.ShownErr cuts such an error whole, as it cuts any other
-// error that quotes GitHub's text, with the size of the error's text (bucketErr). GitHub's
-// text in the errors of the GitHub calls (Sweeper.GitHub) reaches the sweep already cut by the
-// githubapp client, so the sweep shows those errors as they are:
-//
-//   - A refusal's body is cut alone, with the body's size.
-//   - A value an answer could not decode, in a time parse error or a JSON type error, is cut
-//     alone, with the value's size. The error still names the layout, or the field and the type.
-//     The reason of a time parse error quotes the text after a valid time, and it is cut alone
-//     too, with the reason's size.
-//   - A transport error cuts its URL, with the URL's size, and its cause. A line the cause quotes
-//     is cut with the cause's text, with the size of the cause's text.
-//   - githubapp.ShownErr answers no error longer than 4,414 bytes. An error whose text is still
-//     longer after the cuts above is cut whole, with the size of that text.
-//
-// Dispatch runs the sweep because it holds the App's private key, which the list and redeliver
-// endpoints require (they take only an App JWT).
 package redeliver
 
 import (
@@ -314,9 +252,9 @@ func (s *Sweeper) run(ctx context.Context, interval time.Duration, leases duty.L
 // sweep notes the failures only it can tell, a listing or a redelivery request GitHub refused
 // (Sweep, decide) and a rate limit that stopped the sweep (below). ctx is the context the lease
 // handed the pass, so a sweep this process's shutdown cut short records nothing. Begin also names
-// the read as the caller kind of the sweep's calls, which the rate reading would count them under
-// were any made with an installation token; the sweep's are the App's JWT's alone, which no
-// installation pays for.
+// the read as the caller kind of the sweep's calls, webhook_redelivery. The App's JWT signs every
+// one of them, so each counts under the App (githubrate.WithApp), in the process's App-JWT counts
+// and its GitHub series, and none in an installation's window of the rate reading's own counts.
 func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.WebhookRedelivery)
@@ -773,15 +711,17 @@ func (s *Sweeper) outcomeNotRecorded(claimedAt time.Time, decision Decision) {
 		append(s.attrs(decision), "outcome", string(decision.Outcome), "claim_expires_at", claimEndsAt(claimedAt).Format(time.RFC3339))...)
 }
 
-// undoClaim puts a delivery's record back as it was before this sweep claimed it, when the
-// request was never taken: nothing counts against the delivery.
+// undoClaim puts back the record this sweep read before it claimed the delivery, when the request
+// was never taken: nothing counts against the delivery. Where the claim was the delivery's first
+// write, that record is the zero record (readState), whose zero delivery leaves it not open.
 //
 // It is the one record write that leaves the index alone. The claim's write moved the delivery's
 // entry to the claim's own key and deleted the entry before it, so the record put back here keeps
-// the claim's key and this deletes nothing: the restored record is due now, and the claim's entry,
-// a claimDeadline after the claim, is what the sweep after this one finds it by. Deleting it here
-// would leave a delivery nothing looks at again until its failed attempt is listed, which for an
-// attempt already older than the window never happens.
+// the claim's key and this deletes nothing: a restored open record is due now, and the claim's
+// entry, a claimDeadline after the claim, is what the sweep after this one finds it by; the record
+// a first claim puts back is not open, so a sweep reads its entry as a stray (openDue). Deleting
+// the entry here would leave an open record nothing looks at again until its failed attempt is
+// listed, which for an attempt already older than the window never happens.
 func (s *Sweeper) undoClaim(guid string, before record, claim record, claimRevision uint64, decision Decision) {
 	before.Pending = claim.Pending
 	_, written, err := s.putRecord(guid, before, claimRevision)

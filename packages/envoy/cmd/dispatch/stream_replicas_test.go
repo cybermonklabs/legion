@@ -196,7 +196,7 @@ func startDispatchNATS(t *testing.T, urls []string, overrides map[string]string)
 	app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
 	// The store only carries the GitHub rate limits a send reads; nothing here sends, and the
 	// bucket this opens reads none, so an empty one is every database this needs.
-	sweeper, err := webhookSweeper(client, &store.Store{}, app, "", resolveWith(t, overrides).NATSReplicas)
+	sweeper, err := webhookSweeper(client, &store.Store{}, app, "", resolveWith(t, overrides).NATSReplicas, nil)
 	if err != nil {
 		return err
 	}

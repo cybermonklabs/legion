@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -45,6 +46,13 @@ const (
 	// build from a changed checkout, has only this and conflicts.MethodVersion to tell it apart.
 	verdictRules = 1
 )
+
+// GitHubCaller is the caller kind of every call to GitHub the merge window makes
+// (githubrate.WithCaller): the evaluator's, which pass tags as it starts, and the merge window
+// reconcile's, which delivery.WindowReconcile's Pass and Refresh tag, so the rate reading and the
+// GitHub series on /metrics count the window's check-run writes and their reads with the
+// reconcile's calls and apart from every other caller's.
+const GitHubCaller = "merge_window"
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
 var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
@@ -126,6 +134,7 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 }
 
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
+	ctx = githubrate.WithCaller(ctx, GitHubCaller)
 	now := e.clock().Now()
 	next := now.Add(PassInterval)
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
