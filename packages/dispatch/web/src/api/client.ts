@@ -30,10 +30,8 @@ import {
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
   DISPATCH_UPLOAD_SOURCE_FIELD,
-  DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
-import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -50,6 +48,7 @@ import {
   routeUrl,
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
+import { type ReadRequestContext, type WebReadKind, webRequestHeaders } from "./request-context";
 
 import type {
   ArtifactVersionContent,
@@ -985,12 +984,27 @@ function watchBody(response: Response, arrived: () => void): Response {
 export class DispatchApiClient {
   /** `upload` is the transport of a multipart form; left out, it goes by `fetchImpl`, which
    *  reports no upload progress, so an upload's deadline then runs from its send. `wait` is how
-   *  a no-route retry waits (`answered`). */
+   *  a no-route retry waits (`answered`). `readContext` is the purpose every read made through
+   *  this client names (`reading`); a client made with none names `initial` (`answered`). */
   constructor(
     private readonly fetchImpl: FetchImplementation,
     private readonly upload?: UploadImplementation,
-    private readonly wait: Sleep = sleep
+    private readonly wait: Sleep = sleep,
+    private readonly readContext?: ReadRequestContext
   ) {}
+
+  /** A client over this one's transports and wait whose reads name `context`'s purpose. This
+   *  client is left as it was, and so is the new one whatever the caller does with `context`
+   *  afterwards: the new client keeps a frozen copy of it. Its writes name `write`, as every
+   *  client's do. */
+  reading(context: ReadRequestContext): DispatchApiClient {
+    return new DispatchApiClient(
+      this.fetchImpl,
+      this.upload,
+      this.wait,
+      Object.freeze({ ...context })
+    );
+  }
 
   /** One request to Dispatch, answered with what `read` makes of its response. It is held to a
    *  deadline on Dispatch's silence - `deadlineMs`, or `REQUEST_DEADLINE_MS` for a GET that names
@@ -1048,8 +1062,8 @@ export class DispatchApiClient {
    *  could not be.
    *
    *  A no-route answer is sent again after each of `NO_ROUTE_RETRY_DELAYS_MS`, with the same
-   *  `init`, so the same body: while a release rolls out, the next attempt may reach the build
-   *  that serves the route. After the last attempt it throws
+   *  `init`, so the same body and the same headers: while a release rolls out, the next attempt
+   *  may reach the build that serves the route. After the last attempt it throws
    *  `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of `init.signal` during a wait - the caller's,
    *  or the deadline's - rejects at once with the abort's reason and sends nothing more. */
   private answered(
@@ -1060,18 +1074,22 @@ export class DispatchApiClient {
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
-    // sends it, and no other client's bytes change. It also names the page's build, which
-    // Dispatch writes on the request's log line and grants nothing by; a page with no build names
-    // none.
-    const build = runningBuild();
+    // sends it, and no other client's bytes change. It also names the page's build, its browser,
+    // its tab and what the request is for (`webRequestHeaders`), which Dispatch writes on the
+    // request's log line and grants nothing by, on every attempt: the fetch or the upload, and
+    // each no-route retry of it. A request that is not a GET is a write - every one `send` makes,
+    // and `logout` - and names `write`. A read names the purpose of this client's read context
+    // (`reading`). A client made with none names `initial`, the purpose of the page-load reads
+    // every read was taken for before reads named their own, until every read is made through a
+    // client bound to its context.
+    const kind: WebReadKind =
+      (init.method ?? "GET").toUpperCase() === "GET"
+        ? (this.readContext?.purpose ?? "initial")
+        : "write";
     const sent = {
       credentials: "same-origin",
       ...init,
-      headers: [
-        ...new Headers(init.headers),
-        ["Dispatch-Trees", "1"],
-        ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
-      ],
+      headers: [...new Headers(init.headers), ["Dispatch-Trees", "1"], ...webRequestHeaders(kind)],
     } satisfies RequestInit;
     const progress = (part?: UploadProgress) => {
       arrived?.();

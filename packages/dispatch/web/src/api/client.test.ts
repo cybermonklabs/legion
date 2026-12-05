@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
 import { runningPage } from "../__tests__/running-page";
+import { deploymentChanged } from "../features/shell/DeploymentResilience";
 import {
   ApiError,
   createApiClient,
@@ -9,6 +10,12 @@ import {
   isNoRoute,
   type UploadImplementation,
 } from "./client";
+import {
+  type ReadPurpose,
+  type WebReadKind,
+  webBrowserIdentifier,
+  webTabIdentifier,
+} from "./request-context";
 
 // While a release rolls out, an older Dispatch process answers a route only the newer build serves
 // with this 404. No handler ran, so the page sends the request again, and the next attempt may
@@ -163,46 +170,152 @@ test("a request aborted during a no-route wait rejects at once with the abort an
   expect(stub.requests).toHaveLength(1);
 });
 
-// Every request the page makes names its build, so Dispatch's request log tells the requests of
-// a tab of one build from another's: a read, a write, a write answered with no route and sent
-// again, and an upload, which goes through the upload transport rather than fetch.
-test("every request names the page's entry chunk in Dispatch-Web-Build", async () => {
+/** What a request names of the page, by header as Dispatch reads it, each absent one `null`. */
+function attribution(init: RequestInit | undefined): Record<string, string | null> {
+  const headers = new Headers(init?.headers);
+  return Object.fromEntries(
+    ["Dispatch-Web-Build", "Dispatch-Web-Browser", "Dispatch-Web-Tab", "Dispatch-Web-Read"].map(
+      (name) => [name, headers.get(name)]
+    )
+  );
+}
+
+/** What a request of this page names: its build, this browser and this tab (the page's own
+ *  identifiers, `request-context.ts`), and `read`. */
+function named(read: WebReadKind, build: string | null): Record<string, string | null> {
+  return {
+    "Dispatch-Web-Build": build,
+    "Dispatch-Web-Browser": webBrowserIdentifier(),
+    "Dispatch-Web-Tab": webTabIdentifier(),
+    "Dispatch-Web-Read": read,
+  };
+}
+
+/** An upload transport that answers each upload as a stored artifact, recording what it was
+ *  handed. */
+function recordedUpload(): {
+  upload: UploadImplementation;
+  uploads: { path: string; init: RequestInit }[];
+} {
+  const uploads: { path: string; init: RequestInit }[] = [];
+  return {
+    upload: async (path, init) => {
+      uploads.push({ path, init });
+      return Response.json(
+        { artifact: { id: "artifact-1", issue_key: "CORE-1", name: "notes.md", slug: "notes-md" } },
+        { status: 201 }
+      );
+    },
+    uploads,
+  };
+}
+
+const notes = () => new File(["# Notes\n"], "notes.md", { type: "text/markdown" });
+
+// Every physical attempt the page makes names its build, its browser, its tab and what it is for,
+// so Dispatch's request line tells one browser's and one tab's requests from another's, and a
+// person's reads from the page's own: a read, a write answered with no route and the attempt that
+// sends it again, an upload, which goes through the upload transport rather than fetch, and the
+// deployment builds check, which the shell sends with `fetch` itself.
+test("every request names the build, the browser, the tab and its read", async () => {
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
     () => noRoute("POST", "/api/v1/issues"),
     () => Response.json({ key: "CORE-1" }, { status: 201 }),
   ]);
-  const uploads: RequestInit[] = [];
-  const upload: UploadImplementation = async (_path, init) => {
-    uploads.push(init);
-    return Response.json(
-      { artifact: { id: "artifact-1", issue_key: "CORE-1", name: "notes.md", slug: "notes-md" } },
-      { status: 201 }
+  const { upload, uploads } = recordedUpload();
+  function answerBuilds(): Promise<Response> {
+    return Promise.resolve(
+      Response.json({ serving: "/assets/index-current.js", live: ["/assets/index-current.js"] })
     );
-  };
+  }
+  answerBuilds.preconnect = () => {};
+  const builds = spyOn(globalThis, "fetch").mockImplementation(answerBuilds);
   const api = createApiClient(stub.fetch, upload, recordedSleep().sleep);
   try {
     await api.whoAmI();
     await api.createIssue({ project: "CORE", title: "Ship the widgets" }, { key: "write-1" });
     await api.uploadArtifact(
       { issue: "CORE-1" },
-      { file: new File(["# Notes\n"], "notes.md", { type: "text/markdown" }), name: "notes.md" },
+      { file: notes(), name: "notes.md" },
       { key: "upload-1" }
     );
-    expect(
-      [...stub.requests.map((request) => request.init), ...uploads].map((init) =>
-        new Headers(init?.headers).get("Dispatch-Web-Build")
-      )
-    ).toEqual([
-      "/assets/index-current.js",
-      "/assets/index-current.js",
-      "/assets/index-current.js",
-      "/assets/index-current.js",
+    expect(await deploymentChanged()).toBe(false);
+    const build = "/assets/index-current.js";
+    expect([
+      ...stub.requests.map(({ init, path }) => [path, attribution(init)]),
+      ...uploads.map(({ init, path }) => [`upload ${path}`, attribution(init)]),
+      ...builds.mock.calls.map(([input, init]) => [String(input), attribution(init)]),
+    ]).toEqual([
+      ["/auth/whoami", named("initial", build)],
+      ["/api/v1/issues", named("write", build)],
+      ["/api/v1/issues", named("write", build)],
+      ["upload /api/v1/issues/CORE-1/artifacts", named("write", build)],
+      ["/api/v1/dashboard/builds", named("background", build)],
     ]);
   } finally {
+    builds.mockRestore();
     script.remove();
   }
+});
+
+// A client carries the read context its reads name (`reading`), and a client bound to another is
+// another client over the same transports and the same wait: the client it was made from, and
+// what the caller handed it, change nothing of it afterwards. A read through a client bound to
+// no context names `initial`. A write names `write` whatever context its client carries.
+test("an initial, an interactive, a background and a write read each name their own purpose", async () => {
+  const whoAmI = () => Response.json({ event_head: "0", kind: "user", login: "alice" });
+  const stub = scriptedFetch([
+    whoAmI,
+    whoAmI,
+    whoAmI,
+    () => noRoute("GET", "/auth/whoami"),
+    whoAmI,
+    () => Response.json({ key: "CORE-1" }, { status: 201 }),
+    whoAmI,
+  ]);
+  const wait = recordedSleep();
+  const { upload, uploads } = recordedUpload();
+  const api = createApiClient(stub.fetch, upload, wait.sleep);
+  const context: { purpose: ReadPurpose } = { purpose: "interactive" };
+  const interactive = api.reading(context);
+  context.purpose = "background";
+  const background = interactive.reading({ purpose: "background" });
+
+  await api.whoAmI();
+  await api.reading({ purpose: "initial" }).whoAmI();
+  await interactive.whoAmI();
+  await background.whoAmI();
+  await background.createIssue({ project: "CORE", title: "Ship the widgets" }, { key: "write-1" });
+  await background.uploadArtifact(
+    { issue: "CORE-1" },
+    { file: notes(), name: "notes.md" },
+    {
+      key: "upload-1",
+    }
+  );
+  await api.whoAmI();
+
+  expect(interactive).not.toBe(api);
+  expect(
+    [...stub.requests.map(({ init }) => init), ...uploads.map(({ init }) => init)].map(
+      (init) => attribution(init)["Dispatch-Web-Read"]
+    )
+  ).toEqual([
+    "initial",
+    "initial",
+    "interactive",
+    // The background read's no-route answer and the attempt that sends it again, after the wait
+    // of the client it was made from.
+    "background",
+    "background",
+    "write",
+    "initial",
+    // The upload, through the upload transport of the client it was made from.
+    "write",
+  ]);
+  expect(wait.waits).toHaveLength(1);
 });
 
 // A page that names no entry chunk and has no build id - bun's test runner defines none - names no

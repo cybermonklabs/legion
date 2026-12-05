@@ -22,8 +22,20 @@ import {
   type UploadImplementation,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
+import { type WebReadKind, webBrowserIdentifier, webTabIdentifier } from "../api/request-context";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+
+/** The pairs every request names of the page last (`webRequestHeaders`), as `answered` hands
+ *  them to the transport: this browser, this tab and `read`. A row's page names no build: bun's
+ *  test runner defines none, and no row here draws an entry chunk. */
+function attributionPairs(read: WebReadKind): [string, string][] {
+  return [
+    ["Dispatch-Web-Browser", webBrowserIdentifier()],
+    ["Dispatch-Web-Tab", webTabIdentifier()],
+    ["Dispatch-Web-Read", read],
+  ];
+}
 
 interface RecordedRequest {
   body?: BodyInit | null;
@@ -742,12 +754,14 @@ test("API client sends inline artifacts as JSON", async () => {
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
   ]);
   // Every request the page makes carries `Dispatch-Trees: 1`, which is how the server is asked
-  // for the reading it made of each stored text in its answer (`api/display_trees.go`); the
-  // headers reach `fetch` as the pairs `answered` builds.
+  // for the reading it made of each stored text in its answer (`api/display_trees.go`), and then
+  // what it names of the page, a write here; the headers reach `fetch` as the pairs `answered`
+  // builds.
   expect(stub.requests[0]?.init?.headers).toEqual([
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
+    ...attributionPairs("write"),
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     content: "# Draft",
@@ -768,16 +782,18 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   // The page reads each ask's state and answer from a text route's `asks`, so its reads of those
   // routes send `Dispatch-Asks: 1` and are served markdown with none of an ask block's
   // server-owned attributes (`contracts.DispatchAsksHeader`, generated from
-  // `DISPATCH_ASKS_HEADER`); no other read sends it.
+  // `DISPATCH_ASKS_HEADER`); no other read sends it. Each read names the page after, read through
+  // a client bound to no read context, so `initial`.
   const readsAsks: [string, string][] = [
     ["Dispatch-Asks", "1"],
     ["Dispatch-Trees", "1"],
+    ...attributionPairs("initial"),
   ];
   expect(stub.requests.map(({ init, path }) => [path, init?.headers])).toEqual([
     ["/api/v1/artifacts/artifact-1/text", readsAsks],
     ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
     ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
-    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"]]],
+    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"], ...attributionPairs("initial")]],
   ]);
 });
 
@@ -1364,7 +1380,8 @@ test("a PUT or a DELETE without its press's bounds does not type-check", () => {
 });
 
 /** The client's own plumbing, which every write method goes through and which takes no argument a
- *  census could fill: not a write a page makes. */
+ *  census could fill: not a write a page makes. `reading` is here too: it makes no request, and
+ *  hands back another client, whose methods are these same ones. */
 const CLIENT_PLUMBING = new Set([
   "constructor",
   "exchange",
@@ -1377,6 +1394,7 @@ const CLIENT_PLUMBING = new Set([
   "remove",
   "read",
   "patch",
+  "reading",
 ]);
 
 /** The one write Dispatch's keyed layer does not take, and so the one the page makes outside the

@@ -10,6 +10,7 @@ import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visib
 import { runningPage } from "../../__tests__/running-page";
 import { api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import { webBrowserIdentifier, webTabIdentifier } from "../../api/request-context";
 import { CreateIssueDialog } from "../issue/CreateIssueDialog";
 import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -501,6 +502,23 @@ async function settleCheck(): Promise<void> {
   await tick(50, 10);
 }
 
+/** What the deployment check named of the page on the request `init` it sent: `build`, this
+ *  browser and this tab, and that no one asked for the check at that moment (`background`). */
+function namedByTheCheck(init: RequestInit | undefined, build: string): void {
+  const headers = new Headers(init?.headers);
+  expect({
+    build: headers.get("Dispatch-Web-Build"),
+    browser: headers.get("Dispatch-Web-Browser"),
+    tab: headers.get("Dispatch-Web-Tab"),
+    read: headers.get("Dispatch-Web-Read"),
+  }).toEqual({
+    build,
+    browser: webBrowserIdentifier(),
+    tab: webTabIdentifier(),
+    read: "background",
+  });
+}
+
 test("shows a reloadable update notice when one build other than the tab's is live", async () => {
   const user = userEvent.setup();
   const currentScript = runningPage("/assets/index-current.js");
@@ -522,9 +540,10 @@ test("shows a reloadable update notice when one build other than the tab's is li
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
       cache: "no-store",
-      headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
+      headers: expect.any(Headers),
       signal: expect.any(AbortSignal),
     });
+    namedByTheCheck(fetch.mock.calls[0]?.[1], "/assets/index-current.js");
 
     await user.click(screen.getByRole("button", { name: "Reload" }));
     expect(reload).toHaveBeenCalledTimes(1);
@@ -856,9 +875,10 @@ for (const [when, builds] of noNotice) {
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
         cache: "no-store",
-        headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
+        headers: expect.any(Headers),
         signal: expect.any(AbortSignal),
       });
+      namedByTheCheck(fetch.mock.calls[0]?.[1], "/assets/index-current.js");
     } finally {
       realClock();
       fetch.mockRestore();
@@ -893,9 +913,10 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     ).not.toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
       cache: "no-store",
-      headers: { "Dispatch-Web-Build": "dev-build" },
+      headers: expect.any(Headers),
       signal: expect.any(AbortSignal),
     });
+    namedByTheCheck(fetch.mock.calls[0]?.[1], "dev-build");
   } finally {
     realClock();
     fetch.mockRestore();

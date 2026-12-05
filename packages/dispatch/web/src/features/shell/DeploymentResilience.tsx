@@ -1,12 +1,10 @@
-import {
-  DASHBOARD_ENTRY_CHUNK_PATTERN,
-  DISPATCH_WEB_BUILD_HEADER,
-} from "@legion/contracts/dispatch-api-limits";
+import { DASHBOARD_ENTRY_CHUNK_PATTERN } from "@legion/contracts/dispatch-api-limits";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeReload } from "../../api/event-compatibility";
+import { webRequestHeaders } from "../../api/request-context";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderStrong,
@@ -63,15 +61,18 @@ declare global {
 // and a network failure, which rejects and which the caller swallows. A page that names no entry
 // chunk offers nothing either: the build ID it falls back to (`runningBuild`) is never a live entry
 // path, so under `bun run dev` every focus would offer a reload. The check names the page's build,
-// as every request of the page does (`DispatchApiClient.answered`).
+// its browser and its tab, as every request of the page does (`DispatchApiClient.answered`), and
+// names itself `background`: the shell sends it as the tab regains focus, at most once a minute,
+// and no one asked for it. It is exported for the row of `api/client.test.ts` that holds what
+// every request names.
 //
 // The request is held to the read deadline, its body included, so a check Dispatch never answers
 // gives up rather than holding one of the browser's few connections to it for good (INFRA-258).
-async function deploymentChanged(): Promise<boolean> {
+export async function deploymentChanged(): Promise<boolean> {
   const running = runningBuild();
   const response = await fetch(DASHBOARD_BUILDS_PATH, {
     cache: "no-store",
-    ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
+    headers: webRequestHeaders("background"),
     signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
   });
   if (response.status !== 200) {

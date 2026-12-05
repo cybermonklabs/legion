@@ -31,6 +31,7 @@ import {
   useLiveSocketPill,
 } from "./live-socket";
 import { refreshQueries } from "./query-refresh";
+import { webBrowserIdentifier, webSocketParameters, webTabIdentifier } from "./request-context";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -200,7 +201,9 @@ test("the snapshot is written with setQueryData and resolves the first load", as
   try {
     const { socket, sub } = await opened();
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    expect(socket.url).toBe(`${protocol}//${window.location.host}/ws/live`);
+    expect(socket.url).toBe(
+      `${protocol}//${window.location.host}/ws/live?${new URLSearchParams(webSocketParameters())}`
+    );
     expect(socket.subscribed("timeline")).toEqual({ type: "subscribe", sub, view });
 
     socket.receive(snapshot(sub));
@@ -985,16 +988,38 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
   }
 });
 
-// A browser sets no header on a websocket, so the socket names the page's build in its address,
-// which is how Dispatch tells a socket of one build from another's.
-test("the socket names the page's entry chunk in its address", async () => {
+// A browser sets no header on a websocket, so the socket names the page's build, its browser and
+// its tab in its address, on its first connect and on each reconnect, which is how Dispatch tells
+// a socket of one build, browser and tab from another's.
+test("the socket address names the build, the browser and the tab, and so does every reconnect", () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0.5);
   const script = runningPage("/assets/index-current.js");
   const stop = live.subscribeEvents(eventFeed().handlers);
   try {
-    const address = new URL(sockets.latest().url);
-    expect(address.pathname).toBe("/ws/live");
-    expect(address.searchParams.get("web_build")).toBe("/assets/index-current.js");
+    sockets.latest().open();
+    startFeed(sockets.latest());
+    // Dispatch restarts: the page reopens within the first attempt's spread.
+    sockets.latest().drop(1012);
+    jest.advanceTimersByTime(1_000);
+    expect(sockets.sockets).toHaveLength(2);
+    expect(
+      sockets.sockets.map((socket) => {
+        const address = new URL(socket.url);
+        return [address.pathname, Object.fromEntries(address.searchParams)];
+      })
+    ).toEqual(
+      Array.from({ length: 2 }, () => [
+        "/ws/live",
+        {
+          web_browser: webBrowserIdentifier(),
+          web_build: "/assets/index-current.js",
+          web_tab: webTabIdentifier(),
+        },
+      ])
+    );
   } finally {
+    random.mockRestore();
     stop();
     script.remove();
   }

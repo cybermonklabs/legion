@@ -4,6 +4,7 @@ import type { Awareness } from "y-protocols/awareness";
 import type { Doc } from "yjs";
 
 import { reconnectDelayMs } from "../../api/live-socket";
+import { webSocketParameters } from "../../api/request-context";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { PendingState, PendingSync } from "./pending-sync";
 
@@ -170,12 +171,16 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
         }
       }
     };
-    // The server decides admission from these when it accepts the socket. A server that predates
-    // `schema_creatable` ignores that parameter.
+    // The server decides admission from the two schema versions when it accepts the socket. A
+    // server that predates `schema_creatable` ignores that parameter. The rest name the page's
+    // build, its browser and its tab (`webSocketParameters`), as the live socket's address does,
+    // since a browser sets no header on a websocket; the provider sends the same parameters on
+    // each socket it opens, a reconnect's included.
     const websocket = new HocuspocusProviderWebsocket({
       WebSocketPolyfill,
       connect: false,
       parameters: {
+        ...webSocketParameters(),
         schema_creatable: callbacks.schemaCreatable,
         schema_version: callbacks.schemaVersion,
       },
