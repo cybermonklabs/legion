@@ -543,11 +543,9 @@ func TestARenamedPathIsReadAsItsNewPath(t *testing.T) {
 		path+": "+leakguardtest.WordPathClass, path+": "+leakguardtest.WordClass)
 }
 
-// A path that holds a space is reported as itself. git ends the "+++" line that names such a path
-// with a tab, which is no part of the path; where the path also holds a byte git quotes, a tab of
-// its own here, git writes it C-quoted with its b/ prefix inside the quotes, and the report names
-// the path itself, as it names any label (shownText, which writes the tab as `\t`), not that
-// quoted form.
+// A path that holds a space is reported as itself. The path comes from diff-tree's -z listing as
+// git writes it, a space and a tab of its own included, with no quoting, and the report names the
+// path itself, as it names any label (shownText, which writes the tab as `\t`).
 func TestAPathWithASpaceIsReportedAsItself(t *testing.T) {
 	push := aPushOf(t, map[string]string{
 		"a named file.md":     "the runner answers at " + leakguardtest.RulesHost + "\n",
