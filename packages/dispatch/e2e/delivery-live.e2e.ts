@@ -258,8 +258,11 @@ async function deliveryRequest(page: Page, path: string): Promise<unknown> {
   return response.json();
 }
 
-// @pr: Live delivery: a merge reaches the open page over the socket, with no delivery GET behind it.
-test("a merge appears without a reload, and the page issues no delivery GET @pr", async ({
+// Off the pull-request lane, which keeps inside its budget
+// (e2e/__tests__/pull-request-lane.test.ts): the resume row below keeps there a merge reaching
+// the open page over the socket with no reload, and this row's own claim, that the tab sends no
+// GET of a route its views mirror, runs at the merge queue and the nightly.
+test("a merge appears without a reload, and the page issues no delivery GET", async ({
   browser,
 }, testInfo) => {
   await seedDeliveryFixture();

@@ -1307,7 +1307,7 @@
         "a person's message to a role with no entry, of a project that answers, is kept for the role's first session": 1.83
       },
       "delivery-live.e2e.ts": {
-        "a merge appears without a reload, and the page issues no delivery GET @pr": 1.75,
+        "a merge appears without a reload, and the page issues no delivery GET": 1.75,
         "a production job's success shows the deploy before its run ends": 1.76,
         "a reconcile-style re-write sends no frame": 1.91,
         "after every socket is dropped, the page resumes and equals the GET answer @pr": 1.99,
