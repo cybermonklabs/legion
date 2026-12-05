@@ -87,6 +87,33 @@ test("a sublist that opens with words stays on the line after its parent's words
   expect(saved).toMatch(/^[-*+] Parent\n[ \t]+[-*+] Child\n$/);
 });
 
+// An empty item whose content starts on the next line holds its sublist there with no blank line:
+// CommonMark lets a list item begin with at most one blank line, so `-` then a blank line ends the
+// item, and the marker after it reads back as the next item of the outer list, not as its child.
+for (const markdown of ["- A\n-\n  -\n", "- A\n-\n  1.\n", "-\n  -\n    -\n", "> - A\n> -\n>   -\n"]) {
+  test(`a sublist under an empty item stays nested: ${JSON.stringify(markdown)}`, async () => {
+    const engine = await createHeadlessProof();
+    // Node types and text alone: each parse draws new block ids.
+    type Shape = { readonly type: string; readonly text?: string; readonly content?: Shape[] };
+    const strip = ({ type, text, content }: Shape): Shape => ({
+      type,
+      ...(text === undefined ? {} : { text }),
+      ...(content === undefined ? {} : { content: content.map(strip) }),
+    });
+    const shape = (doc: { toJSON(): unknown }) => JSON.stringify(strip(doc.toJSON() as Shape));
+    const read = engine.parseMarkdown(markdown);
+    const saved = engine.serializeMarkdown(read);
+    expect(shape(engine.parseMarkdown(saved))).toBe(shape(read));
+    await withMarksEditor(
+      markdown,
+      ({ handle }) => {
+        expect(shape(engine.parseMarkdown(handle.getMarkdown()))).toBe(shape(read));
+      },
+      { proofMarks: false }
+    );
+  });
+}
+
 test("authored HTML inside a list is not stripped by the empty-item serializer", async () => {
   await withMarksEditor("- Authored <br /> text\n- Target\n", ({ handle }) => {
     expect(handle.getMarkdown()).toContain("Authored <br /> text");

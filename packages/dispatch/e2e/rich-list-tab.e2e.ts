@@ -230,3 +230,37 @@ test("a priority description reopens a nested empty item under its parent", asyn
   expect(await listItems(editor)).toEqual(nested);
   await expect(editor.locator("h1, h2, h3, h4, h5, h6")).toHaveCount(0);
 });
+
+// SLOW(>=2s): Clears the words of a real priority description's parent item, saves and reopens it.
+// The sub-item stays the child of the emptied item: the saved Markdown must not end that item
+// with a blank line, after which CommonMark reads the sub-item as the next item of the outer list.
+test("a priority description keeps a sub-item under its emptied parent", async ({ page }) => {
+  const priority = await createPriority({
+    description: "- A\n",
+    owner: "alice",
+    title: "Emptied parent",
+  });
+  await page.goto(`/priorities/${priority.id}`);
+  const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+  await expect(editor).toContainText("A");
+  await placeCaretIn(editor, "after", "A");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("B");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await placeCaretIn(editor, "after", "B");
+  await page.keyboard.press("Backspace");
+  const emptied: Item[] = [
+    ["A", null],
+    ["", null],
+    ["", ""],
+  ];
+  expect(await listItems(editor)).toEqual(emptied);
+  await editor.blur();
+  const stored = () => storedDescription(priority.id);
+  await expect.poll(stored).not.toBe("- A\n");
+  expect(markdownItems(await stored())).toEqual(emptied);
+  await page.reload();
+  await expect(editor).toContainText("A");
+  expect(await listItems(editor)).toEqual(emptied);
+});
