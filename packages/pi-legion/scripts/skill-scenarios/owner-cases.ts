@@ -388,6 +388,20 @@ export function brokenPointers(writes: readonly AnsweredWriteLine[]): BrokenPoin
   }
   return [...broken.values()];
 }
+/** How many filings of `writes` the replay stand-in stored without Dispatch's near-copy check
+ * (replay-writes.ts): each `POST /api/v1/issues` it answered with a 2xx, a child's among them.
+ * Dispatch answers a filing 409 POSSIBLE_DUPLICATE after a search of every issue of the project,
+ * which no capture can answer, so the stand-in makes no such refusal. */
+export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
+  return writes.filter(
+    (write) =>
+      write.answered &&
+      write.method === "POST" &&
+      write.path.split("?")[0] === "/api/v1/issues" &&
+      write.status >= 200 &&
+      write.status < 300
+  ).length;
+}
 /** The plan of each planned issue: its newest plan write, in the order of the case's plans. */
 export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite> {
   const writes = planWrites(evidence);

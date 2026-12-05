@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { AnsweredWriteLine, DispatchReadLine, ReplayWriteLine } from "./owner-cases-contracts";
+import {
+  AnsweredWriteLine,
+  DispatchReadLine,
+  OwnerCase,
+  OwnerCasesRun,
+  ReplayWriteLine,
+} from "./owner-cases-contracts";
 import {
   CellLine,
   type ClausePass,
@@ -523,9 +529,13 @@ const OWNER_CASES_ROW = {
   noRoute: [],
   refusedWrites: [],
   dispatchRefusals: [],
+  commit: "a".repeat(40),
   parser: "a".repeat(40),
+  glue: "writeHandlerError(w, r, err)",
+  between: null,
   ownerTextReads: [],
   brokenPointers: [],
+  uncheckedFilings: 0,
 };
 
 // Catches: a split read as a pass, a fail or pending in its run's verdict; a failed or pending
@@ -786,6 +796,10 @@ test("the replay's read and write rows parse with and without the answered case'
     parsing({
       "a read of a case whose writes are not answered": [DispatchReadLine, read],
       "a read the run's writes served": [DispatchReadLine, { ...read, from: "writes" }],
+      "a read of a captured document's blocks the parser answered": [
+        DispatchReadLine,
+        { ...read, from: "parser" },
+      ],
       "a read of the run's own session": [DispatchReadLine, { ...read, from: "session" }],
       "a read of a withheld document": [
         DispatchReadLine,
@@ -811,6 +825,7 @@ test("the replay's read and write rows parse with and without the answered case'
   ).toEqual([
     "a read of a case whose writes are not answered",
     "a read the run's writes served",
+    "a read of a captured document's blocks the parser answered",
     "a read of the run's own session",
     "a read of a withheld document",
     "a round trip",
@@ -898,9 +913,13 @@ test("the replay's read and write rows parse with and without the answered case'
     withheld: [],
     noRoute: [],
     dispatchRefusals: [],
+    commit: "a".repeat(40),
     parser: "a".repeat(40),
+    glue: "writeHandlerError(w, r, err)",
+    between: null,
     ownerTextReads: [],
     brokenPointers: [],
+    uncheckedFilings: 0,
   };
   const refused = { method: "POST", path: write.path, reason };
   expect(
@@ -979,6 +998,137 @@ test("the replay's read and write rows parse with and without the answered case'
     "an owner-cases row with its withheld reads",
     "an owner-cases row with its writes Dispatch's own code refused",
   ]);
+});
+
+// Catches: a record of a replayed run that does not name its parser as the rebuild built it taken:
+// a row or a case.json with no case's commit, no glue's form or no commits between; a glue's form
+// no build takes; commits between named for a parser of the case's own commit, a commit named
+// twice among them, or one that is no commit; a row with no count of the filings the stand-in
+// stored without Dispatch's near-copy check, or one that is no count; an owner-walk row that
+// carries either; a score whose records break the same rules; or a case's entry that names no
+// parser commit, not even null, or names one short.
+test("a replayed run names its parser's commits and glue as the rebuild built it, and counts the filings stored unchecked", () => {
+  const later = "b".repeat(40);
+  const between = [later, "c".repeat(40)];
+  const atLater = { parser: later, glue: "writeHandlerError(w, err)", between };
+  const score = {
+    run: OWNER_CASES_ROW.run,
+    clauses: [clause("read", true)],
+    reported: [],
+    reach: [],
+    commit: OWNER_CASES_ROW.commit,
+    parser: OWNER_CASES_ROW.parser,
+    between: null,
+    uncheckedFilings: 2,
+  };
+  const caseRun = {
+    id: "infra5908",
+    issue: "INFRA-5908",
+    kind: "root",
+    set: "twelve",
+    arm: "h",
+    family: "claude",
+    at: AT,
+    commit: OWNER_CASES_ROW.commit,
+    parser: OWNER_CASES_ROW.parser,
+    glue: OWNER_CASES_ROW.glue,
+    between: null,
+    fact: null,
+  };
+  const entry = {
+    case: "infra5908",
+    issue: "INFRA-5908",
+    owner: "INFRA-5908",
+    tree: "INFRA-5768",
+    plans: ["INFRA-5908", "INFRA-5909"],
+    kind: "child",
+    set: "twelve",
+    parser: null,
+  };
+  expect(
+    parsing({
+      "a row of a parser at the case's commit": [RunRow, OWNER_CASES_ROW],
+      "a row of a parser at a later commit": [RunRow, { ...OWNER_CASES_ROW, ...atLater }],
+      "a row of a later parser with no commit between that touches its packages": [
+        RunRow,
+        { ...OWNER_CASES_ROW, ...atLater, between: [] },
+      ],
+      "a row of filings stored unchecked": [RunRow, { ...OWNER_CASES_ROW, uncheckedFilings: 3 }],
+      "a score": [Score, score],
+      "a score of a later parser": [Score, { ...score, ...atLater }],
+      "a case.json": [OwnerCasesRun, caseRun],
+      "a case.json of a later parser": [OwnerCasesRun, { ...caseRun, ...atLater }],
+      "an entry": [OwnerCase, entry],
+      "an entry naming its parser's commit": [OwnerCase, { ...entry, parser: later }],
+    })
+  ).toEqual([
+    "a row of a parser at the case's commit",
+    "a row of a parser at a later commit",
+    "a row of a later parser with no commit between that touches its packages",
+    "a row of filings stored unchecked",
+    "a score",
+    "a score of a later parser",
+    "a case.json",
+    "a case.json of a later parser",
+    "an entry",
+    "an entry naming its parser's commit",
+  ]);
+  expect(
+    parsing({
+      "a row with no case's commit": [RunRow, without(OWNER_CASES_ROW, "commit")],
+      "a row with no glue's form": [RunRow, without(OWNER_CASES_ROW, "glue")],
+      "a row with no commits between": [RunRow, without(OWNER_CASES_ROW, "between")],
+      "a row with another glue's form": [
+        RunRow,
+        { ...OWNER_CASES_ROW, glue: "writeHandlerError(w, r, err, status)" },
+      ],
+      "a row of a parser at the case's commit with commits between": [
+        RunRow,
+        { ...OWNER_CASES_ROW, between: [later] },
+      ],
+      "a row naming a commit between twice": [
+        RunRow,
+        { ...OWNER_CASES_ROW, ...atLater, between: [later, later] },
+      ],
+      "a row naming a commit between short": [
+        RunRow,
+        { ...OWNER_CASES_ROW, ...atLater, between: ["d25252d5b"] },
+      ],
+      "a row with no count of filings stored unchecked": [
+        RunRow,
+        without(OWNER_CASES_ROW, "uncheckedFilings"),
+      ],
+      "a row with a negative count of filings": [
+        RunRow,
+        { ...OWNER_CASES_ROW, uncheckedFilings: -1 },
+      ],
+      "a row with a count of filings that is no whole number": [
+        RunRow,
+        { ...OWNER_CASES_ROW, uncheckedFilings: 1.5 },
+      ],
+      "an owner-walk row with a count of filings": [RunRow, { ...SCORED_ROW, uncheckedFilings: 0 }],
+      "an owner-walk row with a glue's form": [
+        RunRow,
+        { ...SCORED_ROW, glue: OWNER_CASES_ROW.glue },
+      ],
+      "a score of a parser at the case's commit with commits between": [
+        Score,
+        { ...score, between: [later] },
+      ],
+      "a score with a count of filings that is no whole number": [
+        Score,
+        { ...score, uncheckedFilings: 0.5 },
+      ],
+      "a case.json with no glue's form": [OwnerCasesRun, without(caseRun, "glue")],
+      "a case.json with no commits between": [OwnerCasesRun, without(caseRun, "between")],
+      "a case.json of a parser at the case's commit with commits between": [
+        OwnerCasesRun,
+        { ...caseRun, between: [later] },
+      ],
+      "an entry with no parser": [OwnerCase, without(entry, "parser")],
+      "an entry naming its parser's commit short": [OwnerCase, { ...entry, parser: "d25252d5b" }],
+    })
+  ).toEqual([]);
 });
 
 test("a writes.log line holds a write's body, answer code and credential, and refuses a GET or HEAD", () => {

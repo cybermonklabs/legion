@@ -21,7 +21,7 @@ import {
 } from "./dispatch-blocks";
 import { capturedAnswer, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { type CapturedRead, ReplayWriteLine } from "./owner-cases-contracts";
+import { type CapturedRead, DispatchReadLine, ReplayWriteLine } from "./owner-cases-contracts";
 import { planTaskBlocks } from "./owner-walk";
 import { type AnsweredWorld, ReplayWrites } from "./replay-writes";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
@@ -597,7 +597,7 @@ test("a write whose pointer check the parser fails is answered not stored, and h
   const writes = new ReplayWrites(
     pointerCapture,
     { at, filed: ["DEMO-30"] },
-    new FailingCapturedReads(parser.binary, parser.commit)
+    new FailingCapturedReads(parser.binary, parser.commit, parser.glue)
   );
   const pointing = planServing(present);
   const notStored = [403, false, "dispatch-blocks blocks exited 1: the planted failure"];
@@ -727,6 +727,109 @@ const specEdits = "/api/v1/artifacts/art-21/edits";
 const staleToken = `sha256:${"b".repeat(64)}`;
 /** An edit of DEMO-21's spec that Dispatch applies, which changes it. */
 const reword = { op: "replace", find: "first rule", with: "only rule" };
+
+/** The type and the id of each block a read of a document's blocks the run's writes answer from
+ *  the capture (capturedBlocks) lists, at `path`, or undefined where they answer none. */
+function capturedBlockIds(writes: ReplayWrites, path: string): [string, string][] | undefined {
+  const url = new URL(path, "http://127.0.0.1");
+  const answer = writes.capturedBlocks(url.pathname, url.searchParams);
+  if (answer === undefined) return undefined;
+  expect(answer.status).toBe(200);
+  return z
+    .array(z.looseObject({ id: z.string(), type: z.string() }))
+    .parse(JSON.parse(String(answer.body)))
+    .map(({ type, id }) => [type, id]);
+}
+
+// Catches: a read of the blocks of a document the case captured and the run has not written
+// answered 404 REBUILD_NOT_CAPTURED where the capture holds its text, which the CLI reads before an
+// edit or an approval request; its blocks named by other ids than the capture's own read of them
+// gives; or such an answer made for a document the capture holds no text of, for a read with a
+// query, or for a document the run has written, whose blocks its writes answer.
+test("a read of a captured document's blocks is answered from the captured text by the ids the capture gives them", async () => {
+  const withIds = capturedAnswer("/api/v1/artifacts/art-21/text?blocks=true", {
+    asks: [],
+    blocks: [
+      { id: "b-title", type: "heading", from: 0, to: 17 },
+      { id: "b-rule", type: "paragraph", from: 19, to: 34 },
+    ],
+    markdown: "# Spec of DEMO-21\n\nThe first rule.\n",
+    token: specToken,
+    unsettled: false,
+    version: 1,
+  });
+  const writes = replay([...capture, withIds], { at });
+  const blocks = "/api/v1/artifacts/art-21/blocks";
+  expect(capturedBlockIds(writes, blocks)).toEqual([
+    ["heading", "b-title"],
+    ["paragraph", "b-rule"],
+  ]);
+  expect(capturedBlockIds(writes, "/api/v1/artifacts/art-uncaptured/blocks")).toBeUndefined();
+  expect(capturedBlockIds(writes, `${blocks}?limit=1`)).toBeUndefined();
+  const edited = await send(writes, "POST", specEdits, { ops: [reword], actor });
+  expect(edited.status).toBe(200);
+  expect(capturedBlockIds(writes, blocks)).toBeUndefined();
+  expect(served(writes, blocks).body).toEqual([
+    expect.objectContaining({ id: "b-title", type: "heading" }),
+    expect.objectContaining({ id: "b-rule", type: "paragraph" }),
+  ]);
+});
+
+// Catches: a captured document read once for a read of its blocks and again for a write over it,
+// so a block the capture gives no id, which the parser names anew at each read, is named one way to
+// the CLI and another to the edit that names it, which Dispatch would apply and the stand-in
+// refuses TARGET_NOT_FOUND.
+test("a block a read of a captured document's blocks named is the block a later edit of that document names", async () => {
+  const writes = replay(capture, { at });
+  const read = capturedBlockIds(writes, "/api/v1/artifacts/art-21/blocks");
+  const rule = read?.find(([type]) => type === "paragraph")?.[1];
+  if (rule === undefined) throw new Error("the read lists no paragraph of DEMO-21's spec");
+  const deleted = await send(writes, "POST", specEdits, {
+    ops: [{ op: "delete", block: rule }],
+    actor,
+  });
+  expect([deleted.status, deleted.body]).toEqual([
+    200,
+    expect.objectContaining({ applied: 1, changed: true, written: `${rule} paragraph: removed` }),
+  ]);
+  expect(served(writes, "/api/v1/artifacts/art-21/text").body).toMatchObject({
+    markdown: "# Spec of DEMO-21\n",
+    version: 2,
+  });
+});
+
+// Catches: the stand-in answering a read of a captured document's blocks 404 REBUILD_NOT_CAPTURED
+// where the capture holds the document's text, or keeping that read on its line of
+// dispatch-reads.jsonl as one the capture or the run's writes answered rather than the parser; or
+// answering one where the capture holds no text of the document.
+test("the stand-in answers a read of a captured document's blocks through the parser and names it so on its read line", async () => {
+  const directory = fresh();
+  const server = await dispatchReplayStandIn(directory, {
+    reads: capture,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes: replay(capture, { at }),
+  });
+  const statuses: number[] = [];
+  try {
+    for (const id of ["art-21", "art-uncaptured"]) {
+      const answer = await fetch(new URL(`/api/v1/artifacts/${id}/blocks`, server.url));
+      statuses.push(answer.status);
+    }
+  } finally {
+    await server.stop(true);
+  }
+  expect(statuses).toEqual([200, 404]);
+  const lines = readFileSync(join(directory, "dispatch-reads.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => DispatchReadLine.parse(JSON.parse(line)));
+  expect(lines.map(({ path, status, captured, from }) => [path, status, captured, from])).toEqual([
+    ["/api/v1/artifacts/art-21/blocks", 200, true, "parser"],
+    ["/api/v1/artifacts/art-uncaptured/blocks", 404, false, undefined],
+  ]);
+});
 
 // Catches: an edit's body read after its document, or refused in the stand-in's own words, so an
 // edit of a document the capture lacks whose body is no JSON reads as unanswered. Dispatch's

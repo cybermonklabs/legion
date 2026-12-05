@@ -3,12 +3,14 @@
 // computed by Dispatch's own functions, for the Dispatch replay stand-in (replay-writes.ts). It
 // belongs to no module: dispatch-blocks.ts builds it with `go build -overlay` as a main inside a
 // checkout's packages/envoy, the one place Dispatch's internal packages can be imported from, with
-// two files of its own added to the docs and api packages (dispatch-blocks-docs.go,
-// dispatch-blocks-api.go), which reach the steps those packages keep unexported. One program
-// serves each checkout's version of those packages: the replay of a case builds it at the case's
-// commit, the commit the case's block schema is staged from.
+// files of its own added to the docs and api packages (dispatch-blocks-docs.go,
+// dispatch-blocks-api.go, and the form of the glue that calls writeHandlerError as the checkout
+// declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go),
+// which reach the steps those packages keep unexported. One program serves each checkout's version
+// of those packages: the replay of a case builds it at the case's commit, the commit the case's
+// block schema is staged from, or at the later commit the case's entry names for it.
 //
-// Each command but `schema` and `commit` reads one JSON object on stdin and prints one on stdout.
+// Each command but `schema` and `built` reads one JSON object on stdin and prints one on stdout.
 // Where the request names `schema`, the block schema the case's bundle holds (the answer of GET
 // /api/v1/schema/blocks), it is installed first (pmdoc.Install); else the schema is the one the
 // build embeds. A document the stand-in holds is `{markdown, ids}`: its text as Dispatch stores it
@@ -16,7 +18,7 @@
 // document it leaves (heldText): its markdown, its ids, its blocks, each block as GET
 // /api/v1/artifacts/{id}/blocks lists it, at any depth, with its markdown, and the block pointers
 // pmdoc.CheckBlockPointers checks (pointersOf); or `{refusal}`, the status and the body Dispatch's
-// route answers (dispatch-blocks-api.go SkillScenariosRefusal).
+// route answers (api.SkillScenariosRefusal, the glue's form).
 //
 //	blocks   {schema, markdown, ids, listed}: the blocks of markdown, a stored text, read as
 //	         Dispatch reads a stored version (pmdoc.ParseRendering), each block named by ids where
@@ -40,7 +42,8 @@
 //	         SkillScenariosEdit)
 //	schema   prints the block schema the build embeds, as GET /api/v1/schema/blocks answers it
 //	         (pmdoc.SchemaJSON)
-//	commit   prints the commit the program was built from (builtFrom)
+//	built    prints {commit, glue}: the commit the program was built from (builtFrom) and the
+//	         form of the glue it was built with (api.SkillScenariosGlue)
 package main
 
 import (
@@ -56,7 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit < request.json | schema | commit"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit < request.json | schema | built"
 
 // builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
 // stamps with -ldflags -X.
@@ -145,12 +148,20 @@ type answer struct {
 
 func main() {
 	args := os.Args[1:]
-	if len(args) == 1 && args[0] == "commit" {
+	if len(args) == 1 && args[0] == "built" {
 		if builtFrom == "" {
-			fmt.Fprintln(os.Stderr, "dispatch-blocks commit: the program was built with no commit")
+			fmt.Fprintln(os.Stderr, "dispatch-blocks built: the program was built with no commit")
 			os.Exit(1)
 		}
-		fmt.Println(builtFrom)
+		out, err := json.Marshal(struct {
+			Commit string `json:"commit"`
+			Glue   string `json:"glue"`
+		}{builtFrom, api.SkillScenariosGlue})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "dispatch-blocks built: %v\n", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(append(out, '\n'))
 		return
 	}
 	if len(args) == 1 && args[0] == "schema" {

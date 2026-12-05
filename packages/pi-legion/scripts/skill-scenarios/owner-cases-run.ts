@@ -8,16 +8,19 @@
 //     owner-cases-session, in this process's own environment, with the replay's values under names
 //     of their own, since runStagedCase gives its launcher an environment of its own and rig.sh
 //     takes no DISPATCH_ variable from its caller (ownerSession). <case> is the case's entry of
-//     the case list (run-names.ts OWNER_CASES) as JSON. It reads the bundle and removes it before anything
-//     else, and refuses a bundle that lacks either opt-in a run of the scenario needs (optInsLacked)
-//     or that gives other facts than the entry (entryDifferences). Once the session ends it writes
-//     <run dir>/case.json (caseRecord) and <run dir>/captured-reads.json (planning-capture.ts
-//     capturedReads), which the run's agent so never sees.
-//     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit is
-//     fetched from in place of github.com/cybermonklabs/legion, runStagedCase's own: a test's or a
-//     pod's own copy. SKILL_SCENARIOS_PARSERS, when set, is where the replay's Dispatch parser
-//     (dispatch-blocks.ts) is kept, one per commit, for every run of its commit (rebuild.ts
-//     keptParsers): rig.sh's work directory's `parsers` (owner-cases.sh run_owner_cases).
+//     the case list (run-names.ts OWNER_CASES) as JSON; where it names a commit for the replay's
+//     Dispatch parser (`parser`), the rebuild builds the parser at that commit, else at the
+//     case's. It reads the bundle and removes it before anything else, and refuses a bundle that
+//     lacks either opt-in a run of the scenario needs (optInsLacked) or that gives other facts than
+//     the entry (entryDifferences). Once the session ends it writes <run dir>/case.json
+//     (caseRecord) and <run dir>/captured-reads.json (planning-capture.ts capturedReads), which
+//     the run's agent so never sees.
+//     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit, and the
+//     commit its entry names for its parser, are fetched from in place of
+//     github.com/cybermonklabs/legion, runStagedCase's own: a test's or a pod's own copy.
+//     SKILL_SCENARIOS_PARSERS, when set, is where the replay's Dispatch parser (dispatch-blocks.ts)
+//     is kept, one per commit, for every run of its commit (rebuild.ts keptParsers): rig.sh's work
+//     directory's `parsers` (owner-cases.sh run_owner_cases).
 //     SKILL_SCENARIOS_DISPATCH_BLOCKS, when set, is that parser already built, in place of the one
 //     runStagedCase builds in the case's checkout: a test's, built from this repository's commit,
 //     whose checkout holds no envoy module.
@@ -35,7 +38,7 @@
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { OwnerCase, OwnerCasesRun } from "./owner-cases-contracts";
-import type { Environment, StagedCase } from "./rebuild";
+import type { Environment, ParserBuilt, StagedCase } from "./rebuild";
 import { modelFailure, session } from "./transcript";
 
 /** A refusal of this tool's own, printed with the rig's prefix (the header). */
@@ -56,15 +59,16 @@ const REPLAY_VARIABLES = {
 } as const;
 
 /** case.json of the run (OwnerCasesRun): the case's name and its first planned issue, its kind and
- * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, the commit
- * the replay's Dispatch parser was built from (`parser`), and the one fact the rebuilt case
- * changed, null for a case that changed none. */
+ * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, what the
+ * rebuild names of the replay's Dispatch parser (rebuild.ts ParserBuilt: the commit it was built
+ * from, the form of its glue and the commits between), and the one fact the rebuilt case changed,
+ * null for a case that changed none. */
 function caseRecord(
   kase: OwnerCase,
   bundle: StagedCase,
   arm: string,
   family: string,
-  parser: string | undefined
+  built: ParserBuilt | undefined
 ): OwnerCasesRun {
   return OwnerCasesRun.parse({
     id: kase.case,
@@ -75,7 +79,7 @@ function caseRecord(
     family,
     at: bundle.at,
     commit: bundle.commit,
-    parser,
+    ...built,
     fact: bundle.world.fact ?? null,
   });
 }
@@ -202,7 +206,8 @@ async function runCase(
       ? () => openDispatchBlocks(built)
       : parsers !== undefined && parsers !== ""
         ? keptParsers(parsers)
-        : undefined
+        : undefined,
+    kase.parser ?? undefined
   );
   const json = (value: unknown) => `${JSON.stringify(value)}\n`;
   await writeFile(

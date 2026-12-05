@@ -1,32 +1,36 @@
 /**
  * The rig's reading of Dispatch's parser: `dispatch-blocks.go`, built with `go build -overlay` as a
- * main inside a checkout's envoy module, beside its two files in Dispatch's docs and api packages
- * (dispatch-blocks-docs.go, dispatch-blocks-api.go), which is how it reaches the steps Dispatch
- * keeps internal. The Dispatch replay stand-in (replay-writes.ts) asks it for every read and write
- * of a document's blocks rather than restating Dispatch's parser, so the stand-in answers as the
- * build it is compiled from answers. A run builds it at the case's commit (rebuild.ts
- * runStagedCase), the commit the case's block schema is staged from, so the case's schema and its
- * parser come from one commit; the tests build it from this repository's packages/envoy, at this
- * repository's commit (dispatch-fixtures.ts repositoryParser). A build is kept, one per commit and
- * per digest of the program's sources (keptDispatchBlocks), so the runs of one commit and the
- * test processes of one commit share one build.
+ * main inside a checkout's envoy module, beside its files in Dispatch's docs and api packages
+ * (dispatch-blocks-docs.go, dispatch-blocks-api.go, and the form of the glue that calls Dispatch's
+ * mapping of an error to its answer as the checkout declares it, GLUE_SOURCES), which is how it
+ * reaches the steps Dispatch keeps internal. The Dispatch replay stand-in (replay-writes.ts) asks
+ * it for every read and write of a document's blocks rather than restating Dispatch's parser, so
+ * the stand-in answers as the build it is compiled from answers. A run builds it at the case's
+ * commit, the commit the case's block schema is staged from, so the case's schema and its parser
+ * come from one commit, or, for a case whose commit lacks a name the program needs, at the later
+ * commit the case's entry names, whose record names the commits between (rebuild.ts
+ * runStagedCase); the tests build it from this repository's packages/envoy, at this repository's
+ * commit (dispatch-fixtures.ts repositoryParser). A build is kept, one per commit and per digest
+ * of the program's sources (keptDispatchBlocks), so the runs of one commit and the test processes
+ * of one commit share one build.
  *
  * Each call runs the built program once, its request as JSON on stdin and its answer as JSON on
  * stdout: a call carries all the program reads (the held document's text and block ids), so the
  * program holds nothing between calls, a call that fails fails its write alone, and no child
  * outlives a run. The program starts in about 30 ms: a write that leaves a text pays it once for
- * that text, an edit once more for its body (`ops`), a write over a captured document once more
- * for that document's first read (replay-writes.ts `#adopt`), and the pointer check once for each
- * captured document it is the first to read (replay-writes.ts `#capturedText`).
+ * that text, an edit once more for its body (`ops`), a captured document once more for its first
+ * read by a write over it or a read of its blocks (replay-writes.ts `#capturedParsed`), and the
+ * pointer check once for each captured document it is the first to read (replay-writes.ts
+ * `#capturedText`).
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { withGoOverlay } from "./go-overlay";
-import { commitId } from "./scored-runs-contracts";
+import { commitId, type ParserGlue, parserGlue } from "./scored-runs-contracts";
 
 /** This repository's envoy module, the one the tests build the program in. */
 export const ENVOY_MODULE = path.resolve(import.meta.dir, "../../../envoy");
@@ -35,16 +39,43 @@ export const ENVOY_MODULE = path.resolve(import.meta.dir, "../../../envoy");
  *  and a run's that names none. */
 export const KEPT_PARSERS = path.join(os.tmpdir(), "skill-scenarios-parsers");
 
-/** The program and the two files it adds to Dispatch's packages, each with the path the overlay
- *  gives it in an envoy module. */
+/** The program and the two files it adds to Dispatch's packages whatever the commit, each with
+ *  the path the overlay gives it in an envoy module. */
 const SOURCES = [
   ["cmd/dispatch-blocks/main.go", "dispatch-blocks.go"],
   ["internal/dispatch/docs/skill_scenarios_blocks.go", "dispatch-blocks-docs.go"],
   ["internal/dispatch/api/skill_scenarios_blocks.go", "dispatch-blocks-api.go"],
 ] as const;
 
-/** The paths of the program's three sources in this checkout. */
-export const SOURCE_FILES = SOURCES.map(([, source]) => path.join(import.meta.dir, source));
+/** Where the glue's form goes in an envoy module, beside dispatch-blocks-api.go. */
+const GLUE_PLACED = "internal/dispatch/api/skill_scenarios_glue.go";
+
+/** Each form of the glue (scored-runs-contracts.ts PARSER_GLUE_FORMS), the program's call of
+ *  Dispatch's own mapping of an error to its answer, `writeHandlerError`, as a commit's api
+ *  package declares it: its source, which holds that call alone (api.SkillScenariosRefusal), and
+ *  the declaration it calls. A build takes the form whose declaration the module holds
+ *  (glueForm); a commit that declares the method in another way takes a form of its own here, the
+ *  call as that commit declares it, and never a copy of Dispatch's code. */
+const GLUE_SOURCES: Readonly<Record<ParserGlue, { source: string; declaration: RegExp }>> = {
+  "writeHandlerError(w, r, err)": {
+    source: "dispatch-blocks-api-with-request.go",
+    declaration:
+      /^func \(\w+ \*server\) writeHandlerError\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ error\)/,
+  },
+  "writeHandlerError(w, err)": {
+    source: "dispatch-blocks-api-without-request.go",
+    declaration: /^func \(\w+ \*server\) writeHandlerError\(\w+ http\.ResponseWriter, \w+ error\)/,
+  },
+};
+
+/** Each declaration of `writeHandlerError` a Go file holds, as a line of it. */
+const HANDLER_ERROR = /^func \(\w+ \*server\) writeHandlerError\(.*$/gm;
+
+/** The paths of the program's sources in this checkout, each form of its glue among them. */
+export const SOURCE_FILES = [
+  ...SOURCES.map(([, source]) => source),
+  ...Object.values(GLUE_SOURCES).map(({ source }) => source),
+].map((source) => path.join(import.meta.dir, source));
 
 /** How long a call waits for the build of a kept parser that another holds the lock of
  *  (keptDispatchBlocks): past a build from an empty Go cache, which takes minutes (one of
@@ -145,24 +176,52 @@ export type HeldTokens = {
 export class ParserFailed extends Error {}
 
 /**
+ * The form of the glue (GLUE_SOURCES) whose call `module`, a checkout's envoy module at `commit`,
+ * declares `writeHandlerError` for: the one whose declaration the Go files of its api package hold.
+ * A module that declares it in no form's way, or not at all, throws, naming what it declares: a
+ * rig error, as a build that fails is, never a form chosen otherwise.
+ */
+export function glueForm(module: string, commit: string): ParserGlue {
+  const api = path.join(module, "internal", "dispatch", "api");
+  const declared = (existsSync(api) ? readdirSync(api) : [])
+    .filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))
+    .flatMap((file) => readFileSync(path.join(api, file), "utf8").match(HANDLER_ERROR) ?? []);
+  const forms = parserGlue.options.filter((form) =>
+    declared.some((line) => GLUE_SOURCES[form].declaration.test(line))
+  );
+  const [form] = forms;
+  if (form === undefined || forms.length > 1) {
+    throw new Error(
+      `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its glue (${parserGlue.options.join(", ")}) calls writeHandlerError as ${api} declares it: ${declared.length === 0 ? "it declares none" : declared.join("; ")}`
+    );
+  }
+  return form;
+}
+
+/**
  * Builds dispatch-blocks.go in `module`, a checkout's envoy module at `commit`, into `binary`,
- * stamped with that commit (`dispatch-blocks commit` prints it), with its overlay file beside it
- * until the build ends, and answers the parser it is. `-trimpath` keeps the checkout's path out of
- * the build, so Go's cache serves a build of the same sources in another checkout. A module the
- * program does not build against, one missing among them (`go -C` names it), throws, naming the
- * build's error: a rig error, never a fall back to another parser.
+ * stamped with that commit, with the form of its glue that calls `writeHandlerError` as the module
+ * declares it (glueForm), which the program names (`dispatch-blocks built` prints both), with its
+ * overlay file beside it until the build ends, and answers the parser it is. `-trimpath` keeps the
+ * checkout's path out of the build, so Go's cache serves a build of the same sources in another
+ * checkout. A module that declares the method in neither form's way, a missing one among them,
+ * throws as glueForm does, and one the program does not build against with the form it takes
+ * throws, naming the form and the build's error: a rig error, never a fall back to another parser
+ * or another form.
  */
 export function buildDispatchBlocks(
   module: string,
   commit: string,
   binary: string
 ): DispatchParser {
-  const replace = Object.fromEntries(
-    SOURCES.map(([placed, source]) => [
+  const glue = glueForm(module, commit);
+  const replace = Object.fromEntries([
+    ...SOURCES.map(([placed, source]) => [
       path.join(module, placed),
       path.join(import.meta.dir, source),
-    ])
-  );
+    ]),
+    [path.join(module, GLUE_PLACED), path.join(import.meta.dir, GLUE_SOURCES[glue].source)],
+  ]);
   const result = withGoOverlay(
     replace,
     (overlay) => {
@@ -187,40 +246,60 @@ export function buildDispatchBlocks(
   );
   if (result.exitCode !== 0) {
     throw new Error(
-      `dispatch-blocks.go does not build against ${module} at ${commit}: ${result.stderr.toString().trim()}`
+      `dispatch-blocks.go does not build against ${module} at ${commit} with the glue's form ${glue}: ${result.stderr.toString().trim()}`
     );
   }
-  return new DispatchParser(binary, commit);
+  return new DispatchParser(binary, commit, glue);
 }
 
-/** The parser `binary` is, a dispatch-blocks.go built before, with the commit it was built from. */
+/** What `dispatch-blocks built` prints: the commit the program was built from, and the form of
+ *  its glue. */
+const Built = z.strictObject({ commit: commitId, glue: parserGlue });
+
+/** The parser `binary` is, a dispatch-blocks.go built before, with the commit it was built from
+ *  and the form of its glue, as it names them. */
 export function openDispatchBlocks(binary: string): DispatchParser {
-  const result = Bun.spawnSync([binary, "commit"], {
+  const result = Bun.spawnSync([binary, "built"], {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
   });
-  const commit = result.stdout.toString().trim();
-  if (result.exitCode !== 0 || !commitId.safeParse(commit).success) {
+  const printed = result.stdout.toString().trim();
+  let built: z.infer<typeof Built> | undefined;
+  try {
+    built = Built.parse(JSON.parse(printed));
+  } catch {
+    built = undefined;
+  }
+  if (result.exitCode !== 0 || built === undefined) {
     throw new Error(
-      `${binary} names no commit it was built from: ${result.stderr.toString().trim() || commit}`
+      `${binary} names no commit it was built from and no form of its glue: ${result.stderr.toString().trim() || printed}`
     );
   }
-  return new DispatchParser(binary, commit);
+  return new DispatchParser(binary, built.commit, built.glue);
 }
 
 let sourcesDigest: string | undefined;
 
+/** Where the parser of `commit` is kept in `directory` (keptDispatchBlocks):
+ *  `<commit>-<digest>/dispatch-blocks`, the digest that of the program's sources (SOURCE_FILES). */
+export function keptBuild(directory: string, commit: string): string {
+  sourcesDigest ??= createHash("sha256")
+    .update(SOURCE_FILES.map((source) => readFileSync(source)).join("\0"))
+    .digest("hex")
+    .slice(0, 16);
+  return path.join(directory, `${commit}-${sourcesDigest}`, "dispatch-blocks");
+}
+
 /**
  * The parser of `commit` kept in `directory`: one build per commit and per digest of the
- * program's sources (SOURCES), `<commit>-<digest>/dispatch-blocks`, which each call of that commit
- * and digest opens (openDispatchBlocks). The first call builds it with `build`, given the path to
- * build it at, under a lock, the directory `<commit>-<digest>.lock`, which its mkdir takes: it
- * builds at a name of its own and renames the build into place, so no call opens half a build,
- * then gives the lock back, whether or not the build succeeded. Any other call waits for the build
- * meanwhile, at most `waitMs`, then throws naming the lock: a call that died holding it leaves it,
- * which goes by hand once no build runs. A build that failed is no build, and the next call builds
- * again.
+ * program's sources (keptBuild), which each call of that commit and digest opens
+ * (openDispatchBlocks). The first call builds it with `build`, given the path to build it at,
+ * under a lock, the directory `<commit>-<digest>.lock`, which its mkdir takes: it builds at a name
+ * of its own and renames the build into place, so no call opens half a build, then gives the lock
+ * back, whether or not the build succeeded. Any other call waits for the build meanwhile, at most
+ * `waitMs`, then throws naming the lock: a call that died holding it leaves it, which goes by hand
+ * once no build runs. A build that failed is no build, and the next call builds again.
  */
 export function keptDispatchBlocks(
   directory: string,
@@ -228,13 +307,8 @@ export function keptDispatchBlocks(
   build: (binary: string) => unknown,
   waitMs = KEPT_BUILD_WAIT_MS
 ): DispatchParser {
-  sourcesDigest ??= createHash("sha256")
-    .update(SOURCE_FILES.map((source) => readFileSync(source)).join("\0"))
-    .digest("hex")
-    .slice(0, 16);
-  const name = `${commit}-${sourcesDigest}`;
-  const kept = path.join(directory, name, "dispatch-blocks");
-  const lock = path.join(directory, `${name}.lock`);
+  const kept = keptBuild(directory, commit);
+  const lock = `${path.dirname(kept)}.lock`;
   mkdirSync(path.dirname(kept), { recursive: true });
   const until = performance.now() + waitMs;
   while (!existsSync(kept)) {
@@ -280,12 +354,14 @@ export class DispatchParser {
   constructor(
     readonly binary: string,
     readonly commit: string,
+    /** The form of the glue the program was built with (GLUE_SOURCES). */
+    readonly glue: ParserGlue,
     readonly schema?: unknown
   ) {}
 
   /** This parser under `schema`. */
   withSchema(schema: unknown): DispatchParser {
-    return new DispatchParser(this.binary, this.commit, schema);
+    return new DispatchParser(this.binary, this.commit, this.glue, schema);
   }
 
   /** The block schema the build embeds, as GET /api/v1/schema/blocks answers it. */

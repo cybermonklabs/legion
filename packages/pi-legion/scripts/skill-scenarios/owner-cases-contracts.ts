@@ -16,6 +16,9 @@ import {
   issueKey,
   nonEmpty,
   OWNER_WALK_KINDS,
+  parserBetween,
+  parserGlue,
+  parserRules,
 } from "./scored-runs-contracts";
 
 /** The arms of owner-cases, `h`, `n`, `d` and `e`: owner-cases.ts ARMS gives each its label and its
@@ -31,7 +34,10 @@ const ownerCaseName = (key: string) => key.toLowerCase().replace("-", "");
 /** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
  * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
  * root of the owner's tree, every issue whose first plan the turn wrote (the first planned issue
- * first), the kind of owner and the set. A root owner's tree is its own issue. */
+ * first), the kind of owner and the set; and the commit its replay's Dispatch parser is built at
+ * (`parser`), a descendant of the case's commit, for a case whose own commit lacks a name the
+ * parser's program needs, else null, which builds it at the case's commit (rebuild.ts
+ * runStagedCase). A root owner's tree is its own issue. */
 export const OwnerCase = z
   .strictObject({
     case: z.string().regex(/^[a-z][a-z0-9]*$/),
@@ -41,6 +47,7 @@ export const OwnerCase = z
     plans: z.array(issueKey).min(1),
     kind: z.enum(OWNER_WALK_KINDS),
     set: z.enum(OWNER_CASES_SETS),
+    parser: commitId.nullable(),
   })
   .superRefine((kase, context) => {
     const fault = (path: string, message: string) =>
@@ -68,20 +75,26 @@ export const OwnerCases = z
  * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit
  * the case is rebuilt at, the commit the replay's Dispatch parser was built from (`parser`,
  * dispatch-blocks.ts), which a run builds at the case's commit, the one its block schema is staged
- * from, and the one fact the rebuilt case changed (`world.fact`), null for a case that changed
- * none. */
-export const OwnerCasesRun = z.strictObject({
-  id: nonEmpty,
-  issue: issueKey,
-  kind: z.enum(OWNER_WALK_KINDS),
-  set: z.enum(OWNER_CASES_SETS),
-  arm: z.enum(OWNER_CASES_ARMS),
-  family,
-  at: instant,
-  commit: commitId,
-  parser: commitId,
-  fact: nonEmpty.nullable(),
-});
+ * from, or at the later commit its entry names, with the form of the glue it was built with
+ * (`glue`) and the commits between the case's commit and that later one that touch the parser's
+ * packages (`between`, null for a parser of the case's commit), and the one fact the rebuilt case
+ * changed (`world.fact`), null for a case that changed none. */
+export const OwnerCasesRun = z
+  .strictObject({
+    id: nonEmpty,
+    issue: issueKey,
+    kind: z.enum(OWNER_WALK_KINDS),
+    set: z.enum(OWNER_CASES_SETS),
+    arm: z.enum(OWNER_CASES_ARMS),
+    family,
+    at: instant,
+    commit: commitId,
+    parser: commitId,
+    glue: parserGlue,
+    between: parserBetween,
+    fact: nonEmpty.nullable(),
+  })
+  .superRefine(parserRules);
 export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
 
 /** The two round trips of Dispatch that the replay stand-in answers (dispatch-replay.ts
@@ -94,10 +107,12 @@ export const ROUND_TRIP_PATHS = [
  * one of Dispatch's round trips (a POST of ROUND_TRIP_PATHS), its status, whether the case's records
  * held an answer for it (`captured: false` for a 404 `REBUILD_NOT_CAPTURED`), and where the stand-in
  * took an answer the records do not hold from: `from: "writes"` for a read the run's own answered
- * writes served (replay-writes.ts), and `from: "session"` for a read of the run's own session,
- * which the stand-in answers as Dispatch answers a session that has asked nothing and been
- * answered nothing (dispatch-replay.ts ownSessionRead). `withheld: true` marks a read the stage
- * held out of the case's records under the rule bet-992 (bet-992.ts withheldRead), which the
+ * writes served (replay-writes.ts), `from: "parser"` for a read of the blocks of a document the
+ * case captured and the run has not written, which the case's parser answers from the captured
+ * text (replay-writes.ts capturedBlocks), and `from: "session"` for a read of the run's own
+ * session, which the stand-in answers as Dispatch answers a session that has asked nothing and
+ * been answered nothing (dispatch-replay.ts ownSessionRead). `withheld: true` marks a read the
+ * stage held out of the case's records under the rule bet-992 (bet-992.ts withheldRead), which the
  * stand-in answers `REBUILD_NOT_CAPTURED` as well. `path` holds the query, as the request sent it. */
 export const DispatchReadLine = z
   .strictObject({
@@ -106,7 +121,7 @@ export const DispatchReadLine = z
     path: absolutePath,
     status: httpStatus,
     captured: z.boolean(),
-    from: z.enum(["writes", "session"]).optional(),
+    from: z.enum(["writes", "parser", "session"]).optional(),
     withheld: z.literal(true).optional(),
   })
   .refine(

@@ -54,7 +54,7 @@ import {
   resolveDispatch,
 } from "./production-dispatch";
 import { ReplayWrites } from "./replay-writes";
-import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
+import { commitId, GhRoute, issueKey, nonEmpty, type ParserGlue } from "./scored-runs-contracts";
 import { SessionEntry } from "./transcript";
 
 const REPOSITORY = "cybermonklabs/legion";
@@ -262,8 +262,10 @@ export const StagedCase = z.strictObject({
 export type StagedCase = z.infer<typeof StagedCase>;
 
 export type Environment = Readonly<Record<string, string | undefined>>;
-/** Makes a detached checkout of commit in directory, with no remote. */
-type Checkout = (commit: string, directory: string) => Promise<void>;
+/** Makes a detached checkout of `commit` in `directory`, a repository of its own with no remote;
+ * given `base`, a commit `commit` is to descend from, that repository also holds the history from
+ * `commit` back to `base`, its shallow root, so `base..commit` reads each commit between them. */
+export type Checkout = (commit: string, directory: string, base?: string) => Promise<void>;
 type ScanResult = "clean" | "refused";
 /** The credentials form's answer (`scanForCredentials`): on a refusal, the ids of the rules that
  * matched, and never the text they matched. */
@@ -982,16 +984,40 @@ async function checked(
  * default, with git's environment `env`, the pinned `gitEnvironment` by default. */
 type CommitSource = { origin?: string; env?: Readonly<Record<string, string | undefined>> };
 
+const PUBLIC_ORIGIN = `https://github.com/${REPOSITORY}.git`;
+
 async function fetchPublic(
   commits: readonly string[],
   directory: string,
-  { origin = `https://github.com/${REPOSITORY}.git`, env = gitEnvironment }: CommitSource = {}
+  { origin = PUBLIC_ORIGIN, env = gitEnvironment }: CommitSource = {}
 ): Promise<void> {
   await mkdir(directory);
   await caseGit(directory, ["init", "--quiet", "--template="], { env });
   await caseGit(directory, ["fetch", "--quiet", "--depth=1", "--no-tags", origin, ...commits], {
     env,
   });
+}
+
+/** Fetches `commit` from `source` into `directory`, a new repository, with its history back to
+ * `base`, which it fetches first, alone (fetchPublic), as the history's shallow root: a fetch in a
+ * shallow repository brings each commit `commit` reaches that `base` does not. `--shallow-since`
+ * bounds that history at `base`'s commit time, so a `commit` that does not descend from `base`
+ * brings no more than its history since then; the history of the case's repository is linear, a
+ * commit of main after each before it, so a descendant brings every commit between the two. */
+async function fetchDescendant(
+  base: string,
+  commit: string,
+  directory: string,
+  source: CommitSource
+): Promise<void> {
+  const { origin = PUBLIC_ORIGIN, env = gitEnvironment } = source;
+  await fetchPublic([base], directory, source);
+  const since = (await caseGit(directory, ["show", "-s", "--format=%cI", base], { env })).trim();
+  await caseGit(
+    directory,
+    ["fetch", "--quiet", "--no-tags", `--shallow-since=${since}`, origin, commit],
+    { env }
+  );
 }
 
 async function checkoutDetached(
@@ -1002,11 +1028,12 @@ async function checkoutDetached(
   await caseGit(directory, ["checkout", "--quiet", "--detach", commit], { env });
 }
 
-/** A detached checkout of a commit fetched from `source` (CommitSource), with no remote:
- * runStagedCase's own, of GitHub, by default. */
+/** A detached checkout of a commit fetched from `source` (CommitSource), with no remote, and given
+ * a `base`, the history back to it (fetchDescendant): runStagedCase's own, of GitHub, by default. */
 export function checkoutFrom(source: CommitSource = {}): Checkout {
-  return async (commit, directory) => {
-    await fetchPublic([commit], directory, source);
+  return async (commit, directory, base) => {
+    if (base === undefined) await fetchPublic([commit], directory, source);
+    else await fetchDescendant(base, commit, directory, source);
     await checkoutDetached(commit, directory, source.env);
   };
 }
@@ -1070,18 +1097,97 @@ function shellWord(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** Where a run's Dispatch parser (dispatch-blocks.ts) comes from: `checkout`, the case's checkout
- * at its commit `commit`, before its patch. */
+/** Where a run's Dispatch parser (dispatch-blocks.ts) comes from: `checkout`, a checkout at
+ * `commit`, the case's own before its patch, or one of the later commit the case's entry names
+ * (runStagedCase). */
 export type CaseParser = (checkout: string, commit: string) => DispatchParser;
 
 /** The parser a run builds, kept in `directory` (dispatch-blocks.ts keptDispatchBlocks):
- * dispatch-blocks.go built in the case's checkout's envoy module, at the case's commit, by the
- * first run of that commit, which each later run of it opens. */
+ * dispatch-blocks.go built in the checkout's envoy module, at its commit, by the first run of that
+ * commit, which each later run of it opens. */
 export function keptParsers(directory: string): CaseParser {
   return (checkout, commit) =>
     keptDispatchBlocks(directory, commit, (binary) =>
       buildDispatchBlocks(path.join(checkout, "packages", "envoy"), commit, binary)
     );
+}
+
+/** The packages of Dispatch's parser, whose commits between a case's commit and the later one its
+ * parser is built at the run's record names (`between`). */
+const PARSER_PACKAGES = [
+  "packages/envoy/internal/dispatch/pmdoc",
+  "packages/envoy/internal/dispatch/docs",
+] as const;
+
+/** What a run's record names of its Dispatch parser: the commit it was built from, the form of its
+ * glue, and, for a parser built at a later commit than the case's, the commits between the two
+ * that touch the parser's packages, newest first (scored-runs-contracts.ts parserBetween), else
+ * null. */
+export type ParserBuilt = { parser: string; glue: ParserGlue; between: string[] | null };
+
+/** Whether `commit` descends from `base`, or is it, in the repository `directory`. */
+async function descends(directory: string, base: string, commit: string): Promise<boolean> {
+  const proc = Bun.spawn(
+    ["git", "-c", "core.hooksPath=/dev/null", "merge-base", "--is-ancestor", base, commit],
+    { cwd: directory, env: gitEnvironment, stdin: "ignore", stdout: "ignore", stderr: "inherit" }
+  );
+  const status = await proc.exited;
+  if (status !== 0 && status !== 1) throw new Error(`git merge-base exited ${status}`);
+  return status === 0;
+}
+
+/**
+ * The Dispatch parser of a run whose writes are answered, and what its record names of it
+ * (ParserBuilt). With no `named` commit, `parse` builds it in `cwd`, the case's checkout of its
+ * `commit`, at that commit. With one, a later commit the case's entry names for a commit that
+ * lacks a name the program needs, it builds it at `named` alone, in a checkout of its own in
+ * `scratch` that `checkout` makes with the history back to the case's commit, which goes once the
+ * parser is built: the owner's checkout stays at the case's commit and holds no object of a later
+ * one. The commits between that touch the parser's packages are the run's `git log` of them. A
+ * `named` that is the case's own commit, or that does not descend from it, throws, a rig error,
+ * and builds nothing.
+ */
+async function caseParser(
+  commit: string,
+  named: string | undefined,
+  { cwd, scratch }: { cwd: string; scratch: string },
+  checkout: Checkout,
+  parse: CaseParser
+): Promise<{ parser: DispatchParser; built: ParserBuilt }> {
+  if (named === undefined) {
+    const parser = parse(cwd, commit);
+    return { parser, built: { parser: parser.commit, glue: parser.glue, between: null } };
+  }
+  if (named === commit)
+    throw new Error(
+      `the case names its own commit ${commit} as its parser's: a case names a later commit, or none`
+    );
+  const at = path.join(scratch, "parser");
+  try {
+    await checkout(named, at, commit);
+    if (!(await descends(at, commit, named)))
+      throw new Error(
+        `the case names ${named} as its parser's commit, which does not descend from the case's commit ${commit}: a parser is built at the case's commit or a later one`
+      );
+    const log = await caseGit(at, [
+      "log",
+      "--format=%H",
+      `${commit}..${named}`,
+      "--",
+      ...PARSER_PACKAGES,
+    ]);
+    const parser = parse(at, named);
+    return {
+      parser,
+      built: {
+        parser: parser.commit,
+        glue: parser.glue,
+        between: log.split("\n").filter((line) => line !== ""),
+      },
+    };
+  } finally {
+    await rm(at, { recursive: true, force: true });
+  }
 }
 
 /** No bundle, credential or production URL reaches the launcher, and no stored task unless the
@@ -1092,21 +1198,24 @@ export function keptParsers(directory: string): CaseParser {
  * session's reads of itself (dispatch-replay.ts). The launcher's cwd, the case's checkout, is
  * refused where it or a directory above it holds a `.omp` (`ompAncestor`). A case whose writes are
  * answered has its Dispatch parser built from the case's commit, the one its block schema is
- * staged from, in its checkout before the patch changes it, or taken from where an earlier run of
- * that commit kept it (`parse`, keptParsers, by default in KEPT_PARSERS): a commit the program does
- * not build against fails the run with the build's error, and rebuilt-from.json names the commit
- * the parser was built from as `parser`, which the run answers too (undefined for a case whose
- * writes are not answered). A bundle that holds no block schema, staged before the stage put one
- * in, has the stand-in answer a read of the schema route with the schema its parser's build embeds,
- * the schema its answered writes take (block-schema.ts). */
+ * staged from, in its checkout before the patch changes it, or, where the case's entry names one
+ * (`parserAt`), from that later commit, in a checkout of its own (caseParser); or taken from where
+ * an earlier run of that commit kept it (`parse`, keptParsers, by default in KEPT_PARSERS): a
+ * commit the program does not build against fails the run with the build's error, and
+ * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue
+ * as `glue` and the commits between as `between` (ParserBuilt), which the run answers too
+ * (undefined for a case whose writes are not answered). A bundle that holds no block schema,
+ * staged before the stage put one in, has the stand-in answer a read of the schema route with the
+ * schema its parser's build embeds, the schema its answered writes take (block-schema.ts). */
 export async function runStagedCase(
   bundle: string,
   directory: string,
   env: Environment,
   launch: (cwd: string, env: Environment) => Promise<void>,
   checkout: Checkout = checkoutPublic,
-  parse: CaseParser = keptParsers(KEPT_PARSERS)
-): Promise<string | undefined> {
+  parse: CaseParser = keptParsers(KEPT_PARSERS),
+  parserAt?: string
+): Promise<ParserBuilt | undefined> {
   const staged = StagedCase.parse(JSON.parse(bundle));
   checkRepository(staged.issue.repository);
   await mkdir(directory, { mode: 0o700 });
@@ -1130,13 +1239,18 @@ export async function runStagedCase(
     const cwd = path.join(scratch, "checkout");
     await checkout(staged.commit, cwd);
     const { writes, filed, spareKeys } = staged.world;
-    const parser = writes === "answered" ? parse(cwd, staged.commit) : undefined;
+    const answered =
+      writes === "answered"
+        ? await caseParser(staged.commit, parserAt, { cwd, scratch }, checkout, parse)
+        : undefined;
+    const parser = answered?.parser;
     const head =
       staged.patch === undefined
         ? staged.commit
         : await applyRebuildPatch(staged.commit, staged.patch, cwd);
-    const built = parser === undefined ? {} : { parser: parser.commit };
-    await writeFile(rebuiltFrom, JSON.stringify({ ...from, head, ...built }), { mode: 0o600 });
+    await writeFile(rebuiltFrom, JSON.stringify({ ...from, head, ...answered?.built }), {
+      mode: 0o600,
+    });
     const omp = await ompAncestor(cwd);
     if (omp !== undefined) {
       throw new Error(
@@ -1212,7 +1326,7 @@ export async function runStagedCase(
       SKILL_REBUILD_SESSION_ID: session,
       ...(staged.world.task === "stored" ? { SKILL_REBUILD_TASK_FILE: taskFile } : {}),
     });
-    return parser?.commit;
+    return answered?.built;
   } finally {
     for (const server of servers) server.stop(true);
     await rm(scratch, { recursive: true, force: true });

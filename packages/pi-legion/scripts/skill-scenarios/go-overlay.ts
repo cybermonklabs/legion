@@ -2,7 +2,8 @@
  * The overlay file through which the rig runs a Go program of its own inside a checkout's Go module,
  * the one place that module's internal packages can be imported from (`go -overlay`):
  * daemon-pane.ts's `go run` of daemon-pane.go in the daemon module, and dispatch-blocks.ts's
- * `go build` of dispatch-blocks.go and its two files in the envoy module.
+ * `go build` of dispatch-blocks.go and the files it adds to Dispatch's packages in the envoy
+ * module.
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";

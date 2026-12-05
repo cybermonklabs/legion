@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { link, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -24,10 +25,14 @@ import type { Server } from "bun";
 import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import { DAEMON_MODULE } from "./daemon-pane";
+import { DispatchParser, ENVOY_MODULE } from "./dispatch-blocks";
 import { capturedAnswer, dispatchIssue, plansPath, repositoryParser } from "./dispatch-fixtures";
 import { type CapturedRead, DispatchReadLine } from "./owner-cases-contracts";
 import {
+  type CaseParser,
+  type Checkout,
   captureDispatch,
+  checkoutFrom,
   type Environment,
   RebuildCase,
   rebuild,
@@ -38,7 +43,7 @@ import {
   scanWithLeakGuard,
 } from "./rebuild";
 import { artifactSlug } from "./replay-writes";
-import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";
+import { fileRowLimit, rowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
 setDefaultTimeout(fileRowLimit(agentStandIn));
@@ -2202,10 +2207,11 @@ async function agentDispatch(
 }
 
 /** Stages `input`, a planning case, from the planning world's production Dispatch, as `stage`
- * does with `capture`, and runs it with `launch`, the run given `runEnv` and `launch` the requests
- * production Dispatch has had so far; the run's record directory and those requests. A case whose
- * writes are answered gets the tests' Dispatch parser (repositoryParser), or with `builtAtTheCase`
- * the one runStagedCase builds in the case's checkout. */
+ * does with `capture`, and runs it with `launch` in a checkout `caseCheckout` makes, the run given
+ * `runEnv` and `launch` the requests production Dispatch has had so far; the run's record
+ * directory and those requests. A case whose writes are answered gets `parse`'s parser, the tests'
+ * Dispatch parser (repositoryParser) by default, or with `builtAtTheCase` the one runStagedCase
+ * builds, at the case's commit or at `parserAt`, the later commit a case's entry names. */
 async function stagePlanningRun(
   launch: (cwd: string, agent: Environment, requests: readonly string[]) => Promise<void>,
   {
@@ -2213,11 +2219,17 @@ async function stagePlanningRun(
     input = planningKase,
     runEnv = {},
     builtAtTheCase = false,
+    caseCheckout = checkout,
+    parse = () => repositoryParser(),
+    parserAt,
   }: {
     capture?: typeof captureDispatch;
     input?: RebuildCase;
     runEnv?: Environment;
     builtAtTheCase?: boolean;
+    caseCheckout?: Checkout;
+    parse?: CaseParser;
+    parserAt?: string;
   } = {}
 ): Promise<{ run: string; requests: readonly string[] }> {
   const { dir, deps, objects } = fixture();
@@ -2232,8 +2244,9 @@ async function stagePlanningRun(
         run,
         { PATH: process.env.PATH, ...runEnv },
         (cwd, agent) => launch(cwd, agent, production.requests),
-        checkout,
-        builtAtTheCase ? undefined : () => repositoryParser()
+        caseCheckout,
+        builtAtTheCase ? undefined : parse,
+        parserAt
       );
     },
   });
@@ -2470,24 +2483,245 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
 });
 
 // Catches: a case whose commit the replay's Dispatch parser does not build against run with another
-// parser, or with none, rather than refused naming the build's error; or a run of a case whose
-// writes are answered whose record does not name the commit its parser was built from. The
-// fixture's checkout of the case's commit holds no envoy module, so the program cannot be built
-// there; the control is the tests' parser, built from this repository.
+// parser, or with none, rather than refused naming why; or a run of a case whose writes are
+// answered whose record does not name the commit its parser was built from, the form of its glue,
+// and no commits between for a parser of the case's own commit. The fixture's checkout of the
+// case's commit holds no envoy module, so it declares no writeHandlerError for the glue to call
+// (dispatch-blocks.ts glueForm) and the program cannot be built there; the control is the tests'
+// parser, built from this repository.
 test("a run builds its Dispatch parser at the case's commit, fails on one it cannot build, and names the commit", async () => {
   await expect(
     stagePlanningRun(async () => {}, { input: answeredKase, builtAtTheCase: true })
   ).rejects.toThrow(
     new RegExp(
-      `^dispatch-blocks\\.go does not build against .*/packages/envoy at ${answeredKase.commit}: go: chdir `
+      `^dispatch-blocks\\.go does not build against .*/packages/envoy at ${answeredKase.commit}: no one form of its glue \\(.+\\) calls writeHandlerError as .*/packages/envoy/internal/dispatch/api declares it: it declares none$`
     )
   );
   const { run } = await stagePlanningRun(async () => {}, { input: answeredKase });
   expect(JSON.parse(await readFile(path.join(run, "rebuilt-from.json"), "utf8"))).toMatchObject({
     commit: answeredKase.commit,
     parser: repositoryParser().commit,
+    glue: repositoryParser().glue,
+    between: null,
   });
 });
+
+/** A file of each package of Dispatch's parser whose commits a run's record names between a
+ * case's commit and its parser's (rebuild.ts PARSER_PACKAGES). */
+const PMDOC_FILE = "packages/envoy/internal/dispatch/pmdoc/parse.go";
+const DOCS_FILE = "packages/envoy/internal/dispatch/docs/tree.go";
+
+/** git in `cwd` as the tests' own author and committer at `date`; its stdout, trimmed. */
+function datedGit(cwd: string, date: string, ...args: string[]): string {
+  const proc = spawnWithin({ ...VCS_COMMAND, part: `git ${args[0]}` }, ["git", ...args], {
+    cwd,
+    env: {
+      ...gitEnvironment,
+      GIT_AUTHOR_NAME: "Fixture Author",
+      GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+      GIT_AUTHOR_DATE: date,
+      GIT_COMMITTER_NAME: "Fixture Committer",
+      GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+      GIT_COMMITTER_DATE: date,
+    },
+  });
+  expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+  return proc.stdout.toString().trim();
+}
+
+/**
+ * The origin of a case whose entry names a later commit for its parser, one commit a day: a first
+ * commit; the case's commit (`kase`); a change of the parser's pmdoc package (`pmdoc`); a change of
+ * no package of the parser; the later commit, a change of its docs package (`later`); and, on the
+ * first commit, beside the case's and after them all, a commit the case's is no ancestor of
+ * (`beside`).
+ */
+async function parserOrigin() {
+  const dir = path.join(fresh(), "origin");
+  await mkdir(dir);
+  let day = 0;
+  const commit = async (files: Readonly<Record<string, string>>, message: string) => {
+    day += 1;
+    const date = `2026-01-0${day}T00:00:00Z`;
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+      await writeFile(path.join(dir, file), text);
+    }
+    datedGit(dir, date, "add", "--all");
+    datedGit(dir, date, "commit", "--quiet", "-m", message);
+    return datedGit(dir, date, "rev-parse", "HEAD");
+  };
+  datedGit(dir, "2026-01-01T00:00:00Z", "init", "--quiet", "--template=");
+  const first = await commit(
+    { "README.md": "first\n", [PMDOC_FILE]: "package pmdoc\n", [DOCS_FILE]: "package docs\n" },
+    "the first commit"
+  );
+  const kase = await commit({ "README.md": "the case's\n" }, "the case's commit");
+  const pmdoc = await commit({ [PMDOC_FILE]: "package pmdoc\n\n// changed\n" }, "a pmdoc change");
+  await commit({ "README.md": "another\n" }, "a change of no package of the parser");
+  const later = await commit({ [DOCS_FILE]: "package docs\n\n// changed\n" }, "a docs change");
+  datedGit(dir, "2026-01-06T00:00:00Z", "checkout", "--quiet", "-b", "beside", first);
+  const beside = await commit({ [PMDOC_FILE]: "package pmdoc\n\n// beside\n" }, "beside");
+  return { dir, kase, pmdoc, later, beside };
+}
+
+// Catches: a case whose entry names a later commit for its parser built at the case's commit, at
+// another, or in the owner's checkout, which would then hold the later commit's objects for the
+// owner's tools to read, or with its checkout left beside the owner's; a record that does not name
+// the case's commit, the parser's and, newest first, the commits between that touch the parser's
+// packages (a change of another file among them, or one of them missing); a named commit that does
+// not descend from the case's, or that is the case's own, built rather than refused; or a case that
+// names none built elsewhere than in its own checkout at its own commit, or recorded with commits
+// between. The origin is a repository of the test's own, which the run reads with the file
+// protocol as owner-cases-run.ts reads SKILL_SCENARIOS_OWNER_CASES_ORIGIN; the parser is the
+// tests', named for the commit of the checkout it is built in.
+test("a run builds its Dispatch parser at the later commit its case names, beside the owner's checkout, and names the commits between", async () => {
+  const origin = await parserOrigin();
+  const input = RebuildCase.parse({ ...answeredKase, commit: origin.kase });
+  const caseCheckout = checkoutFrom({
+    origin: origin.dir,
+    env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" },
+  });
+  const commits = [origin.kase, origin.pmdoc, origin.later, origin.beside];
+  /** A run of the case with its parser named at `parserAt`: the run, each build of its parser
+   *  (the commit it was asked for, the head of the checkout it was built in, and that checkout),
+   *  and what the launch saw of the owner's checkout (its head, which of `commits` it holds an
+   *  object of, and whether the parser's checkout is still beside it). */
+  const attempt = (parserAt: string | undefined) => {
+    const built: { commit: string; head: string; checkout: string }[] = [];
+    const seen: { cwd: string; head: string; held: string[]; parserCheckout: boolean }[] = [];
+    const parse: CaseParser = (at, commit) => {
+      const head = patchFixtureGit(at, "rev-parse", "HEAD").trim();
+      built.push({ commit, head, checkout: at });
+      return new DispatchParser(repositoryParser().binary, head, repositoryParser().glue);
+    };
+    const launch = async (cwd: string) => {
+      const objects = patchFixtureGit(
+        cwd,
+        "cat-file",
+        "--batch-all-objects",
+        "--batch-check=%(objectname)"
+      ).split("\n");
+      seen.push({
+        cwd,
+        head: patchFixtureGit(cwd, "rev-parse", "HEAD").trim(),
+        held: commits.filter((commit) => objects.includes(commit)),
+        parserCheckout: existsSync(path.join(path.dirname(cwd), "parser")),
+      });
+    };
+    const ran = stagePlanningRun(launch, { input, caseCheckout, parse, parserAt });
+    return { ran, built, seen };
+  };
+  const named = attempt(origin.later);
+  const { run } = await named.ran;
+  const owner = named.seen[0]?.cwd ?? "";
+  expect(named.seen).toEqual([
+    { cwd: owner, head: origin.kase, held: [origin.kase], parserCheckout: false },
+  ]);
+  expect(named.built).toEqual([
+    {
+      commit: origin.later,
+      head: origin.later,
+      checkout: path.join(path.dirname(owner), "parser"),
+    },
+  ]);
+  expect(JSON.parse(await readFile(path.join(run, "rebuilt-from.json"), "utf8"))).toMatchObject({
+    commit: origin.kase,
+    head: origin.kase,
+    parser: origin.later,
+    glue: repositoryParser().glue,
+    between: [origin.later, origin.pmdoc],
+  });
+
+  const beside = attempt(origin.beside);
+  await expect(beside.ran).rejects.toThrow(
+    `the case names ${origin.beside} as its parser's commit, which does not descend from the case's commit ${origin.kase}`
+  );
+  const own = attempt(origin.kase);
+  await expect(own.ran).rejects.toThrow(
+    `the case names its own commit ${origin.kase} as its parser's`
+  );
+  expect([beside.built, beside.seen, own.built, own.seen]).toEqual([[], [], [], []]);
+
+  const unnamed = attempt(undefined);
+  const { run: atTheCase } = await unnamed.ran;
+  const atItsCommit = unnamed.seen[0]?.cwd ?? "";
+  expect(unnamed.built).toEqual([
+    { commit: origin.kase, head: origin.kase, checkout: atItsCommit },
+  ]);
+  expect(
+    JSON.parse(await readFile(path.join(atTheCase, "rebuilt-from.json"), "utf8"))
+  ).toMatchObject({
+    commit: origin.kase,
+    parser: origin.kase,
+    between: null,
+  });
+});
+
+/** infra5908's commit (worlds/owner-cases/cases.json), which lacks names of Dispatch's docs package
+ * that the parser's program calls; the later commit its entry names for its parser, the earliest
+ * the program builds at, which declares writeHandlerError without the request; and the commits
+ * between the two that touch the parser's packages, newest first, as the architect of INFRA-4115
+ * read them. */
+const INFRA5908_COMMIT = "7083559792a0aeafd67ac5556ac64ca3a52344be";
+const INFRA5908_PARSER = "d25252d5baf1959c9e7d2f8214bfde99247db8a3";
+const INFRA5908_BETWEEN = [INFRA5908_PARSER, "bd47088d2d6a5083aeb5ff1a312510e81b21fd61"];
+/** This repository, which holds main's history from infra5908's commit to its parser's where it is
+ * a full clone, and not where it is a shallow one, as CI's checkout is (fetch-depth 1). */
+const REPOSITORY_ROOT = path.resolve(ENVOY_MODULE, "../..");
+const INFRA5908_BUILD =
+  "a run of infra5908 builds its Dispatch parser at the commit its entry names";
+const holdsInfra5908 =
+  Bun.spawnSync(["git", "merge-base", "--is-ancestor", INFRA5908_COMMIT, INFRA5908_PARSER], {
+    cwd: REPOSITORY_ROOT,
+    env: gitEnvironment,
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+  }).exitCode === 0;
+if (!holdsInfra5908) {
+  console.warn(
+    `Skipped "${INFRA5908_BUILD}" in rebuild.test.ts: ${REPOSITORY_ROOT} does not hold the history from ${INFRA5908_COMMIT} to ${INFRA5908_PARSER}, so the run cannot fetch the parser's commit from it. Run it in a full clone.`
+  );
+}
+/** The run's fetch of the parser's commit from this repository, its checkout and the build of the
+ * program there by the rig's own build (keptParsers), from an empty Go cache; or its opening of
+ * that build kept by an earlier run (KEPT_PARSERS), which a run of this commit and digest shares. */
+const INFRA5908_PARSER_BUILD: Wait = {
+  part: "the build of Dispatch's parser at infra5908's parser commit",
+  boundMs: 900_000,
+};
+
+// Catches: the rig's own build of a real case's parser at the later commit its entry names failing,
+// as one that takes the glue's form with the request does at a commit before 91be99d7c; a record
+// that names another glue's form than the one that commit declares; or one whose commits between
+// differ from git's own read of the span, as the architect read it. The owner's checkout is an
+// empty repository, since the run builds the parser in a checkout of its own; this repository is
+// the origin, read with the file protocol. Where it does not hold the span, the row is skipped,
+// naming why, and never passes.
+test.skipIf(!holdsInfra5908)(
+  INFRA5908_BUILD,
+  async () => {
+    const fromRepository = checkoutFrom({
+      origin: REPOSITORY_ROOT,
+      env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" },
+    });
+    const { run } = await stagePlanningRun(async () => {}, {
+      input: RebuildCase.parse({ ...answeredKase, commit: INFRA5908_COMMIT }),
+      caseCheckout: (commit, directory, base) =>
+        base === undefined ? checkout(commit, directory) : fromRepository(commit, directory, base),
+      builtAtTheCase: true,
+      parserAt: INFRA5908_PARSER,
+    });
+    expect(JSON.parse(await readFile(path.join(run, "rebuilt-from.json"), "utf8"))).toMatchObject({
+      commit: INFRA5908_COMMIT,
+      parser: INFRA5908_PARSER,
+      glue: "writeHandlerError(w, err)",
+      between: INFRA5908_BETWEEN,
+    });
+  },
+  rowLimit(INFRA5908_PARSER_BUILD)
+);
 
 // Catches: a bundle staged before the stage put the case's block schema in it replayed under two
 // schemas, its writes refused by the schema its parser embeds and their pointers read by another,

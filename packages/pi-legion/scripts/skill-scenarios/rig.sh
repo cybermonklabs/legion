@@ -379,8 +379,9 @@
 #                                 must give its owner the stored task (`world.task: "stored"`)
 #   SKILL_SCENARIOS_OWNER_CASES_GUIDANCE  arms h and d: the deployment's plan guidance file, which
 #                                 the owner's launch takes as planGuidanceFile (required for them)
-#   SKILL_SCENARIOS_OWNER_CASES_ORIGIN  a git repository the case's commit is fetched from in place
-#                                 of github.com/cybermonklabs/legion (owner-cases-run.ts): a test's
+#   SKILL_SCENARIOS_OWNER_CASES_ORIGIN  a git repository the case's commit, and the commit its entry
+#                                 names for its Dispatch parser, are fetched from in place of
+#                                 github.com/cybermonklabs/legion (owner-cases-run.ts): a test's
 #                                 or a pod's own copy
 #   SKILL_SCENARIOS_OWNER_CASES_LIST  the case list, in place of worlds/owner-cases/cases.json
 #                                 (run-names.ts OWNER_CASES, owner_cases_entry): the tests' own,

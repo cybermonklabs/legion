@@ -42,14 +42,23 @@
  * case's parser does not read, a table edit), answers 403 REBUILD_WRITE_RECORDED and is kept with
  * `answered: false` and its reason (`NotAnswered`, ParserFailed).
  *
+ * A known difference: the stand-in stores each filing without Dispatch's near-copy check. Dispatch
+ * answers a filing 409 POSSIBLE_DUPLICATE after a search of every issue of the project at the
+ * moment of the filing, which no capture can answer, since a run's filing text is new. Each run's
+ * row counts the filings the stand-in stored so (owner-cases.ts uncheckedFilings,
+ * `uncheckedFilings`), and each arm's line their total over its counted runs.
+ *
  * Each read and write of a document's blocks is answered by Dispatch's own parser, built from the
- * case's commit (dispatch-blocks.ts), under the case's own block schema (block-schema.ts
- * `stagedBlockSchema`, the stage's read of `GET /api/v1/schema/blocks`, else, for a bundle that
- * holds none, the schema the parser's build embeds): a write that leaves a document's text (a
- * filing's spec, an upload, an edit) stores the text Dispatch stores, its rendering of what was
- * written, with the blocks and the block ids Dispatch gives it, and each read of the document's
- * blocks lists them; or the write is refused with the status and the body Dispatch answers, stores
- * nothing, and its outcome names that refusal (`dispatchRefusal`: its status, code and words).
+ * case's commit, or the later one the case's entry names (dispatch-blocks.ts), under the case's own
+ * block schema (block-schema.ts `stagedBlockSchema`, the stage's read of `GET
+ * /api/v1/schema/blocks`, else, for a bundle that holds none, the schema the parser's build
+ * embeds): a write that leaves a document's text (a filing's spec, an upload, an edit) stores the
+ * text Dispatch stores, its rendering of what was written, with the blocks and the block ids
+ * Dispatch gives it, and each read of the document's blocks lists them; or the write is refused
+ * with the status and the body Dispatch answers, stores nothing, and its outcome names that
+ * refusal (`dispatchRefusal`: its status, code and words). A read of the blocks of a document the
+ * case captured and the run has not written, which the CLI makes before an edit or an approval
+ * request, is answered from the capture's text of it (`capturedBlocks`).
  *
  * The stand-in refuses no write for its block pointers, as Dispatch's `pmdoc.CheckBlockPointers`
  * (packages/envoy/internal/dispatch/pmdoc/pointers.go) does: it cannot tell a pointer into a
@@ -257,6 +266,12 @@ type HeldDocument = {
   approval: Json | undefined;
 };
 
+/** A captured document's live text and the case's parser's reading of it, or its refusal. */
+type CapturedParse = {
+  readonly markdown: string;
+  readonly text: ParsedText | ParserRefusal;
+};
+
 /** What the run wrote of one issue: the issue a filing made, the fields its writes set over the
  *  captured issue, its documents, comments, messages and asks. */
 type IssueState = {
@@ -283,6 +298,9 @@ export class ReplayWrites {
   readonly #spares: string[];
   readonly #issues = new Map<string, IssueState>();
   readonly #documents = new Map<string, HeldDocument>();
+  /** The captured texts the case's parser has read with their blocks' ids, by artifact id
+   *  (`#capturedParsed`). */
+  readonly #capturedParses = new Map<string, CapturedParse | undefined>();
   /** The captured texts the pointer check has read, by artifact id (`#capturedText`). */
   readonly #capturedTexts = new Map<string, CheckedText | undefined>();
 
@@ -502,8 +520,8 @@ export class ReplayWrites {
   }
 
   /** The capture's read of document `id`'s live text: its plain read, else its `?blocks=true`
-   *  read, which `withBlocks` gives where the caller has read it (`#adopt`); undefined where the
-   *  capture holds neither. */
+   *  read, which `withBlocks` gives where the caller has read it (`#capturedParsed`); undefined
+   *  where the capture holds neither. */
   #capturedLive(
     id: string,
     withBlocks = () => this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`)
@@ -511,16 +529,39 @@ export class ReplayWrites {
     return this.#captured(`/api/v1/artifacts/${id}/text`) ?? withBlocks();
   }
 
+  /** The capture's live text of document `id` (`#capturedLive`) and the case's parser's reading of
+   *  it, each block named by the id the capture's `?blocks=true` read gives the block that stands
+   *  where it stands (capturedListed), or the parser's refusal of it; undefined where the capture
+   *  holds no text of it. A captured read is the same all run, so each is read once, and both
+   *  readers of it meet the same block ids, the ids a block the capture does not list is given
+   *  being new each time the parser reads the text: a read of its blocks before any write over it
+   *  (`capturedBlocks`), and its adoption at that write (`#adopt`). */
+  #capturedParsed(id: string): CapturedParse | undefined {
+    if (!this.#capturedParses.has(id)) {
+      const withBlocks = this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`);
+      const live = this.#capturedLive(id, () => withBlocks);
+      const markdown = isJson(live) ? text(live.markdown) : undefined;
+      this.#capturedParses.set(
+        id,
+        markdown === undefined
+          ? undefined
+          : {
+              markdown,
+              text: this.#parser.blocks(markdown, { listed: capturedListed(markdown, withBlocks) }),
+            }
+      );
+    }
+    return this.#capturedParses.get(id);
+  }
+
   /** The captured document `artifact` of issue `issueKey`, held from here on: its artifact as the
-   *  capture lists it, its versions, and its live text and token as the capture's read of its text
-   *  holds them (`#capturedLive`), that text read by the case's parser, each block named by the id
-   *  the capture's `?blocks=true` read gives the block that stands where it stands
-   *  (`#capturedListed`). */
+   *  capture lists it, its versions, its live text as the case's parser reads it
+   *  (`#capturedParsed`), and its token as the capture's read of its text holds it
+   *  (`#capturedLive`). */
   #adopt(artifact: Json, issueKey: string): HeldDocument {
     const id = String(artifact.id);
-    const withBlocks = this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`);
-    const live = this.#capturedLive(id, () => withBlocks);
-    const markdown = isJson(live) ? text(live.markdown) : undefined;
+    const live = this.#capturedLive(id);
+    const parsed = this.#capturedParsed(id);
     const versions = (Array.isArray(artifact.versions) ? artifact.versions : []).filter(isJson).map(
       (version): HeldVersion => ({
         number: Number(version.number),
@@ -536,11 +577,8 @@ export class ReplayWrites {
       artifact: rest,
       issueKey,
       versions,
-      markdown,
-      text:
-        markdown === undefined
-          ? undefined
-          : this.#parser.blocks(markdown, { listed: capturedListed(markdown, withBlocks) }),
+      markdown: parsed?.markdown,
+      text: parsed?.text,
       token: (isJson(live) ? text(live.token) : undefined) ?? versions.at(-1)?.token,
       approval: isJson(approval) ? approval : undefined,
     };
@@ -1538,6 +1576,42 @@ export class ReplayWrites {
       return json({ comment, replies: comments.filter((entry) => entry.reply_to === id) });
     }
     return undefined;
+  }
+
+  /**
+   * The answer the case's parser gives a read of `pathname` with `query` that reads the blocks of
+   * a document the case captured and the run has not written, `GET /api/v1/artifacts/{id}/blocks`,
+   * which the capture holds no answer of: the blocks of the capture's text of it as the case's
+   * parser reads them (`#capturedParsed`), listed as a held document's blocks read lists them
+   * (`read`), each by the id the capture's `?blocks=true` read gives it where the capture holds
+   * that read, so a later write over the document names the same blocks. Undefined for any other
+   * read, for a document the run holds, and where the capture holds no text of the document or
+   * the parser refuses it. The CLI reads it before an edit and before an approval request.
+   */
+  capturedBlocks(pathname: string, query: URLSearchParams): ServedRead | undefined {
+    const [api, v1, kind, id, sub, ...rest] = pathname
+      .split("/")
+      .slice(1)
+      .map((segment) => decodeURIComponent(segment));
+    if (
+      api !== "api" ||
+      v1 !== "v1" ||
+      kind !== "artifacts" ||
+      id === undefined ||
+      sub !== "blocks" ||
+      rest.length > 0 ||
+      query.size > 0 ||
+      this.#documents.has(id) ||
+      this.#byPath.has(pathname)
+    )
+      return undefined;
+    const parsed = this.#capturedParsed(id);
+    if (parsed === undefined || isRefusal(parsed.text)) return undefined;
+    return {
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(blocksOf(parsed.text)),
+    };
   }
 
   /** A document's live text (ArtifactText), with its blocks for `?blocks=true` where the case's

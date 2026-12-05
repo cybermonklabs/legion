@@ -29,8 +29,8 @@ owner_cases_case() {
 
 # owner_cases_entry CASE prints the case CASE's entry of the case list, the file
 # SKILL_SCENARIOS_OWNER_CASES_LIST names, else worlds/owner-cases/cases.json (run-names.ts
-# OWNER_CASES reads the same), as one line of JSON, {case, issue, owner, tree, plans, kind, set},
-# and fails when the list holds none.
+# OWNER_CASES reads the same), as one line of JSON, {case, issue, owner, tree, plans, kind, set,
+# parser}, and fails when the list holds none.
 owner_cases_entry() {
   local list=${SKILL_SCENARIOS_OWNER_CASES_LIST:-$here/worlds/owner-cases/cases.json}
   jq -ce --arg case "$1" 'first(.[] | select(.case == $case))' "$list" ||
@@ -71,10 +71,11 @@ owner_cases_inputs() {
 # which sets the arm's facts, owner_cases_arm), records the sha256 of the guidance file of an arm
 # given it in the run's built-from as `plan-guidance <sha256>`, copies the case's staged bundle into
 # a file of its own outside the run's directory, and hands it to owner-cases-run.ts, which rebuilds
-# the case into $R/case, its Dispatch parser kept in $work/parsers for every run of the case's
-# commit, starts the owner's session in it (`rig.sh owner-cases-session`), and writes case.json
-# and captured-reads.json once that session ends. A failure prints its own reason, which this
-# leaves the last line that names one (owner-cases-run.ts's header).
+# the case into $R/case, its Dispatch parser kept in $work/parsers for every run of the commit it is
+# built at (the case's, or the later one the entry names as `parser`), starts the owner's session
+# in it (`rig.sh owner-cases-session`), and writes case.json and captured-reads.json once that
+# session ends. A failure prints its own reason, which this leaves the last line that names one
+# (owner-cases-run.ts's header).
 run_owner_cases() {
   local name=$1 run_case=$2 kase arm family entry guidance bundle status=0
   require_label_texts "$co" "$3"

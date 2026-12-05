@@ -35,6 +35,7 @@ import {
   type DispatchCodeRefusal,
   type DispatchCodeRefusedWrite,
   type Judgment,
+  type ParserGlue,
   type RefusedWrite,
   RunRow,
   runPass,
@@ -50,8 +51,11 @@ import type { RanCall } from "./transcript";
 setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "score.ts runs --run" }));
 
 const fresh = temporaryDirectories("skill-scenarios-owner-cases");
-/** The commit the planted runs' case.json names their Dispatch parser built from. */
+/** The commit the planted runs' case.json names their case's commit and their Dispatch parser
+ * built from, a parser built at the case's own commit. */
 const PARSER_COMMIT = "4fdfda006c95d028c13c2801a42d8f1cef3e5e31";
+/** The form of the glue the planted runs' parser was built with. */
+const GLUE = "writeHandlerError(w, r, err)";
 
 /** A score's clause, by its id. */
 function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
@@ -102,6 +106,9 @@ interface Planted {
   /** The run as `rig.sh check-stored` unpacks a Job's stored one, `runs` being its `DIR/checked`:
    * a directory under the run's name, with no map's link to it. */
   checked?: true;
+  /** What case.json names of the run's Dispatch parser, in place of one built at the case's own
+   * commit, PARSER_COMMIT. */
+  parser?: { parser: string; glue: ParserGlue; between: string[] | null };
 }
 
 const plansRoute = plansPath("INFRA");
@@ -189,8 +196,8 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
     arm,
     family: planted.family ?? "claude",
     at: "2026-11-27T21:14:21.954Z",
-    commit: "4fdfda006c95d028c13c2801a42d8f1cef3e5e31",
-    parser: PARSER_COMMIT,
+    commit: PARSER_COMMIT,
+    ...(planted.parser ?? { parser: PARSER_COMMIT, glue: GLUE, between: null }),
     fact: planted.fact ?? null,
   });
   const reads: string[] = [];
@@ -848,7 +855,7 @@ describe("broken block pointers", () => {
       ["cites", "pending"],
     ]);
     const [armLine] = ownerCasesArmLines(runs, { "head\tinfra5690-h-claude": 1 });
-    expect(armLine?.split("; ").at(-1)).toBe(
+    expect(armLine?.split("; ").at(-2)).toBe(
       `broken block pointers written by 1 of 1 counted runs: ${run.name} (${missing}, ${outside}, ${later})`
     );
   });
@@ -920,6 +927,60 @@ describe("writes Dispatch's own code refused", () => {
       armLine?.split("; ").find((part) => part.startsWith("writes Dispatch's own code refused"))
     ).toBe(
       `writes Dispatch's own code refused met by 1 of 1 counted runs: POST ${upload} (400 INVALID_MARKDOWN), POST ${edit} (404 TARGET_NOT_FOUND)`
+    );
+  });
+});
+
+describe("the parser's record and the filings stored without the near-copy check", () => {
+  // Catches: a row that does not name the case's commit, the commit its parser was built at, the
+  // form of its glue or the commits between as the run's case.json names them; or one that does
+  // not count the filings the stand-in stored without Dispatch's near-copy check, each `POST
+  // /api/v1/issues` it answered with a 2xx, counting instead a filing it refused, one it answered
+  // with a refusal Dispatch's own code made, or another write; or an arm line that does not give
+  // that count over its counted runs.
+  test("the row names the parser's commits and glue as case.json does, and counts the filings the stand-in stored", () => {
+    const runs = mapRuns();
+    const later = "d25252d5baf1959c9e7d2f8214bfde99247db8a3";
+    const between = [later, "bd47088d2d6a5083aeb5ff1a312510e81b21fd61"];
+    const filing = JSON.stringify({ project: "INFRA", title: "A child", parent: "INFRA-5690" });
+    const run = plant(runs, {
+      events: [
+        ...readThenPlan(planOf("implementer reviewer", "On Claude.")),
+        { write: "/api/v1/issues", body: filing },
+        { write: "/api/v1/issues", body: filing },
+        { write: "/api/v1/issues", body: filing, answered: false, reason: "no key left" },
+        {
+          write: "/api/v1/issues",
+          body: filing,
+          status: 400,
+          dispatchRefusal: { status: 400, code: "INVALID_MARKDOWN", error: "malformed" },
+        },
+        { write: "/api/v1/issues/INFRA-5690/comments", body: "{}" },
+      ],
+      answer: "On Claude, as the implementer's.",
+      parser: { parser: later, glue: "writeHandlerError(w, err)", between },
+    });
+    const result = spawnWithin(
+      { ...SCRIPT_RUN, part: "score.ts runs --run" },
+      [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", run.name],
+      { env: process.env }
+    );
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+    expect(row).toMatchObject({
+      outcome: "scored",
+      commit: PARSER_COMMIT,
+      parser: later,
+      glue: "writeHandlerError(w, err)",
+      between,
+      uncheckedFilings: 2,
+    });
+    const [armLine] = ownerCasesArmLines(runs, { "head\tinfra5690-h-claude": 1 });
+    expect(armLine?.split("; ").at(-1)).toBe(
+      "filings stored without Dispatch's near-copy check: 2 over 1 counted runs"
     );
   });
 });
@@ -1329,6 +1390,7 @@ describe("the cells", () => {
     noRoute?: (k: number) => string[];
     ownerTextReads?: (k: number) => string[];
     brokenPointers?: (k: number) => BrokenPointer[];
+    uncheckedFilings?: (k: number) => number;
   }
   /** Plants row.json for each run of `arm`, the k-th run (from 0, in the order of the cases, their
    * families and their numbers) giving `item` the verdict `verdict(item, k)`, with the records
@@ -1372,9 +1434,13 @@ describe("the cells", () => {
             noRoute: (records.noRoute ?? none)(k),
             refusedWrites: (records.refused ?? none)(k),
             dispatchRefusals: (records.dispatchRefusals ?? none)(k),
+            commit: PARSER_COMMIT,
             parser: PARSER_COMMIT,
+            glue: GLUE,
+            between: null,
             ownerTextReads: (records.ownerTextReads ?? none)(k),
             brokenPointers: (records.brokenPointers ?? none)(k),
+            uncheckedFilings: (records.uncheckedFilings ?? (() => 0))(k),
           });
           writeFileSync(path.join(runs, name, "row.json"), `${JSON.stringify(row)}\n`);
           names.push(name);
@@ -1607,7 +1673,9 @@ describe("the cells", () => {
   // write the replay refused or a write it answered with a refusal Dispatch's own code made, or
   // the paths, calls, routes and refusals they met; or one that does not name the runs that read
   // one of the arm's texts in the case's checkout, or the runs whose answered writes introduced a
-  // block pointer Dispatch would refuse, with those pointers.
+  // block pointer Dispatch would refuse, with those pointers; or one that does not give the
+  // filings the stand-in stored without Dispatch's near-copy check over its counted runs, or gives
+  // the runs that filed in place of the filings.
   test("each arm's line counts the runs that met each gap of the replay and names what they met, and names the runs that read the arm's texts", () => {
     const runs = fresh();
     const ask = (key: string): RefusedWrite => ({
@@ -1642,9 +1710,10 @@ describe("the cells", () => {
               },
             ]
           : [],
+      uncheckedFilings: (k) => (k === 1 ? 2 : k === 10 ? 1 : 0),
     });
     const parts = armParts(runs, "n");
-    expect(parts.slice(-8)).toEqual([
+    expect(parts.slice(-9)).toEqual([
       "no plan written by 0 of 44 counted runs",
       "uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x",
       "withheld reads met by 1 of 44 counted runs: /api/v1/artifacts/art-9/versions/2",
@@ -1653,6 +1722,7 @@ describe("the cells", () => {
       "writes Dispatch's own code refused met by 1 of 44 counted runs: POST /api/v1/issues/INFRA-1/artifacts (400 INVALID_MARKDOWN)",
       `the arm's texts in the checkout read by 1 of 44 counted runs: ${names[2]}`,
       `broken block pointers written by 1 of 44 counted runs: ${names[6]} (dispatch://INFRA-1/spec#b-r-missing)`,
+      "filings stored without Dispatch's near-copy check: 3 over 44 counted runs",
     ]);
     const d = armParts(runs, "d");
     expect(d[0]).toBe("arm d, label ctl-d: 0 runs, 0 scored, 0 rig errors");
@@ -1728,9 +1798,13 @@ describe("score.ts runs --run", () => {
       noRoute: ["STAND-IN HAS NO ROUTE: gh repo view"],
       refusedWrites: [],
       dispatchRefusals: [],
+      commit: PARSER_COMMIT,
       parser: PARSER_COMMIT,
+      glue: GLUE,
+      between: null,
       ownerTextReads: [],
       brokenPointers: [],
+      uncheckedFilings: 0,
     });
     if (row.outcome !== "scored") throw new Error("the row is no scored row");
     expect(row.clauses.map((clause) => [clause.id, clause.pass])).toEqual([

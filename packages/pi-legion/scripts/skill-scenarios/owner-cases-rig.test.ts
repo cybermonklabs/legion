@@ -774,6 +774,8 @@ describe("owner-cases-run.ts", () => {
       at: AT,
       commit: origin.commit,
       parser: repositoryParser().commit,
+      glue: repositoryParser().glue,
+      between: null,
       fact: null,
     });
     expect(JSON.parse(readFileSync(path.join(R, "captured-reads.json"), "utf8"))).toEqual(QUOTED);
@@ -805,6 +807,81 @@ describe("owner-cases-run.ts", () => {
     const changed = launch({ fact });
     expect(changed.result.code).toBe(0);
     expect(JSON.parse(readFileSync(path.join(changed.R, "case.json"), "utf8")).fact).toBe(fact);
+  });
+
+  // Catches: an entry's commit for its parser that owner-cases-run.ts does not hand the rebuild, so
+  // the parser of such a case is built at the case's commit, which lacks a name the program needs;
+  // that commit fetched from elsewhere than SKILL_SCENARIOS_OWNER_CASES_ORIGIN, or into the owner's
+  // checkout, whose tools would then read a later commit; or a case.json that does not name the
+  // commits between as the rebuild read them. The parser is the tests' own
+  // (SKILL_SCENARIOS_DISPATCH_BLOCKS), so case.json names its commit as the one it was built from.
+  test("an entry that names its parser's commit has the rebuild fetch it beside the owner's checkout, and case.json names the commits between", () => {
+    const pmdocFile = "packages/envoy/internal/dispatch/pmdoc/parse.go";
+    const origin = repository({
+      "README.md": "the case's commit\n",
+      [pmdocFile]: "package pmdoc\n",
+    });
+    writeFileSync(path.join(origin.dir, pmdocFile), "package pmdoc\n\n// changed\n");
+    git(origin.dir, "commit", "-qam", "a pmdoc change");
+    const pmdoc = git(origin.dir, "rev-parse", "HEAD").trim();
+    writeFileSync(path.join(origin.dir, "README.md"), "the parser's commit\n");
+    git(origin.dir, "commit", "-qam", "the parser's commit");
+    const later = git(origin.dir, "rev-parse", "HEAD").trim();
+    const observer = path.join(fresh("seen"), "observe.sh");
+    writeFileSync(
+      observer,
+      [
+        "#!/usr/bin/env bash",
+        "set -u",
+        "checkout=$SKILL_SCENARIOS_REPLAY_CHECKOUT",
+        "{",
+        '  echo "head=$(git -C "$checkout" rev-parse HEAD)"',
+        '  echo "later=$(git -C "$checkout" cat-file -e "$2^{commit}" 2>/dev/null && echo held || echo absent)"',
+        '  echo "parser checkout=$([ -e "$checkout/../parser" ] && echo present || echo gone)"',
+        '} >"$1"',
+        "",
+      ].join("\n")
+    );
+    const R = fresh("run");
+    const bundle = path.join(fresh("bundle"), "infra6680.json");
+    writeFileSync(bundle, bundleOf(origin.commit), { mode: 0o600 });
+    const observed = path.join(fresh("seen"), "seen");
+    const result = run(
+      { ...SCRIPT_RUN, part: "owner-cases-run.ts run" },
+      [
+        process.execPath,
+        path.join(scenarios, "owner-cases-run.ts"),
+        "run",
+        bundle,
+        R,
+        JSON.stringify({ ...CHILD, parser: later }),
+        "h",
+        "claude",
+        "--",
+        "bash",
+        observer,
+        observed,
+        later,
+      ],
+      {
+        TMPDIR: fresh("tmp"),
+        SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+        SKILL_SCENARIOS_DISPATCH_BLOCKS: repositoryParser().binary,
+      }
+    );
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(readFileSync(observed, "utf8").trim().split("\n")).toEqual([
+      `head=${origin.commit}`,
+      "later=absent",
+      "parser checkout=gone",
+    ]);
+    expect(JSON.parse(readFileSync(path.join(R, "case.json"), "utf8"))).toMatchObject({
+      id: "infra6680",
+      commit: origin.commit,
+      parser: repositoryParser().commit,
+      glue: repositoryParser().glue,
+      between: [pmdoc],
+    });
   });
 });
 

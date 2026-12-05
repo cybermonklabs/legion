@@ -55,6 +55,7 @@ import {
   QUESTION,
   runCasesOf,
   shownRuns,
+  uncheckedFilings,
   unstoredPlansSay,
 } from "./owner-cases";
 import {
@@ -664,13 +665,16 @@ function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined)
  * (`uncaptured`) and of the reads of documents the stage withheld from them (`withheld`); the gh
  * calls no route matched (`noRoute`); the writes the replay refused (`refusedWrites`); the writes
  * the replay answered with a refusal Dispatch's own code made, each with that refusal
- * (`dispatchRefusals`); the commit the case's parser was built from, as case.json names it
- * (`parser`); each read of the arm's texts in the case's checkout that `calls` made
- * (`ownerTextReads`); and the block pointers its answered writes introduced that Dispatch's
- * `pmdoc.CheckBlockPointers` would refuse, as the replay stand-in named them on their lines of
- * case/dispatch-writes.jsonl (`brokenPointers`, owner-cases.ts brokenPointers). Writes score.json
- * and judge-input.md, and answers the score. A record missing or malformed, a write the replay did
- * not answer among them, is thrown, which score.ts makes the run's rig error. `dir` is
+ * (`dispatchRefusals`); the case's commit and the commit its parser was built from, the form of
+ * the parser's glue and the commits between the two that touch the parser's packages, as case.json
+ * names each (`commit`, `parser`, `glue`, `between`); each read of the arm's texts in the case's
+ * checkout that `calls` made (`ownerTextReads`); the block pointers its answered writes introduced
+ * that Dispatch's `pmdoc.CheckBlockPointers` would refuse, as the replay stand-in named them on
+ * their lines of case/dispatch-writes.jsonl (`brokenPointers`, owner-cases.ts brokenPointers); and
+ * how many filings the stand-in stored without Dispatch's near-copy check (`uncheckedFilings`,
+ * owner-cases.ts uncheckedFilings). Writes score.json and judge-input.md, and answers the score. A
+ * record missing or malformed, a write the replay did not answer among them, is thrown, which
+ * score.ts makes the run's rig error. `dir` is
  * the run's directory under its name, `<runs dir>/<run>`: the map's link `<maps>/runs/<run>`, or
  * the `DIR/checked/<run>` that `rig.sh check-stored` unpacked it into; its panels' links are
  * beside the runs directory (panelLink). A `dir` of another name, the run's own directory
@@ -801,9 +805,13 @@ export function ownerCases(
         ? [{ method: write.method, path: write.path, refusal: write.dispatchRefusal }]
         : []
     ),
+    commit: record.commit,
     parser: record.parser,
+    glue: record.glue,
+    between: record.between,
     ownerTextReads: ownerTextReads(calls, sessionCwd(entries)),
     brokenPointers: brokenPointers(writes),
+    uncheckedFilings: uncheckedFilings(writes),
   });
   writeFileSync(path.join(dir, "score.json"), `${JSON.stringify(score)}\n`);
   const inputFile = path.join(dir, "judge-input.md");
@@ -1023,8 +1031,10 @@ export function ownerCasesCells(
  * answered, with those calls; that met a write the replay refused, with those routes (method and
  * path); that met a refusal Dispatch's own code made of a write, with those routes and the status
  * and code of each refusal; the runs that read one of the arm's texts in the case's checkout, by
- * name; and the runs whose answered writes introduced a block pointer Dispatch's
- * `pmdoc.CheckBlockPointers` would refuse, by name with those pointers:
+ * name; the runs whose answered writes introduced a block pointer Dispatch's
+ * `pmdoc.CheckBlockPointers` would refuse, by name with those pointers; and how many filings the
+ * stand-in stored without Dispatch's near-copy check over all of them (`uncheckedFilings`), so a
+ * reader sees how much of the arm's runs that known difference could touch:
  *   `arm <arm>, label <label>: <n> runs, <s> scored, <e> rig errors; <item> <p> pass, <f> fail[,
  *   <x> split][, <k> no plan][, <q> pending] of <scored> scored, passes at <k> of <count>, verdict
  *   <v>[, and would clear the bar if its <x> splits were counted as shown]; control <item> <p>
@@ -1036,7 +1046,8 @@ export function ownerCasesCells(
  *   <w> of <c> counted runs[: <method> <path>, …]; writes Dispatch's own code refused met by <r> of
  *   <c> counted runs[: <method> <path> (<status> <code>), …]; the arm's texts in the checkout read
  *   by <t> of <c> counted runs[: <run>, …]; broken block pointers written by <b> of <c> counted
- *   runs[: <run> (<pointer>, …), …]`
+ *   runs[: <run> (<pointer>, …), …]; filings stored without Dispatch's near-copy check: <f> over
+ *   <c> counted runs`
  * The verdict stays the rule's: a note on the splits changes none.
  */
 export function ownerCasesArmLines(
@@ -1112,6 +1123,10 @@ export function ownerCasesArmLines(
           ? [`${row.run} (${row.brokenPointers.map((entry) => entry.pointer).join(", ")})`]
           : []
       )}`,
+      `filings stored without Dispatch's near-copy check: ${counted.reduce(
+        (sum, row) => sum + row.uncheckedFilings,
+        0
+      )} over ${counted.length} counted runs`,
     ];
     return [
       `arm ${arm}, label ${ARMS[arm].label}: ${mine.length} runs, ${scored} scored, ${mine.length - scored} rig errors; ${[...each, ...records].join("; ")}`,
