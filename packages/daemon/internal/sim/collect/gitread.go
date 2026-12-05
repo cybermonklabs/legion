@@ -47,6 +47,11 @@ func (c *collection) readGit(ctx context.Context) error {
 // repository whose pull requests the window names that no clone holds, each commit no clone
 // holds, and, of a clone made without file contents, each merge the git phase will make in it.
 //
+// The commits are the base commits of the window's merges and, of each pull request, its heads
+// and the commit the phase reads its tip from (readTip), which it names with the pull request
+// that commit is of where the window's base commits name it nowhere: an operator fetches each
+// by its sha, and the collection that follows reads what rests on it.
+//
 // The merges are the phase's own: the repository is read as readRepositoryGit reads it, with
 // every merge named rather than made (mergeListing), so no second reading of the rule can
 // differ from it. A clone that holds its file contents needs no such reading: every merge of
@@ -76,6 +81,12 @@ func (c *collection) wanted(ctx context.Context) ([]Want, error) {
 			}
 		}
 		for _, pull := range pulls {
+			// The commit the phase reads the pull request's tip from, which is no base commit of
+			// the window: its first parent is the tip the heads are read against, and git reads
+			// neither the tip nor anything resting on it until the fetch brings that commit in.
+			if _, base := slices.BinarySearch(commits, pull.merge); pull.merge != "" && !base && !held[pull.merge] {
+				wants = append(wants, Want{Repo: repo.name, SHA: pull.merge, PR: pull.number})
+			}
 			for _, head := range pull.heads {
 				if !held[head.SHA] {
 					wants = append(wants, Want{Repo: repo.name, SHA: head.SHA, PR: pull.number})
@@ -135,11 +146,14 @@ func (l *mergeListing) add(pair commitPair) {
 }
 
 // askedCommits is every commit of a repository a collection asks its clone for, sorted and
-// each one once: the base branch's commits the window names and every head of its pull
-// requests.
+// each one once: the base branch's commits the window names, every head of its pull requests
+// and the commit the tip of each is read from (readTip).
 func askedCommits(commits []string, pulls []prGit) []string {
 	asked := slices.Clone(commits)
 	for _, pull := range pulls {
+		if pull.merge != "" {
+			asked = append(asked, pull.merge)
+		}
 		for _, head := range pull.heads {
 			asked = append(asked, head.SHA)
 		}
@@ -172,8 +186,12 @@ func (c *collection) clone(dir string) *gitClone {
 
 // gitNeeds is the repository's pull requests as the git phase reads them, in ascending order,
 // and every base commit their readings rest on: each first-parent commit of the window's merges,
-// whose paths the verdicts are chosen by, and the tip of each merged pull request, its merge's
-// first parent, which git reads from the clone.
+// whose paths the verdicts are chosen by. The tip of a pull request the window's merges hold the
+// merge of is that merge's first parent, which git reads from the clone (readTip); so is the tip
+// of one whose base branch those merges name no commit of at all, a branch GitHub no longer
+// holds and answered no commit of, whose heads have the commit GitHub records the pull request
+// merged as to be read against and nothing else. Every other pull request is read against the
+// branch's last commit of the window.
 func (c *collection) gitNeeds(r *repoReads) ([]prGit, []string) {
 	tip := map[string]string{}
 	for _, merge := range r.merges {
@@ -197,7 +215,7 @@ func (c *collection) gitNeeds(r *repoReads) ([]prGit, []string) {
 	for _, number := range r.numbers {
 		pull := r.pulls[number]
 		git := prGit{number: number, base: pull.BaseRef, heads: selectHeads(r.timelines[number], reads[number], c.reach, c.end)}
-		if pull.MergeCommit != "" && merged[pull.MergeCommit] {
+		if pull.MergeCommit != "" && (merged[pull.MergeCommit] || tip[pull.BaseRef] == "") {
 			git.merge = pull.MergeCommit
 		} else {
 			git.tip = tip[pull.BaseRef]
@@ -211,14 +229,9 @@ func (c *collection) gitNeeds(r *repoReads) ([]prGit, []string) {
 		git.from, git.to, git.stretchHead = stretchOf(pull, r.timelines[number], git.heads, c.end)
 		pulls = append(pulls, git)
 	}
-	commits := make([]string, 0, len(r.merges)+len(pulls))
+	commits := make([]string, 0, len(r.merges))
 	for _, merge := range r.merges {
 		commits = append(commits, merge.SHA)
-	}
-	for _, pull := range pulls {
-		if pull.merge != "" {
-			commits = append(commits, pull.merge)
-		}
 	}
 	slices.Sort(commits)
 	return pulls, slices.Compact(commits)
@@ -987,10 +1000,13 @@ func fitsPulls(blocks []gitBlock, pulls []prGit, reads map[headKey]bool) string 
 	return ""
 }
 
-// readTip reads the tip a merged pull request's heads are read against, its merge's first
-// parent; one that did not merge is read against the branch's last commit of the window, which
-// gitNeeds gave it. A tip the phase's own batch already asked the clone about is not asked
-// again: that batch answered whether the clone holds it.
+// readTip reads the tip a pull request's heads are read against from the commit GitHub records
+// it merged as, that commit's first parent; one read against the branch's last commit of the
+// window has that tip from gitNeeds and is read from no commit at all. A tip the phase's own
+// batch already asked the clone about is not asked again: that batch answered whether the clone
+// holds it. A clone that lacks the commit leaves every head of the pull request an input the
+// window lacks, and git-wants names that commit so the fetch before the next collection brings
+// it in (wanted).
 func (c *collection) readTip(ctx context.Context, git *cloneReads, pull *prGit) error {
 	if pull.merge == "" || pull.tip != "" || !git.given() || !git.holds[pull.merge] {
 		return nil

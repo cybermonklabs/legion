@@ -57,6 +57,11 @@ const (
 	fixtureSharedPull   = 40
 )
 
+// fixtureDeletedBase is the base branch #20 stands on where the fixture holds one GitHub no
+// longer does: the branch of a pull request that closed, whose ref was removed, so GitHub
+// answers no commit of it and the window's merges name no tip of it.
+const fixtureDeletedBase = "stacked"
+
 // The two commits a fixture that runs past the window gives the base branch after the run-out:
 // fixtureAfterTheRunOut, inside the mergesMargin the walk reads past the inputs' end, and
 // fixturePastTheBound, after that margin, with the moment each was committed. Neither is in the
@@ -138,6 +143,15 @@ type fixture struct {
 	// fixtureSharedPull is based on: its commits are the first two of the main branch's, so the
 	// walks of the two branches share them.
 	sharedBranch string
+	// deletedBase, where set, is the base branch #20 stands on, which GitHub holds no commit
+	// of: the window's merges name no tip of it, and #20 closed there without merging, as a
+	// pull request of a branch that was removed did.
+	deletedBase string
+	// merge20 is the commit GitHub records #20 as merged as where the fixture holds a deleted
+	// base branch: GitHub's own merge of the head with the branch's tip, whose first parent is
+	// that tip. It stands in the repository under the branch merge-20, which a clone of the
+	// pull requests' heads fetches no ref of.
+	merge20 string
 	// noReads, where set, has the daemon's lines hold no read of a merge state at all and the
 	// issue's phase moves in their place, as every window of a deployment before the release
 	// that wrote those reads holds: the reader of the raw directory builds a read at the end of
@@ -186,6 +200,16 @@ func newFixtureOf(t *testing.T, out string, others ...string) *fixture {
 func newFixtureSharing(t *testing.T, out string) *fixture {
 	t.Helper()
 	f := &fixture{sharedBranch: fixtureSharedBranch}
+	return f.build(t, out)
+}
+
+// newFixtureOnADeletedBase is newFixture whose #20 stands on a base branch GitHub holds no
+// commit of and closed there without merging: the window's merges name no tip of that branch,
+// so the git phase reads the tip #20's heads are read against from the commit GitHub records it
+// merged as, whose first parent is that tip (readTip).
+func newFixtureOnADeletedBase(t *testing.T, out string) *fixture {
+	t.Helper()
+	f := &fixture{deletedBase: fixtureDeletedBase}
 	return f.build(t, out)
 }
 
@@ -250,6 +274,9 @@ func (f *fixture) build(t *testing.T, out string) *fixture {
 		f.tokens[owner] = "github-token-of-" + owner
 	}
 	f.clone, f.base1, f.base2, f.base3, f.head10, f.head20, f.head11 = buildRepository(t)
+	if f.deletedBase != "" {
+		f.merge20 = testMerge(t, f.clone, f.base2, f.head20)
+	}
 	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.dispatch.record(r)
 		f.serveDispatch(t, w, r)
@@ -396,6 +423,21 @@ func buildRepository(t *testing.T) (clone, base1, base2, base3, head10, head20, 
 	return clone, base1, base2, base3, head10, head20, head11
 }
 
+// testMerge is the commit GitHub records a pull request that did not merge as: GitHub's own
+// merge of the head with the base branch's tip, made while the two stood as they stand here,
+// whose first parent is that tip. It holds the tip's own tree, which nothing of a collection
+// reads, and stands under the branch merge-20, which a clone of the pull requests' heads
+// fetches no ref of: an operator brings it in by its sha, as the simulator's page has them.
+func testMerge(t *testing.T, clone, tip, head string) string {
+	t.Helper()
+	run := fixturegit.Isolated(t, t.TempDir()).With(
+		"GIT_AUTHOR_DATE=2001-03-05T12:50:00Z", "GIT_COMMITTER_DATE=2001-03-05T12:50:00Z")
+	merge := strings.TrimSpace(run.Out(clone, "git", "commit-tree", tip+"^{tree}", "-p", tip, "-p", head,
+		"-m", "Merge the pull request"))
+	run.Run(clone, "git", "branch", "merge-20", merge)
+	return merge
+}
+
 // daemonLog is the daemon's lines the collector reads from a local file: a line before the reach,
 // which it leaves out; the boot the window's part stands on; a slot taken; the read of a merge
 // state, which names the repository, by the name the window's inputs give it, and the pull
@@ -451,9 +493,9 @@ func (f *fixture) daemonLog() string {
 				`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:00:00Z"}`,
 				f.namedRepo(), f.head10, f.head10, f.base2),
 			fmt.Sprintf(`{"time":"2001-03-05T11:35:00Z","level":"INFO","msg":"workflow: GitHub's merge state of a pull request was read",`+
-				`"issue":"ACME-1","repo":%q,"pullRequest":20,"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,`+
+				`"issue":"ACME-1","repo":%q,"pullRequest":20,"head":%q,"recordedHead":%q,"base":%q,"baseSha":%q,`+
 				`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:35:00Z"}`,
-				f.namedRepo(), f.head20, f.head20, f.base2))
+				f.namedRepo(), f.head20, f.head20, cmp.Or(f.deletedBase, "main"), f.base2))
 	}
 	for i, repo := range f.others {
 		lines = append(lines, fmt.Sprintf(`{"time":"2001-03-05T12:36:00Z","level":"INFO",`+
@@ -681,9 +723,17 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 		fmt.Fprint(w, `[]`)
 	case path == repo+"/rules/branches/"+f.sharedBranch && f.sharedBranch != "":
 		fmt.Fprint(w, `[]`)
+	case path == repo+"/rules/branches/"+f.deletedBase && f.deletedBase != "":
+		fmt.Fprint(w, `[]`)
 	case path == repo+"/commits":
 		if r.URL.Query().Get("sha") == f.sharedBranch && f.sharedBranch != "" {
 			fmt.Fprint(w, f.sharedCommits())
+			return
+		}
+		if r.URL.Query().Get("sha") == f.deletedBase && f.deletedBase != "" {
+			// GitHub answers no commit of a branch whose ref was removed, so the window's
+			// merges name no tip of it.
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
 		fmt.Fprint(w, cmp.Or(f.commitsJSON, f.commits()))
@@ -764,8 +814,16 @@ func (f *fixture) pull10() string {
 		`"merge_commit_sha":%q}`, f.head10, f.base1, f.base3)
 }
 
-// pull20 is the second pull request of ACME-1, which is still open.
+// pull20 is the second pull request of ACME-1, which is still open; where the fixture holds a
+// base branch GitHub no longer does, it stands on that branch and closed without merging, and
+// GitHub records its merge of the head with the branch's tip as the commit it merged as.
 func (f *fixture) pull20() string {
+	if f.deletedBase != "" {
+		return fmt.Sprintf(`{"number":20,"state":"closed","draft":false,"user":{"login":"person-1"},`+
+			`"head":{"ref":"legion/ACME-1-two","sha":%q},"base":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+			`"created_at":"2001-03-05T09:45:00Z","closed_at":"2001-03-05T12:50:00Z","merged_at":null,`+
+			`"merge_commit_sha":%q}`, f.head20, f.deletedBase, f.base2, f.merge20)
+	}
 	return fmt.Sprintf(`{"number":20,"state":"open","draft":false,"user":{"login":"person-1"},`+
 		`"head":{"ref":"legion/ACME-1-two","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
 		`"created_at":"2001-03-05T09:45:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}`, f.head20, f.base1)

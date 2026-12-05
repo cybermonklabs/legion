@@ -388,9 +388,10 @@ type headRead struct {
 	at  time.Time
 }
 
-// prGit is one pull request of a repository as the git phase reads it: its number, the commit it
-// merged as where the window's merges hold one, its base branch and the times its base changed,
-// its heads, and the tip its heads are read against.
+// prGit is one pull request of a repository as the git phase reads it: its number, the commit
+// GitHub records it merged as where the tip its heads are read against is read from that commit
+// (readTip), its base branch and the times its base changed, its heads, and that tip where the
+// window's merges give it.
 type prGit struct {
 	number      int
 	merge       string

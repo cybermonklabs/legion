@@ -48,6 +48,61 @@ func TestGitWantsNamesEachRepositoryNoCloneHolds(t *testing.T) {
 	}
 }
 
+// The tip a pull request's heads are read against is the first parent of the commit GitHub
+// records it merged as, where the window's merges name no commit of its base branch: a branch
+// GitHub no longer holds, whose walk it answered nothing of, leaves the collection that commit
+// alone to read the tip from (readTip). A clone made of the pull requests' heads holds no such
+// commit, and every head of that pull request is an input the window lacks until an operator
+// fetches it. So git-wants names it with the pull request it is of, the fetch by sha the page
+// gives brings it in, and the resume after that fetch reads those heads against the tip.
+func TestGitWantsNamesTheCommitAPullRequestsTipIsReadFrom(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixtureOnADeletedBase(t, out)
+	clone, fetch := cloneOfBranches(t, fixture.clone, "main", "head-10", "head-20")
+	cfg := fixture.cfg
+	cfg.GitDirs = map[string]string{"acme/repo-1": clone}
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the collection whose clone lacks that commit: %v", err)
+	}
+	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
+	if !slices.ContainsFunc(gitLines(t, filepath.Join(out, gitFile)), func(line raw.GitLine) bool {
+		return line.Kind == raw.GitMissingLine && line.Missing.PR == 20 && line.Missing.Head == fixture.head20 &&
+			line.Missing.Reason == raw.GitBaseUnreachable
+	}) {
+		t.Fatalf("the collection read the head of #20 against a tip, so this test proves nothing of the commit "+
+			"that tip is read from:\n%s", readRaw(t, out, gitFile))
+	}
+
+	wanted, err := GitWants(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("GitWants: %v", err)
+	}
+	if want := (Want{Repo: "acme/repo-1", SHA: fixture.merge20, PR: 20}); !slices.Contains(wanted, want) {
+		t.Errorf("git-wants named %+v; want the commit %s of #20 among them, whose first parent is the tip its "+
+			"head is read against", wanted, fixture.merge20)
+	}
+
+	// The operator's fetch of that commit by its sha, and the resume that reads the head again.
+	fetch("merge-20")
+	cfg.Resume = true
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the resume whose clone holds that commit: %v", err)
+	}
+	read, held := headReading(gitLines(t, filepath.Join(out, gitFile)), 20, fixture.head20)
+	switch {
+	case !held:
+		t.Errorf("the resume wrote no reading of the head of #20, whose tip the clone now holds:\n%s",
+			readRaw(t, out, gitFile))
+	case read.Tip != fixture.base2:
+		t.Errorf("the resume read the head of #20 against the tip %q, want %s, the first parent of the commit "+
+			"GitHub records it merged as", read.Tip, fixture.base2)
+	case len(read.Verdicts) == 0:
+		t.Errorf("the reading of the head of #20 holds no verdict: %+v; want git's verdict at each base commit "+
+			"of its chain up to the tip", read)
+	}
+}
+
 // A clone made without file contents holds every commit and tree of the refs it fetched and no
 // blob, and the collector fetches nothing, so each merge whose two sides touch one file is a
 // git error until the blobs that merge reads are fetched. git-wants names each merge the

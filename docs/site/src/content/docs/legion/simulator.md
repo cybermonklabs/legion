@@ -133,7 +133,8 @@ It prints one line for each repository, commit and merge the clones given do not
 
 - `clone <owner>/<repo>`: a repository whose pull requests the window names and no `--git-dir` clone holds, so no repository of the window is left out of the clones without a word.
 
-- `<owner>/<repo> <commit>` and `<owner>/<repo> <commit> #<n>`: a base commit, or the head of the pull request `<n>`, that the clone of that repository does not hold.
+- `<owner>/<repo> <commit>` and `<owner>/<repo> <commit> #<n>`: a base commit, or a commit of the pull request `<n>`, that the clone of that repository does not hold.
+  The commits of a pull request are its heads, and the commit GitHub records it merged as where the window holds no commit of its base branch: the first parent of that commit is the tip its heads are read against.
 
 - `merge <owner>/<repo> <a> <b>`: a merge the collection's git phase will make in a clone made without file contents, whose blobs the fetch below brings in.
   Such a clone takes `--raw`, below: which merges those are rests on the window's own reading of the work the record holds, and the tool refuses the clone without it.

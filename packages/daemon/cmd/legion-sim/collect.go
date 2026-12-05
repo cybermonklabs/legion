@@ -283,7 +283,8 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"--git-dir do not answer:\n" +
 			"  clone <owner>/<repo>            a repository whose pull requests the window names and no clone holds\n" +
 			"  <owner>/<repo> <commit>         a base commit the clone of that repository does not hold\n" +
-			"  <owner>/<repo> <commit> #<n>    the head of the pull request <n>, which that clone does not hold\n" +
+			"  <owner>/<repo> <commit> #<n>    a commit of the pull request <n> that clone does not hold: a head,\n" +
+			"                                  or the commit GitHub records it merged as, whose first parent is its tip\n" +
 			"  merge <owner>/<repo> <a> <b>    a merge the collection will make in a clone made without file\n" +
 			"                                  contents, whose blobs the fetch before the collection brings in\n" +
 			"The merges are named only for a clone made without file contents, and they rest on the window's own\n" +
