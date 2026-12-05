@@ -94,20 +94,35 @@
  * - In one column, a strip with `button`s named "Back to the list", "Previous thread" and "Next
  *   thread" (`PH-4`).
  *
- * New thread (section 11): **`[data-new-thread]`** in the record column (`newThreadPanel`):
- * - its chooser, the shared `MultiSelect` in single mode: a trigger `button` named "Agent" and
- *   then what it shows ("Choose an agent" before a pick, the agent's name after), "Agent
- *   (optional)" in post mode (`NEW-4`, `NEW-6`, `NEW-17`); its open list a `listbox` named "Agent
- *   options", with its search a `combobox` named "Filter agents" holding the caret on open
- *   (`NEW-5`), one `option` per agent, named by the agent's name (`NEW-7`, `NEW-9`), and in its
- *   list "No agent's name holds <words>.", "Loading agents…" and "Could not load the agents. The
- *   list tries again every 15 seconds." (`NEW-13` to `NEW-15`);
+ * New thread (section 11): **`[data-new-thread]`** in the record column (`newThreadPanel`), in the
+ * card's frame under its head band "New thread":
+ * - its chooser, `AgentRecipientList`'s single-choice form (spec R4), **`[data-agent-choice]`**
+ *   (`chooserForm`), which draws the shared `MultiSelect` in single mode: under the label "Agent",
+ *   a trigger `button` named "Agent" and then what it shows ("Choose an agent" before a pick, the
+ *   agent's name after), "Agent (optional)" in post mode (`NEW-4`, `NEW-6`, `NEW-17`); its open
+ *   list, portalled out of New thread and standing open as New thread opens, a `listbox` named
+ *   "Agent options" under its filter, the shared `SearchBox` (`[data-control="search-box"]`), a
+ *   `combobox` named "Filter agents" that holds the caret on open (`NEW-5`) and names the
+ *   highlighted option in `aria-activedescendant`; one `option` per agent, named by the agent's
+ *   name and then its state, "Running" or "Not running" (`NEW-7`, `NEW-9`), whose id ends with
+ *   `-option-` and its address, encoded (`chooserOptionId`); the chosen option
+ *   `aria-selected="true"` and drawn with its mark, "✓" (`NEW-11`); in its list "No agent's name
+ *   holds <words>.", "Loading agents…" and "Could not load the agents. The list tries again every
+ *   15 seconds." (`NEW-13` to `NEW-15`); ArrowDown and ArrowUp in the filter walk the options,
+ *   Enter chooses, and one Tab from the filter puts the focus in the box;
  * - the two-way choice, a `radio` or a `button` named "Message to the agent" and one named "Post
  *   on the issue" (`NEW-3`), and in post mode the line "On the issue" or "On the issue, naming
  *   <agent>";
  * - its box, a `textbox` named "Message" ("Post" in post mode), the line "To <agent>" beside its
- *   send, and the send, a `button` named "Send", which reads "Sending…" while it sends and draws
- *   "Could not send the message." where it is refused (`BOX-5`, `NEW-17`, `NEW-19`).
+ *   send ("To <role token>" for a role no live session holds), and the send, a `button` named
+ *   "Send", which reads "Sending…" while it sends and draws "Could not send the message." where it
+ *   is refused (`BOX-5`, `NEW-17`, `NEW-19`).
+ *
+ * The Inbox's compose dialog, which the rows of c-picker read as `main` draws it: a `dialog` named
+ * "New message" that the Inbox bar's `button` "New message" opens, holding `AgentRecipientList`'s
+ * default form, a trigger `button` named "Recipients" whose list is a `listbox` named "Recipients
+ * options" with `aria-multiselectable="true"`, its search `MultiSelect`'s own `combobox` named
+ * "Search agents", and one `option` per live session, named by its title.
  *
  * The states' lines (section 13, `STATE_LINES`): each in the list column for the list's states
  * ("Loading threads…", "Could not load the threads.", "Could not read which replies are new.",
@@ -175,7 +190,12 @@
 
 import { randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
-import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import {
+  type AskThreadPage,
+  type CommentThreadPage,
+  type MessageThreadPage,
+  roleToken,
+} from "@legion/contracts";
 import {
   type Browser,
   type BrowserContext,
@@ -187,10 +207,10 @@ import {
 } from "@playwright/test";
 
 import { type Result, routeUrl } from "../web/src/api/paths";
-import type { Actor } from "../web/src/api/types";
+import type { Actor, Agent } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { compareTimestamps } from "../web/src/lib/timestamps";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type FakeSession, legionAgentEntry, setLegionAgents, setLiveSessions } from "./agents";
 import {
   answerAsk,
   createAsk,
@@ -214,7 +234,14 @@ import {
 } from "./api";
 import { literal } from "./dashboard-support";
 import { indexedBlockAsk } from "./editor";
-import { control, listOf, listTrigger, openDisplayMenu, openFilterPanel } from "./filters";
+import {
+  control,
+  controlRow,
+  listOf,
+  listTrigger,
+  openDisplayMenu,
+  openFilterPanel,
+} from "./filters";
 import { issuePage, viewportAt } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { pressThreads, readAs } from "./issue-page-threads";
@@ -351,6 +378,24 @@ export const CHOOSER_FILTER = "Filter agents";
 export const CHOOSE_AN_AGENT = "Choose an agent";
 export const MESSAGE_MODE = "Message to the agent";
 export const POST_MODE = "Post on the issue";
+
+/** The state an option of the chooser names after the agent's name (`NEW-9`). */
+export const AGENT_STATES = { notRunning: "Not running", running: "Running" } as const;
+
+/** The mark the chosen option carries at its end (`NEW-11`). */
+export const CHOSEN_MARK = "✓";
+
+/** An option of the chooser by its accessible name: the agent's name, then its state (`NEW-9`). */
+export function chooserOptionName(name: string, state: keyof typeof AGENT_STATES): string {
+  return `${name}, ${AGENT_STATES[state]}`;
+}
+
+/** The Inbox's compose dialog, in `main`'s own words (`features/inbox/ComposeDialog.tsx`,
+ *  `features/agents/AgentRecipientList.tsx`): the bar's action and the dialog's name, its
+ *  recipient list's label and that list's search. */
+export const NEW_MESSAGE = "New message";
+export const RECIPIENTS = "Recipients";
+export const SEARCH_AGENTS = "Search agents";
 
 /** The line at the left of a message box's send (`BOX-5`, `MSG-4`). */
 export function toAgent(name: string): string {
@@ -549,7 +594,7 @@ export function chooserList(page: Page): Locator {
   return page.getByRole("listbox", { exact: true, name: `${CHOOSER} options` });
 }
 
-/** The chooser list's search. */
+/** The chooser's filter, the shared `SearchBox`: a `combobox` named "Filter agents". */
 export function chooserSearch(page: Page): Locator {
   return page.getByRole("combobox", { exact: true, name: CHOOSER_FILTER });
 }
@@ -557,6 +602,65 @@ export function chooserSearch(page: Page): Locator {
 /** One agent's option in the chooser's open list: named by the agent's name, then its detail. */
 export function chooserOption(page: Page, name: string): Locator {
   return chooserList(page).getByRole("option", { name: new RegExp(`^${literal(name)}(,|$)`) });
+}
+
+/** New thread's chooser by `AgentRecipientList`'s own mark of its single-choice form, which no
+ *  `MultiSelect` drawn in its place carries (spec R4). */
+export function chooserForm(page: Page): Locator {
+  return newThreadPanel(page).locator("[data-agent-choice]");
+}
+
+/** The id of the chooser's option whose address is `target`: it ends with `-option-` and the
+ *  address, encoded (`MultiSelect`'s `optionId`). */
+export function chooserOptionId(target: string): RegExp {
+  return new RegExp(`-option-${literal(encodeURIComponent(target))}$`);
+}
+
+/** One option of the chooser's open list, read through its role: its accessible name (the
+ *  agent's name and its state), its address (the end of its id) and its `aria-selected`. */
+export interface ChooserOptionReading {
+  readonly name: string;
+  readonly selected: boolean;
+  readonly target: string;
+}
+
+/** Every option of the chooser's open list, in its order, once two reads a poll apart agree. A
+ *  list still loading holds none, so a caller first waits for the options it reads. */
+export function chooserOptions(page: Page): Promise<ChooserOptionReading[]> {
+  return settledValue("the chooser's options", () =>
+    chooserList(page)
+      .getByRole("option")
+      .evaluateAll((options) =>
+        options.map((option) => {
+          const at = option.id.lastIndexOf("-option-");
+          return {
+            name: option.getAttribute("aria-label") ?? (option.textContent ?? "").trim(),
+            selected: option.getAttribute("aria-selected") === "true",
+            target: at < 0 ? "" : decodeURIComponent(option.id.slice(at + "-option-".length)),
+          };
+        })
+      )
+  );
+}
+
+/** The Inbox bar's New message, which opens the compose dialog. */
+export function newMessageButton(page: Page): Locator {
+  return controlRow(page).getByRole("button", { exact: true, name: NEW_MESSAGE });
+}
+
+/** The Inbox's compose dialog. */
+export function composeDialog(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: NEW_MESSAGE });
+}
+
+/** The compose dialog's recipient list, open: a `listbox` named "Recipients options". */
+export function recipientsList(page: Page): Locator {
+  return page.getByRole("listbox", { exact: true, name: `${RECIPIENTS} options` });
+}
+
+/** The recipient list's search, `MultiSelect`'s own: a `combobox` named "Search agents". */
+export function recipientsSearch(page: Page): Locator {
+  return page.getByRole("combobox", { exact: true, name: SEARCH_AGENTS });
 }
 
 // =============================================================================================
@@ -2225,6 +2329,161 @@ export function readMessage(id: string): Promise<Result<"/api/v1/messages/{id}",
   return readAs<Result<"/api/v1/messages/{id}", "get">>(
     routeUrl("/api/v1/messages/{id}", { id }, {})
   );
+}
+
+/** The sessions `GET /api/v1/agents` lists, by id, in its order. */
+export async function listedSessions(): Promise<string[]> {
+  return (await readAs<Agent[]>("/api/v1/agents")).map((listed) => listed.session_id);
+}
+
+/** The Legion project token c-picker's role tokens are written under (`roleToken`). */
+const PICKER_LEGION = "pickerlegion";
+
+/** How many live agents of another project c-picker's seed lists (Verification v12, c-picker). */
+export const PICKER_OTHERS = 120;
+
+/** The issue's two sessions in c-picker's seed: its live session, and the session that last held
+ *  its vacant role. The other project's agents take ids of their own (`seedPickerAgents`). */
+const PICKER_SESSIONS = {
+  live: "019b2c02-0000-7000-8000-000000000001",
+  vacant: "019b2c02-0000-7000-8000-000000000002",
+} as const;
+
+/** One agent of c-picker's seed: its session, the name the chooser draws for it, and the address
+ *  its option carries: its role where it holds one (`role:<token>`), else its session. */
+export interface PickerAgent {
+  readonly id: string;
+  readonly name: string;
+  readonly target: string;
+}
+
+/** c-picker's seed (`seedPickerAgents`). */
+export interface PickerAgents {
+  /** The issue New thread opens on. */
+  readonly key: string;
+  /** The live session that took part in the issue (it wrote a note on it), holding no role. */
+  readonly live: PickerAgent;
+  /** The issue's Legion role, its reviewer, that no live session holds, drawn by the session
+   *  that held it last; the box names it by its role token, `token`. */
+  readonly vacant: PickerAgent & { readonly token: string };
+  /** The 120 live agents of another project, each holding the role of an issue of that project,
+   *  whose names sort before the issue's agents', in the order of their names. */
+  readonly others: readonly PickerAgent[];
+  /** A live agent of that project that only the second listing names (`relistPickerAgents`),
+   *  whose name sorts before every other agent's. */
+  readonly newcomer: PickerAgent;
+  /** The requests the seed sent through the harness's routes. */
+  readonly requests: number;
+}
+
+/** Lists c-picker's live sessions in the fake registry, each with every delivery mode: the
+ *  issue's live session and the other project's agents. The first listing has the issue's session
+ *  seen last of all and the other project's agents seen newest first in the order of their names.
+ *  The second (`again`) gives each session a new `last_seen`, the other project's agents seen in
+ *  the reverse order and the issue's session newest of all, and adds the newcomer: a list ordered
+ *  by `last_seen` moves every row on that read. One request. */
+async function listPickerAgents(
+  seed: Omit<PickerAgents, "requests">,
+  again: boolean
+): Promise<void> {
+  const now = Date.now();
+  const count = seed.others.length;
+  const session = (one: PickerAgent, seenAgo: number): FakeSession => ({
+    capabilities: ["steer", "aside", "btw"],
+    dir: "/workspaces/picker",
+    last_seen: now - seenAgo,
+    roles: one.target.startsWith("role:") ? [one.target.slice("role:".length)] : [],
+    session_id: one.id,
+    title: one.name,
+  });
+  await setLiveSessions([
+    session(seed.live, again ? 500 : (count + 80) * 1_000),
+    ...seed.others.map((one, index) => session(one, (again ? count - index : index + 1) * 1_000)),
+    ...(again ? [session(seed.newcomer, 1_000)] : []),
+  ]);
+}
+
+/** Waits until Dispatch lists exactly `agents`: its copy of the listener's sessions is up to 5 s
+ *  old (`listAgents`), and a page that reads it sooner reads the listing before. */
+async function untilListed(agents: readonly PickerAgent[], what: string): Promise<void> {
+  const wanted = agents.map((one) => one.id).sort();
+  await expect
+    .poll(async () => (await listedSessions()).sort(), { message: `Dispatch lists ${what}` })
+    .toEqual(wanted);
+}
+
+/**
+ * The seed of c-picker's rows (plan v26, "The rows of c-picker"; Verification v12, c-picker),
+ * written through the harness's routes and its fake registry: an issue of a project of its own; a
+ * live agent session that took part in the issue, which wrote a note on it; a Legion role of the
+ * issue that no live session holds, its reviewer, whose last holder has ended; and 120 live agents
+ * of another project, each holding the role of an issue of that project, whose names ("Legion
+ * implementer · …") sort before the issue's ("Legion reviewer · …", "Writer of the issue …").
+ * Answers their ids, names and addresses once Dispatch lists the live sessions.
+ */
+export async function seedPickerAgents(): Promise<PickerAgents> {
+  const requests = new Requests();
+  const project = await requests.send(() => freshProject("The issue's agents"));
+  const other = await requests.send(() => freshProject("Another project"));
+  const issue = await requests.send(() =>
+    createIssue({ force: true, project, title: "New thread chooses among the issue's agents" })
+  );
+  const token = roleToken(PICKER_LEGION, issue.key, "reviewer");
+  const ofOther = (ordinal: number, role: "architect" | "implementer"): PickerAgent => {
+    const otherIssue = `${other}-${String(ordinal).padStart(3, "0")}`;
+    return {
+      id: `019b2c03-0000-7000-8000-${ordinal.toString(16).padStart(12, "0")}`,
+      name: `Legion ${role} · ${otherIssue}`,
+      target: `role:${roleToken(PICKER_LEGION, otherIssue, role)}`,
+    };
+  };
+  const seed = {
+    key: issue.key,
+    live: {
+      id: PICKER_SESSIONS.live,
+      name: "Writer of the issue (picker rows)",
+      target: `session:${PICKER_SESSIONS.live}`,
+    },
+    newcomer: ofOther(PICKER_OTHERS + 1, "architect"),
+    others: Array.from({ length: PICKER_OTHERS }, (_unused, index) =>
+      ofOther(index + 1, "implementer")
+    ).sort((one, two) => one.name.localeCompare(two.name)),
+    vacant: {
+      id: PICKER_SESSIONS.vacant,
+      name: `Legion reviewer · ${issue.key}`,
+      target: `role:${token}`,
+      token,
+    },
+  };
+  await requests.send(() => listPickerAgents(seed, false));
+  await requests.send(() =>
+    setLegionAgents([
+      legionAgentEntry({
+        issue: issue.key,
+        legionProject: PICKER_LEGION,
+        role: "reviewer",
+        sessionId: PICKER_SESSIONS.vacant,
+        startedAt: new Date(Date.now() - 3_600_000).toISOString(),
+      }),
+    ])
+  );
+  await requests.send(() =>
+    createMessage(
+      issue.key,
+      { body: "The build of the day passed." },
+      as(agent(seed.live.id, seed.live.name))
+    )
+  );
+  await untilListed([seed.live, ...seed.others], "the issue's live session and the other agents");
+  return { ...seed, requests: requests.count };
+}
+
+/** Lists c-picker's sessions again, each with a new `last_seen` and the newcomer among them
+ *  (`listPickerAgents`), and answers once Dispatch lists them, so the page's next read of the
+ *  registry answers with them. */
+export async function relistPickerAgents(seed: PickerAgents): Promise<void> {
+  await listPickerAgents(seed, true);
+  await untilListed([seed.live, ...seed.others, seed.newcomer], "the newcomer among the agents");
 }
 
 // =============================================================================================

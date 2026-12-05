@@ -35,6 +35,8 @@ test("opening reads the registry again and keeps an unlisted pick under its last
     const trigger = screen.getByRole("button", { name: pickNamed("Agents to notify") });
     await user.click(trigger);
     await screen.findByRole("option", { name: "Planner", selected: true });
+    // The default form, the compose dialog's, draws no single choice's mark (`data-agent-choice`).
+    expect(document.querySelector("[data-agent-choice]")).toBeNull();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("listbox")).toBeNull();
 
@@ -207,6 +209,9 @@ test("the single choice is a trigger reading its words under its label, whose li
     expect(filter()).toHaveAttribute("data-control", "search-box");
     expect(filter()).toHaveAttribute("type", "search");
     expect(filter()).toHaveFocus();
+    // The single choice's own mark, once, round its trigger: the default form draws none.
+    expect(document.querySelectorAll("[data-agent-choice]")).toHaveLength(1);
+    expect(trigger().closest("[data-agent-choice]")).not.toBeNull();
     // A role's holder is one option, by its role: the `@` picker's session option of it is not a
     // second one.
     expect(targets()).not.toContain("session:claim");

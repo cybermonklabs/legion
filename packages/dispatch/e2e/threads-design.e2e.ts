@@ -8,10 +8,11 @@ import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
 import { DECLARED_WORDS, wordsIn } from "../web/src/features/issue-page/page-words";
+import { pollAgentListEvery } from "./agents";
 import { createComment, createMessage, replyToMessageDelivery } from "./api";
 import { literal } from "./dashboard-support";
 import { expectTimeout } from "./expect-timeout";
-import { control, openDisplayMenu, openFilterPanel } from "./filters";
+import { control, listOf, listTrigger, openDisplayMenu, openFilterPanel } from "./filters";
 import { nextFrames, settledScrollTop } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
@@ -34,8 +35,12 @@ import {
   barForm,
   boxOf,
   CHOICES,
+  CHOOSE_AN_AGENT,
+  CHOOSER,
   CHOOSER_AGENTS,
+  CHOSEN_MARK,
   type Choice,
+  type ChooserOptionReading,
   CLEAR_FILTERS,
   CLEAR_SEARCH,
   CLOSE_SEARCH,
@@ -44,12 +49,17 @@ import {
   choicePart,
   choiceSwitch,
   chooseAgent,
+  chooserForm,
   chooserList,
   chooserOption,
+  chooserOptionId,
+  chooserOptionName,
+  chooserOptions,
   chooserSearch,
   chooserTrigger,
   clearFiltersButton,
   coldLoad,
+  composeDialog,
   cutFault,
   DESIGN_LINES,
   type DesignIssue,
@@ -83,6 +93,7 @@ import {
   LIST_FLOOR,
   LONG_THREAD_ENTRIES,
   linesOf,
+  listedSessions,
   MANY_AGENTS,
   MESSAGE,
   NAMED_INDENT,
@@ -92,6 +103,7 @@ import {
   NO_FILTER_MATCH,
   NO_MATCH_WORD,
   NOTE_WRITERS,
+  newMessageButton,
   newThreadButton,
   newThreadPanel,
   noAgentMatch,
@@ -105,6 +117,8 @@ import {
   PAGE_READS,
   PAGE_ROWS,
   PAGER_COUNT,
+  type PickerAgent,
+  type PickerAgents,
   PLANNER,
   PREVIOUS_PAGE,
   PREVIOUS_THREAD,
@@ -118,6 +132,7 @@ import {
   pressChoice,
   R1_SIZES,
   READER,
+  RECIPIENTS,
   RECORD_FLOOR,
   RECORD_READS,
   REFERENCED_TITLE,
@@ -130,6 +145,8 @@ import {
   readMessage,
   readRows,
   readWidths,
+  recipientsList,
+  recipientsSearch,
   recordColumn,
   recordEntries,
   recordEntry,
@@ -139,6 +156,7 @@ import {
   referenceRunLines,
   refuseFirst,
   registryName,
+  relistPickerAgents,
   SEARCH_THREADS,
   SEARCH_WORD,
   SEND,
@@ -158,6 +176,7 @@ import {
   seedKind,
   seedLargestIssue,
   seedManyAgents,
+  seedPickerAgents,
   seedStateIssue,
   seedViews,
   seedWidthIssue,
@@ -204,9 +223,10 @@ import { asUser } from "./users";
  * Threads' reviewed design (dispatch://INFRA-6935), read on the real stack: the inventory rows of
  * plan v21's "The tests named before code" (lines 88-117), each titled as the plan words it, the
  * six rows of c-built, each on the largest issue of R1 at its real thread count
- * (`seedLargestIssue`), and in the block "the design and its states" the ten rows "the design:
- * …", the state table's rows and the `PaneDivider` case (plan lines 93-103, 138-163). The row
- * "every fault of R1 has its row" needs no browser and stands in
+ * (`seedLargestIssue`), in the block "the design and its states" the ten rows "the design: …",
+ * the state table's rows and the `PaneDivider` case (plan lines 93-103, 138-163), and at the end
+ * the five rows of c-picker (plan v26, "The rows of c-picker"), each on the issue of
+ * `seedPickerAgents`. The row "every fault of R1 has its row" needs no browser and stands in
  * `e2e/__tests__/threads-faults.test.ts`.
  *
  * The rows are written before the view and read it only through the contract
@@ -1038,9 +1058,9 @@ test("c-built: New thread chooses an agent and sends to it", async ({ browser, c
     await gotoThreads(on, allList(seed.key));
     await newThreadButton(on).click();
     await expect(newThreadPanel(on), "New thread opens").toBeVisible();
-    await expect(chooserSearch(on), "the caret stands in the chooser's search").toBeFocused();
+    await expect(chooserSearch(on), "the caret stands in the chooser's filter").toBeFocused();
 
-    // Enter on an option picks it.
+    // From the filter, the words leave one option, and ArrowDown and Enter choose it.
     await chooserSearch(on).fill(CHOOSER_AGENTS.checker.name);
     await on.keyboard.press("ArrowDown");
     await on.keyboard.press("Enter");
@@ -1048,7 +1068,7 @@ test("c-built: New thread chooses an agent and sends to it", async ({ browser, c
     await expect(
       chooserTrigger(on),
       "the trigger names the agent Enter picked"
-    ).toHaveAccessibleName(new RegExp(literal(CHOOSER_AGENTS.checker.name)));
+    ).toHaveAccessibleName(`${CHOOSER} ${CHOOSER_AGENTS.checker.name}`);
     await expect(
       newThreadPanel(on).getByText(toAgent(CHOOSER_AGENTS.checker.name)),
       "the box names it"
@@ -1059,7 +1079,7 @@ test("c-built: New thread chooses an agent and sends to it", async ({ browser, c
     await expect(
       chooserTrigger(on),
       "the trigger names the agent the press picked"
-    ).toHaveAccessibleName(new RegExp(literal(CHOOSER_AGENTS.builder.name)));
+    ).toHaveAccessibleName(`${CHOOSER} ${CHOOSER_AGENTS.builder.name}`);
     await expect(
       newThreadPanel(on).getByText(toAgent(CHOOSER_AGENTS.builder.name)),
       "the box names it"
@@ -1949,23 +1969,30 @@ async function expectNewThread(
       .toBeFocused();
   }
 
-  // The chooser: the caret in its search, the label "Agent", the issue's own agent first and the
-  // others by name, its matching-nothing line, and "Agent (optional)" in post mode (NEW-4 to
+  // The chooser, AgentRecipientList's single-choice form: its list open as New thread opens, with
+  // the caret in its filter, the shared SearchBox; the label "Agent" and the trigger's words
+  // "Choose an agent"; the issue's own agent first and the others by name, read through the
+  // options' roles; its matching-nothing line; and "Agent (optional)" in post mode (NEW-4 to
   // NEW-9, NEW-14, NEW-17).
   await gotoThreads(on, allList(seed.key));
   await newThreadButton(on).click();
   await expect(newThreadPanel(on), `${at}: New thread opens`).toBeVisible();
-  await expect.soft(chooserSearch(on), `${at}: the caret in the chooser's search`).toBeFocused();
   await expect
-    .soft(chooserTrigger(on), `${at}: the chooser's label`)
-    .toHaveAccessibleName(/^Agent(?! \(optional\))( |$)/);
-  const options = await settledValue(`the chooser's options at ${at}`, () =>
-    chooserList(on)
-      .getByRole("option")
-      .evaluateAll((rows) => rows.map((row) => (row.textContent ?? "").replace(/\s+/g, " ").trim()))
-  );
-  const agents = options.flatMap((option) => {
-    const name = CHOOSER_NAMES.find((one) => option.startsWith(one));
+    .soft(chooserForm(on), `${at}: the chooser is AgentRecipientList's single choice`)
+    .toHaveCount(1);
+  await expect.soft(chooserSearch(on), `${at}: the caret in the chooser's filter`).toBeFocused();
+  await expect
+    .soft(chooserSearch(on), `${at}: the chooser's filter is the shared SearchBox`)
+    .toHaveAttribute("data-control", CONTROL.searchBox);
+  await expect
+    .soft(chooserTrigger(on), `${at}: the chooser's label and its trigger's words`)
+    .toHaveAccessibleName(`${CHOOSER} ${CHOOSE_AN_AGENT}`);
+  await expect(
+    chooserOption(on, CHOOSER_AGENTS.checker.name),
+    `${at}: the chooser lists the issue's own agent`
+  ).toBeVisible();
+  const agents = (await chooserOptions(on)).flatMap((option) => {
+    const name = CHOOSER_NAMES.find((one) => option.name.startsWith(`${one},`));
     return name === undefined ? [] : [name];
   });
   expect
@@ -2008,12 +2035,17 @@ async function expectNewThread(
     await failed.page.clock.install();
     await gotoThreads(failed.page, allList(seed.key));
     await newThreadButton(failed.page).click();
+    // The failed line stands in the chooser's open list, portalled out of New thread.
+    const list = listOf(chooserTrigger(failed.page));
     await expect
-      .soft(failed.page.getByText(STATE_LINES.agentsFailed), `${at}: the failed line`)
+      .soft(
+        list.getByText(STATE_LINES.agentsFailed),
+        `${at}: the failed line in the chooser's list`
+      )
       .toBeVisible();
     await expect
       .soft(
-        newThreadPanel(failed.page).getByRole("button", { exact: true, name: RETRY }),
+        list.getByRole("button", { exact: true, name: RETRY }),
         `${at}: the failed line offers Retry`
       )
       .toHaveCount(0);
@@ -3088,29 +3120,38 @@ test.describe("the design and its states", () => {
     await gotoThreads(page, allList(seed.key));
     await newThreadButton(page).click();
     await expect(chooserOption(page, CHOOSER_AGENTS.architect.name), "the options").toBeVisible();
-    const names = () =>
-      settledValue("the chooser's options", () =>
-        chooserList(page)
-          .getByRole("option")
-          .evaluateAll((rows) => rows.map((row) => (row.textContent ?? "").trim()))
-      );
     const highlighted = () =>
       settledValue("the highlighted option", () =>
         chooserSearch(page).getAttribute("aria-activedescendant")
       );
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
-    const before = await names();
+    // Each option read through its role: its name, its address and whether it is chosen.
+    const before = await chooserOptions(page);
     const active = await highlighted();
     expect(active, "an option is highlighted").not.toBeNull();
     await seedChooserAgents({ architect: 60_000, builder: 1_000, checker: 30_000, quiet: 500 });
+    // Dispatch's copy of the listener's sessions is up to 5 s old, newest heartbeat first: the
+    // read the clock runs to answers with the new times once Dispatch lists the builder (seen 1 s
+    // ago now) before the checker (30 s ago), which it listed first while their times were old.
+    await expect
+      .poll(
+        async () => {
+          const listed = await listedSessions();
+          return (
+            listed.indexOf(CHOOSER_AGENTS.builder.id) < listed.indexOf(CHOOSER_AGENTS.checker.id)
+          );
+        },
+        { message: "Dispatch lists the new last_seen times" }
+      )
+      .toBe(true);
     const read = page.waitForResponse(
       (response) => new URL(response.url()).pathname === "/api/v1/agents"
     );
     await page.clock.runFor(15_000);
     await read;
     await page.clock.runFor(1);
-    expect(await names(), "no option moves").toEqual(before);
+    expect(await chooserOptions(page), "no option moves").toEqual(before);
     expect(await highlighted(), "the highlighted option stays highlighted").toBe(active);
   });
 
@@ -3549,4 +3590,328 @@ test.describe("the design and its states", () => {
       })
     );
   });
+});
+
+/**
+ * The rows of check c-picker (plan v26, "The rows of c-picker"; Verification v12, c-picker; spec
+ * v9 R4): New thread's chooser of an agent, `AgentRecipientList`'s single-choice form, read
+ * through its roles (`listbox`, `option`, `aria-selected`) as INFRA-7191's c-picker reads it, on
+ * the issue `seedPickerAgents` writes. Each row is a `describe` of its title in the plan's words
+ * with one case per width of R1, and each case is tagged `@phone`, so that the `iphone` project
+ * runs it as well as `chromium`: the plan runs these rows with `--project chromium --project
+ * iphone`. Each case opens New thread and first reads the head of its list
+ * (`expectIssueAgentsFirst`): with the cause of the production fault put back, options ordered by
+ * `last_seen` on every read of the registry, every row fails there at 390 px and names the first
+ * row it found.
+ */
+
+/** How often the page reads the registry in the row that reads it again: the shell's 15 s, made
+ *  short through the suite's seam (`pollAgentListEvery`), so that the page reads the new listing
+ *  within a second of Dispatch listing it. */
+const PICKER_POLL_MS = 1_000;
+
+/** Opens New thread on the issue of `seed` at `width`, in the project's own page, signed in as the
+ *  reader with the new issue page on. */
+async function openPickerAt(
+  context: BrowserContext,
+  page: Page,
+  seed: PickerAgents,
+  width: number
+): Promise<void> {
+  await withIssuePage(context, READER);
+  await page.setViewportSize(sizeAt(width));
+  await gotoThreads(page, allList(seed.key));
+  await newThreadButton(page).click();
+  await expect(newThreadPanel(page), `${width} px: New thread opens`).toBeVisible();
+}
+
+/** The option of `agent` as the chooser draws it before a choice: its name and its state, its
+ *  address, and not chosen. */
+function pickerOption(agent: PickerAgent, state: "notRunning" | "running"): ChooserOptionReading {
+  return { name: chooserOptionName(agent.name, state), selected: false, target: agent.target };
+}
+
+/** The options the chooser lists for `seed`, in the order spec R4 asks: the issue's agents first,
+ *  its Legion role that no live session holds and then its live session, in the order the server
+ *  gives them (the issue's Legion roles, then the agents who wrote in it); then every other agent
+ *  the registry lists, which the `@` picker offers, by name: the 120 of the other project. */
+function pickerOptions(seed: PickerAgents): ChooserOptionReading[] {
+  return [
+    pickerOption(seed.vacant, "notRunning"),
+    pickerOption(seed.live, "running"),
+    ...seed.others.map((agent) => pickerOption(agent, "running")),
+  ];
+}
+
+/** The first assertion of every row of c-picker, the head of the chooser's list: the issue's
+ *  Legion role that no live session holds, then its live session. A list in any other order fails
+ *  here and names the first row it found. */
+async function expectIssueAgentsFirst(page: Page, seed: PickerAgents, at: string): Promise<void> {
+  const options = chooserList(page).getByRole("option");
+  await expect(
+    options.first(),
+    `${at}: the first row is the issue's Legion role that no live session holds`
+  ).toHaveAccessibleName(chooserOptionName(seed.vacant.name, "notRunning"));
+  await expect(
+    options.nth(1),
+    `${at}: the second row is the issue's live session`
+  ).toHaveAccessibleName(chooserOptionName(seed.live.name, "running"));
+}
+
+/** Fails unless the chooser's open list marks `chosen` alone: its option `aria-selected="true"`
+ *  and drawn with its mark, and no other option chosen or marked (`NEW-11`). */
+async function expectChosenMark(page: Page, chosen: PickerAgent, at: string): Promise<void> {
+  const selected = chooserList(page).getByRole("option", { selected: true });
+  await expect(selected, `${at}: one option is chosen`).toHaveCount(1);
+  await expect(selected, `${at}: the chosen option is ${chosen.name}'s`).toHaveId(
+    chooserOptionId(chosen.target)
+  );
+  await expect(selected, `${at}: the chosen option carries its mark`).toContainText(CHOSEN_MARK);
+  await expect(
+    chooserList(page).getByRole("option").filter({ hasText: CHOSEN_MARK }),
+    `${at}: no other option carries the mark`
+  ).toHaveCount(1);
+}
+
+// `@phone` on every case: plan v26 runs the rows of c-picker on chromium and iphone at each width.
+// SLOW(>=2s): each case seeds an issue, a Legion role and 121 live sessions, opens New thread and
+// waits for the page to read the registry again.
+test.describe("c-picker: New thread lists the issue's agents first, and no row moves when the registry is read again", () => {
+  for (const width of R1_WIDTHS) {
+    test(`${width} px @phone`, async ({ context, page }) => {
+      const at = `${width} px`;
+      const seed = await seedPickerAgents();
+      await pollAgentListEvery(context, PICKER_POLL_MS);
+      await openPickerAt(context, page, seed, width);
+      await expectIssueAgentsFirst(page, seed, at);
+      const listed = pickerOptions(seed);
+      const options = chooserList(page).getByRole("option");
+      await expect(options, `${at}: one option for each agent`).toHaveCount(listed.length);
+      expect(
+        await chooserOptions(page),
+        `${at}: the issue's agents, then every other agent by name, each one option once`
+      ).toEqual(listed);
+      for (const role of ["heading", "group"] as const) {
+        await expect(
+          chooserList(page).getByRole(role),
+          `${at}: no ${role} in the list, as the reviewed layouts draw none`
+        ).toHaveCount(0);
+      }
+
+      // The keys highlight the fourth row, the second agent of the other project.
+      for (let press = 0; press < 3; press += 1) await page.keyboard.press("ArrowDown");
+      const highlighted = chooserOptionId(listed[3]?.target ?? "");
+      await expect(chooserSearch(page), `${at}: the keys highlight the fourth row`).toHaveAttribute(
+        "aria-activedescendant",
+        highlighted
+      );
+
+      // The registry read again: a new `last_seen` for every session, which a list ordered by it
+      // would follow, and a newcomer, whose option shows that the page drew that read.
+      await relistPickerAgents(seed);
+      await expect(
+        options,
+        `${at}: the page draws the read again, its newcomer after every row`
+      ).toHaveCount(listed.length + 1);
+      expect(await chooserOptions(page), `${at}: no row moves`).toEqual([
+        ...listed,
+        pickerOption(seed.newcomer, "running"),
+      ]);
+      await expect(
+        chooserSearch(page),
+        `${at}: the highlighted row stays highlighted`
+      ).toHaveAttribute("aria-activedescendant", highlighted);
+    });
+  }
+});
+
+// `@phone` on every case: plan v26 runs the rows of c-picker on chromium and iphone at each width.
+// SLOW(>=2s): each case seeds an issue, a Legion role and 121 live sessions, then chooses twice
+// in New thread.
+test.describe("c-picker: a press chooses each of the issue's agents, and the chosen row carries its mark", () => {
+  for (const width of R1_WIDTHS) {
+    test(`${width} px @phone`, async ({ context, page }) => {
+      const at = `${width} px`;
+      const seed = await seedPickerAgents();
+      await openPickerAt(context, page, seed, width);
+      await expectIssueAgentsFirst(page, seed, at);
+      await expect(
+        chooserList(page).getByRole("option", { selected: true }),
+        `${at}: no option is chosen as New thread opens`
+      ).toHaveCount(0);
+      // The box names a live session by its name, and a role no live session holds by its token.
+      for (const [chosen, boxName] of [
+        [seed.live, seed.live.name],
+        [seed.vacant, seed.vacant.token],
+      ] as const) {
+        await chooserOption(page, chosen.name).click();
+        await expect(
+          chooserList(page),
+          `${at}: a press on ${chosen.name} shuts the list`
+        ).toHaveCount(0);
+        await expect(
+          chooserTrigger(page),
+          `${at}: the trigger names ${chosen.name}`
+        ).toHaveAccessibleName(`${CHOOSER} ${chosen.name}`);
+        await expect(
+          newThreadPanel(page).getByText(toAgent(boxName)),
+          `${at}: the box names ${chosen.name}`
+        ).toBeVisible();
+        await chooserTrigger(page).click();
+        await expectChosenMark(page, chosen, at);
+      }
+    });
+  }
+});
+
+// `@phone` on every case: plan v26 runs the rows of c-picker on chromium and iphone at each width.
+// SLOW(>=2s): each case seeds an issue, a Legion role and 121 live sessions, then chooses from
+// New thread's filter with the keys.
+test.describe("c-picker: from the filter, ArrowDown and Enter choose, and one Tab reaches the message box", () => {
+  for (const width of R1_WIDTHS) {
+    test(`${width} px @phone`, async ({ context, page }) => {
+      const at = `${width} px`;
+      const seed = await seedPickerAgents();
+      await openPickerAt(context, page, seed, width);
+      await expectIssueAgentsFirst(page, seed, at);
+      const filter = chooserSearch(page);
+      const box = newThreadPanel(page).getByRole("textbox", { exact: true, name: MESSAGE });
+      await expect(filter, `${at}: the caret stands in the filter`).toBeFocused();
+      await expect(filter, `${at}: the filter is the shared SearchBox`).toHaveAttribute(
+        "data-control",
+        CONTROL.searchBox
+      );
+      await expect(filter, `${at}: the first row is highlighted`).toHaveAttribute(
+        "aria-activedescendant",
+        chooserOptionId(seed.vacant.target)
+      );
+      await page.keyboard.press("ArrowDown");
+      await expect(filter, `${at}: ArrowDown walks to the live session`).toHaveAttribute(
+        "aria-activedescendant",
+        chooserOptionId(seed.live.target)
+      );
+      await page.keyboard.press("Enter");
+      await expect(chooserList(page), `${at}: Enter chooses and shuts the list`).toHaveCount(0);
+      await expect(
+        chooserTrigger(page),
+        `${at}: the trigger names the live session`
+      ).toHaveAccessibleName(`${CHOOSER} ${seed.live.name}`);
+
+      // The list opened again holds that choice, and one Tab from its filter reaches the box.
+      await chooserTrigger(page).click();
+      await expect(filter, `${at}: the caret stands in the filter again`).toBeFocused();
+      await expectChosenMark(page, seed.live, at);
+      await page.keyboard.press("Tab");
+      await expect(box, `${at}: one Tab from the filter reaches the message box`).toBeFocused();
+      await expect(chooserList(page), `${at}: Tab shuts the list`).toHaveCount(0);
+    });
+  }
+});
+
+// `@phone` on every case: plan v26 runs the rows of c-picker on chromium and iphone at each width.
+// SLOW(>=2s): each case seeds an issue, a Legion role and 121 live sessions, then sends from New
+// thread and reads the message back.
+test.describe("c-picker: Send delivers the message to the chosen agent", () => {
+  for (const width of R1_WIDTHS) {
+    test(`${width} px @phone`, async ({ context, page }) => {
+      const at = `${width} px`;
+      const seed = await seedPickerAgents();
+      await openPickerAt(context, page, seed, width);
+      await expectIssueAgentsFirst(page, seed, at);
+      await chooserOption(page, seed.live.name).click();
+      await expect(
+        chooserTrigger(page),
+        `${at}: the trigger names the live session`
+      ).toHaveAccessibleName(`${CHOOSER} ${seed.live.name}`);
+      const words = `Start the copies after the checks (${at}).`;
+      await writeMessage(page, words);
+      await newThreadPanel(page).getByRole("button", { exact: true, name: SEND }).click();
+      await expect(page, `${at}: Send opens the new thread`).toHaveURL(
+        new RegExp(`/issues/${seed.key}/threads/[0-9a-f-]{36}`)
+      );
+      const id = new URL(page.url()).pathname.split("/").at(-1) ?? "";
+      const read = (await readMessage(id)).message;
+      expect(read.id, `${at}: the message read back is the thread's root`).toBe(id);
+      expect(read.in_reply_to, `${at}: it answers no other message`).toBeNull();
+      expect(read.issue_key, `${at}: it is the issue's`).toBe(seed.key);
+      expect(read.target, `${at}: its target is the chosen agent`).toBe(seed.live.target);
+      expect(read.body, `${at}: it holds the words`).toBe(words);
+    });
+  }
+});
+
+// `@phone` on every case: plan v26 runs the rows of c-picker on chromium and iphone at each width.
+// SLOW(>=2s): each case seeds an issue, a Legion role and 121 live sessions, then reads New thread
+// and the Inbox's compose dialog.
+test.describe("c-picker: New thread's chooser is AgentRecipientList, and the compose dialog draws the form it draws on main", () => {
+  for (const width of R1_WIDTHS) {
+    test(`${width} px @phone`, async ({ context, page }) => {
+      const at = `${width} px`;
+      const seed = await seedPickerAgents();
+      await openPickerAt(context, page, seed, width);
+      await expectIssueAgentsFirst(page, seed, at);
+      await expect(
+        chooserForm(page),
+        `${at}: New thread's chooser carries AgentRecipientList's mark of its single-choice form`
+      ).toHaveCount(1);
+      await expect(
+        listTrigger(chooserForm(page), CHOOSER),
+        `${at}: that form holds the chooser's trigger`
+      ).toHaveCount(1);
+      await expect(chooserSearch(page), `${at}: its filter is SearchBox's`).toHaveAttribute(
+        "data-control",
+        CONTROL.searchBox
+      );
+      await expect(chooserList(page), `${at}: it chooses one agent`).not.toHaveAttribute(
+        "aria-multiselectable",
+        "true"
+      );
+
+      // The Inbox's compose dialog: its recipient popover over a list of the live sessions, where
+      // the reader chooses one or more, with no single-choice form and no group of the issue's
+      // agents, as `main` draws it.
+      await page.goto("/");
+      await newMessageButton(page).click();
+      const dialog = composeDialog(page);
+      await expect(dialog, `${at}: New message opens the compose dialog`).toBeVisible();
+      await expect(
+        dialog.locator("[data-agent-choice]"),
+        `${at}: the compose dialog draws no single-choice form`
+      ).toHaveCount(0);
+      await listTrigger(dialog, RECIPIENTS).click();
+      const recipients = recipientsList(page);
+      await expect(
+        recipients,
+        `${at}: the recipient list is a popover where the reader chooses one or more`
+      ).toHaveAttribute("aria-multiselectable", "true");
+      await expect(recipientsSearch(page), `${at}: the list's own search`).toBeVisible();
+      await expect(
+        recipientsSearch(page),
+        `${at}: its search is MultiSelect's own box, not SearchBox`
+      ).not.toHaveAttribute("data-control", CONTROL.searchBox);
+      const sessions = [seed.live, ...seed.others];
+      await expect(
+        recipients.getByRole("option"),
+        `${at}: one option for each live session`
+      ).toHaveCount(sessions.length);
+      for (const session of sessions) {
+        await expect(
+          recipients.getByRole("option", { exact: true, name: session.name }),
+          `${at}: the session ${session.name} is one option`
+        ).toHaveCount(1);
+      }
+      await expect(
+        recipients.getByRole("option", { name: seed.vacant.name }),
+        `${at}: no group of the issue's agents: its role that no live session holds is not listed`
+      ).toHaveCount(0);
+      for (const session of [seed.live, ...seed.others.slice(0, 1)]) {
+        await recipients.getByRole("option", { exact: true, name: session.name }).click();
+      }
+      await expect(
+        recipients.getByRole("option", { selected: true }),
+        `${at}: two presses choose two sessions`
+      ).toHaveCount(2);
+      await expect(recipients, `${at}: the list stays open for more`).toBeVisible();
+    });
+  }
 });

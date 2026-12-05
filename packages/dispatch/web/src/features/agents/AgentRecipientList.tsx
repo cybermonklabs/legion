@@ -263,7 +263,9 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
   const byTarget = new Map([...(rows?.values() ?? [])].map((row) => [row.target, row]));
   const searched = query.trim();
   return (
-    <div className="flex w-full max-w-[35rem] min-w-0 flex-col gap-1">
+    // The single choice's own mark, which the default form does not draw: a browser row tells
+    // New thread's chooser from a `MultiSelect` drawn in its place by it (spec R4, c-picker).
+    <div className="flex w-full max-w-[35rem] min-w-0 flex-col gap-1" data-agent-choice="">
       {/* The field's label in the layouts' look, 12 px and quiet, as the box's label under it. */}
       <span className={`text-xs font-medium ${pageMutedText}`}>{choice.label ?? words.label}</span>
       <MultiSelect
