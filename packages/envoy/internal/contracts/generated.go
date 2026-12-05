@@ -433,6 +433,7 @@ var DispatchEventTypes = []string{
 	"message.deleted",
 	"message.delivery",
 	"message.edited",
+	"message.withdrawn",
 	"priority.updated",
 	"project.access_changed",
 	"project.controller_changed",
@@ -962,6 +963,15 @@ func GhostWisprSubject(sessionId string, kind string) string {
 // "notifications." deliberately: that family is what the notification stream captures, so every
 // frame travels over core NATS and the bus retains none of it.
 const AgentStreamSubjectPrefix = "agentstream."
+
+// The live stream's stop timeout and limits, shared with the session and the viewer.
+// Turn IDs and reasons are counted as Unicode code points.
+const (
+	AgentStreamInterruptAnswerMS = 5000
+	AgentStreamTurnIDChars       = 200
+	AgentStreamStopReasonChars   = 200
+	AgentStreamWithdrawnMessages = 100
+)
 
 func AgentStreamFramesSubject(sessionID string) string {
 	return AgentStreamSubjectPrefix + sessionID + ".frames"
