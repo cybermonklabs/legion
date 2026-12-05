@@ -101,10 +101,7 @@ export async function nativePiAppendixScenario(
   const tmp = join(root, "tmp");
   const sessions = join(root, "sessions");
   const agent = join(home, ".omp/profiles/legion/agent");
-  const config = join(home, ".config/legion");
-  await Promise.all(
-    [cwd, tmp, sessions, agent, config].map((path) => mkdir(path, { recursive: true }))
-  );
+  await Promise.all([cwd, tmp, sessions, agent].map((path) => mkdir(path, { recursive: true })));
   let requests = 0;
   let provider: NativePiProviderProof | undefined;
   // This credential is valid only for this run's loopback provider.
@@ -252,7 +249,8 @@ export async function nativePiAppendixScenario(
       throw new Error("The native Pi journal lacks the priming session ID or exact reply");
     }
 
-    await writeFile(join(config, "envoy.json"), await readFile(envoyConfig, { signal }), {
+    // A named Oh My Pi profile reads Envoy configuration from its agent directory.
+    await writeFile(join(agent, "envoy.json"), await readFile(envoyConfig, { signal }), {
       mode: 0o600,
     });
     signal.throwIfAborted();
