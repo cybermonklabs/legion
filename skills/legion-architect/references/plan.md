@@ -8,7 +8,7 @@ Stopping a task, a later version of a plan Legion runs, and the `task-stopped`, 
 ## The task block
 
 You choose which steps each issue of your tree runs.
-An issue whose experiment's group runs the project's default steps is the exception ("What Legion refuses", below).
+An issue whose experiment's group runs the project's default steps is the exception (*What Legion refuses*, in `skill://legion-architect/references/plan-changes.md`).
 The plan is the issue's `plan.md` document (`dispatch artifact` on the issue).
 In this release it holds one `plan_task` block, the issue's one task:
 
@@ -62,20 +62,7 @@ A step of a role of this deployment runs and holds the checks only as its prompt
 
 ## What Legion refuses
 
-`register_plan` answers `409 PLAN_REFUSED` with `reasons: [{task, reason}]`, a reason for each cause, its `task` empty for a cause of the whole plan.
-Past the first reasons of one kind, it counts the rest of that kind in one more reason, of the whole plan.
-Give each task block an id of lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes: Legion refuses any other id, since Dispatch records no step of such a task.
-Fix each reason and give a new version; the next refusal names what is left.
-A reason that ends `This release of Legion does not carry it out yet.` names a plan a later release takes: write it again within the rules above.
-Among them is a role of this deployment of the type implementation at a step after the implementer's.
-A step that names a role neither Legion nor this deployment defines is refused `step <i> of task <id> names the role <role>, which neither the deployment nor the plan defines.`, and no release takes it.
-
-An issue whose experiment's group runs the project's default steps takes no plan: give it none, and it runs the default steps.
-Once the daemon records such an issue, `register_plan` on it answers `409 PLAN_NOT_TAKEN`, which is no fault of the plan.
-The one exception is a version that changes only the text of its running task `default`, which Legion takes as for any issue.
-`read_record` shows such an issue: one of its `assignments` has `plan` `default`.
-
-The reasons a version gets for where its task stands are in `skill://legion-architect/references/plan-changes.md`.
+What `register_plan` refuses, and the issue whose experiment runs the default steps, which takes no plan: `skill://legion-architect/references/plan-changes.md`, *What Legion refuses*.
 
 ## When to give it
 
