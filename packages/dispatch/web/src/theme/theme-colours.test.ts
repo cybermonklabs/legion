@@ -567,7 +567,7 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "canvasText",
 ];
 
-/** Every export name `classes.ts` keeps exporting: 261, its two interfaces among them. */
+/** Every export name `classes.ts` keeps exporting: 263, its two interfaces among them. */
 const BASE_CLASSES_EXPORTS: readonly string[] = [
   "ColorPair",
   "ContrastCheck",
@@ -795,6 +795,8 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "backdrop80",
   "detailsBackdrop25",
   "bgTransparent",
+  "fillTransparent",
+  "strokeTransparent",
   "activeTabIndicatorBorder",
   "activeTabIndicatorText",
   "errorCodeBlockBg",
@@ -981,6 +983,8 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › badgePrimary.bg": ["bg=sky-100/sky-950"],
   "classes.ts › badgePrimary.text": ["text=sky-800/sky-300"],
   "classes.ts › bgTransparent": ["bg=transparent/transparent"],
+  "classes.ts › fillTransparent": ["fill=transparent/transparent"],
+  "classes.ts › strokeTransparent": ["stroke=transparent/transparent"],
   "classes.ts › borderStrongHover": ["hover:border=slate-300/slate-700"],
   "classes.ts › brushBand": ["bg=sky-400/sky-400@15", "border=sky-400/sky-400@70"],
   "classes.ts › calloutInfoBg": ["bg=sky-50/sky-950"],
