@@ -304,12 +304,15 @@ func TestScanSpecifiersLineStart(t *testing.T) {
 // (TestScanSpecifiersNullableTypeArguments holds the types). So in a < b ? 1 : 2 > c, in
 // a < b ? c > d and in { k: a < b, c: d > e } the "<" and ">" compare and the "/" after ">"
 // starts a regular expression, while f<A extends B ? C : D>(1) holds type arguments, after whose
-// call a "/" divides. After a "." extends is a member's name, which starts no conditional type,
-// so a < b.extends ? c : d > e compares too; after a "?." the list ends (typeList.isForeign:
-// TypeScript's type grammar holds no "?."), so a < b?.extends ? c : d > e compares as well. An is
-// on the line after this, after asserts whose name is on the next line, after asserts and a "|",
-// or after a "=>" and a prefix "!" is a name, no type predicate's, so no type starts after it and
-// the "?" after it is a ternary's. Each import is a call.
+// call a "/" divides. After a "." or "?." extends is a member's name, which starts no conditional
+// type, so a < b.extends ? c : d > e compares too. Where typeList.isForeign runs, the list ends at
+// a "?." (TypeScript's type grammar holds no "?."), so a < b?.extends ? c : d > e compares as
+// well; after a "{" in a template literal type's substitution, where it does not run
+// (typeList.misread), the extends after a "?." starts no conditional type, so in
+// f < `${`${{}[`${B}`]}`}`?.extends ? x : y > e the "<" and ">" compare too. An is on the line
+// after this or after a "=>" and a name, after asserts whose name is on the next line, after
+// asserts and a "|", or after a "=>" and a prefix "!" is a name, no type predicate's, so no type
+// starts after it and the "?" after it is a ternary's. Each import is a call.
 func TestScanSpecifiersConditionalTypeArguments(t *testing.T) {
 	rows := []struct {
 		name string
@@ -319,10 +322,12 @@ func TestScanSpecifiersConditionalTypeArguments(t *testing.T) {
 		{"ternary_with_comparison", `const v = a < b ? c > /'/.test(s) ? import("./real") : 0 : 1 // '` + "\n"},
 		{"member_extends", `const v = a < b.extends ? c : d > /'/.test(s) ? import("./real") : 0 // '` + "\n"},
 		{"optional_member_extends", `const v = a < b?.extends ? c : d > /'/.test(s) ? import("./real") : 0 // '` + "\n"},
+		{"optional_member_extends_after_brace_in_substitution", "const v = f < `${`${{}[`${B}`]}`}`?.extends ? x : y > /'/.test(s) ? import(\"./real\") : 0 // '\n"},
 		{"member_extends_with_comparison", `const v = a < b.extends ? c > /'/.test(s) ? import("./real") : 0 : 1 // '` + "\n"},
 		{"object_literal_comparison", `const o = { k: a < b, c: d > /'/.test(s) ? import("./real") : 0 } // '` + "\n"},
 		{"conditional_type_argument", `const v = f<A extends B ? C : D>(1) / 2 + import("./real") / '/'` + "\n"},
 		{"this_then_is_on_next_line", `const v = a < this` + "\n" + `is ? import("./real").T > (c) : d` + "\n"},
+		{"arrow_name_then_is_on_next_line", `a < b, (c) => x` + "\n" + `is ? import("./real").T > (c) : d` + "\n"},
 		{"asserts_then_name_on_next_line", `const v = a < asserts` + "\n" + `x` + "\n" + `is ? import("./real").T > (c) : d` + "\n"},
 		{"asserts_union_is", `const v = a < asserts | is ? import("./real").T > (c) : d` + "\n"},
 		{"arrow_prefix_bang_is", `const v = a < (() => !is ? import("./real").T : c) > (d)` + "\n"},
@@ -464,6 +469,7 @@ func TestScanSpecifiersTypeListEnds(t *testing.T) {
 		{"type_arguments_on_new_line", "const v = a < Map\n<K>[]" + regex},
 		{"type_arguments_on_new_line_with_comparison", "const v = a < (Map\n<K, (x = a > b) => V>)" + regex},
 		{"member_named_function", "const v = a < b.function(c / d)" + regex},
+		{"division_in_parenthesized_tuple", "const v = a < ([b / c])" + regex},
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, "src/a.ts", tc.src, transform.FormImportCall) })

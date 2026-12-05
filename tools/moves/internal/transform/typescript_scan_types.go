@@ -97,9 +97,11 @@ func (s *tsScanner) skipTypeArguments(afterLT int) (tsToken, bool) {
 				return tsToken{}, false
 			}
 		case tokIdent:
-			// After a "." extends is a member's name (A.extends), as typeStartsAfter reads it; at a
-			// "?." the list has ended already (typeList.isForeign).
-			if outside && tok.isWord(s.src, "extends") && l.prev.kind != tokDot {
+			// After a "." or "?." extends is a member's name (A.extends, A?.extends), as
+			// typeStartsAfter reads it. Where typeList.isForeign runs, the list has ended at a
+			// "?." already; it does not run after a "{" in a template literal type's substitution
+			// (typeList.misread).
+			if outside && tok.isWord(s.src, "extends") && l.prev.kind != tokDot && l.prev.kind != tokQuestionDot {
 				condPending++
 			}
 		case tokQuestion:
