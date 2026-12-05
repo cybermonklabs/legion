@@ -1051,6 +1051,35 @@ test("a state-only replay does not position a tail read before the next live mes
   expect(walk.view()).toEqual({ gaps: [], top: undefined });
 });
 
+// R1 (dispatch://LINUX-2507/comment/32508407-1ef2-47d8-802f-4cc632804ad9): a read the session
+// answered adds its page and shows no error; an error shows only for a read that failed. The hook
+// reads a gap that has no error by itself and stops at an error (useAgentStream.ts:441-458).
+test("a page of tool results moves the gap on without an error", () => {
+  const walk = journalWalk(toolJournal("a100"), ["r22"]);
+  walk.replay("u10", "r1");
+  walk.replay("r40");
+  walk.read("a100"); // r22–r39: tool results only, new to the view.
+  expect(select(walk.view(), "a100")).toMatchObject({
+    error: false,
+    read: { cursor: { before: "before:r22" } },
+  });
+  walk.read("a100");
+  expect(walk.view().gaps).toEqual([]);
+});
+
+test("a page of results the view already holds closes the gap it proves, without an error", () => {
+  const walk = journalWalk(toolJournal("a60"), ["r22"]);
+  walk.replay("u10", "r1");
+  // The view stays open while the batch's results stream live, then reconnects; the reconnect's
+  // replay starts inside the batch, where the live stream stopped, so the wire proves no edge there.
+  for (let index = 1; index <= 39; index += 1) walk.live(`r${index}`);
+  walk.replay("r40");
+  expect(select(walk.view(), "a60")).toMatchObject({ error: false, kind: "gap" });
+  // The automatic read gets r22–r39, which the view holds, and proves the edge before r40.
+  walk.read("a60");
+  expect(walk.view().gaps).toEqual([]);
+});
+
 for (const witness of witnesses) {
   test(witness.name, () => {
     const trace: string[] = [];
