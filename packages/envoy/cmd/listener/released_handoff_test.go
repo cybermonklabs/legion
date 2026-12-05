@@ -155,7 +155,7 @@ func TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	assertNothingKept(t, client, role)
 	requireNoWake(t, wakes, wakeKindRole, role)
 
-	unheld := legionagents.RoleToken("infra", "INFRA-208", "reviewer")
+	unheld := legionRoleToken("infra", "INFRA-208", "reviewer")
 	recorder, kept := publishToRole(t, d, unheld, publish(unheld))
 	if recorder.Code != http.StatusAccepted || !kept.Kept || kept.KeptReason != "unclaimed" {
 		t.Fatalf("control: a publish to the role %s the registry holds no entry for: status %d, body %s; want 202 kept unclaimed for its first holder",
@@ -205,7 +205,7 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 	}
 	requireNoWake(t, wakes, wakeKindRole, role)
 
-	unheld := legionagents.RoleToken("infra", "INFRA-210", "planner")
+	unheld := legionRoleToken("infra", "INFRA-210", "planner")
 	refused := sendMarkedByDispatch(t, rig.mux, principal, "ses_unheld_marked", unheld, "who plans this?")
 	if refused.status != http.StatusNotFound || !strings.Contains(refused.raw, "nothing was kept, because the send names no source_session") {
 		t.Fatalf("control: a send marked with the role %s the registry holds no entry for: status %d, body %s; want 404 saying nothing was kept because the send names no source_session",

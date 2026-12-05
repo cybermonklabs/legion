@@ -443,9 +443,11 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //     works that step (record.PhaseHolder, record.WorkerClaim), named on the row if it is not the
 //     role's own token (record.SuperviseClaimNamed). No start is queued if one is already queued
 //     for that claim, if its worker has an untaken task (record.HoldsUntakenTask), or if a
-//     news-only start may not reach the claim (record.RecordedClaimTakesNews): none, behind the
-//     entry its phases row names — owed its phase start, which carries the news — retired, failed,
-//     or suspended by the operator or the controller. The start that brings its agent back tells it;
+//     news-only start may not reach the claim (record.RecordedClaimTakesNews): none, holding
+//     another role than the step's (a key's claim the step's start has not given that role yet),
+//     behind the entry its phases row names — owed its phase start, which carries the news —
+//     retired, failed, or suspended by the operator or the controller. The start that brings its
+//     agent back tells it;
 //   - a member in accepting is held by the architect that owns it (record.NewsClaims.HolderOf, the
 //     owner walk over the architect claims the record holds: its own architect while that claim
 //     holds its role, else the nearest one above it whose claim does, else the tree root's), and
@@ -539,7 +541,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			starts = append(starts, owners[owner])
 		}
 		for _, start := range starts {
-			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Entry) {
+			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run, start.Entry) {
 				continue
 			}
 			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role, Generation: start.Issue.Generation, News: true}

@@ -64,10 +64,12 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 	return fmt.Sprintf("%s:retros-ended:%s", LingerEventID(root, generation), ended.UTC().Format(time.RFC3339Nano))
 }
 
-// retroAgentRole is the role whose agent does issue's retro after its close: the one place that
-// chooses it, so the close, the start and the claim the close keeps all name the same agent. It is
-// the role that works the retro phase (phase.RoleFor), the implementer.
-func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
+// RetroAgentRole is the role whose agent does an issue's retro after its close: the one place that
+// chooses it, so the close, the start and the claim the close keeps all name the same agent, and
+// every start of that agent gives its claim this role, a cancelled release's resume of it too, which
+// names the role the claim held (the daemon's readyClaimForStart). It is the role that works the
+// retro phase (phase.RoleFor), the implementer.
+func RetroAgentRole() claim.Role {
 	return phase.RoleFor(phase.Retro)
 }
 
@@ -90,7 +92,7 @@ const (
 )
 
 // retroClosePlan is what a close does for the retro of the issue's run: kind, the run (its
-// generation), the role and the claim token of the retro's agent (retroAgentRole), the phase
+// generation), the role and the claim token of the retro's agent (RetroAgentRole), the phase
 // entry of a retro running at the close (0 for every other kind), and when the retro's step row
 // started, for a retro already running or queued (the bound counts from it).
 type retroClosePlan struct {
@@ -129,7 +131,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil || newest == nil {
 		return retroClosePlan{}, err
 	}
-	role := e.retroAgentRole(issue)
+	role := RetroAgentRole()
 	// The retro's agent is the claim of the worker on its role's step (record.WorkerClaim), the
 	// claim the close spares and the retro's row records, as retroHoldsRole reads it.
 	agent, err := e.workerClaim(ctx, tx, issue, role)

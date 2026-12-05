@@ -588,6 +588,9 @@ func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemo
 	if err := m.interrupted(ctx, interruption, outOfMemory); err != nil {
 		return err
 	}
+	// After the take-back: before it, a task the replaced process's turn took reads as taken, and
+	// the hold would land over it rather than give way.
+	m.giveWayToRoleWork(ctx)
 	if m.held != nil {
 		return m.endHeld(ctx, false, stopOwed)
 	}

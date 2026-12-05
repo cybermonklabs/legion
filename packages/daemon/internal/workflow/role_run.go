@@ -154,16 +154,17 @@ func startsWork(request record.SuperviseRequest) bool {
 // Admission asks it of every role of an issue at work and sends the ones it answers true for the
 // work of that entry (admit's owedEntryRoles and resumeSlottedWorkers, SendOwedEntry).
 //
-// It answers true when the entry the claim was given (GivenEntry: record.RoleClaim.GivenEntry,
-// and 0 for a role the daemon holds no claim row of at all, which was given nothing) is below
-// entry, and no queued start of the role carries an entry at or above it. That second term is
-// what keeps one entry to one start row: the given number moves when the outbox queues the
-// delivery, not when the transition writes the row, and more than one reading of the entries can
-// come between the two — an admission pass on each fact that writes a record, the tick's and a
-// hold release's (the pass rule on admit's Admission.Apply), and the entry sweep's every minute —
-// so without it each of them would write another start for the same entry. A stop that still
-// acts (actingStop) undoes the start it outlives, which may run first, so past one only a queued
-// start newer than the stop counts, which is the body StartFor reads the same rows with.
+// It answers true when the entry the claim was given (record.RoleRun.GivenEntry: 0 for a role the
+// daemon holds no claim row of at all, and for a claim that holds another role, each given nothing
+// of this role's entries) is below entry, and no queued start of the role carries an entry at or
+// above it. That second term is what keeps one entry to one start row: the given number moves when
+// the outbox queues the delivery, not when the transition writes the row, and more than one
+// reading of the entries can come between the two — an admission pass on each fact that writes a
+// record, the tick's and a hold release's (the pass rule on admit's Admission.Apply), and the entry
+// sweep's every minute — so without it each of them would write another start for the same entry.
+// A stop that still acts (actingStop) undoes the start it outlives, which may run first, so past
+// one only a queued start newer than the stop counts, which is the body StartFor reads the same
+// rows with.
 //
 // Two tests the caller holds are deliberately not here, because each is about the issue rather
 // than about the role's entry: that the role is the one that works the issue's current phase
@@ -177,7 +178,7 @@ func startsWork(request record.SuperviseRequest) bool {
 // difference for. The states no start may reach — a suspension that holds, a retirement — are
 // the caller's own skips.
 func OwedEntry(run record.RoleRun, root record.Issue, entry int64) bool {
-	if GivenEntry(run) >= entry {
+	if run.GivenEntry() >= entry {
 		return false
 	}
 	stop := actingStop(run, root)
@@ -187,18 +188,6 @@ func OwedEntry(run record.RoleRun, root record.Issue, entry int64) bool {
 		}
 	}
 	return true
-}
-
-// GivenEntry is the phase entry run's claim was last queued a task of
-// (record.RoleClaim.GivenEntry), and 0 where the daemon holds no claim row of the role, which was
-// given nothing. It is the one reading of that number the rules over a role's entry make:
-// OwedEntry, resumeOwed and the admission pass's record of what each owed role was given (admit's
-// owedOf).
-func GivenEntry(run record.RoleRun) int64 {
-	if run.Claim == nil {
-		return 0
-	}
-	return run.Claim.GivenEntry
 }
 
 // queuedStart says whether a start of the role that brings it work still waits in the outbox

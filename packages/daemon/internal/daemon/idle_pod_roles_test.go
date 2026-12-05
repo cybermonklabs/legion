@@ -30,6 +30,12 @@ func (f podLacksFake) PodLacks(issue string, slot claim.Agent, role claim.Role) 
 	return pod, lack
 }
 
+// SlotWaitsForCredential answers that every slot's launcher waits for a start's credential, as a
+// launcher of this release does: the hold's reading tests what the pod lacks alone.
+func (podLacksFake) SlotWaitsForCredential(string, claim.Agent) (string, bool, error) {
+	return "", true, nil
+}
+
 var _ runtime.IssuePodRoles = podLacksFake{}
 
 // A standing hold needed only by roles without a recorded process reads as unused only when one

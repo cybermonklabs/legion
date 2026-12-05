@@ -50,9 +50,9 @@ const podUpdateExchangeDrift = runtime.BreakingDrift + "agent-secrets-exchange (
 const podRoundRetry = time.Minute
 
 // awaitedLocator is the pod the Sandbox runtime's refusal of token's launch names: the locator a
-// process of token's claim in pod would have had, at the refused launch's generation.
-func awaitedLocator(token claim.Token, pod string, generation uint64) runtime.Locator {
-	loc := *podUpdateLocator(token, podUpdateIssue, pod)
+// process of token's claim in pod, issue's pod, would have had, at the refused launch's generation.
+func awaitedLocator(token claim.Token, issue, pod string, generation uint64) runtime.Locator {
+	loc := *podUpdateLocator(token, issue, pod)
 	sandbox := *loc.Sandbox
 	sandbox.Generation = generation
 	loc.Sandbox, loc.Incarnation = &sandbox, runtime.SandboxIncarnation(pod, generation)
@@ -64,7 +64,7 @@ func awaitedLocator(token claim.Token, pod string, generation uint64) runtime.Lo
 // these tests makes a launch answer (refuseUntilReplaced, refuseLaunches).
 func awaitingRound(token claim.Token, pod string, generation uint64) error {
 	return fmt.Errorf("launch %s: %w", token, &runtime.AwaitingPodRound{
-		Pod:    awaitedLocator(token, pod, generation),
+		Pod:    awaitedLocator(token, podUpdateIssue, pod, generation),
 		Reason: "pod legion-legion-484 carries no exchange identity and dispatch_token_transition_file is not set; its update round replaces it",
 	})
 }
@@ -187,7 +187,7 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 
 	replaced := rig.awaitReplacement(1, "through the claim whose launch waits on it")
 	if got := replaced[0].Pod; got.Claim != token || got.Locator == nil ||
-		!reflect.DeepEqual(*got.Locator, awaitedLocator(token, podUpdatePod, refused)) {
+		!reflect.DeepEqual(*got.Locator, awaitedLocator(token, podUpdateIssue, podUpdatePod, refused)) {
 		t.Fatalf("ReplacePod was asked %+v, want the refused claim's own locator in pod %s", got, podUpdatePod)
 	}
 	for _, ask := range rig.asks() {
@@ -299,7 +299,7 @@ func TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead(t *testing.T) {
 		launches := rig.rt.CallsOf("Resume")
 		spec := launches[len(launches)-1].Spec
 		return &runtime.AwaitingPodRound{
-			Pod:    awaitedLocator(spec.Claim, podUpdatePod, spec.Generation),
+			Pod:    awaitedLocator(spec.Claim, podUpdateIssue, podUpdatePod, spec.Generation),
 			Reason: "the old pod uses a different session store",
 		}
 	}
@@ -716,7 +716,7 @@ func TestPodUpdateReplacementLineNamesEachClaimTheRoundDidNotWaitFor(t *testing.
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	replaced := rig.awaitReplacement(1, "with no claim to wait for")
 	if got := replaced[0].Pod; got.Claim != token || got.Locator == nil ||
-		!reflect.DeepEqual(*got.Locator, awaitedLocator(token, podUpdatePod, refused)) {
+		!reflect.DeepEqual(*got.Locator, awaitedLocator(token, podUpdateIssue, podUpdatePod, refused)) {
 		t.Fatalf("ReplacePod was asked %+v, want the locator the refusal named, in pod %s",
 			got, podUpdatePod)
 	}
@@ -846,7 +846,7 @@ const waitingGeneration = 2
 func waitingOn(t *testing.T, role claim.Role, pod, round string, session bool) supervise.Claim {
 	t.Helper()
 	token := mustClaimToken(t, podUpdateIssue, role)
-	awaited := awaitedLocator(token, pod, waitingGeneration)
+	awaited := awaitedLocator(token, podUpdateIssue, pod, waitingGeneration)
 	c := supervise.Claim{Token: token, Issue: podUpdateIssue, Role: role, State: supervise.StateLaunching, AwaitsPod: &awaited, UpdateRound: round}
 	if session {
 		c.Session = "ses_" + string(role)
@@ -1064,12 +1064,12 @@ func TestTheRoundReplacesThePodThroughAClaimWhoseLaunchWaitsOnIt(t *testing.T) {
 		at runtime.Locator
 	}{
 		"only a claim that waits on the pod": {group: []supervise.Claim{waiting}, want: &waiting,
-			at: awaitedLocator(waiting.Token, podUpdatePod, waitingGeneration)},
+			at: awaitedLocator(waiting.Token, podUpdateIssue, podUpdatePod, waitingGeneration)},
 		"a process in the pod, after a claim that waits": {group: []supervise.Claim{waiting, running}, want: &running,
 			at: *podUpdateLocator(running.Token, podUpdateIssue, podUpdatePod)},
 		"a claim that waits on another pod": {group: []supervise.Claim{elsewhere}},
 		"a process in another pod, and a claim that waits": {group: []supervise.Claim{movedOn, waiting}, want: &waiting,
-			at: awaitedLocator(waiting.Token, podUpdatePod, waitingGeneration)},
+			at: awaitedLocator(waiting.Token, podUpdateIssue, podUpdatePod, waitingGeneration)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			through, found := podProcess(tc.group, round)
@@ -1129,7 +1129,7 @@ func TestPodUpdateNamesNothingForAClaimWithNoSessionWhoseOwnRetryReplacesThePod(
 			return nil
 		}
 		return fmt.Errorf("launch %s: %w", token, &runtime.AwaitingPodRound{
-			Pod:    awaitedLocator(token, podUpdatePod, spec.Generation),
+			Pod:    awaitedLocator(token, podUpdateIssue, podUpdatePod, spec.Generation),
 			Reason: "pod legion-legion-484 carries no exchange identity and dispatch_token_transition_file is not set; its update round replaces it",
 		})
 	}
@@ -1219,7 +1219,7 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 			return nil
 		}
 		return fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
-			Pod:    awaitedLocator(spec.Claim, podUpdatePod, spec.Generation),
+			Pod:    awaitedLocator(spec.Claim, podUpdateIssue, podUpdatePod, spec.Generation),
 			Reason: "pod legion-legion-484 carries no exchange identity and dispatch_token_transition_file is not set; its update round replaces it",
 		})
 	}
@@ -1321,7 +1321,7 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 			return nil
 		}
 		return fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
-			Pod:    awaitedLocator(spec.Claim, podUpdatePod, spec.Generation),
+			Pod:    awaitedLocator(spec.Claim, podUpdateIssue, podUpdatePod, spec.Generation),
 			Reason: "pod legion-legion-484 carries no exchange identity and dispatch_token_transition_file is not set; its update round replaces it",
 		})
 	}

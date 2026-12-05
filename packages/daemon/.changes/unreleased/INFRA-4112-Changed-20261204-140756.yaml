@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The launcher's hello (`shimwire.LauncherHello`) now carries `startRoleInit`: the launcher's word
+  that its `legion role-init` readies a child's workspace by the start's role (`LEGION_ROLE`)
+  rather than by its slot, so a reviewer's start in another slot gets its own clone and another
+  role's start in the reviewer's slot covers `/legion/reviews`. A slot whose launcher lacks either
+  `credentialWait` or `startRoleInit` is treated as a launcher built before the credential wait: a
+  start that gives its claim another role waits on its row and opens the pod's update round over
+  `credential_wait` drift (`runtime.DriftCredentialWait`, whose reason and wait text name both
+  causes). A launch into a kept pod whose launcher sent no `startRoleInit` is refused with
+  `runtime.PodRefusal`, naming that cause before anything is written or sent in the pod, where
+  that launcher's role-init would ready the wrong workspace: the reviewer in another slot, or
+  another role in the reviewer's slot.
+time: 2026-12-04T14:07:56Z
+custom:
+  Issue: INFRA-4112

@@ -64,7 +64,7 @@ type roleForReader struct {
 // task stands at, and answers an error for a task that stands at no act), or reads the retro's
 // own phase, which is not admitted (retroHeldNotice and Engine.StartHeldRetro, which run only for
 // a parent held before its retro for the issues beneath it, the second reading the role of its
-// task's last step from the stored step and not through RoleFor, and Engine.retroAgentRole, which
+// task's last step from the stored step and not through RoleFor, and RetroAgentRole, which
 // names the agent of the retro after a close by the retro's phase alone, the implementer, never the
 // architect, even for an issue that closes at admitted), or reads the roles of the retro and the
 // merge alone, the places that stand after every step, and gives a task at no act, as at
@@ -127,7 +127,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}:                 {calls: 1, test: "TestATodoOnAStoppedRootStartsItsTaskAtStepOne"},
 	{file: "internal/workflow/gate.go", fn: "acceptingStepAgent"}:                      {calls: 1, test: "TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt"},
 	{file: "internal/workflow/conflict_notice.go", fn: "Engine.tellConfirmedConflict"}: {calls: 1, test: "TestConfirmedConflictTellsTheCurrentRoleOncePerHead"},
-	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:                  {calls: 1, test: "TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"},
+	{file: "internal/workflow/retro.go", fn: "RetroAgentRole"}:                         {calls: 1, test: "TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"},
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:                   {calls: 1, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:             {calls: 1, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:                       {calls: 1, test: "TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"},

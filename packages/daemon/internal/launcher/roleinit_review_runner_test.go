@@ -146,7 +146,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 	}
 	for name, value := range map[string]string{
 		"PATH": plan.Bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LEGION_WORKSPACE": plan.Workspace,
-		"LEGION_ISSUE": plan.Issue, "LEGION_DEFAULT_BRANCH": "main", reviewProbeEnv: plan.Record,
+		"LEGION_ISSUE": plan.Issue, "LEGION_DEFAULT_BRANCH": "main", "LEGION_ROLE": string(claim.RoleReviewer), reviewProbeEnv: plan.Record,
 	} {
 		if err := os.Setenv(name, value); err != nil {
 			fmt.Println("helper error:", err)
@@ -154,7 +154,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 		}
 	}
 	_ = os.Unsetenv(workspace.ReviewHeadEnv)
-	err := roleWorkspace(context.Background(), RoleInitConfig{Role: string(claim.RoleReviewer)})
+	err := roleWorkspace(context.Background())
 	fmt.Println("helper role-init:", err)
 	if err := os.Setenv(reviewProbeEnv, plan.Plain); err != nil {
 		fmt.Println("helper error:", err)

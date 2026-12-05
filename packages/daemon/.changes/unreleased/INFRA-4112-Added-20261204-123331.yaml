@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A claim as the operator routes answer it (`GET /legion/v1/operator/claims` and every operator
+  route that answers a claim) carries `unrecordedRefusal` while a fact of a launch of the claim that
+  its issue's pod refused has not been taken by the daemon's store: the refusal's report, which tells
+  the issue and the controller and queues the claim's start, or its re-check at the end of a start
+  row. It gives when the oldest such fact's first try failed, how many of its tries have failed, and
+  its last try's error, at the daemon API contract entry 20261204123330 (unrecorded-refusal).
+  `legion claims list` prints such a claim's cause as `refusal-unrecorded` where it carries no
+  failure record.
+time: 2026-12-04T12:33:31Z
+custom:
+    Issue: INFRA-4112
