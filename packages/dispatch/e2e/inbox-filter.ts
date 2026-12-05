@@ -104,6 +104,7 @@ export async function showDone(
   if (phone) await showPhoneOptions(page);
   const done = (phone ? phoneOptions(page) : within).locator("[data-done-control]");
   await expect(done).toHaveCount(1);
+  // The Done control was counted above; its pressed state follows the loaded address.
   if ((await done.getAttribute("aria-pressed")) === String(shown)) {
     if (phone) await hidePhoneOptions(page);
   } else {

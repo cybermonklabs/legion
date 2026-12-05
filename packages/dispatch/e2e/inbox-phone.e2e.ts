@@ -868,6 +868,7 @@ test("removing the agent while Type is open keeps the Filter usable and every ro
     await expect(choices).toBeVisible();
     await expect(choices.getByRole("option")).toHaveCount(5);
     const height = await page.evaluate(() => (matchMedia("(pointer: coarse)").matches ? 36 : 28));
+    // The agent row's removal and Type's five choices were awaited above, so these rows are settled.
     for (const row of await panel.locator("[data-field-row]").all()) {
       await expect
         .poll(() => row.evaluate((node) => node.getBoundingClientRect().height), {

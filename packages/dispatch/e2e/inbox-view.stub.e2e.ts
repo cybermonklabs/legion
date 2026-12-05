@@ -199,6 +199,7 @@ test("each of the five fields filters, bands and orders the list @pr", async ({ 
       // Priority, Urgency and Type list their five values whole, with no search line (the
       // panels design, F9): each value stands in view in the open field.
       await expect(page.getByRole("combobox", { name: `Search ${field}` })).toHaveCount(0);
+      // The open field's options were counted when it opened, so this list is settled.
       for (const option of await offeredOptions.all()) {
         await expect(
           option,

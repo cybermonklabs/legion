@@ -138,6 +138,7 @@ async function expectInboxNarrowings(page: Page, count: number, where: string): 
       found++;
     } else {
       found += await selected.count();
+      // The field opened above, and its selected choices follow the address already loaded.
       for (const choice of await selected.all()) {
         await choice.scrollIntoViewIfNeeded();
         const cut = await choice.evaluate((node) => {
@@ -747,9 +748,11 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
         for (const field of ["priority", "urgency", "type", "project"]) {
           const options = await openField(page, field);
           const selected = options.getByRole("option", { selected: true });
+          // Every narrowing was read through its field above, so this selected count is settled.
           let remaining = await selected.count();
           for (let turn = 0; remaining > 0; turn++) {
             const choice = turn === 0 ? selected.last() : selected.first();
+            // The choice is one of the selected rows counted above; its name is drawn with it.
             const label = await choice.getAttribute("aria-label");
             if (label === null)
               throw new Error(`${where}: the selected ${field} choice has no name`);
@@ -766,11 +769,11 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
               keptChoice,
               `${where}: unticking a field value lost its focus`
             ).toBeFocused();
-            const shown = await keptChoice.evaluate(shownOf);
+            const sight = await keptChoice.evaluate(shownOf);
             expect(
-              shown.shown,
+              sight.shown,
               `${where}: the unticked choice holds focus out of sight`
-            ).toBeGreaterThanOrEqual(shown.width - 1);
+            ).toBeGreaterThanOrEqual(sight.width - 1);
           }
           await page.keyboard.press("Escape");
           await expect(filters.getByRole("button", { name: `Filter by ${field}` })).toBeFocused();
@@ -2471,6 +2474,7 @@ test("a page's single-key shortcuts do not act from inside an open panel", async
     await expect(menu).toHaveCount(1);
     // The Inbox's choices stand behind their rows; other pages still show their radios at once.
     const sort = viewFieldRow(menu, "Sort");
+    // The open menu was counted above, and it draws its section rows with it.
     if (await sort.count()) {
       await expect(sort).toBeFocused();
       await page.keyboard.press("Enter");

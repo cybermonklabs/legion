@@ -159,6 +159,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   // stands in view in the open field.
   await expect(page.getByRole("combobox", { name: "Search type" })).toHaveCount(0);
   await expect(options.getByRole("option")).toHaveCount(5);
+  // The five options were counted above, so the open field's list is settled here.
   for (const option of await options.getByRole("option").all()) {
     await expect(option, `${await option.getAttribute("aria-label")}`).toBeInViewport();
   }
