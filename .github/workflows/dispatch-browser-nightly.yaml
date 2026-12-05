@@ -250,11 +250,14 @@ jobs:
             ~/.cache/go-build
           key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-browser-binaries-{0}-{1}-', runner.os, runner.arch) }}
+      # Into packages/envoy/out/dispatch-e2e-broker, the one directory run-broker.sh serves
+      # (e2e/real-broker.ts runs requestseed out of that path alone), as the alone job places
+      # the binaries job's build there.
       - name: Build the binaries the browser suite runs
         run: |
-          mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
+          mkdir -p out/dispatch-e2e-broker
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o out/dispatch-e2e-broker/ ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o out/dispatch-e2e-broker/broker ./cmd/cipherd
         working-directory: packages/envoy
       - id: connections
         name: Read the connections each stack's Postgres must allow
@@ -281,7 +284,7 @@ jobs:
         run: |
           export TMPDIR="$RUNNER_TEMP"
           export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
-          export DISPATCH_E2E_SERVER_BIN="$RUNNER_TEMP/dispatch-e2e-bin/dispatch"
-          export DISPATCH_E2E_BROKER_BIN_DIR="$RUNNER_TEMP/dispatch-e2e-bin"
+          export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
+          export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
           bunx playwright test --config e2e/playwright.config.ts --project=chromium-large-document-cost --workers=1
         working-directory: packages/dispatch
