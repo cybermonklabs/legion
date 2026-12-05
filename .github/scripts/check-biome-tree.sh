@@ -22,9 +22,11 @@
 # status, check-biome-tree-sleeps.ts checks what would keep the rule from a test file, or the list
 # from only getting shorter, and says which it found: a missing matcher, list or
 # packages/dispatch/biome/fixed-waits.json, a list entry that is not valid or names a path outside
-# the list's initial seed, a test file Biome does not read or no plugin override runs on, a "!"
-# entry the list does not hold, a comment that suppresses the rule, a listed file with no sleep
-# left, and a key the list at the base lacks.
+# the list's initial seed, a configuration whose canary, a test file of the run's own that holds
+# one sleep, the plugin does not report (Biome 2.5.15 can skip a plugin, or fail to run it, and
+# still exit 0), a test file Biome does not read or no plugin override runs on, a "!" entry the
+# list does not hold, a comment that suppresses the rule, a listed file with no sleep left, and a
+# key the list at the base lacks.
 #
 # Exits with Biome's status when Biome fails, after naming any file it skipped. Otherwise exits 1
 # when Biome skipped one or more files for their size, each named in a GitHub annotation, or when

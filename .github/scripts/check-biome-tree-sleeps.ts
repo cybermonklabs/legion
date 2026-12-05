@@ -9,17 +9,27 @@
 // 2. the list parses, its keys are sorted, and each entry names a tracked test file in scope, with
 //    one of the two categories and a reason of at least eight words; on every run, each key is one
 //    of the 24 paths of the initial seed (SEED below);
-// 3. Biome reads every tracked test file in scope: a verbose lint run over them lists each one
+// 3. the plugin runs: each configuration whose overrides name it gets a canary in each run, a test
+//    file that holds one Bun.sleep call and is no tracked file, at a path that configuration holds
+//    (the nearest one up its tree), its plugin override includes and leaves in, the linter is on
+//    for, and Biome reads; one lint run of the canaries, under the tree's own configurations, must
+//    report the rule's diagnostic on each. Biome 2.5.15 can skip a configured plugin and say
+//    nothing (biomejs/biome#12955, fixed in 2.6.7), and reports a plugin that fails to run as an
+//    info and exits 0 (#12851, fixed in 2.6.5), so Biome's own clean run does not show that the
+//    rule ran. This is the first of this file's Biome runs, since a plugin Biome cannot load stops
+//    the later ones. Each canary has a name of its run's own, and is removed before the next check
+//    whatever Biome did;
+// 4. Biome reads every tracked test file in scope: a verbose lint run over them lists each one
 //    under "Files processed:", so no files.includes entry, .gitignore or linter turned off leaves
 //    one out;
-// 4. every tracked biome.json and biome.jsonc: the configuration of each unlisted test file (the
+// 5. every tracked biome.json and biome.jsonc: the configuration of each unlisted test file (the
 //    nearest one up its tree) has a plugin override whose includes take the file, and the linter is
 //    on for it; the plugin override of each listed file's configuration leaves it out with exactly
 //    one "!" entry; the root's plugin override leaves out its four scope paths, no plugin override
 //    leaves out any other directory or glob, and the per-file "!" entries are the list's keys;
-// 5. no comment of a test file in scope suppresses the rule;
-// 6. the rule, alone in a configuration of its own, still reports a sleep in each listed file;
-// 7. where the base holds a list, the list holds no key that the list at the base lacks. The base
+// 6. no comment of a test file in scope suppresses the rule;
+// 7. the rule, alone in a configuration of its own, still reports a sleep in each listed file;
+// 8. where the base holds a list, the list holds no key that the list at the base lacks. The base
 //    is BIOME_SLEEP_BASE where it is set; on a pull request, the merge base of its head with
 //    origin/main; on a merge group, the commit the queue built the group on; on any other event,
 //    none. With no base, or a base that holds no list, the seed of item 2 is the only limit: such
@@ -28,13 +38,16 @@
 // A test file in scope is a tracked *.test.ts, *.test.tsx or *.e2e.ts file outside
 // packages/dispatch/e2e and packages/dispatch/web/src, which the fixed-wait rule holds.
 //
-// Prints each problem as "check-biome-tree: <where>: <what>", and then one line with the count of
-// problems, or that the policy is clean, and what the list was compared with: the seed alone, or
-// the seed and the list at the base. Exits 0 when the policy holds, 1 when it breaks a rule, naming
-// each, and 2 when it cannot read the policy: a file missing or not JSON, a base it cannot read, a
-// list at the base that is not JSON, or a Biome output it cannot parse.
+// Prints each problem as "check-biome-tree: <where>: <what>", then the configurations whose canary
+// the plugin reported, and then one line with the count of problems, or that the policy is clean,
+// and what the list was compared with: the seed alone, or the seed and the list at the base. Exits
+// 0 when the policy holds, 1 when it breaks a rule, naming each, and 2 when it cannot read the
+// policy: a file missing or not JSON, a base it cannot read, a list at the base that is not JSON,
+// or a Biome output it cannot parse. A canary run that exits non-zero and prints no report, as
+// Biome 2.5.15 does when it cannot compile the matcher, is a canary the plugin did not report.
 //
 // Run from anywhere, after `bun install`: bun .github/scripts/check-biome-tree-sleeps.ts
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, posix, relative } from "node:path";
@@ -100,6 +113,18 @@ const SUPPRESSION =
 const GLOB = /[*?[\]{}]/;
 // The most bytes of paths one Biome command line takes, well under the kernel's argument limit.
 const ARGUMENT_BYTES = 100_000;
+// The canary each configuration that runs the plugin gets in each run: a test file with one
+// Bun.sleep call, which the rule reports, written as the harness writes its sleepy test files.
+const CANARY = [
+  'import { test } from "bun:test";',
+  "",
+  'test("canary", async () => {',
+  "  await Bun.sleep(1);",
+  "});",
+  "",
+].join("\n");
+// How the message of each diagnostic of the rule starts (register_diagnostic in the matcher).
+const RULE_MESSAGE = "no-test-sleep: ";
 
 /** A policy this check cannot read, which it exits 2 for: what it would hold the tree to is unknown. */
 class Unreadable extends Error {}
@@ -589,6 +614,172 @@ function diagnosticFile(diagnostic: Json): string {
   return posix.normalize(isAbsolute(named) ? relative(ROOT, named) : named);
 }
 
+/** The diagnostics of a lint run's JSON report; throws, naming the run, where it printed no report
+ *  or one this check cannot read. */
+function reportOf(done: Run, what: string): unknown[] {
+  let report: unknown;
+  try {
+    report = JSON.parse(done.stdout);
+  } catch (error) {
+    if (done.exitCode !== 0 && done.stdout.trim() === "") {
+      throw new Unreadable(`${what} exited ${done.exitCode} and printed no report (${said(done)})`);
+    }
+    throw new Unreadable(`${what} printed a report that is not JSON (${message(error)})`);
+  }
+  const diagnostics = isObject(report) ? report.diagnostics : undefined;
+  if (!Array.isArray(diagnostics)) {
+    throw new Unreadable(`${what} printed a report with no diagnostics list`);
+  }
+  return diagnostics;
+}
+
+/** The file of each plugin diagnostic of a report that `counts` takes; throws, naming the run,
+ *  where one of them names no file. */
+function pluginFiles(
+  diagnostics: readonly unknown[],
+  what: string,
+  counts: (diagnostic: Json) => boolean
+): Set<string> {
+  const files = new Set<string>();
+  for (const diagnostic of diagnostics) {
+    if (!isObject(diagnostic) || diagnostic.category !== "plugin" || !counts(diagnostic)) continue;
+    const file = diagnosticFile(diagnostic);
+    if (file === "") throw new Unreadable(`${what} printed a plugin diagnostic that names no file`);
+    files.add(file);
+  }
+  return files;
+}
+
+/** The directory an includes pattern names before its first glob, from the configuration's
+ *  directory: "" where it names none. */
+function patternDir(pattern: string): string {
+  const bare = pattern.replace(/^\.\//, "");
+  const glob = bare.search(GLOB);
+  const literal = glob < 0 ? bare : bare.slice(0, glob);
+  const slash = literal.lastIndexOf("/");
+  return slash < 0 ? "" : literal.slice(0, slash);
+}
+
+/** Whether the files.includes of a configuration, where it has one, take the path. */
+function filesInclude(json: Json, path: string): boolean {
+  const files = isObject(json.files) ? json.files : {};
+  return !Array.isArray(files.includes) || includes(files.includes, path);
+}
+
+/** Where the canary of a configuration that runs the plugin goes, from the repository root: a path
+ *  in a directory that exists, that the configuration holds (the nearest one up its tree), that
+ *  one of its plugin overrides includes and none of their "!" entries leaves out, that the linter
+ *  is on for, and that Biome reads: the files.includes of the configuration and of the root take
+ *  it, and git does not ignore it. The directories tried are the configuration's own, each one a
+ *  plugin override's includes name before their first glob, and each one of a test file in scope
+ *  that the configuration holds; undefined where none of them holds such a path. */
+function canaryPath(
+  config: Config,
+  configs: ReadonlyMap<string, Config>,
+  files: readonly string[],
+  name: string
+): string | undefined {
+  const root = configs.get("");
+  const overrides = pluginOverrides(config);
+  const dirs = new Set([""]);
+  for (const override of overrides) {
+    for (const pattern of strings(override.includes)) {
+      if (!pattern.startsWith("!")) dirs.add(patternDir(pattern));
+    }
+  }
+  for (const file of files) {
+    if (ownerOf(file, configs) !== config) continue;
+    const dir = posix.dirname(config.dir === "" ? file : file.slice(config.dir.length + 1));
+    dirs.add(dir === "." ? "" : dir);
+  }
+  for (const dir of dirs) {
+    for (const suffix of SUFFIXES) {
+      const path = posix.join(dir, `${name}${suffix}`);
+      const file = resolved(config, path);
+      if (
+        ownerOf(file, configs) !== config ||
+        !overrides.some((override) => includes(override.includes, path)) ||
+        !linterOn(config, root, path) ||
+        !filesInclude(config.json, path) ||
+        (root !== undefined && root !== config && !filesInclude(root.json, file)) ||
+        !existsSync(join(ROOT, posix.dirname(file)))
+      ) {
+        continue;
+      }
+      const ignored = run(["git", "check-ignore", "--quiet", "--", file]);
+      if (ignored.exitCode === 0) continue;
+      if (ignored.exitCode !== 1) {
+        throw new Unreadable(`could not ask git whether it ignores ${file}: ${said(ignored)}`);
+      }
+      return file;
+    }
+  }
+  return undefined;
+}
+
+/** Each configuration whose overrides name the plugin, whose canary the plugin does not report:
+ *  the test file of CANARY, written for this run at the path canaryPath gives, linted in one run
+ *  under the tree's own configurations, and removed before this returns. Returns the
+ *  configurations whose canary the plugin reported. */
+function checkCanaries(configs: ReadonlyMap<string, Config>, files: readonly string[]): string[] {
+  const name = `check-biome-tree-canary-${randomUUID()}`;
+  const canaries: { readonly config: Config; readonly path: string }[] = [];
+  for (const config of configs.values()) {
+    if (pluginOverrides(config).length === 0) continue;
+    const path = canaryPath(config, configs, files, name);
+    if (path === undefined) {
+      problem(
+        config.path,
+        "no path for the canary of the plugin: none of the directories tried holds a test file path that this configuration holds, its plugin override includes and leaves in, the linter is on for and Biome reads, so this check cannot show that the rule runs on its test files"
+      );
+      continue;
+    }
+    canaries.push({ config, path });
+  }
+  if (canaries.length === 0) return [];
+  const written: string[] = [];
+  let done: Run;
+  try {
+    for (const { path } of canaries) {
+      // "wx": a file already at the path fails the run, and stays as it was.
+      writeFileSync(join(ROOT, path), CANARY, { flag: "wx" });
+      written.push(path);
+    }
+    done = run([BIOME, "lint", "--reporter=json", "--max-diagnostics=none", ...written]);
+  } finally {
+    for (const path of written) rmSync(join(ROOT, path), { force: true });
+  }
+  const what = "Biome's canary run";
+  // Biome 2.5.15 prints no report where it cannot load the plugin, as for a matcher it cannot
+  // compile: the plugin then reported no canary, which is this check's finding.
+  const noReport = done.exitCode !== 0 && done.stdout.trim() === "";
+  const reported = noReport
+    ? new Set<string>()
+    : pluginFiles(
+        reportOf(done, what),
+        what,
+        (diagnostic) =>
+          diagnostic.severity === "error" &&
+          typeof diagnostic.message === "string" &&
+          diagnostic.message.startsWith(RULE_MESSAGE)
+      );
+  const why = noReport
+    ? `; Biome exited ${done.exitCode} and printed no report (${said(done)})`
+    : "";
+  const seen: string[] = [];
+  for (const { config, path } of canaries) {
+    if (reported.has(path)) {
+      seen.push(config.path);
+      continue;
+    }
+    problem(
+      config.path,
+      `the plugin did not report its canary, ${path}, a test file of this run that holds one Bun.sleep call, so Biome skipped the plugin or the plugin failed to run, and the rule may not run on this configuration's test files${why}`
+    );
+  }
+  return seen;
+}
+
 /** Each listed file the rule reports no sleep in: a lint run of the matcher alone, in a
  *  configuration of its own, over the listed files. */
 function checkStale(files: readonly string[], configs: ReadonlyMap<string, Config>): void {
@@ -603,6 +794,7 @@ function checkStale(files: readonly string[], configs: ReadonlyMap<string, Confi
       linter: { enabled: true, rules: { preset: "none" } },
     };
     writeFileSync(join(dir, "biome.json"), `${JSON.stringify(config)}\n`);
+    const what = "Biome's plugin-only run";
     const reported = new Set<string>();
     for (const batch of batches(files)) {
       const done = run([
@@ -613,36 +805,11 @@ function checkStale(files: readonly string[], configs: ReadonlyMap<string, Confi
         "--max-diagnostics=none",
         ...batch,
       ]);
-      let report: unknown;
-      try {
-        report = JSON.parse(done.stdout);
-      } catch (error) {
-        if (done.exitCode !== 0 && done.stdout.trim() === "") {
-          throw new Unreadable(
-            `Biome's plugin-only run exited ${done.exitCode} and printed no report (${said(done)})`
-          );
-        }
-        throw new Unreadable(
-          `Biome's plugin-only run printed a report that is not JSON (${message(error)})`
-        );
-      }
-      const diagnostics = isObject(report) ? report.diagnostics : undefined;
-      if (!Array.isArray(diagnostics)) {
-        throw new Unreadable("Biome's plugin-only run printed a report with no diagnostics list");
-      }
+      const diagnostics = reportOf(done, what);
       if (done.exitCode !== 0 && diagnostics.length === 0) {
-        throw new Unreadable(`Biome's plugin-only run exited ${done.exitCode} with no diagnostic`);
+        throw new Unreadable(`${what} exited ${done.exitCode} with no diagnostic`);
       }
-      for (const diagnostic of diagnostics) {
-        if (!isObject(diagnostic) || diagnostic.category !== "plugin") continue;
-        const file = diagnosticFile(diagnostic);
-        if (file === "") {
-          throw new Unreadable(
-            "Biome's plugin-only run printed a plugin diagnostic that names no file"
-          );
-        }
-        reported.add(file);
-      }
+      for (const file of pluginFiles(diagnostics, what, () => true)) reported.add(file);
     }
     for (const file of files) {
       if (reported.has(file)) continue;
@@ -827,13 +994,20 @@ function main(): number {
     )
     .sort();
   const listed = checkEntries(entries, tracked, new Set(files));
-  if (files.length > 0) checkDiscovery(files);
   const configs = readConfigs(tracked);
+  // The first Biome run: a plugin Biome cannot load, as a matcher it cannot compile, stops the
+  // verbose and the plugin-only runs, each of which exits 2, and the canaries name each
+  // configuration before them.
+  const canaried = checkCanaries(configs, files);
+  if (files.length > 0) checkDiscovery(files);
   checkConfigurations(configs, files, entries, new Set(listed), tracked);
   checkSuppressions(files);
   if (listed.length > 0) checkStale(listed, configs);
   const compared = checkBase(entries);
   printProblems();
+  if (canaried.length > 0) {
+    console.log(`check-biome-tree: the plugin reported the canary of ${canaried.join(", ")}`);
+  }
   if (problems.length > 0) {
     console.log(
       `check-biome-tree: the sleep policy found ${problems.length} problem(s); ${compared}`

@@ -2860,11 +2860,22 @@ It exits 1 for each of these:
 
 - packages/dispatch/biome/fixed-waits.json is missing, so the two paths this rule leaves out would have no rule;
 - an entry of the list is out of order, names no tracked test file in scope, has no category of the two or no reason of eight words, or names a path outside the initial seed;
+- the plugin does not report its canary under a configuration whose overrides name it, or no canary can go under that configuration (`.github/scripts/check-biome-tree-sleeps.ts#checkCanaries`);
 - Biome does not read a test file in scope: a verbose lint run over them must list each one under `Files processed:`, so a `files.includes` force-ignore, a .gitignore line or a linter turned off fails by the file's name;
 - no plugin override of a test file's configuration includes it, or the linter is off for it, or a plugin override leaves out a directory or a glob other than the root's four scope paths, or the `!` entries and the list's keys differ;
 - a real comment suppresses the rule: a `biome-ignore`, `biome-ignore-all` or `biome-ignore-start` with `lint`, `lint/plugin` or `lint/plugin/no-test-sleep`, read with TypeScript's parser so that a string holds none (on Biome 2.5.15 a range that starts with `lint` leaves the plugin's diagnostic standing, and the check refuses it all the same);
 - a listed file in which the plugin, alone in a configuration of its own, reports no sleep any more;
 - where the base holds a list, a key of the list that the list at the base does not hold, since the list only gets shorter: a seed path that left the list cannot come back.
+
+The canary is there because Biome's own clean run does not show that the plugin ran on Biome 2.5.15.
+That Biome can skip a configured plugin and say nothing (biomejs/biome#12955, fixed in 2.6.7), and it reports a plugin that fails to run as an info and exits 0 (biomejs/biome#12851, fixed in 2.6.5).
+So in each run, each configuration whose overrides name the plugin gets a canary, a test file that holds one `Bun.sleep` call and is no tracked file.
+It sits at a path that configuration holds, as the nearest one up its tree, that its plugin override includes and leaves in, that the linter is on for, and that Biome reads; where no such path can be made, the check fails naming the configuration.
+One lint run of the canaries, under the tree's own configurations, must report the plugin's diagnostic on each, and a configuration whose canary has none fails by its name.
+The canary run is the check's first Biome run: Biome 2.5.15 prints no report for a matcher it cannot compile, which is a canary the plugin did not report, and that matcher makes the later verbose and plugin-only runs exit 2.
+Each canary has a name of its run's own and is removed before the next check, whatever Biome did; the other checks read only the files git tracks, so they never see one.
+A run stopped by a signal while Biome lints the canaries can leave one behind, named `check-biome-tree-canary-<id>.test.ts`: the next whole-tree run reports its sleep, naming it, and deleting it ends that report.
+Before its last line, a run names the configurations whose canary the plugin reported.
 
 The base is `BIOME_SLEEP_BASE` where it is set, on a pull request the merge base of its head with origin/main (found as `packages/dispatch/e2e/tools/census/base.ts#mergeBaseWithMain` finds it, so a one-commit-deep checkout becomes no partial clone), and on a merge group the commit the queue built the group on.
 Any other run compares with no base: it holds the list to the seed alone, which proves no shrink-only result, and says so.

@@ -31,8 +31,14 @@
 #     of no tracked test file, unsorted keys, a "!" entry the list lacks and a list entry with no
 #     "!" entry, an unexpected directory or glob exclusion, a root override without one of its four
 #     scope exclusions, and a listed file the rule reports nothing in each fail;
-#   * each of the nine comments that suppress the rule fails, naming its line, while a string that
-#     holds one and a suppression of another rule pass;
+#   * each of the nine comments that suppress the rule fails, naming its line, and so do Verification
+#     v6's plants (9), a sleep in a biome-ignore-start range, and (10), a sleep under a
+#     biome-ignore-all, while a string that holds one and a suppression of another rule pass;
+#   * the plugin reports a canary under each of the three configuration shapes, and no canary stays
+#     in the tree; a configuration with no path a canary can go to fails, named; and with every
+#     configuration unchanged, a matcher Biome cannot compile (Verification v6's plant (11)) and a
+#     matcher that matches nothing (plant (12)) each name every configuration's canary as one the
+#     plugin did not report;
 #   * every run holds the list to the initial seed, the 24 paths of the harness's own SEED: as a
 #     first list, against a base that holds no list, the whole seed, the seed less one converted
 #     file, one seed path and no path pass, and the summary claims no shrink-only result; a path
@@ -46,7 +52,9 @@
 #     pull request's head with origin/main (a one-commit-deep and a whole checkout of its merge
 #     ref), and a merge group's base commit;
 #   * through a stand-in Biome, a JSON report that is not JSON, a crash that prints no report, a
-#     plugin diagnostic with no file, and a verbose run with no "Files processed:" list each exit 2.
+#     plugin diagnostic with no file, a verbose run with no "Files processed:" list and a canary
+#     report that is not JSON each exit 2, and a canary the plugin meets only with an info, as
+#     Biome 2.5.15 reports a plugin that fails to run, is named.
 #
 # Each case builds a miniature git repository under a temporary directory and copies the real
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
@@ -272,6 +280,8 @@ check "says Biome skipped nothing" "$(contains "$out" '^check-biome-tree: Biome 
 check "says the sleep policy is clean" "$(contains "$out" '^check-biome-tree: sleep policy clean: 0 test file(s) in scope, 0 listed; ')"
 check "says it held the list to the seed alone, with no base, and proves no shrink-only result" \
   "$(contains "$out" '; seed-bound validation only: compared with the initial seed of 24 paths, and with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group), so this run proves no shrink-only result$')"
+check "says the plugin reported the root configuration's canary" \
+  "$(contains "$out" '^check-biome-tree: the plugin reported the canary of biome.json$')"
 
 echo "case: a TypeScript file above the limit fails, naming the file (the control)"
 root=$(fixture over)
@@ -913,6 +923,122 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "finds the policy clean" "$(contains "$out" '^check-biome-tree: sleep policy clean: 1 test file(s) in scope, 0 listed; ')"
 
+# Verification v6's plants (9) and (10): the sleep of its plant (1), a test of
+# packages/contracts/src/actor-label.test.ts, under a range and a file suppression of the rule.
+PLANTED=packages/contracts/src/actor-label.test.ts
+
+echo "case: plant (9): a sleep in a biome-ignore-start lint/plugin/no-test-sleep range fails, naming its file and line"
+root=$(fixture plant-range)
+mkdir -p "$root/$(dirname "$PLANTED")"
+printf 'import { test } from "bun:test";\n\ntest("waits", async () => {\n  // biome-ignore-start lint/plugin/no-test-sleep: scratch\n  await Bun.sleep(1);\n  // biome-ignore-end lint/plugin/no-test-sleep: scratch\n});\n' > "$root/$PLANTED"
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "Biome alone reports no sleep there" "$(is "$(contains "$out" "^$PLANTED:5:9 plugin")" false)"
+check "names the file, the line and the rule" \
+  "$(contains "$out" "^check-biome-tree: $PLANTED:4: a comment that suppresses the rule no-test-sleep (\"biome-ignore-start lint/plugin/no-test-sleep\")")"
+
+echo "case: plant (10): a sleep under biome-ignore-all lint/plugin at the top of its file fails, naming the file"
+root=$(fixture plant-file)
+mkdir -p "$root/$(dirname "$PLANTED")"
+printf '// biome-ignore-all lint/plugin: scratch\nimport { test } from "bun:test";\n\ntest("waits", async () => {\n  await Bun.sleep(1);\n});\n' > "$root/$PLANTED"
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "Biome alone reports no sleep there" "$(is "$(contains "$out" "^$PLANTED:5:9 plugin")" false)"
+check "names the file, its first line and the rule" \
+  "$(contains "$out" "^check-biome-tree: $PLANTED:1: a comment that suppresses the rule no-test-sleep (\"biome-ignore-all lint/plugin\")")"
+
+# ---- The canary: in each run, each configuration whose overrides name the plugin gets a test file
+# of the run's own that holds one Bun.sleep call, and the plugin must report it.
+
+# canary_missing <configuration> <canary directory>: the problem line, as a regex, that names the
+# configuration's canary, in that directory ("" or ending in "/"), as one the plugin did not report.
+canary_missing() {
+  printf '^check-biome-tree: %s: the plugin did not report its canary, %scheck-biome-tree-canary-[0-9a-f-]*[.]test[.]ts, ' "$1" "$2"
+}
+
+# Each configuration that runs the plugin in the three shapes, and the directory its canary goes to.
+CANARIES=("biome.json:" "packages/claude-envoy/biome.json:packages/claude-envoy/"
+  "packages/test-fixtures/biome.json:packages/test-fixtures/")
+
+echo "case: the plugin reports the canary of each configuration that runs it, and no canary stays in the tree"
+root=$(fixture canaries)
+envoy_config "$root"
+fixtures_config "$root"
+for path in packages/contracts/src/calm.test.ts packages/claude-envoy/tests/calm.test.ts packages/test-fixtures/src/calm.test.ts; do
+  calm "$root/$path"
+done
+git -C "$root" add .
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "says the plugin reported the canary of each configuration" \
+  "$(contains "$out" '^check-biome-tree: the plugin reported the canary of biome.json, packages/claude-envoy/biome.json, packages/test-fixtures/biome.json$')"
+check "names no canary the plugin did not report" "$(is "$(contains "$out" 'did not report its canary')" false)"
+check "leaves no file git does not track" \
+  "$(is "$(git -C "$root" status --porcelain --untracked-files=all | grep -c '^??' || true)" 0)"
+check "says the sleep policy is clean" "$(contains "$out" '^check-biome-tree: sleep policy clean: 3 test file(s) in scope, 0 listed; ')"
+
+echo "case: a configuration whose plugin override takes no path a canary can go to fails, naming the configuration"
+root=$(fixture no-canary-path)
+mkdir -p "$root/packages/claude-envoy"
+cat > "$root/packages/claude-envoy/biome.json" <<'JSON'
+{
+  "root": false,
+  "files": { "includes": ["**", "!!dist"] },
+  "formatter": { "indentStyle": "space" },
+  "json": { "formatter": { "enabled": false } },
+  "overrides": [
+    { "includes": ["tests/kept.test.ts"], "plugins": ["../../.github/biome/no-test-sleep.grit"] }
+  ]
+}
+JSON
+calm "$root/packages/claude-envoy/tests/kept.test.ts"
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the configuration, and finds nothing else" \
+  "$(is "$(problem_lines)" "check-biome-tree: packages/claude-envoy/biome.json: no path for the canary of the plugin: none of the directories tried holds a test file path that this configuration holds, its plugin override includes and leaves in, the linter is on for and Biome reads, so this check cannot show that the rule runs on its test files")"
+check "still says the plugin reported the root configuration's canary" \
+  "$(contains "$out" '^check-biome-tree: the plugin reported the canary of biome.json$')"
+
+# Verification v6's plants (11) and (12) change the matcher alone, never a configuration, so Biome
+# loads the plugin as before. Plant (11) has a listed file, as the tree has, so the policy's verbose
+# run over the test files in scope meets the same matcher, and stops the policy after the canaries.
+echo "case: plant (11): a matcher Biome cannot compile names the canary of each configuration as not reported"
+root=$(fixture plant-uncompilable)
+envoy_config "$root"
+fixtures_config "$root"
+listing "$root" "$A"
+printf 'engine biome(1.0)\nlanguage js(typescript, jsx)\n\nthis is not ( a pattern {\n' > "$root/.github/biome/no-test-sleep.grit"
+git -C "$root" add -A
+run_check "$root"
+check "fails with Biome's own status" "$(is "$status" 1)"
+check "keeps Biome's word that it cannot compile the plugin" "$(contains "$out" 'Failed to compile the Grit plugin')"
+for canary in "${CANARIES[@]}"; do
+  check "names the canary of ${canary%%:*} as not reported" "$(contains "$out" "$(canary_missing "${canary%%:*}" "${canary#*:}")")"
+done
+check "says Biome printed no report of the canaries" \
+  "$(is "$(grep -c 'did not report its canary.*; Biome exited 1 and printed no report' <<< "$out" || true)" 3)"
+check "then says the verbose run cannot be read" \
+  "$(contains "$out" "^check-biome-tree: the sleep policy cannot be read: Biome's verbose run printed no \"Files processed:\" list (it exited 1)")"
+
+echo "case: plant (12): a matcher that matches nothing names the canary of each configuration as not reported, and nothing else fails"
+root=$(fixture plant-matches-nothing)
+envoy_config "$root"
+fixtures_config "$root"
+sleepy "$root/$PLANTED"
+printf 'engine biome(1.0)\nlanguage js(typescript, jsx)\n\n`never_called_anywhere($wait)` where {\n  register_diagnostic(span=$wait, message="no-test-sleep: never")\n}\n' > "$root/.github/biome/no-test-sleep.grit"
+git -C "$root" add -A
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "Biome alone finds the tree clean" "$(contains "$out" '^check-biome-tree: Biome skipped no file for its size$')"
+check "Biome reports no sleep in $PLANTED" "$(is "$(contains "$out" "^$PLANTED:4:9 plugin")" false)"
+for canary in "${CANARIES[@]}"; do
+  check "names the canary of ${canary%%:*} as not reported" "$(contains "$out" "$(canary_missing "${canary%%:*}" "${canary#*:}")")"
+done
+check "finds nothing but the three canaries" "$(is "$(problem_lines | wc -l | tr -d ' ')" 3)"
+
 # ---- The initial seed: every run holds the list to it. With no base, or a base that holds no list
 # (the first list), the seed is the only limit, and the summary claims no shrink-only result.
 
@@ -1140,19 +1266,30 @@ check "fails" "$(is "$status" 1)"
 check "names the entry the group adds, against its base" \
   "$(contains "$out" "^check-biome-tree: $LIST: $C: not on the list at commit $m1 (the merge group's base); ")"
 
-# ---- Biome's two other outputs, in shapes a real run cannot be made to print (a stand-in Biome).
+# ---- Biome's other outputs, in shapes a real run cannot be made to print (a stand-in Biome).
 
 VERBOSE_OK="printf '  i Files processed:\\n  \\n  - $A\\n  \\n'"
 
-# policy_stand_in <root> <lint --verbose body> <lint --reporter=json body>: a stand-in Biome whose
-# check prints a summary of files checked, and whose two lint runs do what the case gives.
+# canary_report <severity> <message>: the body of a stand-in Biome's canary run, which prints a JSON
+# report with one plugin diagnostic of that severity and message on each file the run names.
+canary_report() {
+  printf 'printf "{\\"diagnostics\\": ["; sep=; for arg in "$@"; do case $arg in lint | -*) ;; *) printf "%%s{\\"category\\": \\"plugin\\", \\"severity\\": \\"%s\\", \\"message\\": \\"%s\\", \\"location\\": {\\"path\\": \\"%%s\\"}}" "$sep" "$arg"; sep=, ;; esac; done; echo "]}"' "$1" "$2"
+}
+
+CANARIES_REPORTED=$(canary_report error "no-test-sleep: a call that sleeps on the real clock in a test file")
+
+# policy_stand_in <root> <lint --verbose body> <plugin-only lint body> [canary lint body]: a stand-in
+# Biome whose check prints a summary of files checked, and whose three lint runs do what the case
+# gives: the verbose run, the plugin-only run (--config-path) and the canary run, which reports the
+# rule's sleep on each canary where the case gives no body for it.
 policy_stand_in() {
   stand_in "$1" "case \"\$1\" in
   check) echo 'Checked 3 files in 1ms. No fixes applied.' ;;
   lint)
     case \" \$* \" in
       *' --verbose '*) $2 ;;
-      *) $3 ;;
+      *' --config-path='*) $3 ;;
+      *) ${4:-$CANARIES_REPORTED} ;;
     esac ;;
 esac"
 }
@@ -1192,5 +1329,22 @@ run_check "$root"
 check "exits 2" "$(is "$status" 2)"
 check "says Biome printed no list" \
   "$(contains "$out" "^check-biome-tree: the sleep policy cannot be read: Biome's verbose run printed no \"Files processed:\" list")"
+
+# The fixture of each case below holds no test file, so the canary run is the policy's one run.
+echo "case: a canary report that is not JSON exits 2 (a stand-in Biome)"
+root=$(fixture canary-malformed)
+policy_stand_in "$root" 'exit 0' 'exit 0' 'echo "{\"diagnostics\": ["; exit 1'
+run_check "$root"
+check "exits 2" "$(is "$status" 2)"
+check "says the report is not JSON" \
+  "$(contains "$out" "^check-biome-tree: the sleep policy cannot be read: Biome's canary run printed a report that is not JSON")"
+
+echo "case: a canary the plugin meets only with an info, as Biome 2.5.15 reports a plugin that fails to run, is named (a stand-in Biome)"
+root=$(fixture canary-info)
+policy_stand_in "$root" 'exit 0' 'exit 0' "$(canary_report information "Plugin no-test-sleep.grit failed to run")"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the root configuration's canary as not reported" "$(contains "$out" "$(canary_missing biome.json '')")"
+check "does not say the plugin reported it" "$(is "$(contains "$out" 'the plugin reported the canary of')" false)"
 
 summary "check-biome-tree.sh"
