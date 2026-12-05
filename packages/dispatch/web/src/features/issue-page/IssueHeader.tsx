@@ -171,7 +171,7 @@ export function IssueHeader({
       <div
         className={`z-20 flex min-w-0 flex-col pt-2 pb-0.5 @min-[761px]/frame:sticky @min-[761px]/frame:top-0 @min-[761px]/frame:pt-[7px] @min-[761px]/frame:pb-px ${framePageInset} ${pagePaperBg} ${pageInkText} ${
           condensed
-            ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]"
+            ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled
               ? "shadow-[0_1px_0_var(--color-page-line)]"
               : ""

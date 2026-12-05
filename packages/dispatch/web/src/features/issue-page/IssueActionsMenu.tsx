@@ -130,7 +130,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
           pointer. */}
       <div className="absolute top-full left-0">
         <div
-          className={`fixed left-[calc(var(--issue-rail-width,0px)+0.875rem)] z-30 mt-1 flex w-[calc(100cqw-var(--issue-rail-width,0px)-1.75rem)] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] @min-[761px]/frame:absolute @min-[761px]/frame:inset-x-auto @min-[761px]/frame:top-0 @min-[761px]/frame:left-0 @min-[761px]/frame:w-64 ${pageHairBorder} ${pagePaperBg}`}
+          className={`fixed left-[calc(var(--issue-rail-width,0px)+0.875rem)] z-30 mt-1 flex w-[calc(100cqw-var(--issue-rail-width,0px)-1.75rem)] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] @min-[761px]/frame:absolute @min-[761px]/frame:inset-x-auto @min-[761px]/frame:top-0 @min-[761px]/frame:left-0 @min-[761px]/frame:w-64 ${pageHairBorder} ${pagePaperBg}`}
           hidden={!open}
           id={panelId}
         >
