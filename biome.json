@@ -431,11 +431,11 @@
         "!packages/envoy-client/src/__tests__/nats-redial.test.ts",
         "!packages/envoy-client/src/__tests__/session-reply-grant.test.ts",
         "!packages/pi-envoy/extensions/envoy.test.ts",
-        "!packages/pi-legion/extensions/legion-cyber-policy-ladder-omp.test.ts",
         "!packages/pi-legion/extensions/legion-phase-stall-omp.test.ts",
         "!packages/pi-legion/scripts/skill-scenarios/rig.test.ts",
         "!scripts/e2e/lib/dispatch-thread-pages.test.ts",
-        "!scripts/e2e/lib/install-model-gateway.test.ts"
+        "!scripts/e2e/lib/install-model-gateway.test.ts",
+        "!scripts/sessions/__tests__/message-wait.test.ts"
       ],
       "plugins": ["./.github/biome/no-test-sleep.grit"]
     }

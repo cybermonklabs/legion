@@ -53,8 +53,8 @@
       "reason": "Coordinates a spawned proxy subprocess and its shell child over live Unix sockets, signals, and readiness files."
     },
     "packages/envoy-client/src/__tests__/dispatch-proxy.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Spawns child processes and paces live Unix socket and raw TCP traffic across cross-process startup and expiry."
+      "category": "timing-as-subject",
+      "reason": "Keeps two 300 ms incomplete-JSON401 silence spans and one 100 ms queued-body-to-cut span on native Bun HTTP connections."
     },
     "packages/envoy-client/src/__tests__/dispatch-token-files.test.ts": {
       "category": "outside-process-or-server",
@@ -69,8 +69,8 @@
       "reason": "Polls live TCP reconnects and auth callout refusals against real spawned NATS server and Go auth subprocesses."
     },
     "packages/envoy-client/src/__tests__/nats-redial.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Drives live NATS client TCP reconnect and backoff loops against a running loopback socket auth hub."
+      "category": "timing-as-subject",
+      "reason": "Compares actual nats.js redial schedules and session-switch completion against live deadlines, with flat, blind and no-poll controls."
     },
     "packages/envoy-client/src/__tests__/session-reply-grant.test.ts": {
       "category": "outside-process-or-server",
@@ -79,10 +79,6 @@
     "packages/pi-envoy/extensions/envoy.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Polls live HTTP registration and NATS relay delivery against external NATS, Envoy listener, and stall proxy processes."
-    },
-    "packages/pi-legion/extensions/legion-cyber-policy-ladder-omp.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Keeps a real spawned Oh My Pi pane subprocess alive over a real linger window so late sends would appear."
     },
     "packages/pi-legion/extensions/legion-phase-stall-omp.test.ts": {
       "category": "outside-process-or-server",
@@ -103,6 +99,10 @@
     "scripts/e2e/lib/install-model-gateway.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Staggers two real spawned shell subprocesses competing for a file lock under a wall-clock timeout inside the script."
+    },
+    "scripts/sessions/__tests__/message-wait.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls pg_locks until a separately spawned run blocks on the held parts table before the test deletes the session row."
     }
   }
 }
