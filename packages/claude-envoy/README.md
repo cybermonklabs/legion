@@ -384,7 +384,25 @@ Use `--no-trust` as a negative control: registration-dependent cases must fail w
 Use `--plugin-ref <commit>` to build the plugin from that commit instead of the working copy.
 The check requires Linux x64, Bun, npm, Go, Git and tar.
 The `terminals` and `own-process` cases also require tmux.
-After release, `scripts/smoke-codex-shared.sh` checks the published plugin with an operator on Codex 0.171.0.
+After release, `scripts/smoke-codex-shared.sh` checks the published plugin with an operator in an interactive terminal.
+Install the requested Codex binary on `PATH`.
+The smoke accepts three environment inputs:
+
+- `CODEX_SMOKE_VERSION`: required binary version, default `0.171.0`.
+- `CODEX_SMOKE_MODEL`: model for both terminals, the resumed thread and `codex agents`, default `gpt-5.5`.
+- `CODEX_SMOKE_CONFIG`: optional path to a readable, valid Codex `config.toml` for your provider and authentication.
+
+The smoke copies the supplied config into its fresh `CODEX_HOME` before plugin installation, without changing the source file.
+With a supplied config, it runs no `codex login` command, including `login status`.
+An unreadable or invalid config stops the smoke without a login attempt.
+Without this input, the smoke retains its interactive Codex login behavior.
+
+```bash
+CODEX_SMOKE_VERSION=0.172.0 \
+CODEX_SMOKE_MODEL=example-model \
+CODEX_SMOKE_CONFIG="$HOME/.config/codex/smoke.toml" \
+  bash scripts/smoke-codex-shared.sh
+```
 
 ## Skills
 

@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Run after release from a machine connected to production Envoy and Dispatch.
-# Use a Codex 0.171.0 binary on PATH and an interactive terminal.
+# Use the requested Codex binary on PATH and an interactive terminal.
 set -euo pipefail
 
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 
+version="${CODEX_SMOKE_VERSION:-0.171.0}"
+model="${CODEX_SMOKE_MODEL:-gpt-5.5}"
+
 for tool in codex dispatch jq tmux; do
   command -v "$tool" >/dev/null || unknown "$tool is required"
 done
-[[ "$(codex --version)" == "codex-cli 0.171.0" ]] || unknown "Use Codex CLI 0.171.0"
+[[ "$(codex --version)" == "codex-cli $version" ]] || unknown "Use Codex CLI $version"
 [[ -t 0 ]] || unknown "Run from an interactive terminal"
 
 work="$(mktemp -d)"
@@ -24,6 +27,15 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 2' INT TERM
+
+if [[ -n "${CODEX_SMOKE_CONFIG+x}" ]]; then
+  [[ -f "$CODEX_SMOKE_CONFIG" && -r "$CODEX_SMOKE_CONFIG" ]] ||
+    unknown "CODEX_SMOKE_CONFIG must name a readable file"
+  cp -- "$CODEX_SMOKE_CONFIG" "$CODEX_HOME/config.toml" 2>/dev/null ||
+    unknown "Could not copy CODEX_SMOKE_CONFIG into the temporary Codex home"
+  codex features list >/dev/null 2>&1 ||
+    unknown "Could not load CODEX_SMOKE_CONFIG as a Codex config.toml"
+fi
 
 if [[ -n "${CODEX_ENVOY_VERSION:-}" ]]; then
   command -v npm >/dev/null || unknown "npm is required to install the specified plugin release"
@@ -43,7 +55,7 @@ else
   codex plugin add codex-envoy@legion-plugins || unknown "Could not install the published codex-envoy release"
 fi
 
-if ! codex login status >/dev/null 2>&1; then
+if [[ -z "${CODEX_SMOKE_CONFIG+x}" ]] && ! codex login status >/dev/null 2>&1; then
   codex login || unknown "Could not sign in to Codex"
 fi
 
@@ -96,8 +108,8 @@ operator() {
 }
 
 roster >/dev/null || unknown "Could not read the Dispatch roster"
-mux new-session -d -s probe -n first -c "$work/first" 'codex -m gpt-5.5'
-mux new-window -t probe -n second -c "$work/second" 'codex -m gpt-5.5'
+mux new-session -d -s probe -n first -c "$work/first" codex -m "$model"
+mux new-window -t probe -n second -c "$work/second" codex -m "$model"
 printf 'Attach from another terminal with tmux -L %q attach -t probe\n' "$socket"
 operator "In the first and second windows, trust the plugin hooks and send a first prompt. Wait for each answer."
 first_log="$(transcript_for "$work/first")" || unknown "L1 has no transcript for the first window"
@@ -143,12 +155,13 @@ while :; do
 done
 printf 'PASS L3 the first thread stopped and the second stayed listed\n'
 
-mux new-window -t probe -n resumed -c "$work/first" "codex resume -m gpt-5.5 $first_id"
+mux new-window -t probe -n resumed -c "$work/first" codex resume -m "$model" "$first_id"
 operator "In the resumed window, send one prompt and wait for its answer."
 assert_listed L4 "$first_id"
 printf 'PASS L4 the resumed thread is listed under %s\n' "$first_id"
 
-mux new-window -t probe -n overview -c "$work/overview" "codex agents -c 'model=\"gpt-5.5\"'"
+model_config="$(jq -rn --arg model "$model" '"model=" + ($model | tojson)')"
+mux new-window -t probe -n overview -c "$work/overview" codex agents -c "$model_config"
 operator "In the overview window start a new thread in $work/overview. Send a first prompt and wait for the answer."
 overview_log="$(transcript_for "$work/overview")" || unknown "L5 has no transcript from codex agents"
 overview_id="$(thread_id "$overview_log")" || unknown "L5 could not read the thread ID"
