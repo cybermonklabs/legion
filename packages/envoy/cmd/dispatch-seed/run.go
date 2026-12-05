@@ -118,11 +118,7 @@ func (r *seedRun) do(ctx context.Context) error {
 	r.bands = map[string]int{}
 	r.random = newRunRandom()
 
-	var err error
-	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
-		return err
-	}
-	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
+	if err := r.readSchemaTables(ctx); err != nil {
 		return err
 	}
 
@@ -154,6 +150,18 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	return r.report(ctx)
+}
+
+// readSchemaTables sets searchItems and excerptFreshness from the catalogue, before the run writes
+// anything: both the default data set (do) and a --counts shape (seedCounts) settle their owed work
+// by the schema the database carries (settleOwedWork, writeDocument).
+func (r *seedRun) readSchemaTables(ctx context.Context) error {
+	var err error
+	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
+		return err
+	}
+	r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness")
+	return err
 }
 
 // inBatches runs write over [0, total) in transactions of at most size rows, reporting progress

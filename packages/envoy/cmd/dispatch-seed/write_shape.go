@@ -59,6 +59,9 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 		random:    newRunRandom(),
 		documents: documents,
 	}
+	if err := run.readSchemaTables(ctx); err != nil {
+		return err
+	}
 	if err := run.runSteps(ctx, []runStep{
 		{"people and projects", run.writeShapeProjects},
 		{"issues", run.writeIssues},
