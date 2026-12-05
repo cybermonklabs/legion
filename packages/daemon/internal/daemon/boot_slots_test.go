@@ -442,10 +442,9 @@ func finish(t *testing.T, pool *store.Pool, records record.Store, key string) {
 	}
 }
 
-// tick applies the controller's tick, the admission pass that runs on no fact of its own.
+// tick applies the controller's tick, the admission pass that runs on no fact of its own, and
+// answers the rank read the pass asks for, as the daemon's reader does.
 func tick(t *testing.T, pool *store.Pool, handlers []intake.Handler, eventID string) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "controller", eventID, intake.ControllerTick{}, handlers...); err != nil {
-		t.Fatalf("apply %s: %v", eventID, err)
-	}
+	applyFact(t, pool, "controller", eventID, intake.ControllerTick{}, handlers...)
 }
