@@ -196,11 +196,11 @@ function DecisionBlocks({
   return blocks.map((block, index) => {
     const tableKey =
       source === undefined ? undefined : `${sourceTableKey(source)}:${decision}:${index}`;
+    // The tree's blocks have no id of their own.
     return block.unsure ? (
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}
         data-testid="decision-unsure"
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
         key={index}
       >
         <MarkdownBody
@@ -214,7 +214,6 @@ function DecisionBlocks({
       </div>
     ) : (
       <MarkdownBody
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
         key={index}
         markdown={block.text}
         referenceText={block.references}

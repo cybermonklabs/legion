@@ -679,7 +679,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // and the focus reaching a row, as a screen reader's cursor puts it there, which the panel
   // scrolls into the box's view (`AnchoredPanel`). Heard on the list's box in the capture phase,
   // before anything inside it can stop them, and passively, so no scroll waits on them.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `showOption` reads refs and the list's own id alone, so the open's copy shows the option as any later render's would; with it the effect would watch and listen anew at every render.
   useEffect(() => {
     const head = headRef.current;
     const box = head?.parentElement ?? null;

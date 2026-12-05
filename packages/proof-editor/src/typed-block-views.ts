@@ -15,9 +15,9 @@ import { ySyncPluginKey } from "y-prosemirror";
 
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 
-/** The next key a mounted anchored view's host is published under, for React keys: one count for
- *  `AnchoredBlockView` and `AnchoredTableView`, whose hosts go to one registry, so that a view of
- *  one never takes the key of a live view of the other. */
+/** The next React key of a mounted anchored host.
+ *  Both view kinds can publish into the same registry.
+ *  One counter prevents a new view from taking a live view's key. */
 let nextHostKey = 0;
 
 /**

@@ -290,12 +290,11 @@ function spendKey(kind: AnchoredKind): number {
 }
 
 /**
- * Draws and destroys anchored views, each in an editor of its own, until the next view of `older`
- * and a view of `newer` drawn right after it would take one key if each kind kept a count of keys
- * of its own: where it did, the newer view's host replaced the older's in the registry, and the
- * older's destroy then took the newer's away. The rows that ran before leave each count anywhere,
- * so it reads each from a view it draws. Under one count the two views take two keys whatever it
- * draws, and the rows read no key.
+ * Independent key counters can start at different values after earlier tests run.
+ * Draw and destroy views until their next keys would collide under independent allocation.
+ * With that collision, destroying the old view removes the replacement's host.
+ * Shared allocation gives the replacement a different key.
+ * The rows assert the published slot, never a numerical key.
  */
 function alignKeyCounts(older: AnchoredKind, newer: AnchoredKind): void {
   const olderKey = spendKey(older);

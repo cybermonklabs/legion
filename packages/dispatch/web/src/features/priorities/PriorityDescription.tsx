@@ -524,7 +524,6 @@ export function PriorityDescription({
   // The form the editor holds the text in follows `reading` (`follow`): as the form the server's
   // text is drawn in changes, and after each text that arrives (the effect above), which may
   // answer the last write of the writer's still out and leave them settled.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the text and the form it is drawn in are the triggers; the editor reads both as they stand (`latest`)
   useEffect(() => {
     const current = held.current;
     if (current !== undefined) follow(current, latest.current, setFailure);
