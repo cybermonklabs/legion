@@ -63,8 +63,10 @@ func TestARoundsAskStatesTheRestatedTerms(t *testing.T) {
 	if len(asks) == 0 {
 		t.Fatal("the sweep queued no ask, so this case proves nothing")
 	}
+	// Every role gets the same text, so it is built once.
+	want := supervise.UpdateTask(podUpdateRound, termsRestated, podUpdateStart.Add(podUpdateGrace))
 	for _, ask := range asks {
-		if want := supervise.UpdateTask(ask.Role, podUpdateRound, termsRestated, podUpdateStart.Add(podUpdateGrace)); ask.Text != want {
+		if ask.Text != want {
 			t.Errorf("the ask to the %s says:\n%s\nwant the restated terms:\n%s", ask.Role, ask.Text, want)
 		}
 	}
