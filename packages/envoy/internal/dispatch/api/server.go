@@ -315,9 +315,8 @@ type Deps struct {
 	// (waitSlowWrite). It runs the related-item check's meaning deadline (relatedMeaningAllowance)
 	// and cross-project grace (crossProjectGrace), its record and retry bounds
 	// (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
-	// (searchEmbedTimeout), the near-copy gate and record bounds (duplicateGate,
-	// nearCopyRecordTimeout), and a source map read's wait for a slot (sourceMapReadWait,
-	// getSourceMap). Every bound this package puts on a listener lookup runs on it, as
+	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
+	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
 	// /api/v2/deploys) judge a deploy's deployed_at, and stamp a deploy that names none, at
 	// Clock's now (recordDeploy, which both call), and each route that takes an
@@ -1638,12 +1637,8 @@ type apiError struct {
 	message        string
 	statusOverride int // ANSWER_NOT_KEPT uses the original answer's status.
 	// retryAfter is the Retry-After the answer carries, in whole seconds, and 0 for an answer
-	// that carries none. Only a refusal that knows when the caller may come back sets it:
-	// brokerTokenActor's 429 and its 503 BROKER_UNAVAILABLE where the broker's own 503
-	// named a wait, the results write's 409 CHECK_CONTENDED, both deletes' 409
-	// DELETE_CONTENDED, linkedReadRefusal's 502 for a linked repository's read GitHub
-	// rate-limited with a wait, admitInteractive's 503 SEARCH_BUSY, and the keyed layer's 409
-	// KEY_IN_FLIGHT (writeKeyInFlight, writeKeyFreed). writeHandlerError writes the header.
+	// that carries none. Only a refusal that knows when the caller may come back sets it.
+	// writeHandlerError writes the header.
 	retryAfter int
 	// scope is the OAuth scope a missing-scope refusal names, and is empty for every other
 	// refusal. Only missingScopeError sets it; writeHandlerError writes the challenge header
