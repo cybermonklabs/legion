@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -586,6 +588,175 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 	if len(asked) != 3 {
 		t.Fatalf("asked for the repositories of %v, want each launch's issue once", asked)
 	}
+}
+
+// Under `role_profile: rebuilt` a launch of one of Legion's roles composes its repository's role
+// file after its role text and before its addressing: a worker's from its issue's repository at the
+// default branch the issue's record names, never the issue's branch `legion/<KEY>`, read by the
+// role's own name (`architect` for a tree's root architect and a child's alike), and the
+// controller's through the controller's own read. A repository holding no file adds nothing. A read
+// that fails, which the reader answers only when it holds no earlier copy, fails the launch naming
+// the claim. A project on the legacy profile reads nothing, nor does a role the deployment defines
+// or the sub-owner.
+func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
+	t.Parallel()
+	rebuilt, err := prompts.New(t.TempDir(), config.RoleProfileRebuilt)
+	if err != nil {
+		t.Fatalf("compose the rebuilt prompts: %v", err)
+	}
+	legacy, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the legacy prompts: %v", err)
+	}
+	type roleFileRead struct {
+		repo, branch string
+		role         claim.Role
+	}
+	var reads []roleFileRead
+	controllerReads := 0
+	files := map[claim.Role]string{claim.RoleTester: "the tester's file\n", claim.RoleArchitect: "the architect's file\n"}
+	specsOf := func(t *testing.T, profile config.RoleProfile) specs {
+		composer := legacy
+		if profile == config.RoleProfileRebuilt {
+			composer = rebuilt
+		}
+		return specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, roleProfile: profile,
+			repository: func(context.Context, string) (launchRepository, error) {
+				return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "release/v7.1"}, nil
+			},
+			roleOf: func(name claim.Role) (config.Role, bool) { return config.Role{}, name == "designer" },
+			roleFile: func(_ context.Context, repo ghrepo.Repository, branch string, role claim.Role) (string, error) {
+				reads = append(reads, roleFileRead{repo.String(), branch, role})
+				if role == claim.RoleMerger {
+					return "", errors.New("read the merger's role file of acme/widgets: GitHub answered 502")
+				}
+				return files[role], nil
+			},
+			controllerRoleFile: func(context.Context) (string, error) {
+				controllerReads++
+				return "the controller's file\n", nil
+			},
+		}
+	}
+	launch := func(t *testing.T, s specs, issue string, role claim.Role) (supervise.Claim, runtime.SpawnSpec, error) {
+		t.Helper()
+		c := supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: role}
+		if role != claim.RoleController {
+			token, err := claim.NewToken("s1", issue, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c = supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role}
+		}
+		spec, err := s.SpawnSpec(context.Background(), c)
+		return c, spec, err
+	}
+	// composed is the prompt spec's agent starts with, and whether it carries text after its role
+	// text and before its addressing.
+	composed := func(t *testing.T, spec runtime.SpawnSpec, text string) {
+		t.Helper()
+		prompt, err := runtime.ComposePrompt(spec.Prompt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		role, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: spec.Prompt.RolePromptPaths})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at, addressing := strings.Index(prompt, text), strings.Index(prompt, spec.Prompt.Addressing)
+		if !strings.HasPrefix(prompt, role) || at <= len(role) || addressing <= at {
+			t.Fatalf("the file's text is at %d of the prompt and its addressing at %d, want the text after the role text (%d bytes) and before the addressing",
+				at, addressing, len(role))
+		}
+	}
+
+	t.Run("a worker whose repository holds the file", func(t *testing.T) {
+		reads = nil
+		_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "S1-2", claim.RoleTester)
+		if err != nil {
+			t.Fatalf("SpawnSpec: %v", err)
+		}
+		if spec.Prompt.RepositoryRole != files[claim.RoleTester] {
+			t.Fatalf("repository role = %q, want the tester's file", spec.Prompt.RepositoryRole)
+		}
+		composed(t, spec, strings.TrimSpace(files[claim.RoleTester]))
+		if want := []roleFileRead{{"acme/widgets", "release/v7.1", claim.RoleTester}}; !slices.Equal(reads, want) {
+			t.Fatalf("read %+v, want the issue's repository at its recorded default branch, never legion/S1-2", reads)
+		}
+	})
+	t.Run("a tree's root architect and a child's architect read architect.md", func(t *testing.T) {
+		reads = nil
+		for _, issue := range []string{"S1-1", "S1-2"} {
+			_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), issue, claim.RoleArchitect)
+			if err != nil || spec.Prompt.RepositoryRole != files[claim.RoleArchitect] {
+				t.Fatalf("the architect of %s: repository role %q, %v; want the architect's file", issue, spec.Prompt.RepositoryRole, err)
+			}
+		}
+		if len(reads) != 2 || reads[0].role != claim.RoleArchitect || reads[1].role != claim.RoleArchitect {
+			t.Fatalf("read %+v, want the architect's file for each", reads)
+		}
+	})
+	t.Run("a repository that holds no file adds nothing", func(t *testing.T) {
+		_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "S1-2", claim.RolePlanner)
+		if err != nil || spec.Prompt.RepositoryRole != "" {
+			t.Fatalf("repository role = %q, %v; want none", spec.Prompt.RepositoryRole, err)
+		}
+		if prompt, err := runtime.ComposePrompt(spec.Prompt); err != nil || strings.Contains(prompt, runtime.RepositoryRolePreamble) {
+			t.Fatalf("the prompt carries the repository part (%v), want none", err)
+		}
+	})
+	t.Run("a read that fails with no copy kept fails the launch", func(t *testing.T) {
+		c, _, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "S1-2", claim.RoleMerger)
+		if err == nil || !strings.Contains(err.Error(), string(c.Token)) || !strings.Contains(err.Error(), "502") {
+			t.Fatalf("SpawnSpec = %v, want the read's failure naming the claim", err)
+		}
+	})
+	t.Run("the controller reads its project's default repository", func(t *testing.T) {
+		reads, controllerReads = nil, 0
+		_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "", claim.RoleController)
+		if err != nil || spec.Prompt.RepositoryRole != "the controller's file\n" || controllerReads != 1 || len(reads) != 0 {
+			t.Fatalf("repository role %q, %v, %d controller reads, worker reads %+v; want the controller's file from one controller read",
+				spec.Prompt.RepositoryRole, err, controllerReads, reads)
+		}
+		composed(t, spec, "the controller's file")
+	})
+	t.Run("no role reads a file on the legacy profile", func(t *testing.T) {
+		reads, controllerReads = nil, 0
+		for _, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect, claim.RoleController} {
+			_, spec, err := launch(t, specsOf(t, config.RoleProfileLegacy), "S1-2", role)
+			if err != nil || spec.Prompt.RepositoryRole != "" {
+				t.Fatalf("the legacy %s: repository role %q, %v; want none", role, spec.Prompt.RepositoryRole, err)
+			}
+		}
+		if len(reads) != 0 || controllerReads != 0 {
+			t.Fatalf("legacy launches read %d files and %d controller files, want none", len(reads), controllerReads)
+		}
+	})
+	t.Run("a role the deployment defines and the sub-owner read nothing", func(t *testing.T) {
+		reads = nil
+		s := specsOf(t, config.RoleProfileRebuilt)
+		// The sub-owner has no composition of its own: an operator's prompt file launches it.
+		subOwner, err := claim.NewToken("s1", "S1-2", claim.RoleSubOwner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		override := rolePromptPath(s.stateDir, subOwner)
+		if err := os.MkdirAll(filepath.Dir(override), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(override, []byte("A sub-owner.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []claim.Role{"designer", claim.RoleSubOwner} {
+			_, spec, err := launch(t, s, "S1-2", role)
+			if err != nil || spec.Prompt.RepositoryRole != "" {
+				t.Fatalf("the %s: repository role %q, %v; want none", role, spec.Prompt.RepositoryRole, err)
+			}
+		}
+		if len(reads) != 0 {
+			t.Fatalf("read %+v, want no read for either role", reads)
+		}
+	})
 }
 
 // A launch stamps `Dispatch: <KEY>` into its commits exactly where the project names its

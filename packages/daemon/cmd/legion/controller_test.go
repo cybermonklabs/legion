@@ -173,6 +173,10 @@ type controllerDaemonOptions struct {
 	// stateStatus, set, replaces GET /legion/v1/state's HTTP status (for a transient failure, e.g.
 	// 503), leaving rawStateBody (or the real handler's own body) as the body.
 	stateStatus int
+	// roleProfile is the project's role_profile, and controllerRoleFile the daemon's read of the
+	// controller's repository role file (api.Options.ControllerRoleFile), nil for none.
+	roleProfile        config.RoleProfile
+	controllerRoleFile func(ctx context.Context) (string, error)
 }
 
 // servesOneOf is the `served` predicate of a daemon serving repos (api.Options.Served): whether
@@ -261,6 +265,7 @@ func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) 
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
 		Steps: opts.steps, WatchedWorkflows: opts.watched, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		RoleProfile: opts.roleProfile, ControllerRoleFile: opts.controllerRoleFile,
 		Tokens: opts.tokens, Served: servesOneOf(opts.repos), RepositoryRenames: opts.renames,
 		State: fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
 	}).Handler
@@ -428,7 +433,8 @@ if [ -n "$LEGION_TEST_HOLD" ]; then
 %[4]s  [ "$1" = --append-system-prompt ] && cp "$2" %[1]s/held-prompt
   exit 0
 fi
-if [ "$1" = --append-system-prompt ]; then cp "$2" %[1]s/system-prompt; stat -c %%a "$2" >%[1]s/system-prompt-mode; fi
+prompt=; previous=; for a in "$@"; do [ "$previous" = --append-system-prompt ] && prompt=$a; previous=$a; done
+if [ -n "$prompt" ]; then cp "$prompt" %[1]s/system-prompt; stat -c %%a "$prompt" >%[1]s/system-prompt-mode; fi
 for a in "$@"; do printf '%%s\0' "$a"; done >%[1]s/argv
 readlink /proc/self/fd/0 >%[1]s/stdin
 env -0 >%[1]s/env
@@ -975,6 +981,45 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The operator's controller starts with the repository role file the daemon answers under
+// `role_profile: rebuilt`, after its role text and before its addressing, as the controller the
+// daemon launches does. An answer that carries none, as a daemon on the legacy profile and one
+// from before the field answer, adds no repository part to the prompt.
+func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
+	steps := config.DesignGateRootIssues.Steps()
+	t.Run("a daemon that answers the file", func(t *testing.T) {
+		d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: steps, roleProfile: config.RoleProfileRebuilt,
+			controllerRoleFile: func(context.Context) (string, error) { return "the controller's repository file\n", nil }})
+		c := newControllerStart(t, d, controllerOptions{})
+		if code, _, errb := c.run(); code != 0 {
+			t.Fatalf("legion controller start = %d, stderr %q", code, errb)
+		}
+		// A rebuilt controller's Oh My Pi is given its agent catalog before its prompt file, so
+		// systemPrompt's argv check does not hold: the copy the recording Oh My Pi made is read.
+		held, err := os.ReadFile(filepath.Join(c.record, "system-prompt"))
+		if err != nil {
+			t.Fatalf("read the prompt Oh My Pi was started with: %v", err)
+		}
+		prompt := string(held)
+		preamble, at := strings.Index(prompt, runtime.RepositoryRolePreamble), strings.Index(prompt, "the controller's repository file")
+		addressing := strings.LastIndex(prompt, daemon.DesignGateFragment(steps))
+		if preamble <= 0 || at <= preamble || addressing <= at {
+			t.Fatalf("Oh My Pi's system prompt holds the repository part at %d, the file at %d and the addressing at %d; want the part after the role text, then the file, then the addressing",
+				preamble, at, addressing)
+		}
+	})
+	t.Run("a daemon that answers none", func(t *testing.T) {
+		c := newControllerStart(t, newControllerDaemonGated(t, steps), controllerOptions{})
+		if code, _, errb := c.run(); code != 0 {
+			t.Fatalf("legion controller start = %d, stderr %q", code, errb)
+		}
+		if strings.Contains(c.systemPrompt(), runtime.RepositoryRolePreamble) {
+			t.Fatal("Oh My Pi's system prompt carries a repository part, want none")
+		}
+	})
 }
 
 // The operator-launched controller's addressing gains the reach its GitHub App gives it after

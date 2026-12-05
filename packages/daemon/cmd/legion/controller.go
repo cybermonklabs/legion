@@ -343,6 +343,10 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// is what a turn an Envoy card starts still reads after a compaction. The list this process
 	// starts with is the one its prompt names; a list changed since reaches the controller at its
 	// next start.
+	// The repository role file the daemon answered (api.ControllerSecretResponse.RepositoryRole:
+	// its project's default repository's `.legion/roles/controller.md` under `role_profile:
+	// rebuilt`) comes after the role text and before the addressing, as in the prompt of the
+	// controller the daemon launches; an answer without it, an older daemon's among them, adds none.
 	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
 	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
 	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
@@ -351,6 +355,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	}
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
+		RepositoryRole:             answer.RepositoryRole,
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: instructionsFile,
 	})
@@ -590,7 +595,8 @@ func removeDirs(created []string) {
 
 // fetchControllerSecret is `POST /legion/v1/controller/secret` with the operator token as a
 // bearer and the plugin's daemon API contract in the body, answering the capability, the
-// design-gate steps the deployment gates and the project's watched workflows. A failed request
+// design-gate steps the deployment gates, the project's watched workflows and, where there is one,
+// the controller's repository role file (`repositoryRole`, absent for none). A failed request
 // names the daemon URL and never tries another address; a refusal quotes the daemon's `error`,
 // except a daemon from before contract 12, which refuses the contract field itself as unknown, so
 // the refusal names the side to upgrade instead.

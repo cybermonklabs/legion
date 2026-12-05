@@ -2438,10 +2438,14 @@ export type LegionControllerRegistration = z.output<typeof LegionControllerRegis
  * (`gates.design`), in the order it gates them, which `legion controller start` tells the
  * controller (contract 55), and the project's watched workflows, which it tells the controller in
  * the same prompt (contract entry 20261127193422). Each list is empty for a deployment that names
- * none and is never absent. The CLI reads it; the plugin never does. */
+ * none and is never absent. `repositoryRole` is the text of the controller's repository role file,
+ * `.legion/roles/controller.md` of the project's default repository, under `role_profile:
+ * rebuilt` (contract entry 20261205222410); it is absent where there is none and on an older
+ * daemon, and either reads as no file. The CLI reads it; the plugin never does. */
 export const LegionControllerSecretResponse = z.object({
   secret: nonEmptyString,
   roleProfile: z.enum(["legacy", "rebuilt"]).optional(),
+  repositoryRole: z.string().optional(),
   designGateSteps: z.array(legionDesignStep),
   watchedWorkflows: z.array(legionWatchedWorkflow),
 });

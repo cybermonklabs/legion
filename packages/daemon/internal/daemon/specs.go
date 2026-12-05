@@ -176,6 +176,15 @@ type specs struct {
 	// start is refused (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone)
 	// and in a pod's role-init alike. nil for a daemon with no workflow.
 	reviewHead func(ctx context.Context, issue string) (string, error)
+	// roleFile is the text of repo's role file for role, `.legion/roles/<role>.md`, at branch, ""
+	// where repo holds none (workflowRuntime.roleFiles.read), and controllerRoleFile the
+	// controller's, from the project's default repository at its default branch, "" for a project
+	// with no default repository (repositoryRoles.controller): what a launch under
+	// `role_profile: rebuilt` composes after Legion's role text (repositoryRole). Each answers a
+	// read that fails from the copy it last read, and fails only when it holds none, which fails
+	// the launch. Both nil for a daemon with no workflow, whose launches read none.
+	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (string, error)
+	controllerRoleFile func(ctx context.Context) (string, error)
 }
 
 // rolePromptPath is where a claim's role prompt is kept for every launch of it.
@@ -200,7 +209,8 @@ func (s specs) ownersOf(role claim.Role) []string {
 // operator's files hold now — and its repository with that repository's default branch, whose
 // workspace is on the daemon's host by then when the runtime leaves workspaces to the daemon
 // (ensureWorkspace). The controller's launch (controllerSpawnSpec) is its own. Both name the
-// backend the role runs on and are told its prompt part after the role's parts (launchBackend).
+// backend the role runs on and are told its prompt part after the role's parts (launchBackend),
+// and then, under `role_profile: rebuilt`, the repository's role file (repositoryRole).
 // Plugins carries the plugin pair a stale-plugin relaunch installs (stalePluginInstall), set the
 // same way for both — the controller the daemon launches (`controller: daemon`) is covered like
 // any claim.
@@ -230,8 +240,39 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	if part != "" {
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
+	if spec.Prompt.RepositoryRole, err = s.repositoryRole(ctx, c, spec.Repository, spec.DefaultBranch); err != nil {
+		return runtime.SpawnSpec{}, err
+	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
 	return spec, nil
+}
+
+// repositoryRole is the text of the role file of c's repository that c's launch composes after
+// Legion's role text, the backend's part included (runtime.PromptParts.RepositoryRole), "" for none:
+// read only under `role_profile: rebuilt`, so a project with no setting keeps the roles it had, and
+// only for the roles that read one, Legion's six (claim.IsBuiltin; an architect's file is
+// `architect.md` for a tree's root and a child alike) and the controller. A role the deployment
+// defines and the sub-owner read none. A worker reads its issue's repository at the default branch
+// the issue's record names (repo and branch, the launch's own), never the issue's branch, so a
+// change cannot set the rules it is reviewed by, and a launch that works no repository reads none;
+// the controller reads its project's default repository (controllerRoleFile). A read that fails
+// with no copy kept fails the launch, naming its claim.
+func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) (string, error) {
+	if s.roleProfile != config.RoleProfileRebuilt {
+		return "", nil
+	}
+	var text string
+	var err error
+	switch {
+	case c.Role == claim.RoleController && s.controllerRoleFile != nil:
+		text, err = s.controllerRoleFile(ctx)
+	case claim.IsBuiltin(c.Role) && s.roleFile != nil && !repo.IsZero():
+		text, err = s.roleFile(ctx, repo, branch, c.Role)
+	}
+	if err != nil {
+		return "", fmt.Errorf("the repository role file of %s: %w", c.Token, err)
+	}
+	return text, nil
 }
 
 // launchBackend is the backend role runs on (backend; Oh My Pi when nil) and the path of the

@@ -276,7 +276,7 @@ and reset of the installation's REST core counter (`core_used`, `core_limit`, `c
 its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the daemon's own calls
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
 `pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`, `review_permission`,
-`default_branch`, `handoff_pull_request`, `token_identity`, `leak_check`, `rate_reading`, and
+`default_branch`, `role_file`, `handoff_pull_request`, `token_identity`, `leak_check`, `rate_reading`, and
 `other` for every other call). An App on `token_command` is not read (below), so `token_identity`,
 the kind of the checks a released token is held to, shows on no line today.
 
@@ -614,6 +614,24 @@ What each part is for:
   read for nothing: the loader warns once per project that sets it, `legion start` logs each
   warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
+- **`projects.<KEY>.role_profile`** (optional) selects the project's built-in role prompts, Legion
+  skills, task agents and controller input policy. A project that names no key gets `legacy`, which
+  keeps today's roles; `rebuilt` selects the rebuilt roles:
+
+  ```yaml
+  projects:
+    WIDGETS:
+      role_profile: rebuilt
+  ```
+
+  Only `rebuilt` reads a repository's role file, `.legion/roles/<role>.md`, and puts it after
+  Legion's own role text. The architect, planner, implementer, tester, reviewer and merger read
+  the file of their issue's repository at the default branch the issue records, never at the
+  issue's branch. The controller reads the file of the project's default repository in Dispatch
+  at that repository's default branch, and `legion controller start` gets it from the daemon. No
+  key names the file, and a repository without one gives the role Legion's text alone
+  ([Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles)
+  says what the file is for). Restart the daemon and its roles after you change the setting.
 - **`projects.<KEY>.memory`** (optional) decides what each tree that project opens runs with.
   The block **is** the experiment named `memory` (`projects.<KEY>.experiments` below): the daemon
   reads it as an experiment of unit `tree` whose arms are `memory`, carrying the block's

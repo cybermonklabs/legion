@@ -254,6 +254,11 @@ type workflowRuntime struct {
 	// the asked-for one as (repositories.serving), so a name recorded before a configured rename's
 	// transfer is read on the installation that holds the repository now.
 	defaultBranches *defaultBranches
+	// roleFiles reads a repository's role file, `.legion/roles/<role>.md`, for a launch under
+	// `role_profile: rebuilt`: a worker's at its issue's recorded default branch and the
+	// controller's from the project's default repository (repositoryRoles), which the plan lends
+	// the launch's specs and the controller secret route.
+	roleFiles *repositoryRoles
 	// repositories is the repository state: what GitHub answered for each repository the daemon
 	// prepared, and the repositories the live records name. installs answers each App's
 	// installation on a repository (prepareName). followRequested counts the follows asked for
@@ -886,6 +891,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
 	w.defaultBranches.onHold = w.heldThroughLimit
+	w.roleFiles = newRepositoryRoles(tokens, repos, githubAPI, w.defaultBranches, cfg.Project, client.ProjectDefaultRepo, log)
 	// The alert route is made before any GitHub call, so a deployment whose alert topic names no
 	// topic stops here, before the boot spends anything.
 	alerts, err := alertRouteFromEnvironment(ctx, log, cfg.Project)

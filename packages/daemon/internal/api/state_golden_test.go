@@ -687,13 +687,15 @@ var goldenWatchedWorkflows = []WatchedWorkflow{
 }
 
 // What `legion controller start` fetches with the operator's bearer: the capability, the
-// design-gate steps the deployment gates, in the order it gates them, and the project's watched
-// workflows.
+// design-gate steps the deployment gates, in the order it gates them, the project's watched
+// workflows, and the controller's repository role file, which only a project on the rebuilt role
+// profile whose default repository holds one is answered.
 func TestControllerSecretResponseGolden(t *testing.T) {
 	golden(t, "controller-secret.json", ControllerSecretResponse{
 		Secret:           "Q2FwYWJpbGl0eUZvclRoZUNvbnRyb2xsZXI",
 		DesignGateSteps:  []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		WatchedWorkflows: goldenWatchedWorkflows,
+		RepositoryRole:   "# Controller\n\nAnswer each request in its thread.\n",
 	})
 }
 

@@ -37,6 +37,13 @@ The two catalogs use separate prompt snapshots and skill collections.
 Deployment-defined roles remain under the top-level `roles` setting and keep their own prompt in either profile.
 This setting does not control the independent `LEGION_ALERT_TOPIC` route.
 
+Under `rebuilt`, each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, after Legion's own role text, where that file exists.
+The architect, planner, implementer, tester, reviewer and merger read the file of their issue's repository at the default branch the issue records, never at the issue's branch.
+The controller reads the file of the project's default repository in Dispatch at that repository's default branch; `legion controller start` gets it from the daemon.
+The daemon reads each file from GitHub at each launch with the implement App's read-only token, which needs `contents: read`, a permission the read profiles below name.
+When a read fails, the launch uses the copy the daemon last read, and the daemon logs a warning naming the repository and the role; with no earlier copy, the launch fails and the daemon retries it.
+Deployment-defined roles read no role file, and `legacy` reads none.
+
 
 ## How the daemon launcher gets tokens
 

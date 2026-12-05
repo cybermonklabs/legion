@@ -7,8 +7,9 @@ sidebar:
 
 Your repository gives its own guidance for each kind of change in files that people and agent tools
 already read. The same files serve a person, Claude Code, Codex, Oh My Pi and Legion's agents.
-Legion adds no file name, no setting and no program for it. If your repository has no guides,
-Legion works on it as before.
+Legion adds no file name, no setting and no program for these guides. If your repository has no
+guides, Legion works on it as before. A project on the rebuilt role profile can also give each of
+Legion's roles a file of its own ([below](#a-file-for-each-of-legions-roles)).
 
 ## What your repository holds
 
@@ -98,3 +99,29 @@ applies the same repository rules to each pull request it reviews. You don't nee
 reviewer to apply those rules to Legion's work.
 
 Read the [reference Legion's agents follow](https://github.com/cybermonklabs/legion/blob/main/skills/legion-worker/references/repository-guides.md).
+
+## A file for each of Legion's roles
+
+On a project whose `legion.yaml` sets `role_profile: rebuilt`, a repository can hold one file for
+each of Legion's roles, at `.legion/roles/<role>.md`: `architect.md`, `planner.md`,
+`implementer.md`, `tester.md`, `reviewer.md`, `merger.md` and `controller.md`. The daemon reads the
+file from GitHub each time it launches the role and puts it in the role's instructions after
+Legion's own role text. For that repository's work the file applies over Legion's text, except where
+it would change the role's task, its handoff or its `legion` commands. No setting names the file.
+
+- The architect, planner, implementer, tester, reviewer and merger read the file of their issue's
+  repository, from the default branch that the issue records. They never read it from the issue's
+  branch, so a pull request cannot change the rules it is reviewed by. One `architect.md` serves a
+  tree's root architect and each child's architect.
+- The controller reads the file of its project's default repository in Dispatch, from that
+  repository's default branch. A project with no default repository gives the controller no file.
+  The controller you start with `legion controller start` gets the file from the daemon.
+- A repository without the file for a role gives that role Legion's text alone. A role your
+  deployment defines in `roles` reads no file.
+- A project without `role_profile: rebuilt` reads no role file.
+- If GitHub does not answer a read, the launch uses the copy the daemon last read, and the daemon
+  logs a warning naming the repository and the role. If the daemon has no earlier copy, the launch
+  fails and the daemon retries it.
+
+A change to a role file reaches each role launched after the change merges into the default branch.
+A role that is already running keeps the text it was launched with.

@@ -59,6 +59,13 @@ type ControllerSecretResponse struct {
 	WatchedWorkflows []WatchedWorkflow `json:"watchedWorkflows"`
 	// RoleProfile is authoritative for operator launches. Absence on an older daemon means legacy.
 	RoleProfile string `json:"roleProfile,omitempty"`
+	// RepositoryRole is the text of the controller's repository role file under `role_profile:
+	// rebuilt` (Options.ControllerRoleFile), which `legion controller start` composes after the
+	// controller's role text (runtime.PromptParts.RepositoryRole). It is absent where there is
+	// none: a project on the legacy profile, a project with no default repository, a repository
+	// with no such file, and a daemon from before the repository-role entry, so an absent field
+	// reads as no file.
+	RepositoryRole string `json:"repositoryRole,omitempty"`
 }
 
 // WatchedWorkflow is one entry of the project's `watched_workflows` (config.WatchedWorkflow) as
@@ -173,7 +180,11 @@ type ControllerRegisterResponse struct {
 // at registration, so minting for it would only cut the running controller off (a `legion` binary
 // replaced before its daemon restarted, or the other way round). A daemon that launches its own
 // controller (`controller: daemon`) refuses every request, since a mint would cut that controller
-// off for a second one. Every refusal is one log line and mints nothing.
+// off for a second one. Under `role_profile: rebuilt` the controller's repository role file is
+// read before the mint (controllerRoleFile), and a read that fails, which happens only when the
+// daemon holds no earlier copy of the file, refuses the request, naming the repository and the
+// role, since the controller would start without the rules its repository gives it. Every
+// refusal is one log line and mints nothing.
 func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 	if !s.operatorAuthorized(r) {
 		s.log.Warn("api: refused a controller secret: no operator bearer, or the wrong one")
@@ -202,6 +213,16 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 			named, DaemonAPIVersion()))
 		return
 	}
+	var repositoryRole string
+	if s.roleProfile == config.RoleProfileRebuilt && s.controllerRoleFile != nil {
+		text, err := s.controllerRoleFile(r.Context())
+		if err != nil {
+			s.log.Warn("api: refused a controller secret: the controller's repository role file could not be read", "error", err)
+			s.refuse(w, r, http.StatusServiceUnavailable, "controller secret failed: "+err.Error())
+			return
+		}
+		repositoryRole = text
+	}
 	secret := rand.Text()
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
@@ -213,7 +234,8 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "controller secret failed: the daemon could not record it")
 		return
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: s.watchedWorkflows, RoleProfile: s.roleProfile.Word()})
+	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: s.watchedWorkflows,
+		RoleProfile: s.roleProfile.Word(), RepositoryRole: repositoryRole})
 }
 
 // revokeReplacedControllers is a controller mint's commit hook: it ends every controller grant of

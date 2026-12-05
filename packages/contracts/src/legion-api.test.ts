@@ -5230,6 +5230,17 @@ test("LegionControllerRegisterResponse reads watchedWorkflows, and an answer wit
   const { watchedWorkflows: _secretWatched, ...secretBefore } = secret;
   expect(LegionControllerSecretResponse.safeParse(secretBefore).success).toBeFalse();
 });
+// Contract entry 20261205222410: the secret's answer carries the controller's repository role file
+// under the rebuilt role profile, as the golden does. An answer without it, which a project with
+// no such file and a daemon before the entry write, reads as no file.
+test("LegionControllerSecretResponse reads repositoryRole, and an answer without it as none", () => {
+  const secret = fixture("controller-secret.json") as Record<string, unknown>;
+  const read = LegionControllerSecretResponse.parse(secret);
+  expect(typeof read.repositoryRole).toBe("string");
+  expect(read.repositoryRole).not.toBe("");
+  const { repositoryRole: _role, ...before } = secret;
+  expect(LegionControllerSecretResponse.parse(before).repositoryRole).toBeUndefined();
+});
 // The owner-acts-task contract entry: sign_off, retry_or_escalate and request_backward_move take
 // an optional non-empty `task` naming the task of the issue's plan the act is of; a request with
 // no `task` is the request of the release before, and an empty string is refused.
