@@ -9,27 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// In merging the merge is the merger's, so the daemon asks the merger to merge the base forward,
-// and in every phase before it the implementer (cybermonklabs/legion#4979). The ask the record keeps
-// names the role asked; an ask a daemon before that change wrote names none, and it asked the
-// implementer in every phase, so such an ask reads as the implementer's, merging included.
+// The ask the record keeps names the role asked, and reads back as that role's. An ask that names
+// no role, which a daemon that asked the implementer in every phase stored, reads as the
+// implementer's, merging included.
 func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
-	for _, tc := range []struct {
-		at   phase.Phase
-		want claim.Role
-	}{
-		{phase.Implementing, claim.RoleImplementer},
-		{phase.Testing, claim.RoleImplementer},
-		{phase.Reviewing, claim.RoleImplementer},
-		{phase.Accepting, claim.RoleImplementer},
-		{phase.Retro, claim.RoleImplementer},
-		{phase.Merging, claim.RoleMerger},
-	} {
-		if got := MergeForwardAsker(tc.at); got != tc.want {
-			t.Errorf("MergeForwardAsker(%s) = %s, want %s", tc.at, got, tc.want)
-		}
-	}
-
 	var before MergeForward
 	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","phase":"merging","why":"merge-next","askedAt":"2026-11-19T01:00:00Z"}`), &before); err != nil {
 		t.Fatalf("decode an ask a daemon before the merger's asks wrote: %v", err)

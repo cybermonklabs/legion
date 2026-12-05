@@ -22,9 +22,11 @@ const mergeForwardOwnRelease = "the release that marks an ask made at the task's
 // writes that the release before refuses at every attempt: a merge_forward ask or withdrawal to a
 // role none of Legion's six, and a phase_ended row whose dropped merge forward names such a role;
 // it keeps every other queued row of those kinds, a hold to such a role among them, which that
-// release sends too. It then deletes the migration's version row alone: the release before reads
-// the record leniently and drops the mark at its next write of the ask, so the roll forward marks
-// again each ask in implementing that release wrote in between.
+// release sends too. It then clears the ask a pull request records of a role none of Legion's six,
+// which the release before queues again at each ready of that role's claim and refuses, and keeps
+// the implementer's, whether it names its role or none. It then deletes the migration's version row
+// alone: the release before reads the record leniently and drops the mark at its next write of the
+// ask, so the roll forward marks again each ask in implementing that release wrote in between.
 func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementationStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -65,6 +67,28 @@ func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementatio
 		t.Fatalf("the marks after the migration = %v, want %v: the ask in implementing alone is made at its agent's own step", got, want)
 	}
 
+	// The asks this release records of the agent of a task's implementation step: coder's, made at
+	// its own step under a role the plan defines, and the implementer's, made in testing, which names
+	// its role.
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-211', 'LEGION-211', 'LEGION', 'coder asked at its step', 'step', 1, 'in_progress', 'D', 1),
+		('LEGION-212', 'LEGION-212', 'LEGION', 'the implementer asked in testing', 'testing', 1, 'testing', 'E', 1)`)
+	exec(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts,
+		blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
+		required_workflows, required_workflows_head, mergeability, merge_state, base, base_moved, conflicting_head, merge_forward)
+		values ('LEGION-211', 'acme/widgets', 211, 'legion/LEGION-211', 'h1', now(), '[]', '[]', 0, 0, '[]', 1, 'h1-1', '', false, 0,
+		'open', 'h1', '[]', '', 'CONFLICTING', 'dirty', 'main', '', 'h1',
+		'{"head": "h1", "base": "main", "role": "coder", "phase": "step", "own": true, "why": "required-check-not-green", "askedAt": "2026-12-05T00:00:00Z"}'),
+		('LEGION-212', 'acme/widgets', 212, 'legion/LEGION-212', 'h1', now(), '[]', '[]', 0, 0, '[]', 1, 'h1-1', '', false, 0,
+		'open', 'h1', '[]', '', 'CONFLICTING', 'dirty', 'main', '', 'h1',
+		'{"head": "h1", "base": "main", "role": "implementer", "phase": "testing", "why": "required-check-not-green", "askedAt": "2026-12-05T00:00:00Z"}')`)
+	const asked = `select issue || ' ' || case when merge_forward is null then 'holds no ask' else coalesce(merge_forward->>'role', 'asks no role') end
+		from pull_requests order by issue`
+	if got, want := rowsAsText(t, store, asked), []string{"LEGION-208 asks no role", "LEGION-209 asks no role", "LEGION-210 holds no ask",
+		"LEGION-211 coder", "LEGION-212 implementer"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the asks the pull requests record before the way back = %v, want %v", got, want)
+	}
+
 	// The rows this release queues for a merge forward and a phase's end, each named by its kind,
 	// its step and its role, or the role of the merge forward a phase's end drops.
 	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at) values
@@ -86,6 +110,10 @@ func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementatio
 	if got := rowsAsText(t, store, queued); !reflect.DeepEqual(got, kept) {
 		t.Fatalf("the queued rows of a merge forward and a phase's end after the way back = %v, want %v: the release before refuses an ask or a withdrawal to a role none of Legion's six, and a phase's end that drops one, and takes every other", got, kept)
 	}
+	if got, want := rowsAsText(t, store, asked), []string{"LEGION-208 asks no role", "LEGION-209 asks no role", "LEGION-210 holds no ask",
+		"LEGION-211 holds no ask", "LEGION-212 implementer"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the asks the pull requests record after the way back = %v, want %v: the release before refuses to send again an ask of a role none of Legion's six, and sends the implementer's", got, want)
+	}
 	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261205150818`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
 	}
@@ -94,7 +122,7 @@ func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementatio
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward: %v", err)
 	}
-	if got := rowsAsText(t, store, marks); !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, store, marks), append(want, "LEGION-211 unmarked", "LEGION-212 unmarked"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the marks after the roll forward = %v, want %v", got, want)
 	}
 }

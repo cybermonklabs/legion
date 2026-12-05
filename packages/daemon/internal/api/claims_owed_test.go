@@ -742,7 +742,7 @@ func mergeForwardAsked(t *testing.T, h *harness, engine *workflow.Engine, in pha
 			HeadSHA: headSHA, Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: at})
 	}
 	assertIssuePhase(t, h, in)
-	// Written out rather than read from record.MergeForwardAsker, so an asker that routes wrong
+	// Written out rather than read from the code under test, so an asker that routes wrong
 	// fails here instead of setting the expectation it is checked against.
 	asker := claim.RoleImplementer
 	if in == phase.Merging {

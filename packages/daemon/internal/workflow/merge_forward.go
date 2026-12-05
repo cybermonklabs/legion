@@ -24,9 +24,9 @@ import (
 // topic, to merge the base forward onto the head and push (record.MergeForwardAsk): before merging
 // the agent of the task's step that does its implementation work where it stands
 // (implementationAgent: the implementer of today's steps, or a role of the type implementation
-// under another name), and in merging the merger, whose merge it is (record.MergeForwardAsker,
-// cybermonklabs/legion#4979). Away from the implementation step it also tells the worker of the
-// step the task stands at (mergeForwardWorker, record.MergeForwardWorker: the planner, the tester,
+// under another name), and in merging the merger, whose merge it is. Away from the implementation
+// step it also tells the worker of the step the task stands at (mergeForwardWorker,
+// record.MergeForwardWorker: the planner, the tester,
 // the reviewer, the merger or, at step, the role of the running step) that is not the role asked
 // to stop writing the workspace the roles share while the merge runs (record.MergeForwardHold),
 // and the architect that owns the issue one checks-red notice whose phase is the phase the issue
@@ -84,12 +84,12 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	// The role asked: the merger in merging (record.MergeForwardAsker), and before merging the agent
-	// of the task's implementation step (implementationAgent), which the task has, since a merge
-	// forward stands only on a task with a step of that type (mergeForwardStands).
+	// The role asked: the merger in merging, and before merging the agent of the task's
+	// implementation step (implementationAgent), which the task has, since a merge forward stands
+	// only on a task with a step of that type (mergeForwardStands).
 	own := w.atImplementation(at)
 	asker := claim.RoleMerger
-	if record.MergeForwardAsker(at) != claim.RoleMerger {
+	if at != phase.Merging {
 		asker, _ = implementationAgent(w, at)
 	}
 	steps := map[claim.Role]record.MergeForwardStep{asker: record.MergeForwardAsk}

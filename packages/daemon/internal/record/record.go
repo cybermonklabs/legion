@@ -2194,8 +2194,8 @@ type ConflictRead struct {
 
 // MergeForward is the daemon's ask that a role merge Base forward onto Head
 // (PullRequest.MergeForward). Role is the role asked: the role of the task's implementation step
-// (the implementer on today's steps) before merging, and the merger in merging (MergeForwardAsker,
-// cybermonklabs/legion#4979); Asked reads it. Phase is the phase the issue stood in when the
+// (the implementer on today's steps) before merging, and the merger in merging (workflow's
+// mergeForward); Asked reads it. Phase is the phase the issue stood in when the
 // daemon asked, and stays in. Why is the first of R0's reasons that held (dispatch://INFRA-4374
 // R0, ConflictWhy). Own is whether the ask was made while the task stood at the implementation
 // step itself (workflow's mergeForward): implementing on today's steps, or a step of the type
@@ -2299,21 +2299,6 @@ const (
 	// means the required check has no result at the head.
 	ConflictCheckNotGreen ConflictWhy = "required-check-not-green"
 )
-
-// MergeForwardAsker says which role the daemon asks to merge the base forward while the issue
-// stands in at (cybermonklabs/legion#4979): the merger in merging, where the merge is its own
-// work, and the implementer in every other phase. Only its answer of the merger decides a role.
-// The workflow asks the merger where it names the merger, and in every other phase the agent of
-// the task's implementation step (workflow's mergeForward, implementationAgent), which is the
-// implementer on today's steps and can be a role of the type implementation under another name,
-// which a phase alone does not tell. The check of a merge_forward row refuses an ask of the merger
-// in any phase where it does not name the merger (validateOutboxPayload).
-func MergeForwardAsker(at phase.Phase) claim.Role {
-	if at == phase.Merging {
-		return claim.RoleMerger
-	}
-	return claim.RoleImplementer
-}
 
 // BaseRules is what the daemon read of the rules a pull request's base branch holds for its
 // required status checks, on a read that found the head conflicting with that base

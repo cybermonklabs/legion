@@ -478,8 +478,6 @@ func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository
 		}
 		roleApp, err := apps.Of(ctx, c.Issue, role)
 		switch {
-		case errors.Is(err, appauth.ErrRoleNotDefined):
-			continue
 		case err != nil:
 			return nil, err
 		case roleApp == app:

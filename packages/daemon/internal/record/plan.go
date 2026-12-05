@@ -748,9 +748,7 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 // every role that generation holds, so a role an earlier version defined and this one does not is
 // gone, and nil leaves the generation with none. A role of another issue, generation or version is
 // refused before anything is written, so the transaction stays usable; a version the issue's plans
-// do not hold is refused by the store (the foreign key on issue_plans). The roles are a plan's
-// rows, which admission reads, so each statement that matches a row keeps the mark
-// (noteRowsWritten).
+// do not hold is refused by the store (the foreign key on issue_plans).
 func (s *Postgres) PutPlanRoles(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, roles []PlanRole) error {
 	describe := fmt.Sprintf("put the roles of version %d of the plan of %s at generation %d", version, issue, generation)
 	for _, role := range roles {
@@ -758,19 +756,15 @@ func (s *Postgres) PutPlanRoles(ctx context.Context, tx pgx.Tx, issue string, ge
 			return fmt.Errorf("%s: role %s is of version %d of %s at generation %d", describe, role.Role, role.PlanVersion, role.Issue, role.Generation)
 		}
 	}
-	tag, err := tx.Exec(ctx, `delete from plan_roles where issue = $1 and generation = $2`, issue, int64(generation))
-	if err != nil {
+	if _, err := tx.Exec(ctx, `delete from plan_roles where issue = $1 and generation = $2`, issue, int64(generation)); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	noteRowsWritten(ctx, tag)
 	for _, role := range roles {
-		tag, err := tx.Exec(ctx, `insert into plan_roles (issue, generation, role, plan_version, type, model, prompt)
+		if _, err := tx.Exec(ctx, `insert into plan_roles (issue, generation, role, plan_version, type, model, prompt)
 			values ($1, $2, $3, $4, $5, $6, $7)`,
-			issue, int64(generation), role.Role, version, role.Type, role.Model, role.Prompt)
-		if err != nil {
+			issue, int64(generation), role.Role, version, role.Type, role.Model, role.Prompt); err != nil {
 			return fmt.Errorf("%s: role %s: %w", describe, role.Role, err)
 		}
-		noteRowsWritten(ctx, tag)
 	}
 	return nil
 }

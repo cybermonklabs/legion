@@ -18,12 +18,16 @@
 -- This release also asks the agent of a step of the type implementation whose role the deployment
 -- or the plan defines, and tells that agent when its ask is withdrawn (record.MergeForwardReaches):
 -- it queues merge_forward rows of the step `ask` or `withdrawn` to such a role, and phase_ended
--- rows whose dropped merge forward (`mergeForward`) names such a role. The release before checks
--- each outbox row it decodes against its own list (validateOutboxPayload), which sends the ask, and
--- the merge forward a phase-ended row drops, to Legion's implementer or merger alone, and the
+-- rows whose dropped merge forward (`mergeForward`) names such a role, and it records the ask in
+-- the column with the role it asks (record.MergeForward.Role). The release before checks each
+-- outbox row it decodes against its own list (validateOutboxPayload), which sends the ask, and the
+-- merge forward a phase-ended row drops, to Legion's implementer or merger alone, and the
 -- withdrawal to the implementer alone, so it refuses such a row at every attempt, and no refusal
 -- ends a merge_forward or phase_ended row (the outbox's permanentRefusal): the row would retry for
--- ever.
+-- ever. It refuses the ask the column records of such a role too: at each ready of that role's
+-- claim it queues the owed ask again (workflow's askAgain), which the same check refuses, so the
+-- ready fails; and while that ask is owed it asks no other role for the head, the merger in merging
+-- among them, and holds the worker the ask's hold reaches (record.MergeForwardHolds).
 --
 -- The release before reads the column into a struct that knows no `own` and decodes it leniently,
 -- so it reads a marked ask as it wrote it, and its next write of an ask leaves the mark out. There
@@ -33,15 +37,28 @@
 -- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. Its first statement deletes
 -- each of those queued rows, the rows whose role is none of Legion's six, which is owed to the
 -- release before: each deleted ask or withdrawal costs its agent that message, and each deleted
--- phase-ended row costs its worker the message that its phase ended. Its second deletes this
--- migration's version row alone, which is owed to the roll-forward: that runs this file again and
--- marks each ask the release before recorded in implementing in between.
+-- phase-ended row costs its worker the message that its phase ended. Its second clears the column
+-- of each pull request whose ask names a role none of Legion's six, which is owed to the release
+-- before too. That costs all the column records of the pull request's merge forwards: the ask, and
+-- the merge forwards that landed, so the release before neither asks that role again nor holds a
+-- worker for it, and no longer refuses a completion at a head one of those merge forwards replaced
+-- (mergedForwardRefusal). At the next read that finds the head still conflicting, or at the task's
+-- next move, the release before decides the conflict by its own rule (mergeForward,
+-- tellConfirmedConflict): it asks the implementer before merging, or the merger in merging, only
+-- where the task's steps name the implementer at or before where the task stands
+-- (classify.MergeForwardStands), and where it asks nobody it tells the conflict to the worker of
+-- the phase the issue stands in, or to the owning architect in accepting and at a step of a role
+-- the deployment defines. Its third deletes this migration's version row alone, which is owed to
+-- the roll-forward: that runs this file again and marks each ask the release before recorded in
+-- implementing in between.
 --
 -- begin;
 -- delete from outbox where (kind = 'merge_forward' and payload->>'step' in ('ask', 'withdrawn')
 --     and payload->>'role' not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger'))
 --   or (kind = 'phase_ended'
 --     and payload->'mergeForward'->>'role' not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger'));
+-- update pull_requests set merge_forward = null
+--   where merge_forward->>'role' not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger');
 -- delete from schema_version where version = 20261205150818;
 -- commit;
 update pull_requests set merge_forward = merge_forward || '{"own": true}'::jsonb

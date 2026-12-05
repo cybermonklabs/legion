@@ -1494,7 +1494,7 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 // it keeps the merge forward standing there. On the default steps that is implementing, testing,
 // reviewing, accepting, retro and merging. Where the task places a planner step after the
 // implementer, its planning is one too, since it works on a branch whose pull request is open. The
-// issue keeps that phase while the role asked (record.MergeForwardAsker) merges.
+// issue keeps that phase while the role asked merges.
 //
 // It reads the place and never the phase, because every step of a role the deployment or the
 // issue's plan defines runs as step: `checker implementer linter` reads step at place 1 and at

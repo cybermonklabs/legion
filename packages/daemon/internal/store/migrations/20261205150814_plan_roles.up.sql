@@ -16,12 +16,17 @@
 -- The way back below drops the table, so a rollback takes away every role a plan defines. At its
 -- boot, the release before stops each task that still has a step of such a role to run. The
 -- reason it gives is "step <n> names the role <role>, which the deployment no longer defines".
--- Two kinds of task are not stopped at boot. A task whose plan role has the name of a role of the
+-- Four kinds of task are not stopped at boot. A task whose plan role has the name of a role of the
 -- deployment is not stopped. The release before runs the deployment's role in its place. A root
 -- that waits on a person before its first step is not stopped at boot. It is stopped when it
--- moves into that step. After the roll forward, the owner of each stopped task gives a new version
--- of its plan. Legion takes only a version later than the one in force. The same version given
--- again is dropped as a duplicate, and the task stays stopped.
+-- moves into that step. A parent that waits in awaiting_children is not stopped at boot either,
+-- since no stop can stand there: the boot logs its task and passes it over. It is stopped when its
+-- return out of awaiting_children moves its task onto a step of such a role, or at its later move
+-- onto one. A task of an issue that stands out of the workflow at the boot, in triage, icebox or
+-- backlog, is not stopped at boot. It is stopped when it moves onto a step of such a role once the
+-- issue is back in the workflow. After the roll forward, the owner of each stopped task gives a
+-- new version of its plan. Legion takes only a version later than the one in force. The same
+-- version given again is dropped as a duplicate, and the task stays stopped.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
