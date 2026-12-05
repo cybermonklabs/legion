@@ -135,9 +135,11 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // task, its wait among it, to the next generation, and the row of the generation it left finishes
 // without acting (the outbox's taskBranch), so nothing else would end the wait. The issues that
 // hold such a step are read first, in one query for all of keys (record.Store.IssuesWithJoinWaiters).
-// An issue of a tree that lingers joins nothing, as no move starts anything there, and a step
-// whose start the issue's wait on open Dispatch children holds (record.StartHeldByChildren) is
-// skipped here, as handOn skips a step waiting for its agent, so its join queues at ReturnFromChildren.
+// An issue the record does not hold has no step to join, and the join goes on to the next. An
+// issue of a tree that lingers joins nothing, as no move starts anything there, and its plan is
+// not read; and a step whose start the issue's wait on open Dispatch children holds
+// (record.StartHeldByChildren) is skipped here, as handOn skips a step waiting for its agent, so
+// its join queues at ReturnFromChildren.
 func (e *Engine) joinAgain(ctx context.Context, tx pgx.Tx, keys []string) error {
 	if len(keys) == 0 {
 		return nil
@@ -146,36 +148,41 @@ func (e *Engine) joinAgain(ctx context.Context, tx pgx.Tx, keys []string) error 
 	if err != nil {
 		return err
 	}
-	done := map[string]bool{}
 	for _, key := range keys {
-		if done[key] || !slices.Contains(waiting, key) {
+		if !slices.Contains(waiting, key) {
 			continue
 		}
-		done[key] = true
 		issue, err := e.store.Issue(ctx, tx, key)
-		if err != nil || issue == nil {
+		if err != nil {
 			return err
+		}
+		if issue == nil {
+			continue
 		}
 		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
 		if err != nil {
 			return err
 		}
-		stored, err := e.store.Plan(ctx, tx, key, issue.Generation)
-		if err != nil || stored == nil || lingers {
-			if err != nil {
-				return err
-			}
+		if lingers {
 			continue
 		}
+		stored, err := e.store.Plan(ctx, tx, key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if stored == nil {
+			continue
+		}
+		merging, _ := stored.MergingTask()
 		for _, row := range stored.Tasks {
 			if row.State != record.TaskRunning || row.StepWait != record.StepWaitJoin {
 				continue
 			}
-			s, ok, err := scopeOn(*issue, stored, row.Task)
+			s, err := scopeOfRow(*issue, stored, row, merging)
 			if err != nil {
 				return err
 			}
-			if !ok || record.StartHeldByChildren(*issue, stored, row.Task, s.walk.placePhase()) {
+			if record.StartHeldByChildren(*issue, stored, row.Task, s.walk.placePhase()) {
 				continue
 			}
 			queued, err := e.store.TaskBranchQueued(ctx, tx, key, issue.Generation, row.Task, row.JoinAttempt)
