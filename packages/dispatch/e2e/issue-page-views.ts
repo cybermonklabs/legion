@@ -2347,6 +2347,10 @@ export interface RowFrame {
   readonly height: number | null;
   /** The rows the view's body draws, the issue's own row and Plan's chart rows aside. */
   readonly rows: number;
+  /** When the recorder read the frame, in ms from the navigation's start: `performance.now()` at
+   *  its animation frame. A frame kept only where it differs carries the time of the frame that
+   *  first drew its state, and so does a frame `framesFrom` moves to a later number. */
+  readonly time: number;
   readonly window: { readonly height: number; readonly width: number };
 }
 
@@ -2371,8 +2375,9 @@ declare global {
 
 /** The recorder, run in the page before its scripts: at every animation frame it reads the view
  *  row (each control's box and words, the band's height, whether the view drew its rows, whether
- *  the typeface has arrived) and keeps the frame where it differs from the one before. It is
- *  written to be serialized: it holds no name of this module. */
+ *  the typeface has arrived) and keeps the frame, with its number and its time, where it differs
+ *  from the one before; the time is no part of what differs. It is written to be serialized: it
+ *  holds no name of this module. */
 function recordRowFramesInPage(): void {
   if (window.top !== window) return;
   const frames: RowFrame[] = [];
@@ -2525,11 +2530,12 @@ function recordRowFramesInPage(): void {
   let last = "";
   const tick = () => {
     number += 1;
+    const time = round(performance.now());
     const frame = read();
     const json = JSON.stringify(frame);
     if (json !== last) {
       last = json;
-      frames.push({ at: number, ...frame });
+      frames.push({ at: number, time, ...frame });
     }
     requestAnimationFrame(tick);
   };
