@@ -67,6 +67,10 @@ fi
 install_codex() {
   local version=$1 npm_pin native_pin prefix=$scratch/codex-$1 recorded binary
   case $version in
+    0.164.0)
+      npm_pin=sha512-TWj7UGyPRe3Pj/A3ddNAxs1te3a/W/xAd+J0LHrrFTmsSfahGMOLF/vn88D3QCIgAT3B1rm1y/Z3NYE0rx6cZQ==
+      native_pin=sha512-XLAoaWsGOT2khzl+P4FYDPTkzAr9W0VFXFaVkqlFdkM0soa1gH/4S0wSD57Ek3HHwkirAEGz2/Mwehseh+l5Mg==
+      ;;
     0.170.0)
       npm_pin=sha512-dwoughgqjiik++CFaNkjQ5y6pJO6LUzu5P1z8Hy4LUeJ+aIYcX/QO1P5rOQnHmBG4agOM7Y+hc4LtVo/a4GFiw==
       native_pin=sha512-6cCZJaZL17tiTAvhd1Pirt8vsV1dP8CfG94+IHygUO4m24oYLQrIInJJLyKzcMv/uUonbu1dF2JmcXhA/s5bsg==
@@ -78,6 +82,10 @@ install_codex() {
     0.172.0)
       npm_pin=sha512-yHf/6wbw4Zvha2M2ylDhDrU9FgfKLYgV6xSzSjlz3gxQNsiVLkXo+fPGwBqvP0A5geLtZs9wAbq+1v7+ZVWJ0g==
       native_pin=sha512-YJq6Wz3PFXV5LZ0OQc3/o+gpM3pLmQ/8n8uM2zF/m0O/8zED+uSPT8Ln1KGRrqR8Q6eon9YdWlhueAunVTZ+eg==
+      ;;
+    0.173.0)
+      npm_pin=sha512-DmeLXq5gNEktKqi4k3/VolB8oS5g36gtGbd5Oovuwj7wk5pRbtRb90KOvtUz4+2nZPh2GKC0apNxkVyYz/OD1A==
+      native_pin=sha512-1iXZmfXdp3fWRIAeqrExaXVubw695SpJS/HEMM7dfwTVkUdbGK1fVLkQIFT68HNwOAUkHZpvjEDargiRzNfBAg==
       ;;
     0.154.0)
       npm_pin=sha512-FV/x1OHXYv/ifjf3mXj9ThTTAWcUZN6cGIRQRhRxkKNOPuImu1WW0c8ev1vUkE9XGH90dEnYG1tBjIkxRikg0w==
@@ -109,12 +117,11 @@ install_codex() {
 }
 
 old_binary=''
-versions=(0.171.0 0.170.0)
+versions=(0.164.0 0.170.0 0.171.0 0.172.0 0.173.0)
 if [[ $case_name == own-process ]]; then
   old_binary=$(install_codex 0.154.0)
-  versions=(0.171.0)
-elif [[ $case_name == single-mcp || $case_name == first-prompt ]]; then
-  versions=(0.172.0)
+elif [[ $case_name == single-mcp ]]; then
+  versions=(0.172.0 0.173.0)
 fi
 
 verdict=0
@@ -146,6 +153,6 @@ for version in "${versions[@]}"; do
   fi
 done
 if (( verdict == 0 )); then
-  echo "PASS $case_name on Codex ${versions[*]}"
+  echo "PASS $case_name on Codex ${versions[*]}${old_binary:+ and 0.154.0 (interactive)}"
 fi
 exit "$verdict"

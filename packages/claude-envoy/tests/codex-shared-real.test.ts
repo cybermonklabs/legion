@@ -85,6 +85,7 @@ let dispatch: DispatchStack | undefined
 let bus: NatsConnection | undefined
 let client: ReturnType<typeof createEnvoyClient>
 let market = ""
+let sharedMcp = false
 const launchLog = join(work, "mcp.jsonl")
 const serverLog = join(work, "mcp.stderr")
 const hookLog = join(work, "hooks.jsonl")
@@ -224,6 +225,7 @@ async function checked(argv: string[], home?: Home) {
 
 interface Home {
   readonly codex: string
+  mcp?: ServerStart
   readonly cwd: string
   readonly codexHome: string
   readonly pluginData: string
@@ -452,6 +454,16 @@ function launches(standby = false) {
     .filter((row) => row.standby === standby)
 }
 
+async function mcpLaunch(home: Home, before: number, deadline: number, what: string) {
+  const launched = await until(
+    what,
+    deadline,
+    () => launches()[before] ?? (sharedMcp ? home.mcp : undefined),
+  )
+  home.mcp = launched
+  return launched
+}
+
 function processCommand(pid: number) {
   return readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ")
 }
@@ -517,23 +529,27 @@ async function absent(id: string, endedAt: number, other?: string) {
 interface Thread {
   readonly id: string
   readonly control: ControlClient
-  readonly launched: ServerStart
+  server(deadline?: number): Promise<ServerStart>
 }
 
-async function startThread(home: Home, existingServer?: ServerStart): Promise<Thread> {
+async function startThread(home: Home): Promise<Thread> {
   const control = await new ControlClient(home).open()
   const before = launches().length
   const { thread } = await control.call<{ thread: { id: string } }>("thread/start", {
     cwd: home.cwd,
   })
-  const launched = await until(
-    `MCP parent for ${thread.id}`,
-    Date.now() + bound,
-    () => launches()[before] ?? existingServer,
-  )
-  expect(processCommand(launched.parent)).toContain("app-server")
-  expect(processCommand(launched.parent)).toContain("--managed-daemon")
-  return { id: thread.id, control, launched }
+  let observed: ServerStart | undefined
+  const server = async (deadline = Date.now() + bound): Promise<ServerStart> => {
+    if (observed !== undefined) return observed
+    const launched = await mcpLaunch(home, before, deadline, `MCP parent for ${thread.id}`)
+    expect(processCommand(launched.parent)).toContain("app-server")
+    expect(processCommand(launched.parent)).toContain("--managed-daemon")
+    observed = launched
+    return launched
+  }
+  // Codex 0.172/0.173 share MCP connections and may not start one until the first prompt.
+  if (!sharedMcp) await server()
+  return { id: thread.id, control, server }
 }
 
 async function turn(thread: Thread, prompt: string) {
@@ -542,6 +558,7 @@ async function turn(thread: Thread, prompt: string) {
     threadId: thread.id,
     input: [{ type: "text", text: prompt, text_elements: [] }],
   })
+  await thread.server(at + bound)
   return { at, id: turn.id }
 }
 
@@ -639,7 +656,8 @@ function toolStarted(
 }
 
 async function ended(home: Home, thread: Thread) {
-  const record = sharedCodexRecordFile(home.pluginData, thread.launched.parent, thread.id)
+  const server = await thread.server()
+  const record = sharedCodexRecordFile(home.pluginData, server.parent, thread.id)
   const generation = (await readCodexSessionRecord(record))?.generation
   if (generation === undefined) throw new Error(`no shared load record for ${thread.id}`)
   const before = hookCalls().length
@@ -662,6 +680,9 @@ async function viaDaemon<T>(body: (home: Home) => Promise<T>) {
 }
 
 async function setup() {
+  if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
+  const version = (await checked([codex, "--version"])).trim()
+  sharedMcp = version === "codex-cli 0.172.0" || version === "codex-cli 0.173.0"
   try {
     envoy = await startEnvoyStack({ work: envoyWork })
     dispatch = await startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
@@ -840,9 +861,10 @@ scenario("listed", () =>
     const a = await startThread(home)
     const b = await startThread(home)
     expect(a.id).not.toBe(b.id)
-    expect(a.launched.parent).toBe(b.launched.parent)
-    console.log(`threads ${a.id} and ${b.id} share app server PID ${a.launched.parent}`)
     const turns = await Promise.all([idle(a), idle(b)])
+    const [aServer, bServer] = await Promise.all([a.server(), b.server()])
+    expect(aServer.parent).toBe(bServer.parent)
+    console.log(`threads ${a.id} and ${b.id} share app server PID ${aServer.parent}`)
     const outcomes = await Promise.allSettled([
       listed(a.id, turns[0].at, home.cwd),
       listed(b.id, turns[1].at, home.cwd),
@@ -904,9 +926,13 @@ scenario("isolated", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
     const b = await startThread(home)
-    const owner = await currentOwner(codexServersDirectory(home.pluginData, a.launched.parent))
-    expect(owner?.pid).toBe(a.launched.pid)
-    expect(owner?.pid).not.toBe(b.launched.pid)
+    if (!sharedMcp) {
+      const aServer = await a.server()
+      const bServer = await b.server()
+      const owner = await currentOwner(codexServersDirectory(home.pluginData, aServer.parent))
+      expect(owner?.pid).toBe(aServer.pid)
+      expect(owner?.pid).not.toBe(bServer.pid)
+    }
     const ready = await Promise.all([idle(a), idle(b)])
     await Promise.all(
       [a, b].map((thread, index) =>
@@ -1000,15 +1026,21 @@ scenario("ended", () =>
     const aTurn = await idle(a)
     const bTurn = await idle(b)
     await Promise.all([listed(a.id, aTurn.at), listed(b.id, bTurn.at)])
-    const directory = codexServersDirectory(home.pluginData, a.launched.parent)
-    expect((await currentOwner(directory))?.pid).toBe(a.launched.pid)
+    const [aServer, bServer] = await Promise.all([a.server(), b.server()])
+    const directory = codexServersDirectory(home.pluginData, aServer.parent)
+    expect((await currentOwner(directory))?.pid).toBe(aServer.pid)
     const endedAt = await ended(home, a)
-    console.log(`SessionEnd observed for owner thread ${a.id} at ${endedAt}`)
+    console.log(`SessionEnd observed for thread ${a.id} at ${endedAt}`)
     await absent(a.id, endedAt, b.id)
     await until(
-      `plugin server ${b.launched.pid} to take over`,
+      sharedMcp
+        ? "a plugin server to serve the surviving thread"
+        : `plugin server ${bServer.pid} to take over`,
       endedAt + bound,
-      async () => (await currentOwner(directory))?.pid === b.launched.pid || undefined,
+      async () => {
+        const owner = await currentOwner(directory)
+        return (sharedMcp ? owner?.pid !== undefined : owner?.pid === bServer.pid) || undefined
+      },
     )
     await delivery(b.id, "surviving-owner-takeover")
 
@@ -1035,7 +1067,8 @@ scenario("ended", () =>
 )
 
 async function checkResume(home: Home, previous: Thread, startedAt: number, other: string) {
-  const file = sharedCodexRecordFile(home.pluginData, previous.launched.parent, previous.id)
+  const server = await previous.server()
+  const file = sharedCodexRecordFile(home.pluginData, server.parent, previous.id)
   const record = await until(
     `${previous.id} to write a resume record`,
     startedAt + bound,
@@ -1101,10 +1134,10 @@ scenario("resumed", () =>
 scenario("single-mcp", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
-    const b = await startThread(home, a.launched)
+    const b = await startThread(home)
     const [firstA, firstB] = await Promise.all([idle(a), idle(b)])
     await Promise.all([listed(a.id, firstA.at), listed(b.id, firstB.at)])
-    const appServer = a.launched.parent
+    const appServer = (await a.server()).parent
     expect(launches().filter(({ parent }) => parent === appServer)).toHaveLength(1)
 
     const endedAt = await ended(home, a)
@@ -1129,7 +1162,7 @@ scenario("single-mcp", () =>
 scenario("first-prompt", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
-    const b = await startThread(home, a.launched)
+    const b = await startThread(home)
     const firstA = await idle(a)
     await listed(a.id, firstA.at)
     await absent(a.id, await ended(home, a))
@@ -1259,7 +1292,7 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
       .slice(beforeHooks)
       .find((hook) => hook.event === "session-start")?.at
   if (at === undefined) throw new Error(`Codex did not run SessionStart for ${label}`)
-  const launched = await until(`MCP process for ${label}`, at + bound, () => launches()[before])
+  const launched = await mcpLaunch(home, before, at + bound, `MCP process for ${label}`)
   if (row.thread === null) throw new Error(`Codex did not name the thread for ${label}`)
   return { target, launched, at, id: row.thread }
 }
