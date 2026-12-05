@@ -1983,6 +1983,56 @@ test("copy visible rows in their drawn order", async ({ context, page }) => {
   expectNoFrameWords(pastedPlain, "the spec the untouched table was pasted into");
 });
 
+/** Presses the mouse on `from` and releases it at the end of `to`, as a person's drag does, with
+ *  `table`'s box scrolled back to its start so both stand on the screen. */
+async function mouseDrag(page: Page, table: Locator, from: Locator, to: Locator): Promise<void> {
+  await table.evaluate((element) => {
+    const scroll = element.closest("[data-markdown-table-scroll]");
+    if (scroll instanceof HTMLElement) scroll.scrollLeft = 0;
+  });
+  const start = await from.boundingBox();
+  const end = await to.boundingBox();
+  if (start === null || end === null) throw new Error("A drag's start or end is not drawn.");
+  await page.mouse.move(start.x + 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width - 4, end.y + end.height / 2, { steps: 12 });
+  await page.mouse.up();
+}
+
+// SLOW(>=2s): a spec sorted and filtered to 7 rows, then two mouse drags over it, each copied
+// through the system clipboard.
+test("copy visible rows after a mouse drag from the header or from the words before the table", async ({
+  context,
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  // Tall enough to hold the 7 rows: a drag past the screen's edge scrolls nothing here.
+  await page.setViewportSize({ height: 3000, width: DESKTOP.width });
+  const { issue } = await seedTableSpecAndComment({ beforeTable: BEFORE_TABLE });
+  const table = (await openSpecTables(page, issue.key)).first();
+  const frame = frameOf(table);
+  await frame.getByRole("button", { name: "Sort by Mixed" }).click();
+  await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+  await frame.getByRole("searchbox", { name: "Search this table" }).fill("middle");
+  await filterTeam(page, frame, "Gamma", 8);
+  await expect(frame.locator("[data-markdown-table-bar]")).toContainText("7 of 30 rows");
+  const sevenCodes = rowsByMixed(COPIED_ROWS).map(seededCodeOf);
+  const lastShown = table.locator("tbody[data-markdown-table-projected] > tr").last().locator("td");
+  const starts = [
+    ["the first header's words", table.locator("th [data-markdown-table-header-text]").first()],
+    ["the words before the table", documentEditor(page).getByText(BEFORE_TABLE)],
+  ] as const;
+  for (const [what, from] of starts) {
+    await mouseDrag(page, table, from, lastShown.first());
+    await page.keyboard.press("ControlOrMeta+C");
+    const copied = await readClipboard(page);
+    expect
+      .soft(codesOf(copied.text), `a drag from ${what}: text/plain holds the 7 rows shown`)
+      .toEqual(sevenCodes);
+  }
+});
+
 // SLOW(>=2s): edits of a cell and a header stored, a row emptied and deleted, a copy through the
 // system clipboard, and three presses on a reference that each open its issue.
 test("an inactive table does today what it did before @phone", async ({ context, page }) => {
