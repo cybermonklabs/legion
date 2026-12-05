@@ -72,6 +72,5 @@ test("stream text cap bounds oversized input that already ends with the marker",
   const text = "z".repeat(limit + 1) + AGENT_STREAM_TRUNCATION_SUFFIX;
   const first = capAgentStreamText(text, limit);
   expect(first).toBe("z".repeat(limit) + AGENT_STREAM_TRUNCATION_SUFFIX);
-  expect(first.length).toBe(limit + AGENT_STREAM_TRUNCATION_SUFFIX.length);
   expect(capAgentStreamText(first, limit)).toBe(first);
 });
