@@ -602,7 +602,9 @@ func (r *doneByChecksRig) record(verdict, commit string) string {
 }
 
 // recordCheck records verdict of check, a check of the walk's issue, at commit through Dispatch's
-// results route, as the tester's session with the agent bearer, and answers the result's id.
+// results route, as the tester's session with the agent bearer, and answers the result's id. Each
+// result states its negative control, since Dispatch refuses a pass of a before_merge check that
+// states none (NEGATIVE_CONTROL_REQUIRED) and takes one on every other result.
 func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 	t := r.t
 	t.Helper()
@@ -613,6 +615,7 @@ func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]any{
 		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check, "role": "tester",
 		"verdict": verdict, "commit": commit, "surface": "cli", "run": "go test ./internal/widgets/", "observed": "the widgets reported " + verdict,
+		"negative_control": "a widget built broken fails go test ./internal/widgets/",
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("record a %s of %s at %s = %d %s, want 201", verdict, check, commit, status, answer)
