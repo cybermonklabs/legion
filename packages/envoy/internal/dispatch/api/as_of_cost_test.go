@@ -470,8 +470,18 @@ func deriveAsOfCorpus(t *testing.T, database *store.Store) bool {
 			t.Fatalf("read the derivation: %v", err)
 		}
 		started := time.Now()
-		if _, err := database.Pool.Exec(ctx, string(statements)); err != nil {
+		// The store refuses transaction-control SQL on the pool, so the file holds no BEGIN or
+		// COMMIT: it runs inside a transaction of the store's own.
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the derivation: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, string(statements)); err != nil {
 			t.Fatalf("derive the present tables from the copy: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the derivation: %v", err)
 		}
 		t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))
 		started = time.Now()
