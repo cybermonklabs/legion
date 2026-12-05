@@ -50,6 +50,7 @@ Compact previews keep their inline-code surface and use a light or dark token pa
 The editor applies token ranges as ProseMirror decorations, which write no document text or collaboration updates.
 Existing editor colours stay mapped through edits until fresh tokens arrive.
 Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
+Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
 
 ## Development
 
