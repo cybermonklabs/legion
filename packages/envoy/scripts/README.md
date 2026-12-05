@@ -1817,9 +1817,10 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 the other build's server. It makes no worktree or branch, and builds each part as that commit's own
 image build does: the contracts' `gen:go` and `build`, `bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch` with
-`GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The script adds `-buildvcs=false`,
-so a build in the checkout carries no VCS stamp either, as the archive copy's and the image's carry
-none.
+`GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. `bun run build:web` is stamped with
+`DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs. The script adds
+`-buildvcs=false`, so a build in the checkout carries no VCS stamp either, as the archive copy's
+and the image's carry none.
 
 The script chooses between two modes after its refusals and prints one note on stderr naming the
 mode taken (and, in archive mode at `HEAD`, each condition that failed):

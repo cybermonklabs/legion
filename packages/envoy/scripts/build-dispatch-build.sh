@@ -3,7 +3,8 @@
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
 # `go test -tags twobuild`) reads from it. It makes no worktree or branch. The server and its web
 # app take the steps the commit's image build takes (packages/envoy/docker/Dockerfile): the
-# contracts' Go codegen, `bun run build:web`, and `go build` of ./cmd/dispatch with
+# contracts' Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one
+# commit builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
 # `-X main.buildCommit` (plus `bun install --frozen-lockfile` in archive mode). The script adds
 # `-buildvcs=false`, so a build in the checkout carries no VCS stamp either, as the archive copy's
 # and the image's carry none: neither holds a .git. The image does not build the `dispatch`
@@ -117,7 +118,11 @@ build_parts() {
 
   (cd -- "$tree/packages/contracts" && bun run gen:go && bun run build) ||
     fail "the contracts build (gen:go, build) of $sha failed."
-  (cd -- "$tree/packages/dispatch" && bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
+  # The web app is stamped with the commit it builds from (`__DISPATCH_BUILD__` in
+  # packages/dispatch/web/vite.config.ts, which reads DISPATCH_BUILD before GITHUB_SHA and the
+  # clock), so a build of one commit has the same bytes wherever it runs, and no build of an earlier
+  # commit carries the stamp of the run that builds it, which this tree's own dashboard carries too.
+  (cd -- "$tree/packages/dispatch" && DISPATCH_BUILD="$sha" bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
   [[ -f "$tree/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
   cp -R -- "$tree/packages/dispatch/web/dist" "$out/web"
   local cli_script=$tree/packages/envoy-client/scripts/build-dispatch-cli.sh

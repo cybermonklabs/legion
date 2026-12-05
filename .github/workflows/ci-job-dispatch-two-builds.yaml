@@ -250,10 +250,10 @@ jobs:
       # which the script leaves as it is. The runner context is not available in a job's env, so
       # each step that reads a build's directory names it in its own. The dashboard is A's web/dist,
       # built once for both browser steps: they run `e2e:multiprocess:run` and not
-      # `e2e:multiprocess`, which would build the contracts, A's dashboard and B's again
+      # `e2e:multiprocess`, which would build the contracts and A's dashboard again
       # (packages/dispatch/package.json); no step sets DISPATCH_BUILD, so its build id is
-      # GITHUB_SHA (`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`), and B's is the
-      # earlier build's own web/ (DISPATCH_E2E_WEB_DIST_B), so this job builds no web/dist-b.
+      # GITHUB_SHA (`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`). B's dashboard is no
+      # build of this tree: both steps name the earlier build's own web/ on DISPATCH_E2E_WEB_DIST_B.
       # why: .github/ci-notes/ci.md#the-earlier-builds-and-the-dashboard-build-at-once
       - name: Build the previous build, the first-rollout build and the dashboard at once
         env:
