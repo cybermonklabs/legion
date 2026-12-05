@@ -332,6 +332,52 @@ func (r *renewalRig) killRenewer() int {
 	return pids[0]
 }
 
+// renewerQuiet is how long killRenewersOncePending must see no renewer before it stops killing.
+// No state the test reads shows a renewer that a command has decided to start until that start's
+// first process runs: from the command's flock try that found the lock free to the first stage's
+// exec, the new process still runs the command's own arguments, and from that exec on, the first
+// stage and then the renewer it starts run `renew --sign-in`. So the span is far longer than a
+// process start on a loaded machine. It stays inside renewerWatch (1 s, signin_renewer.go), the
+// tick at which the waiting command starts a renewer where none runs, because with the correct
+// code the kills must end between two ticks: the renewer of a tick that came while they went on is
+// killed within testwait's pace of its exec, and the span that starts again then ends half a tick
+// before the next tick's renewer, which is the one the row then counts.
+const renewerQuiet = renewerWatch / 2
+
+// killRenewersOncePending waits until the use command has recorded requestID as pending, which it
+// does (keepPending) before it starts a renewer where none holds the lock, and then kills every
+// renewer of the sign-in by its pid, again and again, until none has run for renewerQuiet: a
+// renewer that the command's start or its record of the request was still starting is killed too.
+// From then on only the waiting command's watch (watchRenewer) starts a renewer. It answers every
+// pid it killed, at least one.
+func (r *renewalRig) killRenewersOncePending(requestID string) []int {
+	r.t.Helper()
+	r.waitFor("the use command to record request "+requestID+" as pending", func() bool {
+		_, err := os.Stat(filepath.Join(r.renewalDir(), "pending", requestID))
+		return err == nil
+	})
+	var killed []int
+	last := time.Now()
+	testwait.Until(r.t, fmt.Sprintf("%s with no renewer of the sign-in after killing one", renewerQuiet), func() ([]int, bool) {
+		pids := r.renewerPIDs()
+		for _, pid := range pids {
+			// A first stage may have exited, its renewer started, since the read.
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+				r.t.Fatal(err)
+			}
+			if !slices.Contains(killed, pid) {
+				killed = append(killed, pid)
+			}
+		}
+		// The span runs from the first kill on.
+		if len(pids) > 0 || len(killed) == 0 {
+			last = time.Now()
+		}
+		return killed, time.Since(last) >= renewerQuiet
+	})
+	return killed
+}
+
 // TestAPlainRenewRefusesASignInAndStillRenewsABox: a plain `renew` whose chain's first source is a
 // person's live sign-in sends no renewal, exits 1 and names `renew --sign-in`, since only the
 // sign-in's renewer trades the person's identity; with a box's key directory first in the chain,
@@ -442,10 +488,11 @@ func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 // TestAPendingRequestWaitsAcrossTheSignInsLease: a request for a human-tier secret waits for its
 // person, who answers four leases later, and it is still pending when they answer. Rows: a use
 // command waits for it and then runs with the value; the same, with its renewer killed while the
-// command waits, which the waiting command starts again; and a `request` that left it pending with
-// no command running after it. Before the renewer, the sweep cancelled the request one lease after
-// the enrollment was made, "the requesting enrollment ended: its lease lapsed", while the command
-// still waited.
+// command waits, once the command has recorded the request and no start of a renewer is under way,
+// so that only the waiting command's watch starts one again; and a `request` that left it pending
+// with no command running after it. Before the renewer, the sweep cancelled the request one lease
+// after the enrollment was made, "the requesting enrollment ended: its lease lapsed", while the
+// command still waited.
 func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -478,15 +525,15 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 				requests := rig.requests()
 				return firstOr(requests), len(requests) == 1 && requests[0].State == "pending"
 			})
-			killed := 0
+			var killed []int
 			if row.killed {
-				killed = rig.killRenewer()
+				killed = rig.killRenewersOncePending(pending.ID)
 			}
 
 			rig.waitLeases(4)
 
-			if pids := rig.renewerPIDs(); row.killed && (len(pids) != 1 || pids[0] == killed) {
-				t.Fatalf("four leases after renewer %d was killed, renewers %v; want one the waiting command started again (renewer log %q)", killed, pids, rig.renewerLog())
+			if pids := rig.renewerPIDs(); row.killed && (len(pids) != 1 || slices.Contains(killed, pids[0])) {
+				t.Fatalf("four leases after renewers %v were killed, renewers %v; want one the waiting command started again (renewer log %q)", killed, pids, rig.renewerLog())
 			}
 			if requests := rig.requests(); len(requests) != 1 || requests[0].State != "pending" || !rig.enrollmentLive() {
 				t.Fatalf("after four leases: the enrollment holds requests %+v and is live %v; want the one request still pending (renewer log %q)", requests, rig.enrollmentLive(), rig.renewerLog())
