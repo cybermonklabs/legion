@@ -123,6 +123,7 @@ func holdMarkWaits(service *Service, buffered int) (arms <-chan armedMarkWait, m
 
 func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	t.Parallel()
+	waits := testwait.Context(t)
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
@@ -153,17 +154,12 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	})
 	awaitArm := func(call string) armedMarkWait {
 		t.Helper()
-		select {
-		case arm := <-arms:
-			armed = append(armed, arm)
-			if arm.d != 300*time.Millisecond {
-				t.Errorf("VerifyMark of %s armed its wait for %v, want MarkWait, 300ms", call, arm.d)
-			}
-			return arm
-		case <-time.After(roomWait(t)):
-			t.Fatalf("VerifyMark of %s armed no wait", call)
-			return armedMarkWait{}
+		arm := testwait.Receive(t, "VerifyMark of "+call+" to arm its wait", arms)
+		armed = append(armed, arm)
+		if arm.d != 300*time.Millisecond {
+			t.Errorf("VerifyMark of %s armed its wait for %v, want MarkWait, 300ms", call, arm.d)
 		}
+		return arm
 	}
 
 	// A mark the browser writes after the call has looked and missed it is the call's answer,
@@ -178,17 +174,13 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	case <-misses:
 	case got := <-found:
 		t.Fatalf("VerifyMark of the mark the browser writes answered %q, %v before it had looked and missed it", got.anchored.Quote, got.err)
-	case <-time.After(roomWait(t)):
+	case <-waits.Done():
 		t.Fatal("VerifyMark of the mark the browser writes never looked and missed it")
 	}
 	browserMark(t, service, artifactID, "proofComment", "b1", "brown")
-	select {
-	case got := <-found:
-		if got.err != nil || got.anchored.Quote != "brown" {
-			t.Fatalf("VerifyMark = %q, %v", got.anchored.Quote, got.err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("VerifyMark did not answer the mark the browser wrote while it waited")
+	got := testwait.Receive(t, "VerifyMark to answer the mark the browser wrote while it waited", found)
+	if got.err != nil || got.anchored.Quote != "brown" {
+		t.Fatalf("VerifyMark = %q, %v", got.anchored.Quote, got.err)
 	}
 
 	// A mark the document never takes is answered ErrAnchorMissing, and only once the wait fires:
@@ -204,16 +196,12 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	case wait.fire <- time.Now():
 	case err := <-missing:
 		t.Fatalf("VerifyMark of a mark the document never takes answered %v before its wait fired", err)
-	case <-time.After(roomWait(t)):
+	case <-waits.Done():
 		t.Fatal("VerifyMark of a mark the document never takes neither waited on its wait nor answered")
 	}
-	select {
-	case err := <-missing:
-		if !errors.Is(err, ErrAnchorMissing) {
-			t.Fatalf("VerifyMark of a mark the document never takes = %v, want ErrAnchorMissing once its wait fired", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("VerifyMark did not answer once its wait fired")
+	err := testwait.Receive(t, "VerifyMark to answer once its wait fired", missing)
+	if !errors.Is(err, ErrAnchorMissing) {
+		t.Fatalf("VerifyMark of a mark the document never takes = %v, want ErrAnchorMissing once its wait fired", err)
 	}
 }
 
