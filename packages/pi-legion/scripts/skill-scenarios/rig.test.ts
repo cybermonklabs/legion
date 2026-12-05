@@ -160,6 +160,13 @@ function keyFile(mode: number): string {
   writeFileSync(file, "sk-ant-rig-test-0000000000000000\n", { mode });
   return file;
 }
+/** The make_omp_home a stand-in checkout's omp-home.sh defines: it makes the home's .omp alone. */
+const makeOmpHomeStandIn = 'make_omp_home() { mkdir -p "$1/.omp"; }\n';
+/** Writes TEXT to FILE below ROOT, with MODE, making the directories above it. */
+function putFile(root: string, file: string, text: string, mode = 0o644) {
+  mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  writeFileSync(path.join(root, file), text, { mode });
+}
 function route(dir: string, env: Record<string, string>, model = "") {
   const result = childSpawn(
     [
@@ -382,10 +389,7 @@ describe("a setup that fails after install_model_route", () => {
     for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
       cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
     }
-    appendFileSync(
-      path.join(co, "scripts/e2e/lib/omp-home.sh"),
-      'make_omp_home() { mkdir -p "$1/.omp"; }\n'
-    );
+    appendFileSync(path.join(co, "scripts/e2e/lib/omp-home.sh"), makeOmpHomeStandIn);
     writeFileSync(path.join(co, "scripts/e2e/lib/install-plugin-profile.sh"), "exit 0\n");
     return co;
   }
@@ -1941,10 +1945,7 @@ function jsonLines(file: string): Record<string, unknown>[] {
  */
 function labelRepo() {
   const repo = freshDir("label-repo");
-  const put = (file: string, text: string, mode = 0o644) => {
-    mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-    writeFileSync(path.join(repo, file), text, { mode });
-  };
+  const put = (file: string, text: string, mode?: number) => putFile(repo, file, text, mode);
   git(repo, "init", "-q");
   put("a.txt", "a1\n");
   put("b.md", "keep\ndrop me\nkeep too\n");
@@ -1952,7 +1953,7 @@ function labelRepo() {
   put("f.txt", "f\n");
   put("g.txt", "say old here\n");
   put("scripts/e2e/lib/install-plugin-profile.sh", "#!/usr/bin/env bash\nexit 0\n", 0o755);
-  put("scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1/.omp"; }\n');
+  put("scripts/e2e/lib/omp-home.sh", makeOmpHomeStandIn);
   put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
   put("skills/demo/SKILL.md", "# demo\n");
   git(repo, "add", "-A");
@@ -2291,14 +2292,11 @@ describe("an own-work profile", () => {
    * relative link to the workspace package pi-shared, as bun's install writes them. */
   function checkout(name: string, own: Record<string, string>, marker: string) {
     const dir = realpathSync(freshDir(name));
-    const put = (file: string, text: string, mode = 0o644) => {
-      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
-      writeFileSync(path.join(dir, file), text, { mode });
-    };
+    const put = (file: string, text: string, mode?: number) => putFile(dir, file, text, mode);
     git(dir, "init", "-q");
     put(".gitignore", "node_modules/\n");
     put("scripts/e2e/lib/install-plugin-profile.sh", installer, 0o755);
-    put("scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1/.omp"; }\n');
+    put("scripts/e2e/lib/omp-home.sh", makeOmpHomeStandIn);
     put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
     put(tools, toolText());
     put(phaseOps, phaseText());
@@ -2364,16 +2362,12 @@ describe("an own-work profile", () => {
   }
   /** Each file under DIR, by its path below DIR in byte order, with its text. */
   function files(dir: string): Record<string, string> {
-    const found: Record<string, string> = {};
-    const walk = (rel: string) => {
-      for (const entry of readdirSync(path.join(dir, rel), { withFileTypes: true })) {
-        const below = rel === "" ? entry.name : `${rel}/${entry.name}`;
-        if (entry.isDirectory()) walk(below);
-        else found[below] = readFileSync(path.join(dir, below), "utf8");
-      }
-    };
-    walk("");
-    return Object.fromEntries(Object.entries(found).sort(([a], [b]) => (a < b ? -1 : 1)));
+    return Object.fromEntries(
+      (readdirSync(dir, { recursive: true }) as string[])
+        .filter((file) => statSync(path.join(dir, file)).isFile())
+        .sort()
+        .map((file) => [file, readFileSync(path.join(dir, file), "utf8")])
+    );
   }
   /** The `skills` line cmd_profile writes for the skills tree under CHECKOUT: sha256sum of each
    * file of skills/, in byte order, then the sha256 of that list. */

@@ -337,15 +337,6 @@
 #   SKILL_SCENARIOS_LABEL_FILES        `label-tree`: the directory a manifest's patch and text files
 #                                      are named from, in place of this one (rig_files): an own-work
 #                                      control's is the label checkout's skill-scenarios directory
-# An own-work label's profile is `rig.sh profile <label> <checkout> --launcher <the launcher
-# checkout>`, which scored-job.sh runs for an own-work Job. The launcher's daemon refuses a
-# pi-legion that declares another daemon API contract, so the pane's two plugins are packed from a
-# tree of the launcher's commit (plugin_tree), on the launcher's .omp-pin, never from the label's
-# checkout: the tree holds the label checkout's skills/ and the label's own change to the `legion`
-# tool's text, which must apply or the profile fails. Every role prompt, skill and control still
-# comes from the label. built-from names the launcher's commit (plugin-launcher) and the sha256 of
-# the change applied (plugin-tool-text, `none` for no change). Every other profile packs the
-# label checkout's own plugins.
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans

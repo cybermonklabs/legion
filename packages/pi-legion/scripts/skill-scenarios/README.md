@@ -101,6 +101,6 @@ launcher's commit in two ways:
   profile build fails and names the file.
 
 The role prompts, skills and controls still come from the label. The label's `built-from` records
-`plugin-launcher <launcher commit>` and `plugin-tool-text <sha256 of the applied patch>`, or
-`none` when the label changes neither file. A profile built without `--launcher` packs the label
-checkout's own plugins.
+`plugin-launcher <launcher commit> parents=<its parents>` and
+`plugin-tool-text <sha256 of the applied patch>`, or `none` when the label changes neither file. A
+profile built without `--launcher` packs the label checkout's own plugins.
