@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
 // roomAllowance is what a room in use may hold beyond the bytes its writes add to the store: the
@@ -66,7 +66,7 @@ func TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound(t *testing.T) {
 	unanchored := measureRoom(t, agent)
 	quotes := agent.anchorQuotes(anchors)
 	for index, quote := range quotes {
-		agent.anchoredComment(quote, fmt.Sprintf("Anchored comment %d: %s", index, docstest.SpecSentence(agent.r, 20)))
+		agent.anchoredComment(quote, fmt.Sprintf("Anchored comment %d: %s", index, crafted.SpecSentence(agent.r, 20)))
 	}
 	opened := measureRoom(t, agent)
 	for range anchored {
@@ -92,7 +92,7 @@ func TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound(t *testing.T) {
 	const writes = 400
 	agent, start := newLoadAgent(t)
 	for seed := range 4 {
-		agent.roots = append(agent.roots, agent.anchoredComment(agent.randomQuote(), fmt.Sprintf("Seed comment %d: %s", seed, docstest.SpecSentence(agent.r, 25))))
+		agent.roots = append(agent.roots, agent.anchoredComment(agent.randomQuote(), fmt.Sprintf("Seed comment %d: %s", seed, crafted.SpecSentence(agent.r, 25))))
 	}
 	base := measureRoom(t, agent)
 	mix := []struct {
@@ -114,7 +114,7 @@ func TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound(t *testing.T) {
 		case "comment":
 			// A plain comment writes no document.
 		case "anchored":
-			agent.anchoredComment(agent.randomQuote(), "lt line comment: "+docstest.SpecSentence(agent.r, 20))
+			agent.anchoredComment(agent.randomQuote(), "lt line comment: "+crafted.SpecSentence(agent.r, 20))
 		case "reply":
 			if agent.r.Float64() >= 0.77 {
 				pick = "reply to a plain root" // which writes no document
@@ -162,7 +162,7 @@ func newLoadAgent(t *testing.T) (*loadAgent, time.Time) {
 	service, artifactID := newTestService(t)
 	service.srv.RoomIdleTimeout = time.Hour
 	r := rand.New(rand.NewPCG(715, 1))
-	spec, quotes, paragraphs := docstest.LoadSpec(r, "LOAD-1", 25_000)
+	spec, quotes, paragraphs := crafted.LoadSpec(r, "LOAD-1", 25_000)
 	seedServiceText(t, service, artifactID, spec)
 	t.Logf("spec bytes=%d requirement quotes=%d prose paragraphs=%d", len(spec), len(quotes), len(paragraphs))
 	return &loadAgent{
@@ -246,7 +246,7 @@ func (a *loadAgent) anchoredComment(quote, body string) *loadThread {
 // replies included.
 func (a *loadAgent) reply(root *loadThread) {
 	a.t.Helper()
-	root.replies = append(root.replies, MarkReply{By: ActorRef(a.actor), Text: "lt reply: " + docstest.SpecSentence(a.r, 20), At: time.Now().UTC().Format(time.RFC3339Nano)})
+	root.replies = append(root.replies, MarkReply{By: ActorRef(a.actor), Text: "lt reply: " + crafted.SpecSentence(a.r, 20), At: time.Now().UTC().Format(time.RFC3339Nano)})
 	if err := joinedProjectMark(a.service, a.artifactID, root.id, MarkRecord{
 		Kind: "comment", By: ActorRef(a.actor), CreatedAt: root.at, Text: root.body, Replies: root.replies,
 	}, a.actor); err != nil {
