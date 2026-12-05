@@ -92,16 +92,6 @@ func readCaptured(t *testing.T, name string) captured {
 	return answer
 }
 
-// fieldOf is the value of the top-level field name of the JSON object body, nil where it has none.
-func fieldOf(t *testing.T, body []byte, name string) any {
-	t.Helper()
-	var object map[string]any
-	if err := json.Unmarshal(body, &object); err != nil {
-		t.Fatalf("decode %s: %v", body, err)
-	}
-	return object[name]
-}
-
 // valueAt is the value at path in the JSON body, whose steps, joined by `.`, are the names of
 // object fields and the numbers of array items, nil where the body holds none.
 func valueAt(t *testing.T, body []byte, path string) any {
@@ -591,7 +581,7 @@ func TestTheFakeRefusesARefOrShaThatIsNoNameGitHubTakes(t *testing.T) {
 			if status != row.status {
 				t.Fatalf("%s %s = %d %s, want %d", row.method, row.path, status, body, row.status)
 			}
-			if message := fieldOf(t, []byte(body), "message"); message != row.message {
+			if message := valueAt(t, []byte(body), "message"); message != row.message {
 				t.Errorf("%s %s answered the message %v, want %q", row.method, row.path, message, row.message)
 			}
 		})
