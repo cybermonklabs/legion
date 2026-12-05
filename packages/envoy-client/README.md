@@ -2454,3 +2454,21 @@ output names the ask, its issue, the person and the session Dispatch recorded, a
 the text of the answer it holds. AskGate reviews the call, and the CLI asks for its marker
 (`gatedWrite`, `src/askgate-marker.ts`), as for a comment; `dispatch api` refuses a POST to the
 answer route in such a session and names `dispatch answer`.
+
+## Accepted user-turn write receipts
+
+`acceptMessageDelivery(id, attempt, {actor}, {writeReceipt: "required", beforeFirstSend?})` preserves the deployed JSON body.
+The options object requests native write confirmation with the declared `write_receipt=required` query parameter.
+Omitting that option keeps legacy acceptance.
+`recoverMessageDelivery(id, attempt, {actor}, {beforeFirstSend?})` reads an existing acceptance by the same session through `POST .../recover`; it cannot spend an unaccepted attempt.
+`confirmMessageDeliveryWritten(id, attempt, {actor})` records positive native transcript evidence through `POST .../written`, not queue success.
+The guard runs after credential trade and before the first acceptance or recovery POST.
+
+The optional response fields are `write_receipt` (`pending`, `written`, or `unconfirmed`) and `written_at`.
+An acceptance or recovery also returns optional `answered=true` for a stored reply, host failure or explicit withdrawal.
+Hosts must not inject that attempt as another turn.
+Old server responses without these fields remain valid.
+An old server ignores the added required-accept parameter and retains its previous acceptance behavior; the new recovery and confirmation endpoints return 404 and never fall back to accept.
+The client validates receipt values when a server supplies them.
+A stored reply, host failure or withdrawal stays authoritative over receipt recovery and expiry without erasing independent receipt evidence.
+

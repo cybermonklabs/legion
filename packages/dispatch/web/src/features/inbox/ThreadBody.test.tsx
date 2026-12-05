@@ -12,6 +12,7 @@ import type {
   Comment,
   IssueDetails,
   Message,
+  MessageDelivery,
   MessageRead,
   MyReplyRow,
   MyReplyThreadRow,
@@ -333,6 +334,105 @@ test("a reply the session took as a user turn says so and links the live view", 
   expect(note.textContent).toBe("Taken as a turn of the live conversation.");
   const live = screen.getByRole("link", { name: "Live view" });
   expect(live.getAttribute("href")).toBe("/agents/planner/live");
+  expect(screen.queryByText(/Not delivered:/)).toBeNull();
+});
+
+for (const [receipt, earlierWritten] of [
+  ["pending", false],
+  ["unconfirmed", false],
+  ["written", false],
+  ["pending", true],
+  ["unconfirmed", true],
+] as const) {
+  test(`Inbox shows a native ${receipt} outcome without inventing a transcript write${earlierWritten ? " despite an earlier written attempt" : ""}`, async () => {
+    const latest: MessageDelivery = {
+      accepted_as: "user_turn",
+      accepted_at: "2026-10-12T01:00:05Z",
+      attempt: earlierWritten ? 2 : 1,
+      created_at: "2026-10-12T01:00:01Z",
+      delivery: "steer",
+      duplicate: false,
+      envelope_id: "envelope-1",
+      error: receipt === "unconfirmed" ? "not confirmed" : null,
+      message_id: "message-1",
+      reply_id: null,
+      requested_by: null,
+      session_id: "planner",
+      state: receipt === "unconfirmed" ? "failed" : "sent",
+      write_receipt: receipt,
+    };
+    spy("listAgents", [session]);
+    spy("listAgentMessages", [
+      {
+        message: message("message-1", "Have a look at the build", {
+          deliveries: [
+            ...(earlierWritten
+              ? [
+                  {
+                    ...latest,
+                    attempt: 1,
+                    state: "sent",
+                    error: null,
+                    write_receipt: "written",
+                  } as const,
+                ]
+              : []),
+            latest,
+          ],
+        }),
+        replies: [],
+      } satisfies MessageRead,
+    ]);
+    renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+    const body = await screen.findByTestId("inbox-thread-agent");
+    if (receipt === "written") {
+      expect(await within(body).findByTestId("agent-reply-accepted")).toBeInTheDocument();
+    } else {
+      await within(body).findByText(
+        receipt === "pending" ? /Waiting for the session to confirm/ : /Not delivered:/
+      );
+      expect(within(body).queryByTestId("agent-reply-accepted")).toBeNull();
+    }
+    if (receipt === "unconfirmed") {
+      expect(body).toHaveTextContent(/may still arrive if the session resumes/);
+      expect(body).not.toHaveTextContent(/session answered with an error/i);
+      expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull();
+    }
+  });
+}
+
+test("Inbox shows a failed no-envelope pending receipt instead of Waiting and keeps the new-message composer", async () => {
+  const error = "The session did not answer the listener.";
+  spy("listAgents", [session]);
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Have a look at the build", {
+        deliveries: [
+          {
+            ...messageDeliveryFields(),
+            accepted_as: "user_turn",
+            attempt: 1,
+            created_at: "2026-10-12T01:00:01Z",
+            delivery: "steer",
+            envelope_id: null,
+            error,
+            message_id: "message-1",
+            reply_id: null,
+            session_id: "planner",
+            state: "failed",
+            write_receipt: "pending",
+          },
+        ],
+      }),
+      replies: [],
+    } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const body = await screen.findByTestId("inbox-thread-agent");
+  expect(await within(body).findByText(/^Failed:/)).toHaveTextContent(error);
+  expect(within(body).queryByText(/Waiting for|Delivered to/)).toBeNull();
+  expect(within(body).queryByTestId("agent-reply-accepted")).toBeNull();
+  expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull();
 });
 
 test("a reply a stop withdrew says so in place of the taken-as-a-turn line", async () => {

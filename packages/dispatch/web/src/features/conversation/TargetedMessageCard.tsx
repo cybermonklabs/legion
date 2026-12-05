@@ -1,7 +1,4 @@
-import {
-  DELETED_POST_DELIVERY_ERROR,
-  type DeliveryAttemptState,
-} from "@legion/contracts/dispatch-api-constants";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
 import type { Actor, Agent, MessageDeliveryMode } from "../../api/types";
@@ -17,11 +14,15 @@ import type { PostDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import type { DwellRef } from "../shell/useDwell";
 import {
+  acceptedAsUserTurn,
+  attemptOutcome,
+  type DeliveryOutcome,
   duplicateText,
   endedByDeleteText,
   failureGuidance,
   isSafeRetry,
   MODE_LABELS,
+  nativeWriteNotice,
   queuedParts,
   resendable,
   withGuidance,
@@ -56,30 +57,14 @@ export function capabilitiesForTarget(
   return undefined;
 }
 
-export interface TargetedMessageAttempt {
-  /** The session took this attempt's message as its user's own turn and told Dispatch so: it
-   *  answers in its own conversation, so no Dispatch reply is awaited. */
-  readonly acceptedAs?: "user_turn" | null;
+export interface TargetedMessageAttempt extends DeliveryOutcome {
+  readonly writtenAt?: string | null;
   readonly attempt: number;
-  /** The session answered this attempt with an error (`DeliveryOutcome.answeredWithError`). */
-  readonly answeredWithError?: boolean;
-  readonly createdAt: string;
   readonly delivery: MessageDeliveryMode;
-  /** The listener already held this message, so this attempt reached it and changed nothing. */
-  readonly duplicate?: boolean;
   readonly error?: string | null;
-  readonly state: DeliveryAttemptState;
   /** The session this attempt reached (an agent part, so it is drawn by `AgentName`), else the
    *  address it was aimed at; a role address is text. */
   readonly targetName?: AgentPart;
-  readonly withdrawnAt?: string | null;
-}
-
-/** Whether the session took a targeted message as its user's own turn: its latest attempt says
- *  so, as the session recorded it with Dispatch. Such a message has nothing to retry, and that
- *  outranks a `failed` the send recorded afterwards, since the session already said it took it. */
-export function takenAsUserTurn(deliveries: readonly TargetedMessageAttempt[]): boolean {
-  return deliveries.at(-1)?.acceptedAs === "user_turn";
 }
 
 /** What a failed attempt's line says: that the post's delete ended it, where it carries the
@@ -114,14 +99,18 @@ function deliveryHeadline(
 ): { parts: AgentPart[]; asking: boolean } {
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
-  if (delivery?.withdrawnAt != null) return { parts: [WITHDRAWN], asking: false };
-  if (delivery?.acceptedAs === "user_turn") {
+  const outcome = attemptOutcome(delivery);
+  if (outcome === "withdrawn") return { parts: [WITHDRAWN], asking: false };
+  if (outcome === "answered") return { parts: ["Answered"], asking: false };
+  if ((outcome === "legacy-accepted" || outcome === "written") && delivery !== undefined) {
     return {
       parts: ["Delivered to ", targetName, `'s conversation (${MODE_LABELS[delivery.delivery]})`],
       asking: false,
     };
   }
-  if (delivery?.state === "failed") {
+  const notice = nativeWriteNotice(outcome);
+  if (notice !== undefined) return { parts: [notice], asking: false };
+  if (outcome === "refused" && delivery !== undefined) {
     const cause = failedText(delivery);
     // Each sentence names a control in the retry row, so it is said only while that row is shown.
     const guidance = retryRow ? failureGuidance(delivery, "card") : undefined;
@@ -133,9 +122,9 @@ function deliveryHeadline(
   // A queued attempt is read before a pending one, a BTW's wait and a duplicate: the listener
   // took the message for a session that is not running, and that is the fact a person acts on,
   // whatever mode it went in.
-  if (delivery?.state === "queued") return { parts: queuedParts(targetName), asking: false };
+  if (outcome === "queued") return { parts: queuedParts(targetName), asking: false };
   const mode = delivery?.delivery ?? "steer";
-  if (delivery?.state === "pending")
+  if (outcome === "sending")
     return { parts: ["Sending to ", targetName, ` (${MODE_LABELS[mode]})`], asking: false };
   if (mode === "btw") {
     return { parts: ["Asking ", targetName, ` (${MODE_LABELS.btw}) ·`], asking: true };
@@ -148,12 +137,12 @@ function deliveryHeadline(
  *  a later role hand-off does not change. An earlier attempt is never what Retry re-sends, so it
  *  never carries the safe-retry promise. */
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
-  if (attempt.withdrawnAt != null) return [WITHDRAWN];
   const reached = attempt.targetName ?? targetName;
-  if (attempt.state === "failed") return [failedText(attempt)];
-  if (attempt.state === "queued") return queuedParts(reached);
+  const outcome = attemptOutcome(attempt);
+  if (outcome !== "sent" && outcome !== "sending" && outcome !== "none")
+    return deliveryHeadline(undefined, attempt, reached, false).parts;
   if (attempt.duplicate === true) return [duplicateText];
-  const verb = attempt.state === "pending" ? "Sending" : "Sent";
+  const verb = outcome === "sending" ? "Sending" : "Sent";
   return [`${verb} to `, reached, ` (${MODE_LABELS[attempt.delivery]})`];
 }
 
@@ -228,6 +217,9 @@ export function DeliveryRetry({
   retrying: boolean;
   targetName: AgentPart;
 }): ReactNode {
+  // Another mode cannot bypass the one accepted attempt per stored message. The normal
+  // composer remains available for a new message.
+  if (latest !== undefined && acceptedAsUserTurn([latest])) return null;
   const mode = latest?.delivery ?? "steer";
   const sameModeRetry = latest !== undefined && isSafeRetry(latest);
   const supports: Record<MessageDeliveryMode, boolean> = {
@@ -347,7 +339,7 @@ export function TargetedMessageCard({
 }: TargetedMessageCardProps): ReactNode {
   // Narrowed once, so the render below needs no second test of the same condition.
   const retry =
-    answeredBy === undefined && !takenAsUserTurn(deliveries) && resendable(deleted)
+    answeredBy === undefined && !acceptedAsUserTurn(deliveries) && resendable(deleted)
       ? onRetry
       : undefined;
   return (

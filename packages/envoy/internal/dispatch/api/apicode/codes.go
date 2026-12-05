@@ -760,6 +760,11 @@ var (
 	// APIV1Ended is a /api/v1 path once the deployment's end of /api/v1 has passed (R3.4).
 	APIV1Ended = v1Only("API_V1_ENDED", http.StatusGone)
 
+	// RecoverNoAcceptance means the calling session has no stored acceptance of the attempt
+	// named by POST /api/v1/messages/{id}/deliveries/{attempt}/recover.
+	// Another accepted attempt remains AcceptAlreadyAccepted.
+	RecoverNoAcceptance = v1Only("RECOVER_NO_ACCEPTANCE", http.StatusConflict)
+
 	// The refusals of a read at a past time that answers as_of, which only a /api/v1 route is:
 	// /api/v2 stands at main's freeze
 	// (dispatch://INFRA-4071/spec R2). InvalidAsOf is an as_of the gate cannot read, one sent more

@@ -333,7 +333,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return withdrawn, counts, nil
 	}
 	updated, err := tx.Exec(ctx, `
-		update message_deliveries d set withdrawn_at = now()
+		update message_deliveries d set withdrawn_at = now(), write_receipt_due_at = null
 		from unnest($1::uuid[], $2::int[]) as wanted(id, attempt)
 		where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
 	`, changeIDs, attempts)

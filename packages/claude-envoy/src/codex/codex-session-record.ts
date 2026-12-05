@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process"
-import { readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
+import { readdirSync, readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
 import { mkdir, readFile, rename, utimes, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { z } from "zod"
 import { processExists } from "../session-identity"
 import { pruneStateDirectory } from "../session-state"
+import { latestTurnCwd } from "./codex-transcript"
 
 /**
  * How the Codex plugin's MCP server learns which session it serves.
@@ -232,15 +233,89 @@ export function recordOfProcess(record: CodexSessionRecord, pid: number): boolea
  * of them with Envoy; `dispatch` still acts as the thread that calls it.
  */
 export function sharedAppServer(pid: number): boolean {
-  let argv: string[]
+  const argv = codexArguments(pid)
+  return argv !== undefined && SHARED_SUBCOMMANDS.has(codexSubcommand(argv.slice(1)) ?? "")
+}
+
+/** The arguments the `codex` process `pid` runs with; undefined where neither `/proc` nor `ps`
+ *  names them, which tells nothing about the session and so admits nothing. */
+export function codexArguments(pid: number): string[] | undefined {
   try {
-    argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
   } catch {
     const ps = spawnSync("ps", ["-o", "args=", "-p", String(pid)], PS_OPTIONS)
-    if (ps.status !== 0) return false
-    argv = ps.stdout.trim().split(/\s+/)
+    if (ps.status !== 0) return undefined
+    return ps.stdout.trim().split(/\s+/)
   }
-  return SHARED_SUBCOMMANDS.has(codexSubcommand(argv.slice(1)) ?? "")
+}
+
+/**
+ * The transcript the `codex` process `pid` has open, read from the files it holds
+ * (`/proc/<pid>/fd`): the session a terminal continues, whichever way the person reached it
+ * (`resume <thread id>`, `resume --last`, or the picker). A terminal that has started no session
+ * holds no transcript open, and one holding several (a `/new` in flight) names no single session,
+ * so both answer undefined. Measured on Codex CLI 0.154.0.
+ */
+export function openTranscript(pid: number): string | undefined {
+  let names: string[]
+  try {
+    names = readdirSync(`/proc/${pid}/fd`)
+  } catch {
+    return undefined
+  }
+  const open = new Set<string>()
+  for (const name of names) {
+    let path: string
+    try {
+      path = readlinkSync(`/proc/${pid}/fd/${name}`)
+    } catch {
+      continue
+    }
+    if (ROLLOUT_PATH.test(path)) open.add(path)
+  }
+  const [only] = [...open]
+  return open.size === 1 ? only : undefined
+}
+
+/** A session's transcript as Codex names it: `sessions/<yyyy>/<mm>/<dd>/rollout-<time>-<id>.jsonl`. */
+const ROLLOUT_PATH =
+  /\/sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-[\d-]+T[\d-]+-([0-9a-fA-F-]{36})\.jsonl$/
+
+/**
+ * The record of the session the `codex` process `pid` already runs, built from the transcript it
+ * holds open. Codex runs no `SessionStart` hook until the person's next prompt (measured on
+ * 0.154.0), so without this a resumed terminal registers nothing and a Send accepted before the
+ * stop waits for a prompt that may never come. Undefined where the process holds no single
+ * transcript open, or where its identity or working directory cannot be read.
+ */
+export async function resumedSessionRecord(
+  pid: number,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<CodexSessionRecord | undefined> {
+  const transcript = openTranscript(pid)
+  const started = processStarted(pid)
+  const sessionId = transcript === undefined ? null : ROLLOUT_PATH.exec(transcript)?.[1]
+  if (transcript === undefined || started === undefined || !sessionId) return undefined
+  const cwd = (await latestTurnCwd(transcript)) ?? processWorkingDirectory(pid)
+  if (cwd === undefined) return undefined
+  return {
+    session_id: sessionId,
+    transcript_path: transcript,
+    codex_home: codexHome(env),
+    cwd,
+    source: "resume",
+    codex_executable: codexExecutable(pid) ?? null,
+    codex_started: started,
+  }
+}
+
+/** The directory process `pid` runs in; undefined where it cannot be read. */
+function processWorkingDirectory(pid: number): string | undefined {
+  try {
+    return readlinkSync(`/proc/${pid}/cwd`)
+  } catch {
+    return undefined
+  }
 }
 
 /** The subcommands that run several sessions in one process: `app-server` (the daemon `codex agents`
@@ -249,7 +324,7 @@ export function sharedAppServer(pid: number): boolean {
 const SHARED_SUBCOMMANDS = new Set(["agents", "app-server"])
 
 /** The options of `codex` that take a value as the next argument (`codex --help`, 0.154.0). */
-const VALUE_OPTIONS = new Set([
+export const VALUE_OPTIONS = new Set([
   "-c",
   "--config",
   "--enable",

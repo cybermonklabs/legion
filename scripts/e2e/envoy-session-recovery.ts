@@ -1,0 +1,684 @@
+// Manual real-stack proof. Only the model and HTTP fault boundaries are fixtures.
+// Neither requests, credentials, process environments nor transcript text are printed.
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
+import type {
+  BrowserContext,
+  BrowserType,
+} from "../../packages/dispatch/node_modules/@playwright/test";
+import { ownMessages } from "../../packages/pi-shared/test/omp-harness";
+import { until as waitFor } from "../../packages/test-fixtures/src/wait";
+import { claudeRecovery } from "./lib/session-recovery-cc";
+import {
+  codexAdmission,
+  type HttpObservation,
+  type ServedCodex,
+} from "./lib/session-recovery-codex";
+import {
+  type Attempt,
+  type Gate,
+  hostProof,
+  type OwnedProcess,
+  type Release,
+  recoveryWindows,
+  requireCondition,
+  type SessionProcess,
+  type Stored,
+} from "./lib/session-recovery-host";
+import { piRecovery } from "./lib/session-recovery-pi";
+
+const [mode, selection = "all", ...extra] = process.argv.slice(2);
+if (
+  mode !== "head" ||
+  !["all", "silent-command", "command-completion", "codex-admission"].includes(selection) ||
+  extra.length > 0
+)
+  throw new Error(
+    "usage: bun scripts/e2e/envoy-session-recovery.ts head [all|silent-command|command-completion|codex-admission]"
+  );
+const runsCodex = selection === "all" || selection === "codex-admission";
+const codexExecutable = process.env.LEGION_TEST_CODEX;
+if (runsCodex && (!codexExecutable?.startsWith("/") || !existsSync(codexExecutable)))
+  throw new Error("LEGION_TEST_CODEX must name the published absolute Codex 0.154.0 executable");
+const root = resolve(import.meta.dir, "../..");
+const temporary = process.env.TMPDIR;
+const upstream = process.env.ANTHROPIC_BASE_URL;
+if (!temporary || !upstream || !process.env.LEGION_TEST_PG_DSN)
+  throw new Error("TMPDIR, ANTHROPIC_BASE_URL and the pod's LEGION_TEST_PG_DSN are required");
+const omp = process.env.SESSION_DELIVERY_OMP ?? "/opt/omp/bin/omp";
+if (!omp.startsWith("/") || !existsSync(omp))
+  throw new Error("SESSION_DELIVERY_OMP must name the real absolute Oh My Pi executable");
+// One guard for the complete manual proof; the receipt deadline remains the server's setting.
+process.env.LEGION_PROOF_DEADLINE_MS ??= String(Date.now() + 60 * 60_000);
+const evidence = mkdtempSync(join(temporary, "sr-head-"));
+const events = openSync(join(evidence, "proof.jsonl"), "a", 0o600);
+const emit = (record: object) => {
+  const line = `${JSON.stringify({ at: Date.now(), ...record })}\n`;
+  writeSync(events, line);
+  process.stdout.write(line);
+};
+const processStart = (pid: number): string | undefined => {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+    return fields[0] === "Z" ? undefined : fields[19];
+  } catch {
+    return undefined;
+  }
+};
+const recordProcess = (pid: number): OwnedProcess => {
+  const start = processStart(pid);
+  if (!start) throw new Error(`owned process ${pid} exited before its start was recorded`);
+  return { pid, start };
+};
+const alive = (owned: OwnedProcess): boolean => processStart(owned.pid) === owned.start;
+const stopGroup = async (owned: OwnedProcess, signal: "SIGTERM" | "SIGKILL") => {
+  if (!alive(owned)) return;
+  const stopped = Bun.spawn(
+    [
+      "bash",
+      "-c",
+      `cd -- "$LEGION_WORKSPACE" && . "$1"
+pid=$2
+start=$3
+signal=$4
+started_at[$pid]=$start
+[ "$(proc_start "$pid")" = "$start" ] || exit 0
+if [ "$(proc_group "$pid")" = "$pid" ]; then
+  signal_group "$pid" "$signal"
+else
+  freeze_if "$pid" "$start" "$signal" || true
+fi`,
+      "recovery-signal",
+      join(root, "scripts/e2e/lib/process-tree.sh"),
+      String(owned.pid),
+      owned.start,
+      signal.slice(3),
+    ],
+    {
+      cwd: root,
+      env: { ...process.env, LEGION_WORKSPACE: root },
+      stdout: "ignore",
+      stderr: "inherit",
+    }
+  );
+  if ((await stopped.exited) !== 0)
+    throw new Error(`recorded process signal failed for PID ${owned.pid} start ${owned.start}`);
+  await waitFor(`the actual session process ${owned.pid} to exit`, () => !alive(owned));
+  emit({ kind: "process-ended", pid: owned.pid, start: owned.start, signal });
+};
+const modelHolds = new Map<string, Release>();
+const ownedProcesses = new Map<number, OwnedProcess>();
+const holds = new Set<Gate>();
+const inputs: number[] = [];
+const originals = new Map<string, string>();
+const failures: unknown[] = [];
+const fixtureClosers = new Set<() => Promise<void>>();
+let context: BrowserContext | undefined;
+let closeBus: (() => Promise<void>) | undefined;
+let stopModel: (() => Promise<void>) | undefined;
+let stopProxy: (() => Promise<void>) | undefined;
+let stopHarness: (() => Promise<void>) | undefined;
+
+try {
+  emit({ kind: "starting", mode, selection, evidence });
+  const stack = join(evidence, "stack");
+  mkdirSync(stack);
+  for (const directory of ["model-events", "cache", "screenshots"])
+    mkdirSync(join(evidence, directory));
+  // Claude's deferred MCP tools need ToolSearch during setup. Later steps answer locally.
+  const model = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const text = await request.text();
+      type Block = { type: string; text?: string };
+      const parsed = JSON.parse(text || "{}");
+      const messages = ownMessages(parsed) as { role: string; content: string | Block[] }[];
+      let input = "";
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i];
+        if (message.role !== "user") continue;
+        if (typeof message.content === "string") {
+          input = message.content;
+          break;
+        }
+        if (message.content.some((block: Block) => block.type === "tool_result")) continue;
+        input = message.content
+          .filter((block: Block) => block.type === "text")
+          .map((block: Block) => block.text ?? "")
+          .join("\n");
+        if (input) break;
+      }
+      if (
+        /Call (\w+) with topics (\[[^\n]*?\])\. Then call (\w+) with role "([^"]+)"\./.test(input)
+      ) {
+        const headers = new Headers(request.headers);
+        for (const name of ["host", "content-length", "connection", "accept-encoding"])
+          headers.delete(name);
+        const answer = await fetch(upstream.replace(/\/$/, "") + url.pathname + url.search, {
+          method: request.method,
+          headers,
+          body: text,
+        });
+        const outgoing = new Headers(answer.headers);
+        for (const name of ["content-encoding", "content-length", "transfer-encoding"])
+          outgoing.delete(name);
+        return new Response(answer.body, { status: answer.status, headers: outgoing });
+      }
+      if (url.pathname === "/v1/messages/count_tokens") return Response.json({ input_tokens: 5 });
+      if (url.pathname !== "/v1/messages") return new Response(null, { status: 404 });
+      const marker = /hold-evidence-([a-z0-9-]+)/.exec(input)?.[1];
+      if (marker && !existsSync(join(evidence, "model-events", `${marker}.ended`))) {
+        let hold = modelHolds.get(marker);
+        if (!hold) {
+          hold = Promise.withResolvers<void>();
+          modelHolds.set(marker, hold);
+          writeFileSync(join(evidence, "model-events", `${marker}.started`), `${Date.now()}\n`);
+        }
+        await hold.promise;
+        writeFileSync(join(evidence, "model-events", `${marker}.ended`), `${Date.now()}\n`);
+      }
+      const id = `msg_${crypto.randomUUID()}`;
+      const response = [
+        {
+          type: "message_start",
+          message: {
+            id,
+            type: "message",
+            role: "assistant",
+            model: parsed.model,
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 5, output_tokens: 1 },
+          },
+        },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+        { type: "content_block_stop", index: 0 },
+        {
+          type: "message_delta",
+          delta: { stop_reason: "end_turn", stop_sequence: null },
+          usage: { output_tokens: 1 },
+        },
+        { type: "message_stop" },
+      ];
+      return new Response(
+        response
+          .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+          .join(""),
+        { headers: { "Content-Type": "text/event-stream" } }
+      );
+    },
+  });
+  stopModel = () => model.stop(true);
+  // Drop only --no-ui, not a host/plugin argument; bake the real executable into isolated_exec.
+  const wrapper = join(evidence, "omp-ui");
+  writeFileSync(
+    wrapper,
+    `#!/usr/bin/env bash\nargs=()\nfor arg in "$@"; do [[ "$arg" == --no-ui ]] || args+=("$arg"); done\nexec '${omp.replaceAll("'", "'\\''")}' "\${args[@]}"\n`,
+    { mode: 0o700 }
+  );
+  // The run's heartbeat, which the stack's sessions beat at and the recovery windows wait in.
+  const heartbeatMs = 1000;
+  const harness = Bun.spawn(
+    [
+      "setsid",
+      "bash",
+      "-c",
+      'cd -- "$LEGION_WORKSPACE" && exec bash scripts/e2e/envoy-session-delivery.sh --serve',
+    ],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        LEGION_WORKSPACE: root,
+        GOMAXPROCS: "2",
+        GOCACHE: process.env.GOCACHE ?? join(evidence, "cache/go-build"),
+        GOMODCACHE: process.env.GOMODCACHE ?? join(evidence, "cache/go-mod"),
+        BUN_INSTALL_CACHE_DIR: process.env.BUN_INSTALL_CACHE_DIR ?? join(evidence, "cache/bun"),
+        SESSION_DELIVERY_EVIDENCE_DIR: stack,
+        SESSION_DELIVERY_OMP: wrapper,
+        SESSION_DELIVERY_HEARTBEAT_MS: String(heartbeatMs),
+        SESSION_DELIVERY_LIVE_WINDOW: "10s",
+        SESSION_DELIVERY_GONE_HORIZON: "30s",
+        SESSION_DELIVERY_REAP_INTERVAL: "1s",
+        ANTHROPIC_BASE_URL: model.url.origin,
+      },
+      stdout: Bun.file(join(evidence, "stack.log")),
+      stderr: Bun.file(join(evidence, "stack-stderr.log")),
+    }
+  );
+  const harnessProcess = recordProcess(harness.pid);
+  stopHarness = async () => {
+    if (harness.exitCode === null) await stopGroup(harnessProcess, "SIGTERM");
+    await harness.exited;
+  };
+  emit({ kind: "process-owned", role: "stack", ...harnessProcess });
+  let dispatch = "";
+  const getThread = async (id: string): Promise<{ message: Stored; replies: Stored[] }> => {
+    const answer = await fetch(`${dispatch}/api/v1/messages/${id}`, {
+      headers: { "X-Dispatch-User": "live-delivery" },
+    });
+    if (!answer.ok) throw new Error(`stored thread read returned ${answer.status}`);
+    return answer.json();
+  };
+  const latest = async (id: string): Promise<Attempt> => {
+    const thread = await getThread(id);
+    const row = [thread.message, ...(thread.replies ?? [])]
+      .find((message) => message.id === id)
+      ?.deliveries?.at(-1);
+    if (!row) throw new Error(`no stored delivery for ${id}`);
+    return row;
+  };
+  // Capture only this rig's real processes. Their environments are never logged.
+  const processFor = (owned: OwnedProcess, host: "pi" | "cc"): SessionProcess => {
+    const { pid, start } = owned;
+    if (!Number.isInteger(pid) || pid <= 1 || !/^\d+$/.test(start) || !alive(owned))
+      throw new Error(`the recorded ${host} process has ended or changed identity`);
+    const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+    const belongs =
+      host === "pi"
+        ? argv.includes("--session-dir") && argv.includes(join(stack, "sessions/pi/sessions"))
+        : argv.includes("claude-bridge") &&
+          argv.includes(join(stack, "sessions/cc/config/mcp.json"));
+    if (!belongs || !alive(owned))
+      throw new Error(`the recorded ${host} process is not this rig's child`);
+    const env = Object.fromEntries(
+      readFileSync(`/proc/${pid}/environ`, "utf8")
+        .split("\0")
+        .filter(Boolean)
+        .map((value) => {
+          const equal = value.indexOf("=");
+          return [value.slice(0, equal), value.slice(equal + 1)];
+        })
+    );
+    const current = { pid, start, argv, env, cwd: readlinkSync(`/proc/${pid}/cwd`) };
+    if (!alive(owned)) throw new Error(`the recorded ${host} process changed during capture`);
+    return current;
+  };
+  let gate: Gate | undefined;
+  const wire: HttpObservation[] = [];
+  const observe = (row: HttpObservation) => {
+    wire.push(row);
+    writeFileSync(join(evidence, "http.json"), JSON.stringify(wire));
+  };
+  // The delivery routes the proxy records: an attempt's accept, recover and written, and a reply.
+  const deliveryRoute =
+    /^\/api\/v1\/messages\/([0-9a-f-]{36})\/(?:deliveries\/\d+\/(accept|recover|written)|reply)$/;
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const body =
+        request.method === "GET" || request.method === "HEAD" ? undefined : await request.text();
+      const match = deliveryRoute.exec(url.pathname);
+      const kind = (match?.[2] ?? "reply") as HttpObservation["kind"];
+      if (match && request.method === "POST")
+        observe({
+          at: Date.now(),
+          kind,
+          phase: "request",
+          id: match[1],
+          receipt: url.searchParams.get("write_receipt"),
+        });
+      if (
+        match &&
+        request.method === "POST" &&
+        gate?.kind === kind &&
+        (kind === "reply" ||
+          !url.searchParams.has("write_receipt") ||
+          url.searchParams.get("write_receipt") === "required")
+      ) {
+        const held = gate;
+        gate = undefined;
+        held.id = match[1];
+        emit({ kind: "http-held", boundary: kind, id: match[1] });
+        await held.release.promise;
+        if (held.drop) {
+          observe({
+            at: Date.now(),
+            kind,
+            phase: "dropped",
+            id: match[1],
+            receipt: url.searchParams.get("write_receipt"),
+          });
+          return new Response(null, { status: 503 });
+        }
+      }
+      const answer = await fetch(new URL(url.pathname + url.search, dispatch), {
+        method: request.method,
+        headers: request.headers,
+        body,
+      });
+      // Dispatch answers a refusal with {code, error}; the record keeps the code alone.
+      const refusal = match && !answer.ok ? await answer.text() : undefined;
+      if (match) {
+        let code: unknown;
+        try {
+          code = refusal === undefined ? undefined : JSON.parse(refusal).code;
+        } catch {
+          // A body that is not JSON, such as a router's own error page, names no code.
+        }
+        observe({
+          at: Date.now(),
+          kind,
+          phase: "response",
+          id: match[1],
+          receipt: url.searchParams.get("write_receipt"),
+          status: answer.status,
+          ...(typeof code === "string" ? { code } : {}),
+        });
+      }
+      const headers = new Headers(answer.headers);
+      for (const name of ["content-encoding", "content-length", "transfer-encoding"])
+        headers.delete(name);
+      return new Response(refusal ?? answer.body, { status: answer.status, headers });
+    },
+  });
+  stopProxy = () => proxy.stop(true);
+  const arm = (kind: Gate["kind"], drop = kind === "reply") => {
+    if (gate) throw new Error("an HTTP gate is already armed");
+    gate = { kind, drop, release: Promise.withResolvers<void>() };
+    holds.add(gate);
+    return gate;
+  };
+  await waitFor("the owned harness's separate session and process group", () => {
+    if (!alive(harnessProcess))
+      throw new Error(`stack exited before isolation; evidence ${evidence}`);
+    const stat = readFileSync(`/proc/${harnessProcess.pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+    return fields[2] === String(harnessProcess.pid) && fields[3] === String(harnessProcess.pid);
+  });
+  await waitFor("the served stack (not merely an open port)", () => {
+    if (harness.exitCode !== null)
+      throw new Error(`stack exited ${harness.exitCode}; evidence ${evidence}`);
+    return existsSync(join(stack, "serve.json"));
+  });
+  const manifest = JSON.parse(readFileSync(join(stack, "serve.json"), "utf8")) as {
+    pi: OwnedProcess & { session: string };
+    cc: OwnedProcess & { session: string };
+  };
+  const initialProcesses = {
+    pi: processFor(manifest.pi, "pi"),
+    cc: processFor(manifest.cc, "cc"),
+  };
+  const configPaths = {
+    pi: join(stack, "sessions/pi/home/.config/legion/envoy.json"),
+    cc: join(stack, "sessions/cc/config/envoy.json"),
+  };
+  const configs = Object.fromEntries(
+    Object.entries(configPaths).map(([host, path]) => {
+      const text = readFileSync(path, "utf8");
+      originals.set(path, text);
+      return [host, JSON.parse(text)];
+    })
+  );
+  dispatch = configs.pi.dispatch.serverUrl;
+  requireCondition(
+    /^http:\/\/127\.0\.0\.1:\d+$/.test(dispatch),
+    "the stack must use a loopback Dispatch"
+  );
+  for (const host of ["pi", "cc"] as const) {
+    const path = configPaths[host];
+    writeFileSync(
+      `${path}.recovery`,
+      JSON.stringify({
+        ...configs[host],
+        dispatch: { ...configs[host].dispatch, serverUrl: proxy.url.origin },
+      }),
+      { mode: 0o600 }
+    );
+    renameSync(`${path}.recovery`, path);
+  }
+  const require = createRequire(join(root, "packages/dispatch/package.json"));
+  const { chromium } = require("@playwright/test") as { chromium: BrowserType };
+  const { connect } = require("nats");
+  const nats = await connect({ servers: configs.pi.envoy.natsUrls });
+  closeBus = nats.close.bind(nats);
+  const manager = await nats.jetstreamManager();
+  const drained = async (session: string) => {
+    const info = await manager.consumers.info("ENVOY_NOTIFICATIONS", `s-${session}`);
+    return info.num_ack_pending === 0 && info.num_pending === 0;
+  };
+  const profile = join(evidence, "chromium");
+  context = await chromium.launchPersistentContext(profile, {
+    executablePath: process.env.SESSION_RECOVERY_CHROMIUM ?? "/usr/local/bin/chromium",
+    args: ["--no-sandbox", "--remote-debugging-port=0"],
+    extraHTTPHeaders: { "X-Dispatch-User": "live-delivery" },
+  });
+  const page = await context.newPage();
+  const debugPort = Number(
+    readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]
+  );
+  if (!Number.isInteger(debugPort) || debugPort < 1) throw new Error("Chromium has no debug port");
+  emit({
+    kind: "stack-ready",
+    mode,
+    selection,
+    evidence,
+    dispatch,
+    listener: configs.pi.envoy.url,
+    config: configPaths.pi,
+    cdp: `http://127.0.0.1:${debugPort}`,
+    sessions: { pi: manifest.pi.session, cc: manifest.cc.session },
+  });
+  let generation = 0;
+  const launch = (initial: SessionProcess, argv: string[], host: "pi" | "cc") => {
+    const directory = join(evidence, `process-${host}-${++generation}`);
+    mkdirSync(directory);
+    const input = join(directory, "stdin");
+    requireCondition(Bun.spawnSync(["mkfifo", input]).exitCode === 0, "mkfifo failed");
+    const descriptor = openSync(input, "r+");
+    inputs.push(descriptor);
+    const output = join(directory, "rpc.log");
+    const child = Bun.spawn(["setsid", ...argv], {
+      cwd: initial.cwd,
+      env: initial.env,
+      stdin: descriptor,
+      stdout: Bun.file(output),
+      stderr: Bun.file(join(directory, "stderr.log")),
+    });
+    const owned = recordProcess(child.pid);
+    ownedProcesses.set(owned.pid, owned);
+    emit({ kind: "process-owned", host, ...owned });
+    return { owned, input, output };
+  };
+  const surface = { evidence, dispatch, page, emit, latest, getThread, alive, drained };
+  if (selection !== "codex-admission") {
+    const hosts = selection === "silent-command" ? (["pi"] as const) : (["cc", "pi"] as const);
+    for (const host of hosts) {
+      const proof = hostProof({
+        ...surface,
+        host,
+        stack,
+        initial: initialProcesses[host],
+        session: manifest[host].session,
+        listener: configs[host].envoy.url,
+        arm,
+        stopGroup,
+        capture: processFor,
+        launch,
+      });
+      if (host === "cc")
+        await claudeRecovery(proof, selection, {
+          held: (marker) => modelHolds.has(marker),
+          release: (marker) => modelHolds.get(marker)?.resolve(),
+        });
+      else await piRecovery(proof, selection);
+      if (selection === "all") await recoveryWindows(proof, wire, heartbeatMs);
+    }
+  }
+  if (runsCodex) {
+    const plugin = join(evidence, "codex-plugin");
+    const build = Bun.spawn(
+      [
+        "setsid",
+        process.execPath,
+        join(root, "packages/claude-envoy/scripts/build.ts"),
+        "--codex-out",
+        plugin,
+      ],
+      {
+        cwd: root,
+        env: process.env,
+        stdout: Bun.file(join(evidence, "codex-build.log")),
+        stderr: Bun.file(join(evidence, "codex-build-stderr.log")),
+      }
+    );
+    const owned = recordProcess(build.pid);
+    ownedProcesses.set(owned.pid, owned);
+    emit({ kind: "process-owned", role: "codex-build", ...owned });
+    requireCondition(
+      (await build.exited) === 0,
+      `current-head Codex plugin build failed; evidence ${evidence}`
+    );
+    for (const capability of ["missing", "disabled", "untrusted"] as const) {
+      const output = join(evidence, `codex-${capability}.jsonl`);
+      const fixture = Bun.spawn(
+        [
+          "setsid",
+          process.execPath,
+          join(root, "packages/claude-envoy/tests/codex-native-admission.ts"),
+          "--served",
+          capability,
+        ],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            LEGION_TEST_CODEX_PLUGIN: plugin,
+            LEGION_TEST_ENVOY_CONFIG: configPaths.pi,
+          },
+          stdin: "pipe",
+          stdout: Bun.file(output),
+          stderr: Bun.file(join(evidence, `codex-${capability}-stderr.log`)),
+        }
+      );
+      // The fixture alone owns its native host, terminal and model, including on setup failure.
+      const fixtureProcess = recordProcess(fixture.pid);
+      emit({ kind: "process-owned", role: "codex-fixture", capability, ...fixtureProcess });
+      let closed = false;
+      const close = async () => {
+        if (!closed) {
+          closed = true;
+          await fixture.stdin.end();
+        }
+        requireCondition(
+          (await fixture.exited) === 0,
+          `served ${capability} Codex fixture failed; evidence ${evidence}`
+        );
+      };
+      fixtureClosers.add(close);
+      const ready = await waitFor<ServedCodex | undefined>(
+        `the installed ${capability} Codex fixture`,
+        () => {
+          requireCondition(
+            alive(fixtureProcess),
+            `served ${capability} Codex setup exited; evidence ${evidence}`
+          );
+          return readFileSync(output, "utf8")
+            .split("\n")
+            .slice(0, -1)
+            .filter(Boolean)
+            .map((line) => JSON.parse(line))
+            .find((row) => row.kind === "served-codex-ready");
+        }
+      );
+      if (ready.capability !== capability)
+        throw new Error("the served Codex fixture has no matching ready record");
+      emit({ ...ready, kind: "codex-ready", controller: fixtureProcess });
+      await codexAdmission(surface, ready, wire, configs.pi.envoy.url);
+      await close();
+      fixtureClosers.delete(close);
+    }
+  }
+  await nats.close();
+  closeBus = undefined;
+  await context.close();
+  context = undefined;
+  if (selection !== "all") {
+    emit({ kind: "selected-scenario-passed", mode, scenario: selection, evidence });
+  } else {
+    const testName = "TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal";
+    const codex = Bun.spawn(
+      [
+        "setsid",
+        "bash",
+        "-c",
+        'cd -- "$LEGION_WORKSPACE" && cd -- "$LEGION_WORKSPACE/packages/envoy" && exec go test ./internal/dispatch/api -run "^$RECOVERY_TEST$" -count=1 -timeout=180s -v',
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          LEGION_WORKSPACE: root,
+          DISPATCH_TEST_DATABASE_URL: process.env.LEGION_TEST_PG_DSN,
+          RECOVERY_TEST: testName,
+          GOMAXPROCS: "1",
+          GOGC: "40",
+          GOMEMLIMIT: "768MiB",
+          GOFLAGS: "-p=1",
+          GOCACHE: process.env.GOCACHE ?? join(evidence, "cache/go-build"),
+          GOMODCACHE: process.env.GOMODCACHE ?? join(evidence, "cache/go-mod"),
+        },
+        stdout: Bun.file(join(evidence, "codex.log")),
+        stderr: Bun.file(join(evidence, "codex-stderr.log")),
+      }
+    );
+    const codexProcess = recordProcess(codex.pid);
+    ownedProcesses.set(codexProcess.pid, codexProcess);
+    emit({ kind: "process-owned", role: "codex-slash", ...codexProcess });
+    requireCondition((await codex.exited) === 0, `real Codex proof failed; evidence ${evidence}`);
+    requireCondition(
+      readFileSync(join(evidence, "codex.log"), "utf8").includes(`--- PASS: ${testName}`),
+      "the Codex check selected no test or did not pass"
+    );
+    emit({ kind: "all-scenarios-passed", mode, codex: testName, evidence });
+  }
+} catch (error) {
+  failures.push(error);
+} finally {
+  const cleanup = async (close: () => unknown) => {
+    try {
+      await close();
+    } catch (error) {
+      failures.push(error);
+    }
+  };
+  for (const held of holds) held.release.resolve();
+  for (const hold of modelHolds.values()) hold.resolve();
+  // A failed close must not skip the stack's service/database teardown or hide the proof error.
+  await cleanup(() => context?.close());
+  for (const close of fixtureClosers) await cleanup(close);
+  for (const owned of ownedProcesses.values()) await cleanup(() => stopGroup(owned, "SIGKILL"));
+  for (const descriptor of inputs) await cleanup(() => closeSync(descriptor));
+  for (const [path, original] of originals)
+    await cleanup(() => writeFileSync(path, original, { mode: 0o600 }));
+  await cleanup(() => closeBus?.());
+  await cleanup(() => stopHarness?.());
+  await cleanup(() => stopProxy?.());
+  await cleanup(() => stopModel?.());
+  await cleanup(() => emit({ kind: "evidence", path: evidence }));
+  await cleanup(() => closeSync(events));
+}
+if (failures.length === 1) throw failures[0];
+if (failures.length > 1)
+  throw new AggregateError(failures, "Native Send proof or cleanup failed", { cause: failures[0] });

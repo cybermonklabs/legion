@@ -27,11 +27,17 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
-import { type AcceptedUserTurnDelivery, acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
+import {
+  type AcceptedUserTurnDelivery,
+  acceptUserTurn,
+  recoverReservations,
+} from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
+  commandRecoveryReply,
   handledAttemptKey,
+  parseAttemptKey,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
 import type { ContentBlock } from "@legion/pi-shared/pi-types"
@@ -42,9 +48,8 @@ import type { ModSession } from "./mod-session"
 import type { UserTurnState } from "./user-turn-state"
 
 /**
- * How long a person's direct message waits on Dispatch's acceptance before it arrives as a card
- * instead, as the Oh My Pi plugin bounds the same call: the frames reach this session one at a
- * time, so a hung Dispatch must not hold every message behind this one.
+ * How long a person's direct message waits on Dispatch's acceptance. An unresolved answer leaves
+ * the frame for listener redelivery, without holding every later message behind this one.
  */
 const ACCEPT_TIMEOUT_MS = 10_000
 
@@ -98,7 +103,7 @@ export function thinkingPicked(effort: ModEffort): string {
  *  stored body a turn is made of is not in hand. Every host of this package says it in these
  *  words (`./codex/codex-user-turns`). */
 export function acceptLanded(messageId: string, error: DispatchWriteLandedError): string {
-  return `Dispatch recorded this session's accept of message ${messageId} and gave no copy of its answer (${error.message}), so no turn follows; it arrives as a card`
+  return `Dispatch recorded this session's accept of message ${messageId} and gave no copy of its answer (${error.message}), so no turn or card follows; the delivery waits for recovery`
 }
 
 /** Whether a post that ended in `error` may or may not have been posted: it ended with no
@@ -180,6 +185,7 @@ export function answerBtw(
 interface AwaitedRow {
   readonly body: string
   readonly messageId: string
+  readonly written?: () => Promise<void>
 }
 
 export interface UserTurnRouterOptions {
@@ -225,11 +231,18 @@ export interface UserTurnRouterOptions {
 
 export type PreparedUserTurn =
   | { readonly acceptedKind: "command"; readonly handoff: () => void }
-  | { readonly acceptedKind?: "plain"; readonly handoff: () => void | Promise<void> }
+  | {
+      readonly acceptedKind?: "plain"
+      readonly unconfirmedWrite?: boolean
+      readonly handoff: () => void | Promise<void>
+    }
 
 export interface UserTurnRouter {
+  recover(): Promise<void>
+  readonly commandRefusal: string | undefined
   /**
    * Prepares the frame without handing anything to the host. Undefined keeps its card.
+   * Unresolved acceptance rejects, leaving the frame for listener redelivery without a card.
    * `handoff` runs in delivery order and throws if the host cannot take the frame.
    * `acceptedKind` identifies a Dispatch-confirmed Send or Aside as plain text or a slash command.
    * The channel uses it to record commands and decide what to reply when the relay closes.
@@ -291,11 +304,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** The deliveries this session has already answered, oldest first: every answer after the
    *  first has to ask Dispatch to post it (`post`). */
   const answered = new Set<string>()
+  let recovering: Promise<void> | undefined
 
   /** Expects the row a message is about to become, so the row is recorded as that message as soon
    *  as the session reports it - which it may do before the call that delivered it answers. */
-  const expectRow = (body: string, messageId: string): void => {
-    awaited.push({ body, messageId })
+  const expectRow = (body: string, messageId: string, written?: () => Promise<void>): void => {
+    awaited.push({ body, messageId, ...(written === undefined ? {} : { written }) })
     while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
   }
 
@@ -318,6 +332,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       handle: state.handle,
       handled: state.handled,
       rendered,
+      recoverHandled:
+        rendered.delivery !== undefined &&
+        state.canRecover(handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)),
+      receiptMode: state.receiptMode,
       warn: (refusal) => {
         const { delivery } = refusal
         if (refusal.reason === "handled") {
@@ -328,7 +346,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         }
         if (refusal.reason === "no-body") {
           warn(
-            `Dispatch accepted message ${delivery.id} without the stored body to inject; it arrives as a card`,
+            `Dispatch accepted message ${delivery.id} without the stored body to inject; the delivery waits for recovery`,
           )
           return
         }
@@ -337,7 +355,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           return
         }
         warn(
-          `Dispatch did not accept message ${delivery.id} as this session's turn (${messageFor(refusal.error)}); it arrives as a card`,
+          `Dispatch acceptance of message ${delivery.id} failed (${messageFor(refusal.error)}); no native turn follows`,
         )
       },
     })
@@ -353,6 +371,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     turn: AcceptedUserTurn,
     eventId: string | undefined,
     startHandoff: () => void,
+    written?: () => Promise<void>,
   ): Promise<void> => {
     const pictures = await withDeliveredPictures(
       turn.body,
@@ -365,7 +384,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const blocks = claudeContentBlocks(pictures.content)
     // Expected before the message is handed over: the session reports the row as an event of its
     // own, which can reach this process before the call that delivered it answers.
-    expectRow(turn.body, turn.messageId)
+    expectRow(turn.body, turn.messageId, written)
     if (!inPane) {
       const row = await session.deliver({
         content: blocks,
@@ -381,13 +400,17 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
         },
       })
-      if (row !== undefined) record(row, turn.messageId)
+      if (row !== undefined) {
+        record(row, turn.messageId)
+        await written?.()
+      }
     } else {
       await options.inbox({
         content: turn.body,
         eventId: turn.messageId,
         ...(blocks.length > 1 ? { blocks } : {}),
       })
+      await written?.()
     }
     for (const address of pictures.shown) shownPictures.add(address)
   }
@@ -528,6 +551,23 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   return {
+    recover() {
+      const actorId = options.sessionId()
+      recovering ??= (async () => {
+        await recoverCommandReplies(options, undefined, actorId)
+        await recoverReservations({
+          actorId,
+          dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+          state,
+          recovery: { kind: "native-only" },
+          warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
+        })
+      })().finally(() => {
+        recovering = undefined
+      })
+      return recovering
+    },
+    commandRefusal: undefined,
     async prepare(rendered, checkRecipient, startHandoff) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
@@ -541,6 +581,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const accept = await accepted(rendered, checkRecipient)
       if (accept === undefined) return undefined
       const { delivery, turn } = accept
+      if (accept.receipt === "settled" || accept.receipt === "written") {
+        await state.confirmReceipt(handledAttemptKey(delivery.id, delivery.attempt))
+        return { handoff: startHandoff }
+      }
       if (turn.body.startsWith("/")) {
         // The command starts in order but does not hold the queue until its reply.
         return {
@@ -552,9 +596,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           },
         }
       }
+      const key = handledAttemptKey(delivery.id, delivery.attempt)
+      const written =
+        accept.receipt === "unwritten"
+          ? () => state.settleNativeWrite(key, accept.confirmWrite)
+          : undefined
+      if (state.nativeWritten(key)) {
+        await written?.()
+        return { handoff: startHandoff }
+      }
       return {
         acceptedKind: "plain",
-        handoff: () => inject(delivery, turn, rendered.envelope?.event_id, startHandoff),
+        ...(accept.receipt === "unwritten" ? { unconfirmedWrite: true } : {}),
+        handoff: () => inject(delivery, turn, rendered.envelope?.event_id, startHandoff, written),
       }
     },
     observe(event) {
@@ -588,6 +642,36 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (row === undefined) return
       awaited.splice(index, 1)
       record(event.uuid, row.messageId)
+      void row
+        .written?.()
+        .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
     },
+  }
+}
+
+/** A restart retries missing command replies, never the command itself. Stored replies win. */
+export async function recoverCommandReplies(
+  options: Pick<UserTurnRouterOptions, "state" | "dispatch" | "sessionId" | "warn">,
+  refusal?: string,
+  actorId = options.sessionId(),
+): Promise<void> {
+  for (const [key, status] of options.state.unansweredCommands()) {
+    const parsed = parseAttemptKey(key)
+    if (parsed === undefined) continue
+    const { messageId: id, attempt } = parsed
+    try {
+      await options.state.settleCommand(key, async () => {
+        const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+        if (dispatch === undefined) return false
+        await dispatch.deliveryReply("message", id, {
+          actor: { kind: "session", id: actorId },
+          attempt,
+          body: commandRecoveryReply(status, refusal),
+        })
+        return true
+      })
+    } catch (error) {
+      options.warn(`could not recover a command reply: ${messageFor(error)}`)
+    }
   }
 }

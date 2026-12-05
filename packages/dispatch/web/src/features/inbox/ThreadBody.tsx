@@ -51,14 +51,15 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
-import { withdrawnFromSession } from "../agents/attempts";
+import { deliveryAttempts, withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
-import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
+import { attemptOutcome, deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { DeliveryStatus } from "../conversation/TargetedMessageCard";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
@@ -635,18 +636,32 @@ function AgentThreadBody({
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
-  const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
+  const conversation = read === undefined ? [] : [read.message, ...(read.replies ?? [])];
+  const answeredParents = new Set<string | null>();
+  for (const reply of conversation) {
+    if (reply.author.kind === "session") answeredParents.add(reply.in_reply_to);
+  }
+  const newest = conversation.at(-1);
   const turn = (message: MessageWithTrees): ThreadTurn => {
+    const attempts = deliveryAttempts(message.deliveries ?? [], sessionId);
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
-    const accepted = message.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
-    return messageTurn(
-      message,
-      withdrawn || accepted ? (
-        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
-      ) : undefined
-    );
+    const answered = answeredParents.has(message.id);
+    const outcome = attemptOutcome(attempts.at(-1));
+    let note: ReactNode;
+    if (withdrawn || outcome === "withdrawn") {
+      note = <LiveTurnNote sessionId={sessionId} withdrawn />;
+    } else if (answered || outcome === "answered") {
+      note = undefined;
+    } else if (outcome === "legacy-accepted" || outcome === "written") {
+      note = <LiveTurnNote sessionId={sessionId} withdrawn={false} />;
+    } else if (outcome === "pending" || outcome === "unconfirmed" || outcome === "refused") {
+      note = (
+        <DeliveryStatus deliveries={attempts} targetName={{ sessionId, storedTitle: undefined }} />
+      );
+    }
+    return messageTurn(message, note);
   };
-  const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
+  const turns = conversation.map(turn);
   // The warning of a session whose capabilities hold no delivery mode; undefined for one that
   // takes a mode.
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);

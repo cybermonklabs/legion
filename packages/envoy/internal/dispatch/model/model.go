@@ -3456,6 +3456,13 @@ const (
 	DeliveryStateFailed  = "failed"
 )
 
+// Native transcript evidence, independent of a delivery's state, error, reply or withdrawal.
+const (
+	WriteReceiptPending     = "pending"
+	WriteReceiptWritten     = "written"
+	WriteReceiptUnconfirmed = "unconfirmed"
+)
+
 // DeliveryTakenStatesSQL is the two states that mean the listener took the message, as the SQL
 // list an `in` test over a comment_deliveries or message_deliveries state column takes, so every
 // query that asks it reads one definition rather than each spelling the pair.
@@ -4281,6 +4288,10 @@ type MessageDelivery struct {
 	// "user_turn", the session's own user turn. At most one attempt of a message is ever accepted.
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
+	// WriteReceipt is absent for legacy accepts. A new host reserves an attempt as pending,
+	// confirms a native transcript write as written, or leaves an unconfirmed outcome once gone.
+	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed"`
+	WrittenAt    *time.Time `json:"written_at,omitempty"`
 	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
@@ -4394,8 +4405,10 @@ type MessageDeliveryEventPayload struct {
 	State string `json:"state"`
 	// Duplicate reports that the stream already held this message, so the recipient gained
 	// nothing from this attempt. Absent means false.
-	Duplicate bool   `json:"duplicate,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Duplicate    bool       `json:"duplicate,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed"`
+	WrittenAt    *time.Time `json:"written_at,omitempty"`
 }
 
 // MessageAcceptedEventPayload is `message.accepted`: the session an attempt went to took the

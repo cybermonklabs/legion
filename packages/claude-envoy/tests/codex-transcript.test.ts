@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import {
@@ -29,18 +29,21 @@ describe("transcriptEvents", () => {
     expect(events.map((event) => event.kind)).toEqual([
       "turn-started",
       "settings",
+      "hook-context",
       "user",
+      "hook-context",
       "assistant",
       "turn-ended",
       "turn-started",
       "settings",
       "user",
       "tool-call",
+      "hook-context",
       "tool-result",
       "assistant",
       "turn-ended",
     ])
-    const [, settings, user, assistant] = events
+    const [, settings, , user, , assistant] = events
     expect(settings).toMatchObject({ effort: null, kind: "settings", model: "standin-model" })
     expect(user).toMatchObject({ kind: "user", text: "2" })
     expect(assistant).toMatchObject({ id: "msg_18", kind: "assistant", text: "ECHO: 2" })
@@ -159,6 +162,22 @@ describe("latestTurnCwd", () => {
     expect(await latestTurnCwd(join(root, "missing.jsonl"))).toBeUndefined()
     expect(await latestTurnCwd(null)).toBeUndefined()
     expect(await latestTurnCwd(empty)).toBeUndefined()
+  })
+
+  test("an unreadable transcript names no directory and a later readable one is retried", async () => {
+    const file = join(root, "unreadable.jsonl")
+    writeFileSync(
+      file,
+      `${JSON.stringify({ type: "turn_context", payload: { cwd: "/resumed" } })}\n`,
+    )
+    chmodSync(file, 0o000)
+    try {
+      expect(await latestTurnCwd(file)).toBeUndefined()
+      expect(await latestTurnCwd(root)).toBeUndefined()
+    } finally {
+      chmodSync(file, 0o600)
+    }
+    expect(await latestTurnCwd(file)).toBe("/resumed")
   })
 })
 

@@ -422,6 +422,10 @@ func messageDeliveriesShadow(cut string) string {
 		case when r.id is not null or y.replied then d.requested_by end as requested_by,
 		case when d.accepted_at <= ` + cut + ` then d.accepted_at end as accepted_at,
 		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
+		case when r.payload->>'write_receipt' is not null then r.payload->>'write_receipt'
+			when d.accepted_at <= ` + cut + ` and d.write_receipt is not null then 'pending' end as write_receipt,
+		case when d.written_at <= ` + cut + ` then d.written_at end as written_at,
+		null::timestamptz as write_receipt_due_at,
 		d.urgency as urgency,
 		d.connected_only as connected_only,
 		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at

@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A Send that Claude Code already wrote does not return as a card after a stop and resume. An unwritten Send still arrives once.
+  Claude Code and Codex confirm native transcript writes separately from acceptance and recover replies that Dispatch did not store before process death.
+  Codex uses a durable UserPromptSubmit admission claim to prevent duplicate native turns when an accepted Send is queued again after a resume.
+  Both hosts keep one durable receipt lifecycle, retry uncertain writes, and remove final-refusal reservations without allowing repeated or forged frames to become native turns.
+  A legacy Codex acceptance that finishes during a session change keeps its original-session moved-Send reply and starts no work in the replacement session.
+  If Codex's admission hook is missing, disabled or untrusted, a Send is refused before acceptance or queueing and the live view immediately says it did not reach the agent.
+  After updating the plugin, enable and trust its new UserPromptSubmit hook in /hooks, then resend any refused Send.
+  Unresolved accepts and recoveries become neither fallback cards nor native turns; their frames return to the listener without holding later Sends in the session's ordered queue.
+  Claude Code, Codex and Pi share the acceptance certainty decision, preserving definite token-refusal card boundaries and legacy successful accepts.
+  Overlapping recovery no longer discards receipts for accepted user turns.
+  Recovery treats Dispatch's no-acceptance answer as unresolved only while this process's accept of that attempt is open; otherwise it makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it, on Codex as on Claude Code; another accepted attempt stays final.
+time: 2026-12-05T07:43:03Z
+custom:
+    Issue: pr7226

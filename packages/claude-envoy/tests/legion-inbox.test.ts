@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createInboxNotifier } from "../src/legion-inbox"
+import { createInboxNotifier, inboxUserUUID } from "../src/legion-inbox"
 
 const scratch: string[] = []
 const servers: Server[] = []
@@ -14,14 +14,16 @@ afterEach(async () => {
 
 /** A stand-in for the bridge's inbox (`claudebridge/inbox.go`): it records each line and answers
  * it with `answer`. */
-async function inbox(answer: (delivery: { id: string; content: string }) => object): Promise<{
+async function inbox(
+  answer: (delivery: { id: string; content: string; uuid?: string }) => object,
+): Promise<{
   readonly socketPath: string
-  readonly lines: { id: string; content: string }[]
+  readonly lines: { id: string; content: string; uuid?: string }[]
 }> {
   const dir = await mkdtemp(join(tmpdir(), "legion-inbox-"))
   scratch.push(dir)
   const socketPath = join(dir, "inbox.sock")
-  const lines: { id: string; content: string }[] = []
+  const lines: { id: string; content: string; uuid?: string }[] = []
   const server = createServer((socket: Socket) => {
     let buffered = ""
     socket.setEncoding("utf8")
@@ -50,8 +52,8 @@ test("writes each delivery as one line keyed by its event id and resolves on the
   await notifier.notification(notification("envoy:\n  id: evt-1", "evt-1"))
   await notifier.notification(notification("envoy:\n  id: evt-2", "evt-2"))
   expect(lines).toEqual([
-    { id: "evt-1", content: "envoy:\n  id: evt-1" },
-    { id: "evt-2", content: "envoy:\n  id: evt-2" },
+    { id: "evt-1", uuid: inboxUserUUID("evt-1"), content: "envoy:\n  id: evt-1" },
+    { id: "evt-2", uuid: inboxUserUUID("evt-2"), content: "envoy:\n  id: evt-2" },
   ])
 })
 
@@ -75,4 +77,18 @@ test("rejects when no bridge listens at the socket", async () => {
   await expect(
     createInboxNotifier(join(dir, "absent.sock")).notification(notification("x", "evt-4")),
   ).rejects.toThrow("the Legion inbox")
+})
+
+test("a native Send and its replay card carry the same UUID despite different envelope ids and text", async () => {
+  const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
+  const notifier = createInboxNotifier(socketPath)
+  const message = "33333333-3333-4333-8333-333333333333"
+  await notifier.notification({ content: "the person's words", eventId: message })
+  await notifier.notification({
+    content: "envoy: a replay card",
+    eventId: "another-envelope",
+    dispatchMessageId: message,
+  })
+  expect(lines[0]?.uuid).toBe(message)
+  expect(lines[1]?.uuid).toBe(message)
 })

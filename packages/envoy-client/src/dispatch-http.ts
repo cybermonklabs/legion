@@ -3049,20 +3049,62 @@ export class DispatchClient {
    *  message's stored body, which is what it injects. Dispatch allows one acceptance per message,
    *  of a person's own direct Send or Aside to this session (no issue, no broadcast), of its
    *  latest attempt, which a person asked for within the last minute and which did not fail; any
-   *  refusal throws a `DispatchServiceError` naming the check. If `beforeFirstSend` throws after
-   *  the credential is ready, no POST is sent. Once the POST starts, its keyed retries proceed. */
+   *  refusal throws a `DispatchServiceError` naming the check. `writeReceipt: "required"` requests
+   *  native confirmation; a repeat returns this session's existing acceptance and its settled flag.
+   *  If `beforeFirstSend` throws after the credential is ready, no POST is sent. Once the POST
+   *  starts, its keyed retries proceed. */
   async acceptMessageDelivery(
     id: string,
     attempt: number,
     input: { readonly actor: Actor },
-    beforeFirstSend?: () => void
+    options: {
+      readonly beforeFirstSend?: (() => void) | undefined;
+      readonly writeReceipt?: "required";
+    } = {}
   ): Promise<AcceptedMessageDelivery> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
       input,
-      { beforeFirstSend }
+      {
+        beforeFirstSend: options.beforeFirstSend,
+        query:
+          options.writeReceipt === undefined ? undefined : { write_receipt: options.writeReceipt },
+      }
+    );
+  }
+
+  /** `POST /api/v1/messages/{id}/deliveries/{attempt}/recover`: read only this session's
+   *  existing acceptance. Never falls back to accept: an old server's 404 must not spend a
+   *  previously handled but unaccepted frame. The guard runs after credential trade, before POST. */
+  async recoverMessageDelivery(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor },
+    options: { readonly beforeFirstSend?: (() => void) | undefined } = {}
+  ): Promise<AcceptedMessageDelivery> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "messages", id, "deliveries", String(attempt), "recover"],
+      WRITE_ROWS.recoverMessageDelivery,
+      input,
+      options
+    );
+  }
+
+  /** `POST /api/v1/messages/{id}/deliveries/{attempt}/written`: confirm positive native
+   *  transcript evidence, without replacing a stored reply, host failure or withdrawal. */
+  async confirmMessageDeliveryWritten(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor }
+  ): Promise<AcceptedMessageDelivery> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "messages", id, "deliveries", String(attempt), "written"],
+      WRITE_ROWS.confirmMessageDeliveryWritten,
+      input
     );
   }
 

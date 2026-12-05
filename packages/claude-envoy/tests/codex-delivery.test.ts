@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { mkdirSync, readdirSync } from "node:fs"
+import * as fsPromises from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
@@ -19,6 +20,7 @@ import { settled } from "./channel-session-harness"
 /** The inbox module's own functions, taken before any test spies on them, so a spy calls these
  *  and never another spy left in place. */
 const { putInbox: realPutInbox, takeInbox: realTakeInbox, takenBy: realTakenBy } = codexInbox
+const realReadFile = fsPromises.readFile
 
 const root = temporaryDirectory("codex-delivery")
 let count = 0
@@ -206,6 +208,58 @@ describe("createCodexDelivery", () => {
     expect(taken).toEqual([])
     delivery.stop()
   })
+
+  for (const ending of ["turn end", "server stop"] as const) {
+    test(`an undecided hook stays unsettled at ${ending}`, async () => {
+      const directory = inbox()
+      const { delivery, queued, taken } = harness(directory, false, 3_600_000)
+      delivery.turnStarted()
+      const outcomes: string[] = []
+      const written = delivery.deliver({ content: "kept", dispatchMessageId: "m1" }).then(
+        () => outcomes.push("delivered"),
+        () => outcomes.push("refused"),
+      )
+      await untilWaiting(directory)
+      let checked = false
+      let observed: { outcomes: string[]; taken: CodexInboxItem[] } | undefined
+      // A transparent proxy preserves readFile's overloads and holds its real completion.
+      spyOn(fsPromises, "readFile").mockImplementation(
+        new Proxy(realReadFile, {
+          async apply(read, receiver, args) {
+            const value = await Reflect.apply(read, receiver, args)
+            const path = String(args[0])
+            if (!checked && path.startsWith(`${directory}/`) && !path.includes("/waiting/")) {
+              checked = true
+              await (ending === "server stop" ? delivery.stop() : delivery.turnEnded())
+              await settled()
+              observed = { outcomes: [...outcomes], taken: [...taken] }
+            }
+            return value
+          },
+        }),
+      )
+      try {
+        expect(await realTakeInbox(directory, "hook", undefined, () => "retry")).toEqual([])
+        expect(checked).toBe(true)
+        expect(observed).toEqual({
+          outcomes: ending === "server stop" ? ["refused"] : [],
+          taken: [],
+        })
+        if (ending === "turn end") {
+          await delivery.sessionResumed()
+          await written
+          expect(outcomes).toEqual(["delivered"])
+          expect(queued).toEqual(["[[dispatch-message:m1]]\nkept"])
+        } else {
+          await written
+          expect(queued).toEqual([])
+        }
+        expect(taken).toEqual([])
+      } finally {
+        await delivery.stop()
+      }
+    })
+  }
 
   test("a codex queue failure rejects the write, so the frame is sent again", async () => {
     const idle = harness(inbox(), true)

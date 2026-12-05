@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
-import { rowAnsweredWithError } from "../conversation/delivery";
+import { deliveryAttempts } from "../agents/attempts";
+import { attemptOutcome, nativeWriteNotice, nativeWrittenText } from "../conversation/delivery";
 import { storedMessages } from "./stored-messages";
 
 /** How long the page waits for the session to answer a switch, from the moment Dispatch answered
@@ -90,17 +91,14 @@ const ANSWER_LOST =
 
 /**
  * The session's answer to the switch `messageId`, as the stored thread holds it: its reply, which
- * the line quotes as the one reader draws it, or, while the switch still waits, its latest
- * attempt failing with an error. A failed attempt is the session's answer only when the session's
- * own error reply failed it (`rowAnsweredWithError`); one Dispatch failed itself means no answer
- * came. A delivery the session accepted as its user's turn has not failed, whatever a later send
- * recorded. Undefined while there is neither.
+ * the line quotes as the one reader draws it, its latest failed attempt, or a positive native
+ * receipt. Dispatch's expired write deadline is not a session refusal. A later stored reply
+ * wins even after the switch ended, and native evidence replaces an earlier unconfirmed outcome.
  */
 function storedAnswer(
   stored: readonly MessageRead[],
   sessionId: string,
-  messageId: string,
-  waiting: boolean
+  messageId: string
 ): SwitchStatus | undefined {
   const messages = storedMessages(stored);
   const reply = messages.find(
@@ -115,18 +113,26 @@ function storedAnswer(
       words: "The session answered: ",
     };
   }
-  if (!waiting) return undefined;
   const switched = messages.find((message) => message.id === messageId);
   if (switched === undefined) return undefined;
-  const deliveries = switched.deliveries ?? [];
-  if (deliveries.some((attempt) => attempt.accepted_as === "user_turn")) return undefined;
-  const attempt = deliveries.at(-1);
-  if (attempt?.state !== "failed" || attempt.error === null) return undefined;
-  return {
-    words: rowAnsweredWithError(attempt)
-      ? `The session answered: ${attempt.error}`
-      : `No answer came from the session: ${attempt.error}`,
-  };
+  const attempt = deliveryAttempts(switched.deliveries ?? [], sessionId).at(-1);
+  const outcome = attemptOutcome(attempt);
+  switch (outcome) {
+    case "written":
+      return { words: nativeWrittenText };
+    case "unconfirmed":
+      return { words: `No answer came from the session. ${nativeWriteNotice(outcome)}` };
+    case "withdrawn":
+      return { words: "A stop withdrew this message before it ran." };
+    case "refused":
+      return {
+        words: attempt?.answeredWithError
+          ? `The session answered: ${attempt.error ?? "delivery failed"}`
+          : `No answer came from the session: ${attempt?.error ?? "delivery failed"}`,
+      };
+    default:
+      return undefined;
+  }
 }
 
 /**
@@ -161,14 +167,16 @@ export function useSessionSwitch(
 
   useEffect(() => {
     if (active?.messageId === undefined) return;
-    if (active.phase !== "waiting" && active.phase !== "unanswered") return;
-    const answer = storedAnswer(
-      stored ?? [],
-      sessionId,
-      active.messageId,
-      active.phase === "waiting"
-    );
-    if (answer === undefined) return;
+    if (active.phase === "posting") return;
+    const answer = storedAnswer(stored ?? [], sessionId, active.messageId);
+    if (
+      answer === undefined ||
+      (answer.words === active.status.words &&
+        answer.reply?.id === active.status.reply?.id &&
+        answer.reply?.body === active.status.reply?.body &&
+        answer.reply?.tree === active.status.reply?.tree)
+    )
+      return;
     window.clearTimeout(deadline.current);
     setCurrent((previous) =>
       previous?.id === active.id ? { ...previous, phase: "ended", status: answer } : previous
@@ -209,16 +217,15 @@ export function useSessionSwitch(
         );
         return answer;
       }
-      const attempt = (answer.deliveries ?? []).at(-1);
-      if (attempt?.state === "failed") {
-        const reason = attempt.error ?? "the attempt failed";
+      const immediate = storedAnswer([{ message: answer, replies: [] }], sessionId, answer.id);
+      if (immediate !== undefined) {
         setCurrent((previous) =>
           previous?.id === id
             ? {
                 ...previous,
                 messageId: answer.id,
                 phase: "ended",
-                status: { words: `No answer came from the session: ${reason}` },
+                status: immediate,
               }
             : previous
         );

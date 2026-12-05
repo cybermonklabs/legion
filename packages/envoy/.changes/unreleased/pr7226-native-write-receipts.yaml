@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch distinguishes an accepted Send from a confirmed native transcript write. After the listener's gone horizon, it marks an unresolved Send not delivered only when the listener confirms that the session is gone.
+  The deadline worker runs without the stopped host. A late native write or stored reply replaces the unresolved outcome. Clients that send no receipt metadata keep the earlier acceptance behavior.
+  An explicit host refusal, stored reply or committed Stop stays settled during recovery without erasing receipt evidence. Old-build outcomes with obsolete deadlines neither spin the worker nor starve newly due Sends.
+  Native confirmation has its own written endpoint and preserves a pending sender's envelope, duplicate result and reached-session graph write. Recovery uses a separate recover endpoint, so an old server cannot mistake it for a fresh acceptance.
+  If acceptance commits before the listener's HTTP answer fails, the Send remains recoverable until a native write, stored reply or gone-session outcome settles it. Backend read failures do not retire a write reservation as a missing message.
+  Recovery distinguishes no stored acceptance of this attempt by this session (409 RECOVER_NO_ACCEPTANCE) from another accepted attempt (409 ACCEPT_ALREADY_ACCEPTED). A fresh required accept after no acceptance remains idempotent for the same session and attempt.
+  Delivery views share one latest-attempt outcome. A Send failed while confirmation is pending shows its stored failure instead of waiting, while a native write, stored reply or withdrawal takes precedence. Acceptance still reserves the message against Retry without blocking a new Send.
+time: 2026-12-05T07:43:03Z
+custom:
+    Issue: pr7226

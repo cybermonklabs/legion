@@ -197,6 +197,8 @@ type AppContextOptions struct {
 	LegionStatusScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	// DeliveryGoneHorizon is ENVOY_SESSION_GONE_HORIZON. See api.Deps.DeliveryGoneHorizon.
+	DeliveryGoneHorizon time.Duration
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
@@ -317,6 +319,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsTokenFile:  opts.AgentSecretsTokenFile,
 		LegionStatusScope:      opts.LegionStatusScope,
 		SearchHedgeAfter:       opts.SearchHedgeAfter,
+		DeliveryGoneHorizon:    opts.DeliveryGoneHorizon,
 		Files:                  opts.Files,
 		TestHooksEnabled:       opts.TestHooksEnabled,
 		RouteRosterTTL:         opts.RouteRosterTTL,

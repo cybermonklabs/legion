@@ -9,11 +9,13 @@
 // `LEGION_TEST_CODEX` names the binary (`~/.local/bin/codex` on a dev box); without it the file
 // skips, and nothing in CI installs Codex. Measured on Codex CLI 0.154.0.
 
+import { Database } from "bun:sqlite"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Server } from "bun"
+import { nativeMessageRows } from "../src/codex/codex-admission"
 import { askSideQuestion } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
 import { codexSessionRecordFile, readCodexSessionRecord } from "../src/codex/codex-session-record"
@@ -145,6 +147,27 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       if (ran.exitCode !== 0) throw new Error(`codex ${argv.join(" ")}: ${ran.stderr.toString()}`)
     }
     pluginData = join(codexHome, "plugins", "data", "codex-envoy-legion-test")
+    // Observe the real hook's native input and output without replacing its implementation.
+    const hook = join(
+      codexHome,
+      "plugins",
+      "cache",
+      "legion-test",
+      "codex-envoy",
+      "1.0.0",
+      "dist",
+      "codex-tool-hook.js",
+    )
+    renameSync(hook, `${hook}.shipped.js`)
+    writeFileSync(
+      hook,
+      `import {writeFileSync} from "node:fs";
+const input=await Bun.stdin.text();const value=JSON.parse(input);
+const child=Bun.spawn([process.execPath,${JSON.stringify(`${hook}.shipped.js`)}],{stdin:new TextEncoder().encode(input),stdout:"pipe",stderr:"pipe"});
+const [output,error,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
+writeFileSync(${JSON.stringify(join(root, "post-tool.json"))},JSON.stringify({session_id:value.session_id,transcript_path:value.transcript_path,plugin_data:process.env.PLUGIN_DATA,event:value.hook_event_name,error,code,returnedContext:output.length>0}));
+process.stderr.write(error);process.stdout.write(output);process.exit(code);`,
+    )
   }, 300_000)
 
   afterAll(() => {
@@ -158,6 +181,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       CODEX_HOME: codexHome,
       HOME: join(root, "home"),
       PATH: process.env["PATH"] ?? "",
+      TMPDIR: root,
       XDG_CONFIG_HOME: join(root, "home", ".config"),
       XDG_STATE_HOME: join(root, "home", ".local", "state"),
     }
@@ -189,9 +213,34 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       if (record === undefined) return
       expect(record.transcript_path).toContain(record.session_id)
       const inbox = codexInboxDirectory(pluginData, record.session_id)
-      const name = await putInbox(inbox, { content: "INBOX LINE FOR THE RUNNING TURN" })
+      const messageId = "33333333-3333-4333-8333-333333333333"
+      // The owning MCP server discards lines an earlier server left when it binds, which can
+      // follow the record. A native process's writes raise no event here, so this test polls: it
+      // waits for the hook's decided take, and puts the line again only when a discard took it
+      // out of the inbox entirely.
+      let name = ""
+      for (;;) {
+        name = await putInbox(inbox, {
+          content: "INBOX LINE FOR THE RUNNING TURN",
+          dispatchMessageId: messageId,
+        })
+        const held = (): boolean =>
+          existsSync(join(inbox, "waiting", name)) || existsSync(join(inbox, "checking", name))
+        while ((await takenBy(inbox, name)) === undefined && held() && exec.exitCode === null) {
+          await Bun.sleep(25)
+        }
+        if ((await takenBy(inbox, name)) !== undefined || exec.exitCode !== null) break
+      }
       expect(await exec.exited).toBe(0)
       expect(await takenBy(inbox, name)).toBe("hook")
+      // The shipped hook's own outcome on the real host: no error, and the line returned as context.
+      expect(JSON.parse(readFileSync(join(root, "post-tool.json"), "utf8"))).toMatchObject({
+        code: 0,
+        error: "",
+        event: "PostToolUse",
+        returnedContext: true,
+        session_id: record.session_id,
+      })
       const turn = requests.slice(before)
       const carried = turn.findIndex((request) =>
         JSON.stringify(request.input).includes("INBOX LINE FOR THE RUNNING TURN"),
@@ -206,6 +255,19 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       // The dispatch-first skill and the session note reach the model only with Dispatch on; this
       // home has none, so the record is all the session-start hook was asked for.
       expect(readFileSync(record.transcript_path ?? "", "utf8")).toContain("task_complete")
+      expect(nativeMessageRows(record.transcript_path ?? "").has(messageId)).toBe(true)
+      const claims = new Database(
+        join(pluginData, "codex-admission", `${record.session_id}.sqlite`),
+      )
+      try {
+        expect(
+          claims
+            .query<{ pid: number }, [string]>("SELECT pid FROM claims WHERE message_id=?")
+            .get(messageId)?.pid,
+        ).toBe(exec.pid)
+      } finally {
+        claims.close()
+      }
     },
     WAIT_MS * 2,
   )

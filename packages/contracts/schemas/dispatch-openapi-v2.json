@@ -23527,6 +23527,9 @@
               "string"
             ]
           },
+          "answered": {
+            "type": "boolean"
+          },
           "attempt": {
             "type": "integer"
           },
@@ -23581,6 +23584,18 @@
             "type": "string"
           },
           "withdrawn_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "write_receipt": {
+            "enum": [
+              "pending",
+              "written",
+              "unconfirmed"
+            ],
+            "type": "string"
+          },
+          "written_at": {
             "format": "date-time",
             "type": "string"
           }
@@ -37076,6 +37091,18 @@
             "type": "string"
           },
           "withdrawn_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "write_receipt": {
+            "enum": [
+              "pending",
+              "written",
+              "unconfirmed"
+            ],
+            "type": "string"
+          },
+          "written_at": {
             "format": "date-time",
             "type": "string"
           }

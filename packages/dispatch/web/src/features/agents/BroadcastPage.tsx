@@ -28,6 +28,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import {
+  acceptedAsUserTurn,
   capabilityLabel,
   deliveryMode,
   MODE_LABELS,
@@ -101,6 +102,7 @@ function BroadcastRecipientRow({
   const answeredBy = answer?.author;
   const attempts = deliveryAttempts(recipient.message.deliveries ?? [], recipientAgent);
   const latest = attempts.at(-1);
+  const accepted = acceptedAsUserTurn(attempts);
   // A pending attempt nobody has come back to. The server frees a claim after a minute
   // (`model.DeliveryClaimFreeSQL`), and it judges the claim; this reads the attempt's own
   // timestamp, which is never later than the claim, so at worst the retry is offered a moment
@@ -128,11 +130,11 @@ function BroadcastRecipientRow({
         <DeliveryStatus
           answeredBy={answeredBy}
           deliveries={attempts}
-          retryRow={answeredBy === undefined && latest.state === "failed"}
+          retryRow={answeredBy === undefined && !accepted && latest.state === "failed"}
           targetName={recipientAgent}
         />
       )}
-      {answeredBy !== undefined || latest?.state === "sent" ? null : latest?.state === "failed" ? (
+      {answeredBy !== undefined || accepted ? null : latest?.state === "failed" ? (
         // A failure is settled news: the same-mode retry, which `DeliveryRetry` offers on the
         // attempt's own `isSafeRetry`, and, since nothing is outstanding, the mode-change sends too.
         <DeliveryRetry

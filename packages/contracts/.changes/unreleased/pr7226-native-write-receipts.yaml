@@ -1,0 +1,5 @@
+kind: Added
+body: Defines optional pending, written and unconfirmed native-write receipts and the written timestamp on message delivery attempts. Missing fields retain the earlier acceptance behavior.
+time: 2026-12-05T07:43:03Z
+custom:
+    Issue: pr7226

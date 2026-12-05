@@ -91,8 +91,12 @@ import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE } from "@legion/envoy-client/transport";
 import {
   HANDLED_ATTEMPT_ENTRY,
+  handledAttemptKey,
+  INTERRUPTED_COMMAND_REPLY,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
+  requestedWriteReceipts,
+  WRITE_RESERVATION_ENTRY,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
@@ -128,8 +132,14 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
   type: "json",
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
-import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
+import {
+  COMMAND_RECEIPT_ENTRY,
+  commandReceipts,
+  readLateCommandReceipt,
+  recordLateCommandReceipt,
+} from "../src/dispatch-command-receipts";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
+import { NATIVE_WRITE_RECEIPT_ENTRY } from "../src/native-write-receipts";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { SHELL_COMMAND_LATE_REPLY, SHELL_OUTPUT_MAX } from "../src/typed-shell";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -373,6 +383,7 @@ type AcceptAnswer =
       readonly accepted: true;
       readonly delivery?: "aside" | "steer";
       readonly body?: string | null;
+      readonly writeReceipt?: "pending" | "written" | "unconfirmed";
     }
   | { readonly status: number; readonly code?: string }
   | { readonly reject: string };
@@ -404,6 +415,7 @@ function acceptResponse(
   const accepted = {
     ...storedAttempt(attempt, answer.delivery ?? "steer", messageID),
     accepted_as: "user_turn",
+    ...(answer.writeReceipt === undefined ? {} : { write_receipt: answer.writeReceipt }),
   };
   const body = answer.body === undefined ? DIRECT_MESSAGE_BODY : answer.body;
   return new Response(JSON.stringify(body === null ? accepted : { ...accepted, body }), {
@@ -487,7 +499,14 @@ async function bootDirectSession(
     // failed accept is asked again under its key.
     if (url.pathname.startsWith("/api/v1/messages/")) {
       const authorization = new Headers(init?.headers).get("Authorization");
-      if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/accept")) {
+      if (
+        (init?.method ?? "GET") === "POST" &&
+        ["/accept", "/recover", "/written"].some((operation) => url.pathname.endsWith(operation))
+      ) {
+        if (url.pathname.endsWith("/written") || url.pathname.endsWith("/recover")) {
+          const receipt = await options.dispatch?.(url, init);
+          if (receipt !== undefined) return receipt;
+        }
         accepts.push({
           authorization,
           key: new Headers(init?.headers).get("Idempotency-Key"),
@@ -495,8 +514,8 @@ async function bootDirectSession(
           path: url.pathname,
         });
         const answer = await (options.accept ?? acceptOnce())(accepts.length);
-        // The keyed layer judged each accept, its refusals too, so each names the request's key
-        // back, which is what lets the client ask again under it.
+        // A token-check UNAUTHORIZED is before the handler and keyed layer. An echoed 401
+        // would instead describe a handler that may already have committed.
         return keyedLayer(
           (_input: string | URL | Request, _init?: RequestInit) =>
             acceptResponse(
@@ -504,7 +523,10 @@ async function bootDirectSession(
               answer,
               url.pathname.split("/").at(-4)
             ),
-          { judged: () => true }
+          {
+            judged: () =>
+              !("status" in answer && answer.status === 401 && answer.code === "UNAUTHORIZED"),
+          }
         )(input, init);
       }
       // The session asks Dispatch nothing else about a direct message but its reply and, where
@@ -589,9 +611,11 @@ async function bootDirectSession(
   });
   const prior = options.entries ?? [];
   const base = sessionContext("ses_delivery");
+  const intervals: (() => void)[] = [];
   const context = withSessionAbort(
     {
       ...base,
+      setInterval: (callback) => intervals.push(callback),
       ...(options.idle !== undefined && { isIdle: options.idle }),
       ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
       ...(options.cwd !== undefined && { cwd: options.cwd }),
@@ -634,6 +658,10 @@ async function bootDirectSession(
     context,
     delivered,
     fixture,
+    heartbeat: async () => {
+      for (const tick of intervals) tick();
+      await settle();
+    },
     inputs,
     posts,
     recordedWhenDelivered,
@@ -16140,15 +16168,6 @@ console.log(JSON.stringify(args));
       // The attempt is in the transcript before the turn goes out, so no crash in between leaves
       // a delivered attempt a forged frame could still have accepted. (The replay cursors and
       // ledger are the session's other entries.)
-      expect(
-        fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
-      ).toEqual([
-        {
-          customType: "envoy-dispatch-handled-attempt",
-          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
-          type: "custom",
-        },
-      ]);
       expect(recordedWhenDelivered).toEqual([1]);
       // Legion's phase-stall check reads this: the user message it starts is an inbound message
       // from outside the session, which puts the reminder count back at zero.
@@ -16158,6 +16177,533 @@ console.log(JSON.stringify(args));
         timestamp: 10,
       };
       expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
+    });
+
+    test("a Pi reservation is confirmed only by its native tagged message_end, not typed queue success", async () => {
+      const written = Promise.withResolvers<void>();
+      let receipts = 0;
+      const { agent, delivered, fixture, context } = await bootDirectSession("native-receipt", {
+        accept: () => ({ accepted: true, writeReceipt: "pending" }),
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch: async (url, init) => {
+          if (!url.pathname.endsWith("/written")) return undefined;
+          receipts++;
+          written.resolve();
+          return Response.json(
+            {
+              ...storedAttempt(1, "steer"),
+              body: DIRECT_MESSAGE_BODY,
+              write_receipt: "written",
+              written_at: "2026-12-05T00:00:00Z",
+            },
+            {
+              headers: {
+                "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+              },
+            }
+          );
+        },
+      });
+      agent.push(directDispatchEnvelope("steer", "native-receipt"));
+      await delivered(1);
+      expect(receipts).toBe(0);
+      const message = {
+        role: "user",
+        tag: DIRECT_MESSAGE_ID,
+        timestamp: 10,
+        content: [{ type: "text", text: "the actual native turn" }],
+      };
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      await written.promise;
+      expect(receipts).toBe(1);
+    });
+
+    test("confirms a native Send once across heartbeats, a session return and a restart", async () => {
+      let confirmations = 0;
+      const dispatch = (url: URL, init?: RequestInit) => {
+        if (!url.pathname.endsWith("/written")) return undefined;
+        confirmations++;
+        return keyedLayer(() => acceptResponse(1, { accepted: true, writeReceipt: "written" }), {
+          judged: () => true,
+        })(url, init);
+      };
+      const original = await bootDirectSession("native-confirmation-once", {
+        accept: () => ({ accepted: true, writeReceipt: "pending" }),
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch,
+      });
+      original.agent.push(directDispatchEnvelope("steer", "native-confirmation-once"));
+      await original.delivered(1);
+      await original.fixture.handlers.get("message_end")?.(
+        {
+          message: {
+            role: "user",
+            tag: DIRECT_MESSAGE_ID,
+            content: [{ type: "text", text: DIRECT_MESSAGE_BODY }],
+            timestamp: 10,
+          },
+        },
+        original.context
+      );
+      await until("Pi to save the positive confirmation", () =>
+        original.fixture.entries.some(
+          ({ customType, data }) =>
+            customType === NATIVE_WRITE_RECEIPT_ENTRY &&
+            typeof data === "object" &&
+            data !== null &&
+            "state" in data &&
+            data.state === "confirmed"
+        )
+      );
+      await original.heartbeat();
+      await original.fixture.handlers.get("session_switch")?.(
+        { reason: "new" },
+        sessionContext("ses_after_native_confirmation")
+      );
+      await original.fixture.handlers.get("session_switch")?.(
+        { reason: "resume" },
+        original.context
+      );
+      await original.heartbeat();
+      const restored = await bootDirectSession("native-confirmation-once-restored", {
+        entries: original.context.sessionManager.getEntries(),
+        sendUserInput: async () => {
+          throw new Error("a confirmed Send ran again");
+        },
+        dispatch,
+      });
+      await restored.heartbeat();
+      expect(confirmations).toBe(1);
+      expect(restored.inputs).toEqual([]);
+      expect(restored.sends).toEqual([]);
+    });
+
+    test("bounds pending native confirmations to four across overlapping heartbeat wakes", async () => {
+      const release = Promise.withResolvers<void>();
+      let active = 0;
+      let maximum = 0;
+      const posted: string[] = [];
+      const entries = Array.from({ length: 12 }, (_, index) => ({
+        type: "custom",
+        customType: NATIVE_WRITE_RECEIPT_ENTRY,
+        data: {
+          session_id: "ses_delivery",
+          message_id: `66666666-6666-4666-8666-${String(index).padStart(12, "0")}`,
+          attempt: 1,
+          state: "written",
+        },
+      }));
+      const host = await bootDirectSession("native-confirmation-bound", {
+        entries,
+        dispatch: async (url, init) => {
+          if (!url.pathname.endsWith("/written")) return undefined;
+          posted.push(url.pathname);
+          active++;
+          maximum = Math.max(maximum, active);
+          try {
+            await release.promise;
+            return keyedLayer(
+              () =>
+                acceptResponse(
+                  1,
+                  { accepted: true, writeReceipt: "written" },
+                  url.pathname.split("/").at(-4)
+                ),
+              { judged: () => true }
+            )(url, init);
+          } finally {
+            active--;
+          }
+        },
+      });
+      try {
+        await until("four pending confirmation requests", () => posted.length === 4);
+        await host.heartbeat();
+        await host.heartbeat();
+        expect(posted).toHaveLength(4);
+        expect(active).toBe(4);
+      } finally {
+        release.resolve();
+      }
+      await until(
+        "all pending confirmations to be saved",
+        () =>
+          host.fixture.entries.filter(
+            ({ customType, data }) =>
+              customType === NATIVE_WRITE_RECEIPT_ENTRY &&
+              typeof data === "object" &&
+              data !== null &&
+              "state" in data &&
+              data.state === "confirmed"
+          ).length === entries.length
+      );
+      expect(maximum).toBe(4);
+      expect(new Set(posted).size).toBe(entries.length);
+      expect(posted).toHaveLength(entries.length);
+    });
+
+    test("an older card attempt never inherits a later attempt's native tag during restore", async () => {
+      const paths: string[] = [];
+      const host = await bootDirectSession("native-earlier-card-boundary", {
+        entries: [
+          ...[1, 2].flatMap((attempt) => [
+            {
+              type: "custom",
+              customType: HANDLED_ATTEMPT_ENTRY,
+              data: { message_id: DIRECT_MESSAGE_ID, attempt },
+            },
+            {
+              type: "custom",
+              customType: WRITE_RESERVATION_ENTRY,
+              data: { message_id: DIRECT_MESSAGE_ID, attempt, requested: true },
+            },
+          ]),
+          {
+            type: "message",
+            message: {
+              role: "user",
+              tag: DIRECT_MESSAGE_ID,
+              content: [{ type: "text", text: DIRECT_MESSAGE_BODY }],
+              timestamp: 10,
+            },
+          },
+        ],
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/recover") && !url.pathname.endsWith("/written"))
+            return undefined;
+          paths.push(url.pathname);
+          const attempt = Number(url.pathname.split("/").at(-2));
+          return keyedLayer(
+            () =>
+              acceptResponse(
+                attempt,
+                attempt === 1
+                  ? { status: 403, code: "ACCEPT_FORBIDDEN" }
+                  : {
+                      accepted: true,
+                      writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+                    }
+              ),
+            { judged: () => true }
+          )(url, init);
+        },
+      });
+      await until("the later attempt's confirmation to be saved", () =>
+        host.fixture.entries.some(
+          ({ customType, data }) =>
+            customType === NATIVE_WRITE_RECEIPT_ENTRY &&
+            typeof data === "object" &&
+            data !== null &&
+            "state" in data &&
+            data.state === "confirmed"
+        )
+      );
+      await host.heartbeat();
+      await host.heartbeat();
+      expect(paths.filter((path) => path.endsWith("/written"))).toEqual([
+        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/2/written`,
+      ]);
+      expect(paths.filter((path) => path.includes("/deliveries/1/"))).toEqual([
+        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
+      ]);
+      expect(host.inputs).toEqual([]);
+      expect(host.sends).toEqual([]);
+    });
+
+    test("retries a moved silent command's private completion failure without losing its original outcome", async () => {
+      const body = "/whoami";
+      const completion = Promise.withResolvers<UserInputResult>();
+      const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+      let writtenActor: unknown;
+      const host = await bootDirectSession("silent-command-private-retry", {
+        accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+        sendUserInput: () => completion.promise,
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/written")) return undefined;
+          writtenActor = JSON.parse(init?.body?.toString() ?? "null");
+          return keyedLayer(
+            () => acceptResponse(1, { accepted: true, body, writeReceipt: "written" }),
+            { judged: () => true }
+          )(url, init);
+        },
+      });
+      host.agent.push(directDispatchEnvelope("steer", "silent-command-private-retry", { body }));
+      await host.delivered(1);
+      const entries = host.context.sessionManager.getEntries();
+      await host.fixture.handlers.get("session_switch")?.(
+        { reason: "new" },
+        sessionContext("ses_after_private_completion_failure")
+      );
+      const file = join(
+        sessionDirectory(process.env, address.session_id),
+        "late-command-receipts",
+        createHash("sha256")
+          .update(handledAttemptKey(address.message_id, address.attempt))
+          .digest("hex")
+      );
+      mkdirSync(file, { recursive: true });
+      const failed = Promise.withResolvers<void>();
+      const stopSink = logger.registerLogSink((entry) => {
+        if (entry.message === "envoy: could not confirm a Dispatch delivery write")
+          failed.resolve();
+      });
+      try {
+        completion.resolve({ handled: "command" });
+        await settled("private completion persistence to fail", failed.promise);
+        await settle();
+        expect(writtenActor).toBeUndefined();
+        expect(host.replies).toEqual([]);
+      } finally {
+        stopSink();
+        rmSync(file, { recursive: true });
+      }
+      await host.heartbeat();
+      await until("the original session's saved completion and confirmation", () => writtenActor);
+      expect(readLateCommandReceipt(process.env, address)).toEqual({
+        ...address,
+        state: "succeeded",
+      });
+      expect(writtenActor).toEqual({ actor: { kind: "session", id: address.session_id } });
+      const restored = await bootDirectSession("silent-command-private-retry-restored", {
+        entries,
+        sendUserInput: async () => {
+          throw new Error("the completed command ran again");
+        },
+      });
+      await restored.heartbeat();
+      expect(host.inputs.map(({ text }) => text)).toEqual([body]);
+      expect(restored.inputs).toEqual([]);
+      expect(restored.replies).toEqual([]);
+      expect(restored.sends).toEqual([]);
+    });
+
+    test("restores native receipt records across a compaction cut without reading an old message body", async () => {
+      const secondMessage = "77777777-7777-4777-8777-777777777777";
+      const alreadyConfirmed = "88888888-8888-4888-8888-888888888888";
+      const record = (id: string, message: string, state: "written" | "confirmed") => ({
+        type: "custom",
+        id,
+        customType: NATIVE_WRITE_RECEIPT_ENTRY,
+        data: { session_id: "ses_delivery", message_id: message, attempt: 1, state },
+      });
+      const posted: string[] = [];
+      const host = await bootDirectSession("native-receipt-compaction-cut", {
+        entries: [
+          {
+            type: "message",
+            id: "old-message",
+            get message(): never {
+              throw new Error("receipt restore read a message before the compaction cut");
+            },
+          },
+          record("old-written", DIRECT_MESSAGE_ID, "written"),
+          {
+            type: "message",
+            id: "kept-message",
+            message: { role: "user", content: [{ type: "text", text: "Kept context." }] },
+          },
+          {
+            type: "compaction",
+            id: "compaction",
+            firstKeptEntryId: "kept-message",
+            summary: "The earlier context.",
+            tokensBefore: 150_000,
+          },
+          record("new-confirmed", alreadyConfirmed, "confirmed"),
+          record("new-written", secondMessage, "written"),
+        ],
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/written")) return undefined;
+          posted.push(url.pathname);
+          return keyedLayer(
+            () =>
+              acceptResponse(
+                1,
+                { accepted: true, writeReceipt: "written" },
+                url.pathname.split("/").at(-4)
+              ),
+            { judged: () => true }
+          )(url, init);
+        },
+      });
+      await until(
+        "both sides of the cut to confirm their pending writes",
+        () =>
+          host.fixture.entries.filter(
+            ({ customType, data }) =>
+              customType === NATIVE_WRITE_RECEIPT_ENTRY &&
+              typeof data === "object" &&
+              data !== null &&
+              "state" in data &&
+              data.state === "confirmed"
+          ).length === 2
+      );
+      await host.heartbeat();
+      expect(posted.sort()).toEqual(
+        [
+          `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/written`,
+          `/api/v1/messages/${secondMessage}/deliveries/1/written`,
+        ].sort()
+      );
+      expect(host.inputs).toEqual([]);
+      expect(host.sends).toEqual([]);
+    });
+
+    test("a resumed Pi accepted-but-unwritten Send reaches the host once after unconfirmed expiry", async () => {
+      const { agent, delivered, inputs } = await bootDirectSession("resume-unwritten-receipt", {
+        entries: [
+          {
+            type: "custom",
+            customType: HANDLED_ATTEMPT_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
+          },
+          {
+            type: "custom",
+            customType: WRITE_RESERVATION_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true },
+          },
+        ],
+        accept: () => ({ accepted: true, writeReceipt: "unconfirmed" }),
+        sendUserInput: async () => ({ handled: "prompt" }),
+      });
+      agent.push(directDispatchEnvelope("steer", "resume-unwritten-receipt"));
+      await delivered(1);
+      expect(inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
+    });
+
+    test("a resumed Pi native write corrects its missing receipt without another host turn", async () => {
+      const written = Promise.withResolvers<void>();
+      const { inputs, sends } = await bootDirectSession("resume-written-receipt", {
+        entries: [
+          {
+            type: "custom",
+            customType: HANDLED_ATTEMPT_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
+          },
+          {
+            type: "custom",
+            customType: WRITE_RESERVATION_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true },
+          },
+          {
+            type: "message",
+            message: {
+              role: "user",
+              tag: DIRECT_MESSAGE_ID,
+              timestamp: 10,
+              content: [{ type: "text", text: DIRECT_MESSAGE_BODY }],
+            },
+          },
+        ],
+        accept: () => ({ accepted: true, writeReceipt: "pending" }),
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch: async (url, init) => {
+          if (!url.pathname.endsWith("/written")) return undefined;
+          written.resolve();
+          return Response.json(
+            {
+              ...storedAttempt(1, "steer"),
+              body: DIRECT_MESSAGE_BODY,
+              write_receipt: "written",
+              written_at: "2026-12-05T00:00:00Z",
+            },
+            {
+              headers: {
+                "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+              },
+            }
+          );
+        },
+      });
+      await written.promise;
+      expect(inputs).toEqual([]);
+      expect(sends).toEqual([]);
+    });
+
+    test("a resumed Pi slash command posts its missing result reply without running it again", async () => {
+      const { replied, replies, inputs } = await bootDirectSession("resume-missing-command-reply", {
+        entries: [
+          {
+            type: "custom",
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+              state: "spent",
+            },
+          },
+        ],
+        sendUserInput: async () => {
+          throw new Error("the restored command ran again");
+        },
+      });
+      await replied(1);
+      expect(replies).toHaveLength(1);
+      expect(inputs).toEqual([]);
+    });
+
+    test("recovers a genuinely interrupted slash handoff even with a native tagged row", async () => {
+      const body = "/force:read example";
+      const restored = await bootDirectSession("interrupted-slash-native-row", {
+        entries: [
+          {
+            type: "custom",
+            customType: HANDLED_ATTEMPT_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
+          },
+          {
+            type: "custom",
+            customType: WRITE_RESERVATION_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true },
+          },
+          {
+            type: "custom",
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+              state: "spent",
+            },
+          },
+          {
+            type: "message",
+            message: {
+              role: "user",
+              tag: DIRECT_MESSAGE_ID,
+              timestamp: 10,
+              content: [{ type: "text", text: body }],
+            },
+          },
+        ],
+        dispatch: (url, init) =>
+          url.pathname.endsWith("/written")
+            ? Response.json(
+                { ...storedAttempt(1, "steer"), body, write_receipt: "written" },
+                {
+                  headers: {
+                    "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+                  },
+                }
+              )
+            : undefined,
+        sendUserInput: async () => {
+          throw new Error("an interrupted slash handoff ran again");
+        },
+      });
+      await restored.replied(1);
+      await settle();
+      await restored.heartbeat();
+      expect(restored.replies.map(({ body }) => body)).toEqual([
+        {
+          actor: { kind: "session", id: "ses_delivery" },
+          attempt: 1,
+          body: INTERRUPTED_COMMAND_REPLY,
+        },
+      ]);
+      expect(restored.inputs).toEqual([]);
+      expect(restored.sends).toEqual([]);
     });
 
     // Send is Enter at the terminal (no deliverAs); Aside lands at the next step. The frame's
@@ -16328,10 +16874,8 @@ console.log(JSON.stringify(args));
       expect(signals[2]).toEqual({ kind: "epoch", session: "ses_delivery" });
     });
 
-    // Only Dispatch's 200 makes a turn: whatever it refuses, and whatever keeps it from answering,
-    // keeps the card, and the session posts nothing and injects nothing. A failure that can clear
-    // (a 5xx, a transport failure) is asked again under the accept's one key, at 0, 1, 3 and 7 s,
-    // until the accept's 10 s bound cuts the next pause; a refusal is the answer at once.
+    // A definitive refusal keeps its card. A failed credential check proves that this fresh
+    // request was not accepted, but the handled-card boundary still has to survive a restart.
     for (const [name, answer, attempts] of [
       ["another frame already took it", { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 }, 1],
       ["a later attempt superseded it", { code: "ACCEPT_SUPERSEDED", status: 409 }, 1],
@@ -16340,11 +16884,6 @@ console.log(JSON.stringify(args));
       ["a session wrote it", { code: "ACCEPT_NOT_WRITTEN_BY_PERSON", status: 409 }, 1],
       ["its attempt is a BTW", { code: "ACCEPT_NOT_ASIDE_OR_STEER", status: 409 }, 1],
       ["Dispatch refuses the session's token", { code: "UNAUTHORIZED", status: 401 }, 1],
-      ["Dispatch predates the accept route", { status: 404 }, 1],
-      ["Dispatch fails", { status: 500 }, 4],
-      ["the accept never reaches Dispatch", { reject: "fetch failed" }, 4],
-      // A 200 that carries no stored body has nothing to inject.
-      ["Dispatch accepts it without the stored body", { accepted: true, body: null }, 1],
     ] as const satisfies readonly (readonly [string, AcceptAnswer, number])[]) {
       test(`stays a card when ${name}`, async () => {
         const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
@@ -16370,42 +16909,268 @@ console.log(JSON.stringify(args));
       });
     }
 
-    // An accept Dispatch recorded and gave no copy of its answer for (`409 KEY_COMMITTED`) spent
-    // the attempt as this session's, and the stored body a turn is made of is not in hand: the
-    // frame keeps its card, and the line says the accept was recorded and why no turn follows,
-    // never that Dispatch did not accept it.
-    test("stays a card, saying the accept was recorded, when the accept landed with no answer", async () => {
-      const warnings: string[] = [];
-      const stopSink = logger.registerLogSink((entry) => {
-        if (entry.level === "warn") warnings.push(entry.message);
-      });
-      try {
-        const { accepts, agent, delivered, fixture, posts } = await bootDirectSession(
-          "direct-accept-landed",
-          { accept: () => ({ code: IDEMPOTENCY_KEY_COMMITTED, status: 409 }) }
-        );
-
-        await onTestClock(
+    for (const [name, answer, attempts] of [
+      ["Dispatch answers an ambiguous 404", { status: 404 }, 1],
+      ["Dispatch fails", { status: 500 }, 4],
+      ["the accept loses its transport answer", { reject: "fetch failed" }, 4],
+      ["Dispatch accepts it without the stored body", { accepted: true, body: null }, 1],
+      [
+        "Dispatch's first handler response is an echoed 401",
+        { status: 401, code: "UNAUTHENTICATED" },
+        1,
+      ],
+    ] as const satisfies readonly (readonly [string, AcceptAnswer, number])[]) {
+      test(`defers delivery without retiring its reservation when ${name}`, async () => {
+        const inbox = `_INBOX.direct-accept-uncertain-${attempts}`;
+        const answered = Promise.withResolvers<string>();
+        const host = await bootDirectSession(`direct-accept-uncertain-${name}`, {
+          accept: () => answer,
+        });
+        natsState.onPublish = (subject) => {
+          if (subject !== inbox) return;
+          const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
+          if (reply !== "received") answered.resolve(reply);
+        };
+        const disposition = await onTestClock(
           () => {
-            agent.push(directDispatchEnvelope("steer", "direct-accept-landed"));
-            return delivered(1);
+            host.agent.push(
+              directDispatchEnvelope("steer", `direct-accept-uncertain-${name}`),
+              inbox
+            );
+            return answered.promise;
           },
-          () => accepts.length > 0
+          () => host.accepts.length > 0
         );
+        expect(disposition).toBe("nak");
+        expect(host.accepts).toHaveLength(attempts);
+        expect(new Set(host.accepts.map((accept) => accept.key)).size).toBe(1);
+        expect(requestedWriteReceipts(host.context.sessionManager.getEntries())).toContain(
+          handledAttemptKey(DIRECT_MESSAGE_ID, 1)
+        );
+        expect(host.fixture.userMessages).toEqual([]);
+        expect(host.fixture.deliveries).toEqual([]);
+        expect(host.posts).toEqual([]);
+        expect(host.recordedWhenDelivered).toEqual([]);
+      });
+    }
 
-        expect(accepts).toHaveLength(1);
-        expect(fixture.userMessages).toEqual([]);
-        expect(fixture.deliveries.map((delivery) => delivery.customType)).toEqual([
-          "envoy-message",
-        ]);
-        expect(posts).toEqual([]);
-        expect(warnings).toContain(
-          "envoy: Dispatch recorded this session's accept of a direct message and gave no copy of its answer, so no turn follows; it arrives as a card"
-        );
-        expect(warnings.filter((warning) => warning.includes("did not accept"))).toEqual([]);
-      } finally {
-        stopSink();
-      }
+    test("recovers an acceptance committed with its answer lost after restart without delivering it twice", async () => {
+      const frame = directDispatchEnvelope("steer", "committed-accept-answer-lost");
+      const inbox = "_INBOX.committed-accept-answer-lost";
+      const answered = Promise.withResolvers<string>();
+      const original = await bootDirectSession("committed-accept-answer-lost", {
+        accept: () => ({ code: IDEMPOTENCY_KEY_COMMITTED, status: 409 }),
+      });
+      natsState.onPublish = (subject) => {
+        if (subject !== inbox) return;
+        const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
+        if (reply !== "received") answered.resolve(reply);
+      };
+      original.agent.push(frame, inbox);
+      expect(await settled("the committed acceptance to remain deferred", answered.promise)).toBe(
+        "nak"
+      );
+      expect(original.accepts.map(({ path }) => path)).toEqual([
+        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+      ]);
+      expect(original.sends).toEqual([]);
+      expect(requestedWriteReceipts(original.context.sessionManager.getEntries())).toContain(
+        handledAttemptKey(DIRECT_MESSAGE_ID, 1)
+      );
+
+      const unavailableInbox = "_INBOX.committed-accept-recovery-unauthorized";
+      const unavailableAnswer = Promise.withResolvers<string>();
+      const unavailable = await bootDirectSession("committed-accept-recovery-unauthorized", {
+        entries: original.context.sessionManager.getEntries(),
+        accept: () => {
+          throw new Error("a retained reservation must only use recovery");
+        },
+        dispatch: (url, init) =>
+          url.pathname.endsWith("/recover")
+            ? keyedLayer(() => acceptResponse(1, { code: "UNAUTHORIZED", status: 401 }), {
+                // A definite token check says nothing about the earlier acceptance.
+                judged: () => false,
+              })(url, init)
+            : undefined,
+      });
+      natsState.onPublish = (subject) => {
+        if (subject !== unavailableInbox) return;
+        const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
+        if (reply !== "received") unavailableAnswer.resolve(reply);
+      };
+      unavailable.agent.push(frame, unavailableInbox);
+      expect(
+        await settled("recovery to defer while its token is refused", unavailableAnswer.promise)
+      ).toBe("nak");
+      expect(unavailable.sends).toEqual([]);
+      expect(requestedWriteReceipts(unavailable.context.sessionManager.getEntries())).toContain(
+        handledAttemptKey(DIRECT_MESSAGE_ID, 1)
+      );
+      expect(unavailable.accepts).toEqual([]);
+
+      const recovered: { path: string; body: unknown }[] = [];
+      const restored = await bootDirectSession("committed-accept-answer-lost-restored", {
+        entries: unavailable.context.sessionManager.getEntries(),
+        accept: () => {
+          throw new Error("recovery must not make a fresh acceptance");
+        },
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/recover") && !url.pathname.endsWith("/written"))
+            return undefined;
+          recovered.push({
+            path: url.pathname,
+            body: JSON.parse(init?.body?.toString() ?? "null"),
+          });
+          return keyedLayer(
+            () =>
+              acceptResponse(1, {
+                accepted: true,
+                writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+              }),
+            { judged: () => true }
+          )(url, init);
+        },
+      });
+      restored.agent.push(frame);
+      await restored.delivered(1);
+      expect(restored.inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
+      expect(restored.fixture.deliveries).toEqual([]);
+      await restored.fixture.handlers.get("message_end")?.(
+        {
+          message: {
+            role: "user",
+            tag: DIRECT_MESSAGE_ID,
+            content: [{ type: "text", text: DIRECT_MESSAGE_BODY }],
+            timestamp: 10,
+          },
+        },
+        restored.context
+      );
+      await until("the recovered native write's confirmation", () =>
+        restored.fixture.entries.some(
+          ({ customType, data }) =>
+            customType === NATIVE_WRITE_RECEIPT_ENTRY &&
+            typeof data === "object" &&
+            data !== null &&
+            "state" in data &&
+            data.state === "confirmed"
+        )
+      );
+      restored.agent.push(frame);
+      await settle();
+      await restored.heartbeat();
+      expect(restored.accepts).toEqual([]);
+      expect(recovered).toEqual([
+        {
+          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
+          body: { actor: { kind: "session", id: "ses_delivery" } },
+        },
+        {
+          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/written`,
+          body: { actor: { kind: "session", id: "ses_delivery" } },
+        },
+      ]);
+      expect(restored.inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
+      expect(restored.fixture.deliveries).toEqual([]);
+      expect(restored.replies).toEqual([]);
+    });
+
+    test("keeps an earlier potentially committed acceptance recoverable after a later authentication refusal", async () => {
+      const inbox = "_INBOX.accept-may-have-committed-before-auth-refusal";
+      const answered = Promise.withResolvers<string>();
+      const original = await bootDirectSession("accept-may-have-committed-before-auth-refusal", {
+        accept: (count) =>
+          count === 1
+            ? { code: "HANDLER_FAILED", status: 502 }
+            : { code: "UNAUTHORIZED", status: 401 },
+      });
+      natsState.onPublish = (subject) => {
+        if (subject !== inbox) return;
+        const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
+        if (reply !== "received") answered.resolve(reply);
+      };
+      const frame = directDispatchEnvelope(
+        "steer",
+        "accept-may-have-committed-before-auth-refusal"
+      );
+      const disposition = await onTestClock(
+        () => {
+          original.agent.push(frame, inbox);
+          return answered.promise;
+        },
+        () => original.accepts.length > 0
+      );
+      expect(disposition).toBe("nak");
+      expect(original.accepts.map(({ path }) => path)).toEqual([
+        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+      ]);
+      expect(new Set(original.accepts.map(({ key }) => key)).size).toBe(1);
+      expect(requestedWriteReceipts(original.context.sessionManager.getEntries())).toContain(
+        handledAttemptKey(DIRECT_MESSAGE_ID, 1)
+      );
+      expect(original.sends).toEqual([]);
+
+      const restored = await bootDirectSession("accept-before-auth-refusal-restored", {
+        entries: original.context.sessionManager.getEntries(),
+        accept: () => ({ accepted: true, writeReceipt: "pending" }),
+        sendUserInput: async () => ({ handled: "prompt" }),
+      });
+      restored.agent.push(frame);
+      await restored.delivered(1);
+      expect(restored.accepts.map(({ path }) => path)).toEqual([
+        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
+      ]);
+      expect(restored.inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
+      expect(restored.fixture.deliveries).toEqual([]);
+      expect(restored.replies).toEqual([]);
+    });
+
+    // The handled marker and the write reservation are written before the accept's POST, so a
+    // session that stops between them leaves a reservation Dispatch never accepted. Its recovery
+    // then finds no acceptance, and with no accept of the attempt open in the restored process,
+    // the redelivered frame takes the unaccepted path: one ordinary accept, and its stored body.
+    test("is the user's turn once, through one accept, when a reservation from before its accept finds no acceptance after a restart", async () => {
+      const messageID = "99999999-9999-4999-8999-999999999999";
+      const recoveries: string[] = [];
+      const restored = await bootDirectSession("unaccepted-reservation-restored", {
+        entries: [
+          {
+            type: "custom",
+            customType: HANDLED_ATTEMPT_ENTRY,
+            data: { message_id: messageID, attempt: 1 },
+          },
+          {
+            type: "custom",
+            customType: WRITE_RESERVATION_ENTRY,
+            data: { message_id: messageID, attempt: 1, requested: true },
+          },
+        ],
+        accept: () => ({ accepted: true, writeReceipt: "pending" }),
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/recover")) return undefined;
+          recoveries.push(url.pathname);
+          return keyedLayer(
+            () => acceptResponse(1, { status: 409, code: "RECOVER_NO_ACCEPTANCE" }, messageID),
+            { judged: () => true }
+          )(url, init);
+        },
+      });
+      restored.agent.push(
+        directDispatchEnvelope("steer", "unaccepted-reservation-restored", { messageID })
+      );
+      await restored.delivered(1);
+      await settle();
+      await restored.heartbeat();
+      expect(recoveries).toEqual([`/api/v1/messages/${messageID}/deliveries/1/recover`]);
+      expect(restored.accepts.map(({ path }) => path)).toEqual([
+        `/api/v1/messages/${messageID}/deliveries/1/accept`,
+      ]);
+      expect(restored.inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
+      expect(restored.fixture.deliveries).toEqual([]);
+      expect(restored.replies).toEqual([]);
     });
 
     // A failure that can clear is no answer: the accept asks again under its key, and Dispatch's
@@ -16511,26 +17276,37 @@ console.log(JSON.stringify(args));
       ]);
     });
 
-    test("a person's retry of a Send that arrived as a card is a user turn", async () => {
-      // Dispatch stays unreachable through the first attempt's four tries, so that Send is a card.
-      const { accepts, agent, delivered, fixture } = await bootDirectSession(
+    test("a person's new attempt is a user turn while an earlier acceptance remains unresolved", async () => {
+      const inbox = "_INBOX.direct-uncertain-retry";
+      const answered = Promise.withResolvers<string>();
+      const { accepts, agent, delivered, fixture, context } = await bootDirectSession(
         "direct-carded-retry",
         {
           accept: (count) =>
             count <= 4 ? { reject: "fetch failed" } : { accepted: true, delivery: "aside" },
         }
       );
+      natsState.onPublish = (subject) => {
+        if (subject !== inbox) return;
+        const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
+        if (reply !== "received") answered.resolve(reply);
+      };
 
-      await onTestClock(
-        () => {
-          agent.push(directDispatchEnvelope("steer", "direct-carded-retry-1"));
-          return delivered(1);
-        },
-        () => accepts.length > 0
+      expect(
+        await onTestClock(
+          () => {
+            agent.push(directDispatchEnvelope("steer", "direct-carded-retry-1"), inbox);
+            return answered.promise;
+          },
+          () => accepts.length > 0
+        )
+      ).toBe("nak");
+      expect(requestedWriteReceipts(context.sessionManager.getEntries())).toContain(
+        handledAttemptKey(DIRECT_MESSAGE_ID, 1)
       );
       // The person's retry is an attempt of its own, which the session has not delivered.
       agent.push(directDispatchEnvelope("aside", "direct-carded-retry-2", { attempt: 2 }));
-      await delivered(2);
+      await delivered(1);
 
       expect(accepts.map((accept) => accept.path)).toEqual([
         ...Array<string>(4).fill(`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`),
@@ -16538,10 +17314,142 @@ console.log(JSON.stringify(args));
       ]);
       // The person's retry is a write of its own, under a key of its own.
       expect(accepts[4]?.key).not.toBe(accepts[0]?.key as string);
-      expect(fixture.deliveries).toHaveLength(1);
+      expect(fixture.deliveries).toEqual([]);
       expect(fixture.userMessages).toEqual([
         { content: DIRECT_MESSAGE_BODY, options: { deliverAs: "aside" } },
       ]);
+    });
+
+    test("direct message acceptance and repeated recovery defer without a card, let a later Send arrive and recover once", async () => {
+      let recovered = false;
+      const recoveryRequests: { path: string; body: unknown }[] = [];
+      const first = directDispatchEnvelope("steer", "unresolved-before-later-send");
+      const laterID = "55555555-5555-4555-8555-555555555555";
+      const laterBody = "The later Send reaches the same session.";
+      const host = await bootDirectSession("unresolved-before-later-send", {
+        accept: (count) =>
+          count === 1
+            ? { code: IDEMPOTENCY_KEY_COMMITTED, status: 409 }
+            : { accepted: true, body: laterBody, writeReceipt: "pending" },
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch: (url, init) => {
+          if (url.pathname.endsWith("/written")) {
+            return keyedLayer(() =>
+              acceptResponse(
+                1,
+                { accepted: true, writeReceipt: "written" },
+                url.pathname.split("/").at(-4)
+              )
+            )(url, init);
+          }
+          if (!url.pathname.endsWith("/recover")) return undefined;
+          recoveryRequests.push({
+            path: url.pathname,
+            body: JSON.parse(init?.body?.toString() ?? "null"),
+          });
+          return keyedLayer(() =>
+            recovered
+              ? acceptResponse(1, { accepted: true, writeReceipt: "pending" })
+              : Response.json(
+                  { code: "NOT_FOUND", error: "recovery cannot answer yet" },
+                  { status: 404 }
+                )
+          )(url, init);
+        },
+      });
+      const answers = new Map<string, (reply: string) => void>();
+      natsState.onPublish = (subject) => {
+        const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
+        if (reply !== "received") answers.get(subject)?.(reply);
+      };
+      const deliver = (sequence: number, raw: string) => {
+        const inbox = `_INBOX.unresolved-before-later-send.${sequence}`;
+        const answer = Promise.withResolvers<string>();
+        answers.set(inbox, answer.resolve);
+        host.agent.push(raw, inbox);
+        return settled(`frame ${sequence} to settle without holding later Sends`, answer.promise);
+      };
+
+      expect(await deliver(1, first)).toBe("nak");
+      for (const sequence of [2, 3]) {
+        expect(await deliver(sequence, first)).toBe("nak");
+        expect(host.sends).toEqual([]);
+        expect(host.fixture.deliveries).toEqual([]);
+        expect(requestedWriteReceipts(host.context.sessionManager.getEntries())).toContain(
+          handledAttemptKey(DIRECT_MESSAGE_ID, 1)
+        );
+      }
+      const later = deliver(
+        4,
+        directDispatchEnvelope("steer", "later-send", {
+          messageID: laterID,
+          body: laterBody,
+        })
+      );
+      await host.delivered(1);
+      await host.fixture.handlers.get("message_end")?.(
+        {
+          message: {
+            role: "user",
+            tag: laterID,
+            content: [{ type: "text", text: laterBody }],
+            timestamp: 10,
+          },
+        },
+        host.context
+      );
+      expect(await later).toBe("done");
+      expect(host.inputs.map(({ text }) => text)).toEqual([laterBody]);
+      expect(host.fixture.deliveries).toEqual([]);
+      expect(host.accepts.map(({ path }) => path)).toEqual([
+        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+        `/api/v1/messages/${laterID}/deliveries/1/accept`,
+      ]);
+
+      recovered = true;
+      const original = deliver(5, first);
+      await host.delivered(2);
+      await host.fixture.handlers.get("message_end")?.(
+        {
+          message: {
+            role: "user",
+            tag: DIRECT_MESSAGE_ID,
+            content: [{ type: "text", text: DIRECT_MESSAGE_BODY }],
+            timestamp: 11,
+          },
+        },
+        host.context
+      );
+      expect(await original).toBe("done");
+      // Consumer completion settles the delivery ledger, not the asynchronous native receipt.
+      // Finish both confirmations before another row installs its process-wide fetch fixture.
+      await until("both native write confirmations to be saved", () =>
+        [laterID, DIRECT_MESSAGE_ID].every((messageID) =>
+          host.fixture.entries.some(
+            ({ customType, data }) =>
+              customType === NATIVE_WRITE_RECEIPT_ENTRY &&
+              typeof data === "object" &&
+              data !== null &&
+              "message_id" in data &&
+              data.message_id === messageID &&
+              "state" in data &&
+              data.state === "confirmed"
+          )
+        )
+      );
+      expect(await deliver(6, first)).toBe("done");
+      expect(host.inputs.map(({ text }) => text)).toEqual([laterBody, DIRECT_MESSAGE_BODY]);
+      expect(host.fixture.deliveries).toEqual([]);
+      expect(recoveryRequests).toEqual(
+        Array.from({ length: 3 }, () => ({
+          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
+          body: { actor: { id: "ses_delivery", kind: "session" } },
+        }))
+      );
+      expect(host.accepts).toHaveLength(2);
+      expect(host.posts).toEqual([]);
+      expect(host.replies).toEqual([]);
+      await host.fixture.handlers.get("session_shutdown")?.({}, host.context);
     });
 
     test("is one user turn however often it is delivered, and no replay is accepted again", async () => {
@@ -16915,6 +17823,542 @@ console.log(JSON.stringify(args));
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
+        });
+      }
+
+      for (const handled of ["prompt", "skill"] as const) {
+        test(`keeps a successful no-output slash ${handled} settled through heartbeat and restore`, async () => {
+          const slug = `slash-no-output-${handled}-recovery`;
+          const body = handled === "prompt" ? "/unknown-prompt" : "/skill:example";
+          const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+          const completion = Promise.withResolvers<UserInputResult>();
+          const original = await bootDirectSession(slug, {
+            accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+            sendUserInput: () => completion.promise,
+          });
+          original.agent.push(directDispatchEnvelope("steer", slug, { body }));
+          await original.delivered(1);
+          // The live handoff still owns its spent marker until the host finishes.
+          await original.heartbeat();
+          expect(original.replies).toEqual([]);
+          completion.resolve({ handled, ...(handled === "skill" && { output: " \n" }) });
+          await until(
+            "Pi to persist the successful no-reply completion",
+            () =>
+              commandReceipts(original.fixture.entries, "ses_delivery").get(key)?.state ===
+              "answered"
+          );
+          await settle();
+          await original.heartbeat();
+          expect(original.replies).toEqual([]);
+
+          const restored = await bootDirectSession(`${slug}-restored`, {
+            entries: original.context.sessionManager.getEntries(),
+            sendUserInput: async () => {
+              throw new Error("a completed slash input ran again");
+            },
+          });
+          await restored.heartbeat();
+          expect(restored.replies).toEqual([]);
+          expect(restored.inputs).toEqual([]);
+          expect(restored.sends).toEqual([]);
+        });
+      }
+
+      test("tells Dispatch the outcome of a receipt-aware command that ran and printed nothing", async () => {
+        // An extension command, pi-envoy's own `/whoami` among them, runs through `sendUserInput`
+        // and answers `{ handled: "command" }` with no output: no tagged message is written and
+        // `typedInputReply` has no text. The accepted attempt still needs a stored reply or a
+        // written receipt, or Dispatch keeps it pending while the session lives and reports it
+        // not delivered once the session is gone, although the command ran.
+        const slug = "slash-command-no-output-receipt";
+        const body = "/whoami";
+        const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+        let receipts = 0;
+        const { agent, delivered, fixture, heartbeat, replies } = await bootDirectSession(slug, {
+          accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+          sendUserInput: async () => ({ handled: "command" }),
+          dispatch: async (url, init) => {
+            if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/written`)
+              return undefined;
+            receipts++;
+            return Response.json(
+              {
+                ...storedAttempt(1, "steer"),
+                body,
+                write_receipt: "written",
+                written_at: "2026-12-05T00:00:00Z",
+              },
+              {
+                headers: {
+                  "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+                },
+              }
+            );
+          },
+        });
+        agent.push(directDispatchEnvelope("steer", slug, { body }));
+        await delivered(1);
+        await until(
+          "Pi to record the command's completion",
+          () => commandReceipts(fixture.entries, "ses_delivery").get(key)?.state === "succeeded"
+        );
+        await settle();
+        await heartbeat();
+        expect(replies.length + receipts).toBeGreaterThan(0);
+      });
+
+      for (const recovery of ["heartbeat", "restart"] as const) {
+        test(`confirms a silent command after a failed receipt post and ${recovery} without another turn`, async () => {
+          const slug = `silent-command-receipt-${recovery}`;
+          const body = "/whoami";
+          const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+          const failed = Promise.withResolvers<void>();
+          let rejectReceipt = true;
+          let writtenActor: unknown;
+          const dispatch = (url: URL, init?: RequestInit) => {
+            if (!url.pathname.endsWith("/written")) return undefined;
+            expect(readLateCommandReceipt(process.env, address)).toMatchObject({
+              ...address,
+              state: "succeeded",
+            });
+            if (rejectReceipt)
+              return Response.json(
+                { code: "RECEIPT_REFUSED", error: "the receipt was not stored" },
+                {
+                  status: 400,
+                  headers: {
+                    "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+                  },
+                }
+              );
+            writtenActor = JSON.parse(init?.body?.toString() ?? "null");
+            return keyedLayer(
+              () => acceptResponse(1, { accepted: true, body, writeReceipt: "written" }),
+              { judged: () => true }
+            )(url, init);
+          };
+          const original = await bootDirectSession(slug, {
+            accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+            sendUserInput: async () => ({ handled: "command", output: " \n" }),
+            dispatch,
+          });
+          const stopSink = logger.registerLogSink((entry) => {
+            if (entry.message === "envoy: could not confirm a Dispatch delivery write")
+              failed.resolve();
+          });
+          try {
+            original.agent.push(directDispatchEnvelope("steer", slug, { body }));
+            await original.delivered(1);
+            await settled("the command's receipt post to fail", failed.promise);
+            expect(writtenActor).toBeUndefined();
+            expect(original.replies).toEqual([]);
+            // A crash can lose the transcript's final append. The private completion is durable.
+            const entries = original.context.sessionManager
+              .getEntries()
+              .filter(
+                (entry) =>
+                  !(
+                    typeof entry === "object" &&
+                    entry !== null &&
+                    "customType" in entry &&
+                    entry.customType === COMMAND_RECEIPT_ENTRY &&
+                    "data" in entry &&
+                    typeof entry.data === "object" &&
+                    entry.data !== null &&
+                    "state" in entry.data &&
+                    entry.data.state === "succeeded"
+                  )
+              );
+            rejectReceipt = false;
+            const recovered =
+              recovery === "restart"
+                ? await bootDirectSession(`${slug}-restored`, {
+                    entries,
+                    sendUserInput: async () => {
+                      throw new Error("the silent command ran again");
+                    },
+                    dispatch,
+                  })
+                : original;
+            await recovered.heartbeat();
+            await until("Dispatch to store the command's positive receipt", () => writtenActor);
+            recovered.agent.push(directDispatchEnvelope("steer", `${slug}-returned`, { body }));
+            await settle();
+            await recovered.heartbeat();
+            expect(writtenActor).toEqual({ actor: { kind: "session", id: "ses_delivery" } });
+            expect(original.inputs.map(({ text }) => text)).toEqual([body]);
+            if (recovery === "restart") expect(recovered.inputs).toEqual([]);
+            expect(original.replies).toEqual([]);
+            expect(recovered.replies).toEqual([]);
+            expect(original.fixture.userMessages).toEqual([]);
+            expect(recovered.fixture.userMessages).toEqual([]);
+            expect(recovered.fixture.deliveries).toEqual([]);
+          } finally {
+            stopSink();
+          }
+        });
+      }
+
+      test("confirms a silent command from its private outcome when its transcript append fails", async () => {
+        const slug = "silent-command-transcript-append-failed";
+        const body = "/whoami";
+        const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+        const key = handledAttemptKey(address.message_id, address.attempt);
+        let writtenActor: unknown;
+        const host = await bootDirectSession(slug, {
+          accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+          sendUserInput: async () => ({ handled: "command" }),
+          dispatch: (url, init) => {
+            if (!url.pathname.endsWith("/written")) return undefined;
+            expect(readLateCommandReceipt(process.env, address)).toEqual({
+              ...address,
+              state: "succeeded",
+            });
+            writtenActor = JSON.parse(init?.body?.toString() ?? "null");
+            return keyedLayer(
+              () => acceptResponse(1, { accepted: true, body, writeReceipt: "written" }),
+              { judged: () => true }
+            )(url, init);
+          },
+        });
+        const append = host.fixture.entries.push.bind(host.fixture.entries);
+        const rejectedAppend = spyOn(host.fixture.entries, "push").mockImplementation(
+          (...entries) => {
+            for (const entry of entries) {
+              if (
+                entry.customType === COMMAND_RECEIPT_ENTRY &&
+                typeof entry.data === "object" &&
+                entry.data !== null &&
+                "state" in entry.data &&
+                entry.data.state === "succeeded"
+              )
+                throw new Error("the transcript append failed");
+            }
+            return append(...entries);
+          }
+        );
+        try {
+          host.agent.push(directDispatchEnvelope("steer", slug, { body }));
+          await host.delivered(1);
+          await until(
+            "Dispatch to confirm the privately saved command outcome",
+            () => writtenActor
+          );
+          await host.heartbeat();
+          expect(commandReceipts(host.fixture.entries, address.session_id).get(key)?.state).toBe(
+            "spent"
+          );
+          expect(writtenActor).toEqual({ actor: { kind: "session", id: address.session_id } });
+          expect(host.inputs.map(({ text }) => text)).toEqual([body]);
+          expect(host.replies).toEqual([]);
+          expect(host.fixture.userMessages).toEqual([]);
+          expect(host.fixture.deliveries).toEqual([]);
+        } finally {
+          rejectedAppend.mockRestore();
+        }
+      });
+
+      test("a restored silent completion confirms an existing unseen reservation without rerunning the command", async () => {
+        const slug = "silent-command-restore-unseen";
+        const body = "/whoami";
+        const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+        const completion = Promise.withResolvers<UserInputResult>();
+        let writtenActor: unknown;
+        const host = await bootDirectSession(slug, {
+          accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+          sendUserInput: () => completion.promise,
+          dispatch: (url, init) => {
+            if (!url.pathname.endsWith("/written")) return undefined;
+            writtenActor = JSON.parse(init?.body?.toString() ?? "null");
+            return keyedLayer(
+              () => acceptResponse(1, { accepted: true, body, writeReceipt: "written" }),
+              { judged: () => true }
+            )(url, init);
+          },
+        });
+        try {
+          host.agent.push(directDispatchEnvelope("steer", slug, { body }));
+          await host.delivered(1);
+          // Restore durable positive evidence while the old reservation is still unseen.
+          recordLateCommandReceipt(process.env, { ...address, state: "succeeded" });
+          await host.fixture.handlers.get("session_start")?.({}, host.context);
+          await until(
+            "the existing reservation to confirm the restored outcome",
+            () => writtenActor
+          );
+          await host.heartbeat();
+          expect(writtenActor).toEqual({ actor: { kind: "session", id: address.session_id } });
+          expect(host.inputs.map(({ text }) => text)).toEqual([body]);
+          expect(host.replies).toEqual([]);
+          expect(host.fixture.userMessages).toEqual([]);
+          expect(host.fixture.deliveries).toEqual([]);
+        } finally {
+          completion.resolve({ handled: "command" });
+          await settle();
+        }
+      });
+
+      test("keeps a silent command's positive receipt with its original session after a switch and restart", async () => {
+        const slug = "silent-command-moved-receipt";
+        const body = "/whoami";
+        const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+        const completion = Promise.withResolvers<UserInputResult>();
+        const failed = Promise.withResolvers<void>();
+        let rejectReceipt = true;
+        let writtenActor: unknown;
+        const dispatch = (url: URL, init?: RequestInit) => {
+          if (!url.pathname.endsWith("/written")) return undefined;
+          if (rejectReceipt)
+            return Response.json(
+              { code: "RECEIPT_REFUSED", error: "the receipt was not stored" },
+              {
+                status: 400,
+                headers: {
+                  "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+                },
+              }
+            );
+          writtenActor = JSON.parse(init?.body?.toString() ?? "null");
+          return keyedLayer(
+            () => acceptResponse(1, { accepted: true, body, writeReceipt: "written" }),
+            { judged: () => true }
+          )(url, init);
+        };
+        const original = await bootDirectSession(slug, {
+          accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+          sendUserInput: () => completion.promise,
+          dispatch,
+        });
+        const stopSink = logger.registerLogSink((entry) => {
+          if (entry.message === "envoy: could not confirm a Dispatch delivery write")
+            failed.resolve();
+        });
+        try {
+          original.agent.push(directDispatchEnvelope("steer", slug, { body }));
+          await original.delivered(1);
+          const entries = original.context.sessionManager.getEntries();
+          await original.fixture.handlers.get("session_switch")?.(
+            { reason: "new" },
+            sessionContext("ses_after_silent_command")
+          );
+          const beforeCompletion = original.fixture.entries.length;
+          completion.resolve({ handled: "command" });
+          await settled("the moved command's receipt post to fail", failed.promise);
+          expect(readLateCommandReceipt(process.env, address)).toEqual({
+            ...address,
+            state: "succeeded",
+          });
+          expect(
+            original.fixture.entries
+              .slice(beforeCompletion)
+              .filter(({ customType }) => customType === COMMAND_RECEIPT_ENTRY)
+          ).toEqual([]);
+          rejectReceipt = false;
+          const restored = await bootDirectSession(`${slug}-restored`, {
+            entries,
+            sendUserInput: async () => {
+              throw new Error("the moved silent command ran again");
+            },
+            dispatch,
+          });
+          await until("the original session's delivered receipt", () => writtenActor);
+          await restored.heartbeat();
+          expect(writtenActor).toEqual({ actor: { kind: "session", id: "ses_delivery" } });
+          expect(restored.inputs).toEqual([]);
+          expect(restored.sends).toEqual([]);
+          expect(restored.replies).toEqual([]);
+          expect(original.replies).toEqual([]);
+          expect(original.fixture.userMessages).toEqual([]);
+        } finally {
+          stopSink();
+        }
+      });
+
+      for (const handled of ["prompt", "skill"] as const) {
+        test(`does not confirm a no-output slash ${handled} before its native tagged row`, async () => {
+          const slug = `slash-${handled}-waits-for-native-row`;
+          const body = `/skill:${handled}`;
+          const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+          let written = false;
+          const host = await bootDirectSession(slug, {
+            accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+            sendUserInput: async () => ({ handled }),
+            dispatch: (url, init) => {
+              if (!url.pathname.endsWith("/written")) return undefined;
+              written = true;
+              return keyedLayer(
+                () => acceptResponse(1, { accepted: true, body, writeReceipt: "written" }),
+                { judged: () => true }
+              )(url, init);
+            },
+          });
+          host.agent.push(directDispatchEnvelope("steer", slug, { body }));
+          await host.delivered(1);
+          await until(
+            "the host to finish its slash input",
+            () =>
+              commandReceipts(host.fixture.entries, "ses_delivery").get(key)?.state === "answered"
+          );
+          await host.heartbeat();
+          expect(written).toBe(false);
+          expect(host.replies).toEqual([]);
+          await host.fixture.handlers.get("message_end")?.(
+            {
+              message: {
+                role: handled === "prompt" ? "user" : "custom",
+                tag: DIRECT_MESSAGE_ID,
+                timestamp: 10,
+                content: [{ type: "text", text: body }],
+              },
+            },
+            host.context
+          );
+          await until("the native row to confirm delivery", () => written);
+          expect(host.replies).toEqual([]);
+        });
+      }
+
+      for (const [name, result] of [
+        ["no-output", { handled: "prompt" }],
+        ["replied", { handled: "terminal-only" }],
+      ] as const satisfies readonly (readonly [string, UserInputResult])[]) {
+        test(`records a ${name} slash completion for its original session after a switch`, async () => {
+          const slug = `slash-${name}-completion-moved`;
+          const body = "/new";
+          const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+          const completion = Promise.withResolvers<UserInputResult>();
+          const original = await bootDirectSession(slug, {
+            accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+            sendUserInput: () => completion.promise,
+          });
+          original.agent.push(directDispatchEnvelope("steer", slug, { body }));
+          await original.delivered(1);
+          await original.fixture.handlers.get("session_switch")?.(
+            { reason: "new" },
+            sessionContext("ses_after_completion")
+          );
+          const beforeCompletion = original.fixture.entries.length;
+          completion.resolve(result);
+          await until(
+            "the original session's private completion receipt",
+            () => readLateCommandReceipt(process.env, address)?.state === "answered"
+          );
+          await settle();
+          expect(
+            original.fixture.entries
+              .slice(beforeCompletion)
+              .filter(({ customType }) => customType === COMMAND_RECEIPT_ENTRY)
+          ).toEqual([]);
+          expect(original.replies.map(({ body }) => body)).toEqual(
+            name === "replied"
+              ? [
+                  expect.objectContaining({
+                    actor: { kind: "session", id: "ses_delivery" },
+                    attempt: 1,
+                    body: expect.not.stringContaining(INTERRUPTED_COMMAND_REPLY),
+                  }),
+                ]
+              : []
+          );
+          await original.fixture.handlers.get("session_switch")?.(
+            { reason: "resume" },
+            original.context
+          );
+          await original.heartbeat();
+          expect(original.replies).toHaveLength(name === "replied" ? 1 : 0);
+
+          // The old transcript still says spent; the final private receipt takes precedence.
+          const restored = await bootDirectSession(`${slug}-restored`, {
+            entries: original.context.sessionManager.getEntries(),
+            sendUserInput: async () => {
+              throw new Error("a completed moved command ran again");
+            },
+          });
+          await restored.heartbeat();
+          expect(restored.replies).toEqual([]);
+          expect(restored.inputs).toEqual([]);
+          expect(restored.sends).toEqual([]);
+        });
+      }
+
+      for (const [name, result] of [
+        ["refusal", { handled: "terminal-only" }],
+        ["output", { handled: "prompt", output: "Prompt submitted." }],
+      ] as const satisfies readonly (readonly [string, UserInputResult])[]) {
+        test(`recovers the actual slash ${name} after its reply post fails without rerunning the input`, async () => {
+          const slug = `slash-${name}-failed-post`;
+          const body = "/example";
+          const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+          const failed = Promise.withResolvers<void>();
+          const original = await bootDirectSession(slug, {
+            accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+            sendUserInput: async () => result,
+          });
+          const dispatchFetch = rowFetch();
+          let rejectReplies = true;
+          globalThis.fetch = standInFetch((input, init) => {
+            const url = new URL(input.toString());
+            if (rejectReplies && url.pathname.endsWith("/reply")) {
+              return Response.json(
+                { code: "INVALID_REPLY", error: "the reply was not stored" },
+                {
+                  status: 400,
+                  headers: {
+                    "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+                  },
+                }
+              );
+            }
+            return dispatchFetch(input, init);
+          });
+          const stopSink = logger.registerLogSink((entry) => {
+            if (
+              entry.message === "envoy: the reply to a person's typed input did not reach Dispatch"
+            )
+              failed.resolve();
+          });
+          try {
+            original.agent.push(directDispatchEnvelope("steer", slug, { body }));
+            await original.delivered(1);
+            await settled("the typed reply post to fail", failed.promise);
+            await settle();
+            expect(commandReceipts(original.fixture.entries, "ses_delivery").get(key)?.state).toBe(
+              "reply-pending"
+            );
+            expect(original.replies).toEqual([]);
+            rejectReplies = false;
+            const recovered =
+              name === "refusal"
+                ? await bootDirectSession(`${slug}-restored`, {
+                    entries: original.context.sessionManager.getEntries(),
+                    sendUserInput: async () => {
+                      throw new Error("a failed-post command ran again");
+                    },
+                  })
+                : original;
+            await recovered.heartbeat();
+            await recovered.replied(1);
+            await settle();
+            await recovered.heartbeat();
+            expect(recovered.replies.map(({ body }) => body)).toEqual([
+              {
+                actor: { kind: "session", id: "ses_delivery" },
+                attempt: 1,
+                body:
+                  name === "refusal"
+                    ? "/example runs only in the session's own terminal; nothing was sent."
+                    : "Prompt submitted.",
+              },
+            ]);
+            if (name === "refusal") {
+              expect(recovered.inputs).toEqual([]);
+              expect(recovered.sends).toEqual([]);
+            }
+            expect(original.inputs).toHaveLength(1);
+          } finally {
+            stopSink();
+          }
         });
       }
 

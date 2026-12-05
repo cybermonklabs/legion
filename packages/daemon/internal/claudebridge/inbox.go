@@ -23,7 +23,9 @@ const InboxVariable = "LEGION_CLAUDE_INBOX"
 // delivery, re-emitting it as the user message it reads (--replay-user-messages), or with an error
 // once it never will: the delivery is in the transcript, which is what claude-envoy's `done` says.
 type InboxDelivery struct {
-	ID      string `json:"id"`
+	ID string `json:"id"`
+	// UUID joins this delivery to its native user row, including after a lost acknowledgement.
+	UUID    string `json:"uuid,omitempty"`
 	Content string `json:"content"`
 	// Blocks is the delivery as Claude Code's own content blocks, which a line carries where the
 	// delivery is more than its text: a person's own message and the pictures it embeds
@@ -148,7 +150,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			var d InboxDelivery
 			if err := json.Unmarshal(line, &d); err != nil || d.ID == "" || d.Content == "" {
 				answer <- errors.New(malformedDelivery)
-			} else if !send(events, stop, event{delivery: &delivery{id: d.ID, content: d.Content, blocks: d.Blocks, answer: answer}}) {
+			} else if !send(events, stop, event{delivery: &delivery{id: d.ID, uuid: d.UUID, content: d.Content, blocks: d.Blocks, answer: answer}}) {
 				return
 			}
 			select {

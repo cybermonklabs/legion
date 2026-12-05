@@ -137,7 +137,12 @@ describe("the built Codex plugin", () => {
       readdirSync(join(packageRoot, "skills")).sort(),
     )
     const hooks = JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))
-    expect(Object.keys(hooks.hooks).sort()).toEqual(["PostToolUse", "SessionEnd", "SessionStart"])
+    expect(Object.keys(hooks.hooks).sort()).toEqual([
+      "PostToolUse",
+      "SessionEnd",
+      "SessionStart",
+      "UserPromptSubmit",
+    ])
     const commands: string[] = Object.values(hooks.hooks)
       .flat()
       .flatMap((group) =>
@@ -148,6 +153,8 @@ describe("the built Codex plugin", () => {
     expect(sessionHooks.length).toBeGreaterThan(0)
     for (const command of sessionHooks) expect(command).toEndWith("--host codex")
     expect(commands.some((command) => command.endsWith('codex-hook.js" session-end'))).toBe(true)
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Codex's literal native hook command.
+    expect(commands).toContain('bun "${PLUGIN_ROOT}/dist/codex-admission-hook.js"')
   })
 
   test("has the manifest shape Codex's validator accepts", () => {

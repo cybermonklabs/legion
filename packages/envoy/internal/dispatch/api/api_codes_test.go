@@ -32,6 +32,8 @@ var v1CodeExceptions = map[string]string{
 	"STEP_NOT_FOUND 404":    bothVersionRowCode,
 	"AGENT_NO_ANSWER 409":   bothVersionRowCode,
 	"INTERRUPT_INPUT 400":   bothVersionRowCode,
+
+	"RECOVER_NO_ACCEPTANCE 409": "the new v1-only recover route found no acceptance of this attempt by this session",
 }
 
 // bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,

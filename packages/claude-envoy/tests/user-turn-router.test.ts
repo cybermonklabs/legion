@@ -3,7 +3,7 @@
  * (INFRA-1026): the session's own user turn, a command, a pick or a side turn, and the card every
  * refusal keeps.
  */
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -16,18 +16,27 @@ import {
 import {
   type DispatchClient,
   DispatchGatewayError,
+  DispatchProxyRefusalError,
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http"
+import {
+  resetUserTurnAcceptsForTests,
+  UserTurnAcceptanceUnresolvedError,
+} from "@legion/pi-shared/accept-user-turn"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
+import { createChannelDelivery } from "../src/envoy-channel-server"
 import { type ModSession, modSession } from "../src/mod-session"
+import { SessionIdentity } from "../src/session-identity"
 import {
   commandPrintedNothing,
   createUserTurnRouter,
   modelPicked,
   thinkingPicked,
+  type UserTurnRouter,
 } from "../src/user-turn-router"
 import {
   readUserTurnState,
@@ -35,15 +44,19 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
-import { settled, waitFor } from "./channel-session-harness"
+import { openDelivery, settled, waitFor } from "./channel-session-harness"
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS)
+// The accept step's records of open accepts and settled unaccepted paths are this process's, and
+// `bun test` runs every row in one process: each row starts as a fresh process does.
+afterEach(resetUserTurnAcceptsForTests)
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
+const receiptDirectories = temporaryDirectories("claude-native-receipts")
 const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
 /** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a
  *  harness built with `repliesLand` throws, and whose message the line about it carries. */
@@ -128,6 +141,8 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
+  readonly recover: () => Promise<void>
+  readonly nativeRouter: UserTurnRouter
   readonly router: { route(rendered: RenderInboundResult): Promise<boolean> }
   /** The Claude Code session under the router: the card path writes through it too, as this
    *  server's notifier does (`createChannelDelivery`, `../src/envoy-channel-server.ts`). */
@@ -156,6 +171,7 @@ async function harness(input: {
   readonly link: FakeModLink
   /** What the accept route answers; a throw is the route refusing. */
   readonly accept?: (id: string, attempt: number) => unknown
+  readonly dispatch?: () => Promise<DispatchClient | undefined>
   readonly inbox?: (line: {
     readonly content: string
     readonly blocks?: unknown
@@ -190,14 +206,16 @@ async function harness(input: {
     ...(input.commandOutputMs === undefined ? {} : { commandOutputMs: input.commandOutputMs }),
   })
   const router = createUserTurnRouter({
-    dispatch: async () =>
-      ({
-        acceptMessageDelivery: async (id: string, attempt: number) => {
-          accepts.push({ id, attempt })
-          if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
-          return input.accept(id, attempt)
-        },
-      }) as unknown as DispatchClient,
+    dispatch:
+      input.dispatch ??
+      (async () =>
+        ({
+          acceptMessageDelivery: async (id: string, attempt: number) => {
+            accepts.push({ id, attempt })
+            if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
+            return input.accept(id, attempt)
+          },
+        }) as unknown as DispatchClient),
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
     reply: async (delivery, result) => {
@@ -227,6 +245,8 @@ async function harness(input: {
     ...(input.inbox === undefined ? {} : { inbox: input.inbox }),
   })
   return {
+    recover: () => router.recover(),
+    nativeRouter: router,
     accepts,
     directory,
     // As the live view taps the link (`startAgentStream`, `../src/agent-stream-runner`): the
@@ -314,7 +334,75 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
   }
 })
 
-test("an accept that answers 404, throws, or times out leaves the card and puts nothing in the session", async () => {
+for (const refusal of [
+  "no Dispatch",
+  "a closed recipient",
+  "a recipient move during configuration",
+  "a recipient move before the first POST",
+] as const) {
+  test(`a card after ${refusal} keeps no receipt reservation when Dispatch becomes available`, async () => {
+    let available = refusal !== "no Dispatch"
+    let recipientOpen = refusal !== "a closed recipient"
+    let refusing = true
+    const requests: string[] = []
+    const mod = fakeMod()
+    const client = {
+      acceptMessageDelivery: async (
+        ...args: Parameters<DispatchClient["acceptMessageDelivery"]>
+      ) => {
+        if (refusing && refusal === "a recipient move before the first POST") recipientOpen = false
+        args[3]?.beforeFirstSend?.()
+        requests.push("accept")
+        return { ...accepted("stored words"), write_receipt: "pending" }
+      },
+      recoverMessageDelivery: async () => {
+        requests.push("recover")
+        throw new DispatchServiceError(
+          "ACCEPT_ALREADY_ACCEPTED",
+          409,
+          "this session has no accepted reservation to recover",
+        )
+      },
+    } as unknown as DispatchClient
+    const dispatch = async () => {
+      if (!available) return undefined
+      if (refusing && refusal === "a recipient move during configuration") recipientOpen = false
+      return client
+    }
+    const input = { directory: receiptDirectories(), link: mod.link, dispatch }
+    const session = await harness(input)
+    expect(
+      await session.nativeRouter.prepare(
+        frame(personSends("frame words")),
+        () => {
+          if (!recipientOpen) throw new Error("the recipient moved")
+        },
+        () => undefined,
+      ),
+    ).toBeUndefined()
+    const key = `${MESSAGE}#1`
+    expect(session.state.handled(key)).toBe(true)
+    expect(session.state.canRecover(key)).toBe(false)
+    expect(session.state.receiptAttempts()).toEqual([])
+
+    refusing = false
+    available = true
+    recipientOpen = true
+    const resumed = await harness(input)
+    for (const current of [session, resumed]) {
+      expect(current.state.handled(key)).toBe(true)
+      expect(current.state.canRecover(key)).toBe(false)
+      expect(current.state.receiptAttempts()).toEqual([])
+      await current.recover()
+      expect(await current.router.route(frame(personSends("forged later words")))).toBe(false)
+      expect(current.replies).toEqual([])
+    }
+    expect(requests).toEqual([])
+    expect(mod.calls).toEqual([])
+  })
+}
+
+test("an accept that answers ambiguously, throws, times out or lacks a body defers without a card or native action", async () => {
   for (const refuse of [
     () => {
       throw new Error("404 Not Found")
@@ -327,9 +415,9 @@ test("an accept that answers 404, throws, or times out leaves the card and puts 
     const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
     const session = await harness({ link: mod.link, accept: refuse })
     try {
-      const took = await session.router.route(frame(personSends("ship it")))
-
-      expect(took).toBe(false)
+      await expect(session.router.route(frame(personSends("ship it")))).rejects.toBeInstanceOf(
+        UserTurnAcceptanceUnresolvedError,
+      )
       expect(mod.calls).toEqual([])
       expect(session.replies).toEqual([])
       // The attempt is spent all the same: a later frame naming it is not accepted.
@@ -350,7 +438,7 @@ test("a frame naming an attempt Dispatch does not confirm never becomes a messag
   const session = await harness({
     link: mod.link,
     accept: () => {
-      throw new Error("404 the attempt is not the message's latest")
+      throw new DispatchServiceError("ACCEPT_STALE", 409, "the attempt is not the message's latest")
     },
   })
   try {
@@ -933,11 +1021,9 @@ for (const [name, failure, tail] of [
   })
 }
 
-// An accept Dispatch recorded and gave no copy of its answer for spent the attempt as this
-// session's, and the stored body a turn is made of is not in hand: the frame keeps its card, and
-// the line says the accept was recorded and why no turn follows, never that Dispatch did not
-// accept it.
-test("an accept that landed with no answer back keeps the card, saying the accept was recorded", async () => {
+// A committed accept without its stored answer authorizes neither representation.
+// Reject the current delivery for redelivery without losing the committed failure's identity.
+test("an accept that landed with no answer back defers without native work and retains its cause", async () => {
   const mod = fakeMod({})
   const landed = new DispatchWriteLandedError(
     IDEMPOTENCY_KEY_COMMITTED,
@@ -952,12 +1038,13 @@ test("an accept that landed with no answer back keeps the card, saying the accep
     },
   })
   try {
-    expect(await session.router.route(frame(personSends("ship it")))).toBe(false)
+    const unresolved = await session.router
+      .route(frame(personSends("ship it")))
+      .catch((error: unknown) => error)
+    expect(unresolved).toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
+    expect((unresolved as Error).cause).toBe(landed)
 
     expect(mod.calls).toEqual([])
-    expect(session.warnings).toEqual([
-      `Dispatch recorded this session's accept of message ${MESSAGE} and gave no copy of its answer (${landed.message}), so no turn follows; it arrives as a card`,
-    ])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -1025,4 +1112,404 @@ test("in a Legion pane the row of a message embedding a picture is recognised wi
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
+})
+
+test("a confirmed native write prevents another Claude handoff without local replay state", async () => {
+  for (const inPane of [false, true]) {
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    let inboxWrites = 0
+    const session = await harness({
+      link: mod.link,
+      accept: () => ({
+        ...accepted("already written"),
+        write_receipt: "written",
+        written_at: "2026-12-05T00:00:00Z",
+      }),
+      ...(inPane
+        ? {
+            inbox: async () => {
+              inboxWrites++
+            },
+          }
+        : {}),
+    })
+    try {
+      expect(
+        await session.router.route(renderInbound(personSends("replayed frame"), SESSION, DIRECT)),
+      ).toBe(true)
+      expect(mod.madeOf("session.message")).toEqual([])
+      expect(inboxWrites).toBe(0)
+      const restored = userTurnState(session.stateFile, await readUserTurnState(session.stateFile))
+      expect(restored.receiptAttempts()).toEqual([])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  }
+})
+
+for (const restart of [false, true]) {
+  test(`a Claude native receipt recovers ${restart ? "after restart" : "live after frame acknowledgement"} without another host handoff`, async () => {
+    const modes: string[] = []
+    let failReceipt = true
+    const directory = receiptDirectories()
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    const client = {
+      acceptMessageDelivery: async () => {
+        modes.push("required")
+        return { ...accepted("native words"), write_receipt: "pending" }
+      },
+      recoverMessageDelivery: async () => {
+        modes.push("recover")
+        return { ...accepted("native words"), write_receipt: "pending" }
+      },
+      confirmMessageDeliveryWritten: async () => {
+        modes.push("written")
+        const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+        expect(saved.receipt_states).toEqual([[`${MESSAGE}#1`, "written"]])
+        if (failReceipt) throw new Error("receipt HTTP failure")
+        return { ...accepted("native words"), write_receipt: "written" }
+      },
+    } as unknown as DispatchClient
+    const input = { directory, link: mod.link, dispatch: async () => client }
+    const first = await harness(input)
+    const channel = createChannelDelivery({
+      identity: new SessionIdentity(SESSION, directory),
+      notifier: {
+        notification: async () => {
+          throw new Error("a native Send must not become a card")
+        },
+      },
+      reply: async () => {
+        throw new Error("a native Send needs no reply")
+      },
+      routing: () => ({ router: first.nativeRouter, state: first.state }),
+      stderr: (line) => first.warnings.push(line),
+    })
+    // The relay can acknowledge this handoff before its native append arrives.
+    expect(
+      await channel.enqueue({ subject: DIRECT, raw: personSends("frame words") }, openDelivery),
+    ).toBe(true)
+    expect(modes).toEqual(["required"])
+    await first.recover()
+    expect(modes).toEqual(["required", "recover"]) // Recovery alone is not native evidence.
+    first.observe({
+      kind: "append",
+      uuid: "native-prompt-row",
+      door: "prompt",
+      origin: { kind: "user" },
+      message: { type: "user", content: [{ type: "text", text: "native words" }] },
+    })
+    await waitFor(async () => first.warnings.length === 1, "the failed native receipt")
+    expect(first.state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+    expect(first.state.messageOf("native-prompt-row")).toBe(MESSAGE)
+    failReceipt = false
+    const resumed = restart ? await harness(input) : first
+    await resumed.recover()
+    expect(modes).toEqual(["required", "recover", "written", "recover", "written"])
+    expect(resumed.state.receiptAttempts()).toEqual([])
+    expect(mod.madeOf("session.message")).toHaveLength(1)
+    await resumed.recover()
+    expect(modes).toHaveLength(5)
+    const saved = userTurnState(resumed.stateFile, await readUserTurnState(resumed.stateFile))
+    expect(saved.receiptAttempts()).toEqual([])
+  })
+}
+
+for (const appendFirst of [false, true]) {
+  test(`Claude shares ${appendFirst ? "in-flight" : "successful"} native confirmation between delivery and observation`, async () => {
+    const returned = Promise.withResolvers<ModCallResults["session.message"]>()
+    const confirming = Promise.withResolvers<void>()
+    const modes: string[] = []
+    const mod = fakeMod({ "session.message": () => returned.promise })
+    const session = await harness({
+      directory: receiptDirectories(),
+      link: mod.link,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => {
+            modes.push("required")
+            return { ...accepted("one write"), write_receipt: "pending" }
+          },
+          recoverMessageDelivery: async () => {
+            modes.push("recover")
+            return { ...accepted("one write"), write_receipt: "pending" }
+          },
+          confirmMessageDeliveryWritten: async () => {
+            modes.push("written")
+            await confirming.promise
+            return { ...accepted("one write"), write_receipt: "written" }
+          },
+        }) as unknown as DispatchClient,
+    })
+    const write = session.router.route(frame(personSends("one write")))
+    let recovery: Promise<void> | undefined
+    try {
+      await waitFor(async () => mod.calls.length === 1, "the native handoff")
+      const observe = () =>
+        session.observe({
+          kind: "append",
+          uuid: "native-shared-row",
+          door: "prompt",
+          origin: { kind: "user" },
+          message: { type: "user", content: [{ type: "text", text: "one write" }] },
+        })
+      if (appendFirst) {
+        observe()
+        await waitFor(async () => modes.includes("written"), "the observer's receipt POST")
+        recovery = session.recover()
+      }
+      returned.resolve({ as: "row", uuid: "native-shared-row" })
+      confirming.resolve()
+      await write
+      if (!appendFirst) observe()
+      await recovery
+      await session.state.idle()
+      await settled()
+      expect(modes).toEqual(
+        appendFirst ? ["required", "written", "recover"] : ["required", "written"],
+      )
+      expect(session.state.receiptAttempts()).toEqual([])
+    } finally {
+      returned.resolve({ as: "row", uuid: "native-shared-row" })
+      confirming.resolve()
+      await write
+      await recovery
+    }
+  })
+}
+
+for (const [outcome, answer] of [
+  ["legacy metadata", {}],
+  ["null receipt metadata", { write_receipt: null }],
+  ["an existing write", { write_receipt: "written" }],
+  ["a stored reply", { write_receipt: "pending", reply_id: "stored-reply" }],
+  ["a host error", { write_receipt: "pending", answered: true }],
+] as const) {
+  test(`Claude native receipt recovery preserves ${outcome}`, async () => {
+    const modes: string[] = []
+    const mod = fakeMod()
+    const session = await harness({
+      directory: receiptDirectories(),
+      link: mod.link,
+      dispatch: async () =>
+        ({
+          recoverMessageDelivery: async () => {
+            modes.push("recover")
+            return { ...accepted("stored words"), ...answer }
+          },
+        }) as unknown as DispatchClient,
+    })
+    const key = `${MESSAGE}#1`
+    await session.state.handle(key)
+    await expect(
+      session.state.settleNativeWrite(key, async () => {
+        throw new Error("the first receipt was lost")
+      }),
+    ).rejects.toThrow("the first receipt was lost")
+    await session.recover()
+    expect(modes).toEqual(["recover"])
+    expect(session.state.receiptAttempts()).toEqual([])
+    expect(session.replies).toEqual([])
+    expect(mod.calls).toEqual([])
+    await session.recover()
+    expect(modes).toEqual(["recover"])
+  })
+}
+
+test("only Dispatch's own refusal discards a Claude native receipt after failed recovery", async () => {
+  let refusal: Error = new DispatchProxyRefusalError(
+    "ACCEPT_ALREADY_ACCEPTED",
+    409,
+    "a proxy's response",
+  )
+  const accepting = Promise.withResolvers<void>()
+  const answered = Promise.withResolvers<void>()
+  let accepts = 0
+  const mod = fakeMod()
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: mod.link,
+    dispatch: async () =>
+      ({
+        // The Send's own accept, open until the row answers it, and then with no answer back.
+        acceptMessageDelivery: async () => {
+          accepts++
+          accepting.resolve()
+          await answered.promise
+          throw new Error("the accept's answer was lost")
+        },
+        recoverMessageDelivery: async () => {
+          throw refusal
+        },
+      }) as unknown as DispatchClient,
+  })
+  const key = `${MESSAGE}#1`
+  const write = session.router.route(frame(personSends("words"))).catch((error: unknown) => error)
+  try {
+    await accepting.promise
+    await expect(
+      session.state.settleNativeWrite(key, async () => {
+        throw new Error("the first receipt was lost")
+      }),
+    ).rejects.toThrow("the first receipt was lost")
+    await session.recover()
+    expect(session.state.receiptAttempts()).toEqual([key])
+    expect(session.state.nativeWritten(key)).toBe(true)
+    // Dispatch holds no acceptance yet, and the Send's own accept, still open, can commit one.
+    refusal = new DispatchServiceError(
+      "RECOVER_NO_ACCEPTANCE",
+      409,
+      "no acceptance of this attempt by this session",
+    )
+    await session.recover()
+    expect(session.state.receiptAttempts()).toEqual([key])
+    expect(session.state.nativeWritten(key)).toBe(true)
+    expect(accepts).toBe(1)
+  } finally {
+    answered.resolve()
+  }
+  expect(await write).toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
+  refusal = new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found")
+  await session.recover()
+  expect(session.state.receiptAttempts()).toEqual([])
+  expect(session.state.nativeWritten(key)).toBe(false)
+  expect(accepts).toBe(1)
+  expect(mod.calls).toEqual([])
+})
+
+test("a recovery pass while a Send's accept is in flight keeps its reservation and confirms its write", async () => {
+  // The channel runs `recover()` at restore and on every heartbeat. Dispatch answers a recover of
+  // an attempt whose accept has not committed yet with 409 RECOVER_NO_ACCEPTANCE (the session has
+  // no acceptance of this attempt, message_delivery.go). That refusal is about an accept
+  // still on its way, not one that will never commit: the reservation must survive it, or the
+  // written receipt is never posted and Dispatch shows the Send as not delivered.
+  const releaseAccept = Promise.withResolvers<void>()
+  const acceptStarted = Promise.withResolvers<void>()
+  const modes: string[] = []
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: mod.link,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          modes.push("required")
+          acceptStarted.resolve()
+          await releaseAccept.promise
+          return { ...accepted("words in flight"), write_receipt: "pending" }
+        },
+        recoverMessageDelivery: async () => {
+          modes.push("recover")
+          throw new DispatchServiceError(
+            "RECOVER_NO_ACCEPTANCE",
+            409,
+            "this session has no accepted reservation to recover",
+          )
+        },
+        confirmMessageDeliveryWritten: async () => {
+          modes.push("written")
+          return { ...accepted("words in flight"), write_receipt: "written" }
+        },
+      }) as unknown as DispatchClient,
+  })
+  const write = session.router.route(frame(personSends("words in flight")))
+  try {
+    await acceptStarted.promise
+    await session.recover()
+    releaseAccept.resolve()
+    expect(await write).toBe(true)
+    session.observe({
+      kind: "append",
+      uuid: "native-row-in-flight",
+      door: "prompt",
+      origin: { kind: "user" },
+      message: { type: "user", content: [{ type: "text", text: "words in flight" }] },
+    })
+    await session.state.idle()
+    await settled()
+    expect(modes).toEqual(["required", "recover", "written"])
+    expect(session.state.receiptAttempts()).toEqual([])
+  } finally {
+    releaseAccept.resolve()
+    await write
+  }
+})
+
+test("a Send whose accept never reached Dispatch before the process died still reaches the resumed session", async () => {
+  // acceptUserTurn persists the handled marker and the receipt reservation before its accept
+  // POST. A process that dies in between (or an accept that fails before reaching Dispatch)
+  // leaves a reservation Dispatch never accepted. The listener redelivers the frame after the
+  // resume, and Dispatch answers its recover with 409 RECOVER_NO_ACCEPTANCE (the session has no
+  // acceptance of this attempt, message_delivery.go) on every try. R2: a Send the session
+  // did not take before the stop still reaches it after the resume, once (a turn or a card), and
+  // is never deferred without end.
+  const requests: string[] = []
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const client = {
+    acceptMessageDelivery: async () => {
+      requests.push("accept")
+      return { ...accepted("words never accepted"), write_receipt: "pending" }
+    },
+    recoverMessageDelivery: async () => {
+      requests.push("recover")
+      throw new DispatchServiceError(
+        "RECOVER_NO_ACCEPTANCE",
+        409,
+        "this session has no accepted reservation to recover",
+      )
+    },
+    confirmMessageDeliveryWritten: async () => {
+      requests.push("written")
+      return { ...accepted("words never accepted"), write_receipt: "written" }
+    },
+  } as unknown as DispatchClient
+  const input = { directory: receiptDirectories(), link: mod.link, dispatch: async () => client }
+  const died = await harness(input)
+  // What acceptUserTurn persists before its first POST; the process ends before that POST.
+  await died.state.handle(`${MESSAGE}#1`)
+  const resumed = await harness(input)
+  await resumed.recover()
+  let deferred: unknown
+  const reached = await resumed.router
+    .route(frame(personSends("words never accepted")))
+    .catch((error: unknown) => {
+      deferred = error
+      return undefined
+    })
+  expect(deferred).toBeUndefined()
+  // A native turn (true) or a card (false): either way the Send reached the session once.
+  expect(reached === true ? mod.madeOf("session.message").length : reached === false ? 1 : 0).toBe(
+    1,
+  )
+})
+
+test("Dispatch's word that another attempt was accepted retires a died process's reservation, and its frame stays a card", async () => {
+  // A reservation the died process left, built as the row above builds it, whose recover
+  // Dispatch answers with 409 ACCEPT_ALREADY_ACCEPTED: another attempt of the message was
+  // accepted, so this attempt never becomes the session's turn and no accept is asked for.
+  const requests: string[] = []
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const client = {
+    acceptMessageDelivery: async () => {
+      requests.push("accept")
+      return { ...accepted("words of a refused attempt"), write_receipt: "pending" }
+    },
+    recoverMessageDelivery: async () => {
+      requests.push("recover")
+      throw new DispatchServiceError(
+        "ACCEPT_ALREADY_ACCEPTED",
+        409,
+        "another attempt of this message was accepted",
+      )
+    },
+  } as unknown as DispatchClient
+  const input = { directory: receiptDirectories(), link: mod.link, dispatch: async () => client }
+  const died = await harness(input)
+  await died.state.handle(`${MESSAGE}#1`)
+  const resumed = await harness(input)
+  await resumed.recover()
+  expect(resumed.state.receiptAttempts()).toEqual([])
+  expect(await resumed.router.route(frame(personSends("words of a refused attempt")))).toBe(false)
+  expect(requests).toEqual(["recover"])
+  expect(mod.madeOf("session.message")).toEqual([])
 })

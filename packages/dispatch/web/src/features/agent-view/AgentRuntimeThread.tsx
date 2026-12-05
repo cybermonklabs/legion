@@ -9,7 +9,8 @@ import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "r
 
 import type { Message, MessageRead } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
-import { withdrawnFromSession } from "../agents/attempts";
+import { deliveryAttempts, withdrawnFromSession } from "../agents/attempts";
+import { attemptOutcome, nativeWriteNotice } from "../conversation/delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -157,6 +158,11 @@ export function AgentRuntimeThread({
     const nextKeys = { storedUsers: new Set<string>(), borrowed: new Map<string, string>() };
     const transcript = { messages: streamedMessages, results };
     const messagesOfReads = storedMessages(stored ?? []);
+    const answered = new Set(
+      messagesOfReads
+        .filter((message) => message.author.kind === "session" && message.author.id === sessionId)
+        .map((message) => message.in_reply_to)
+    );
     // A person's direct message the session took as its own user turn is in the stream too,
     // normally tagged with its Dispatch id: then it shows once, where the session took it, still
     // naming whoever wrote it. An untagged one is returned unchanged and its stored copy is never
@@ -252,7 +258,21 @@ export function AgentRuntimeThread({
         // A deleted message's body is cleared, and an edited one carries the time of the edit:
         // the turn reads both from the marks and draws the deleted line where the text was.
         const deleted = postDeletion(message);
+        const withdrawn = withdrawnBody(message);
+        const attempts = deliveryAttempts(message.deliveries ?? [], sessionId);
+        const latest = attempts.at(-1);
+        const outcome = attemptOutcome(latest);
+        const deliveryNotice =
+          deleted !== null ||
+          withdrawn !== undefined ||
+          answered.has(message.id) ||
+          latest === undefined
+            ? undefined
+            : outcome === "refused"
+              ? `Failed: ${latest.error ?? "delivery failed"}`
+              : nativeWriteNotice(outcome);
         const corrected = {
+          deliveryNotice,
           ...(deleted === null ? {} : { deleted }),
           ...(message.edited_at === null ? {} : { edited: message.edited_at }),
         };
@@ -273,7 +293,7 @@ export function AgentRuntimeThread({
           metadata: dispatchMetadata({
             ...corrected,
             author: otherAuthor(message, viewer),
-            withdrawnBody: withdrawnBody(message),
+            withdrawnBody: withdrawn,
           }),
           role: "user" as const,
         };

@@ -17,10 +17,12 @@
 //     on the live view's frames so a person's own message shows once rather than twice
 //     (`packages/dispatch/web/src/features/agent-view/conversation.ts`). A row is recorded only
 //     once it exists, which is the point of the write order the router keeps.
+//   - native-write evidence for reservations whose receipt still needs confirmation. It is
+//     separate from the bounded row history, so pruning rows cannot force another host handoff.
 //
-// These records are bounded, by the rule the package writes once (`rememberBounded` and
-// `rememberBoundedEntry` in `./bounded-set`): a session that runs for weeks must not grow a file
-// without end, and entries thousands of messages old no longer help.
+// Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
+// An unresolved reservation stays until positive evidence settles it, even after later Sends:
+// dropping it would prevent recovery when its session resumes.
 import { join } from "node:path"
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { z } from "zod"
@@ -33,7 +35,7 @@ const TURNS_DIRECTORY = "turns"
 /** The most handled attempts one session's file keeps, oldest dropped first. A person sends far
  *  fewer than this to one session, and an attempt this old can no longer be accepted: Dispatch
  *  accepts only an attempt a person asked for within the last minute. */
-const HANDLED_ATTEMPTS_MAX = 1_000
+export const HANDLED_ATTEMPTS_MAX = 1_000
 
 /** The most delivered rows one session's file keeps. It only has to outlive the live view's own
  *  ring, which holds far fewer messages than this. */
@@ -41,7 +43,9 @@ const DELIVERED_ROWS_MAX = 1_000
 
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
-type CommandReceipt = z.infer<typeof CommandReceiptSchema>
+type CommandReceipt = z.infer<typeof CommandReceiptSchema> | "interrupted"
+const ReceiptLifecycleSchema = z.enum(["reserved", "written", "confirmed"])
+type ReceiptLifecycle = z.infer<typeof ReceiptLifecycleSchema>
 
 /**
  * A session's file. The lists are oldest first, and a reader of a file written by another
@@ -51,6 +55,12 @@ export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
   commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
+  interrupted: z.array(z.string()).optional(),
+  receipt_states: z.array(z.tuple([z.string(), ReceiptLifecycleSchema])).optional(),
+  receipts: z.array(z.string()).optional(),
+  host_queued: z.array(z.string()).optional(),
+  confirmed_receipts: z.array(z.string()).optional(),
+  native_writes: z.array(z.string()).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -93,6 +103,20 @@ export interface UserTurnState {
   /** Resolves true for a started or answered command, or once Dispatch confirms the refusal of
    *  a queued one and the file records that fact. A replay can retry the same first reply. */
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
+  canRecover(key: string): boolean
+  receiptMode(key: string, supported: boolean): Promise<void>
+  hostQueued(key: string): boolean
+  queuedAtHost(key: string): Promise<void>
+  /** Modern reservations still needing reconciliation, even after their Envoy frame settled.
+   *  A reservation stays until a native write, a stored reply or Dispatch's own answer settles
+   *  it: the bound on this file's other lists never drops one. */
+  receiptAttempts(): readonly string[]
+  confirmReceipt(key: string): Promise<void>
+  /** Positive native evidence, retained independently of the bounded row history. */
+  nativeWritten(key: string): boolean
+  /** Persists a native write before confirming it, sharing an in-flight or successful receipt. */
+  settleNativeWrite(key: string, receipt: () => Promise<void>): Promise<void>
+  unansweredCommands(): readonly (readonly [string, CommandReceipt])[]
   /** The Dispatch message a delivered row is, or undefined for a row of the session's own. */
   messageOf(row: string): string | undefined
   delivered(row: string, messageId: string): Promise<void>
@@ -101,15 +125,56 @@ export interface UserTurnState {
 
 export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
   const handled = new Set(restored.handled)
-  const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
+  const commands = new Map<string, CommandReceipt>(
+    restored.commands.map(([key, receipt]) => [
+      key,
+      receipt === "started" || restored.interrupted?.includes(key) ? "interrupted" : receipt,
+    ]),
+  )
+  const recoveryKeys = new Set(restored.commands.map(([key]) => key))
+  // Read the earlier three-list representation, but write only the lifecycle list below.
+  const receipts = new Map<string, ReceiptLifecycle>(
+    (restored.receipts ?? []).map((key) => [key, "reserved"]),
+  )
+  for (const key of restored.native_writes ?? []) receipts.set(key, "written")
+  for (const key of restored.confirmed_receipts ?? []) receipts.set(key, "confirmed")
+  for (const [key, status] of restored.receipt_states ?? []) receipts.set(key, status)
+  const hostQueued = new Set(restored.host_queued ?? [])
+  const confirmingNative = new Map<string, Promise<void>>()
   const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let writing: Promise<void> = Promise.resolve()
 
+  /** Bounds apply only to settled history, never to work a restart still has to finish. */
+  const pruneSettled = <Status>(records: Map<string, Status>, settled: Status): void => {
+    for (const [key, status] of records) {
+      if (records.size <= HANDLED_ATTEMPTS_MAX) break
+      if (status === settled) records.delete(key)
+    }
+  }
+  const rememberCommand = (key: string, status: CommandReceipt): void => {
+    commands.set(key, status)
+    pruneSettled(commands, "answered")
+  }
+
   const snapshot = (): string => {
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
-      commands: [...commands],
+      ...(receipts.size === 0 ? {} : { receipt_states: [...receipts] }),
+      ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
+      // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
+      // interrupted list distinguishes an unknown result without making the whole file unreadable.
+      commands: [...commands].map(([key, receipt]) => [
+        key,
+        receipt === "interrupted" ? "queued" : receipt,
+      ]),
+      ...([...commands.values()].includes("interrupted")
+        ? {
+            interrupted: [...commands]
+              .filter(([, receipt]) => receipt === "interrupted")
+              .map(([key]) => key),
+          }
+        : {}),
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
     }
     return `${JSON.stringify(state)}\n`
@@ -121,22 +186,63 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
+  const confirmReceipt = async (key: string): Promise<void> => {
+    const previous = receipts.get(key)
+    if (previous === undefined) return writing
+    receipts.set(key, "confirmed")
+    try {
+      await write()
+    } catch (error) {
+      receipts.set(key, previous)
+      throw error
+    }
+  }
 
   return {
     handled: (key) => handled.has(key),
     handle(key) {
       rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
+      if (!receipts.has(key)) receipts.set(key, "reserved")
+      pruneSettled(receipts, "confirmed")
       return write()
+    },
+    canRecover: (key) => receipts.has(key),
+    receiptMode(key, supported) {
+      if (supported || !receipts.delete(key)) return writing
+      return write()
+    },
+    hostQueued: (key) => hostQueued.has(key),
+    queuedAtHost(key) {
+      rememberBounded(hostQueued, key, HANDLED_ATTEMPTS_MAX)
+      return write()
+    },
+    receiptAttempts: () =>
+      [...receipts].filter(([, status]) => status !== "confirmed").map(([key]) => key),
+    confirmReceipt,
+    nativeWritten: (key) => receipts.get(key) === "written",
+    settleNativeWrite(key, receipt) {
+      const pending = confirmingNative.get(key)
+      if (pending !== undefined) return pending
+      if (!receipts.has(key) || receipts.get(key) === "confirmed") return writing
+      const confirmation = (async () => {
+        receipts.set(key, "written")
+        // Write again after a failed persistence attempt, even when the evidence is in memory.
+        await write()
+        await receipt()
+        await confirmReceipt(key)
+      })().finally(() => confirmingNative.delete(key))
+      confirmingNative.set(key, confirmation)
+      return confirmation
     },
     command: (key) => commands.get(key),
     queueCommand(key) {
-      rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
+      rememberCommand(key, "queued")
       return write()
     },
     startCommand(key, checkRecipient, handoff) {
       return afterWrites(() => {
         checkRecipient()
-        rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_MAX)
+        rememberCommand(key, "started")
         try {
           // The queued receipt already created the directory. A stop before this step leaves
           // it queued. Do not yield between the rename and handing the command to the host.
@@ -154,15 +260,18 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       const refusal = (async () => {
         const status = commands.get(key)
         if (status === "started" || status === "answered") return true
-        rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
+        rememberCommand(key, status === "interrupted" ? status : "queued")
         // The previous queue write may have failed after recording the receipt in memory.
         await write()
         if (!(await reply())) return false
-        rememberBoundedEntry(commands, key, "answered", HANDLED_ATTEMPTS_MAX)
+        rememberCommand(key, "answered")
+        const receipt = receipts.get(key)
+        if (receipt !== undefined) receipts.set(key, "confirmed")
         try {
           await write()
         } catch (error) {
-          if (commands.has(key)) commands.set(key, "queued")
+          if (commands.has(key)) commands.set(key, status ?? "queued")
+          if (receipt !== undefined) receipts.set(key, receipt)
           throw error
         }
         return true
@@ -171,6 +280,11 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       return refusal
     },
     messageOf: (row) => rows.get(row),
+    unansweredCommands: () =>
+      [...commands].filter(
+        ([key, status]) =>
+          recoveryKeys.has(key) && (status === "queued" || status === "interrupted"),
+      ),
     delivered(row, messageId) {
       // The router records the same pair twice by design - the append event the session reported
       // and the call that delivered it, whichever wins - and the second call has nothing to add.

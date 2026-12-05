@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  Oh My Pi records acceptance separately from a tagged native user turn. After a resume it recovers accepted but unwritten Sends and confirms turns already present in the transcript without writing them again.
+  Interrupted command replies are recovered from the session's durable command record.
+  A successful slash input with no reply stays complete across heartbeat recovery and session changes, without a false interruption reply.
+  A slash command that ran and printed nothing now shows as delivered without adding a user row or reply.
+  Heartbeat and restart recovery retry its failed write receipt from a durable positive outcome, without running the command again.
+  All hosts classify Dispatch receipt outcomes and confirm native writes through the shared protocol; a permanent acceptance refusal keeps its handled marker but no recovery reservation.
+  Pi persists positive receipt confirmations and limits pending confirmation work to four concurrent calls across session changes.
+  Receipt restore preserves compaction cuts and matches each tagged native message ID to the exact accepted attempt.
+  An earlier card never inherits a later attempt's receipt.
+  Silent commands have a distinct succeeded outcome; private-state failures remain retryable, and failed command replies retain their actual output or refusal.
+  An uncertain Pi acceptance now keeps its reservation and defers its frame until dedicated recovery resolves it, including after a committed acceptance loses its answer and Pi restarts.
+  Known-unaccepted cards retain their persisted card boundary, so later frames cannot turn them into fresh acceptance authority.
+  Pi keeps the client's uncertain-write classification even when its last response is an authentication refusal; only a definite first token-check refusal keeps its card.
+  Pi now reuses the shared acceptance certainty decision with Claude Code and Codex; unresolved recovery releases the current delivery claim so later Sends can arrive before the original recovers once.
+  Overlapping recovery no longer discards receipts for accepted user turns.
+  Recovery treats Dispatch's no-acceptance answer as unresolved only while this process's accept of that attempt is open; otherwise it makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it; another accepted attempt stays final.
+time: 2026-12-05T07:43:03Z
+custom:
+    Issue: pr7226

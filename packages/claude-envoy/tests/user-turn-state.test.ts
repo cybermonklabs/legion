@@ -4,12 +4,13 @@
  * turned out to be.
  */
 import { expect, test } from "bun:test"
-import { mkdtemp, readdir, rm, utimes } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, rm, utimes } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
+  HANDLED_ATTEMPTS_MAX,
   pruneStaleSessionTurns,
   readUserTurnState,
   userTurnState,
@@ -96,6 +97,9 @@ test("a relay that closes before a slash command can start refuses it without ha
   await expect(starting).rejects.toThrow("the relay closed")
   expect(await closing).toBe(true)
   expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
+  const restored = userTurnState(file, await readUserTurnState(file))
+  expect(restored.receiptAttempts()).toEqual([])
+  expect(restored.canRecover(key)).toBe(true)
 })
 
 test("a record nothing has touched for a month is swept, and a current one is kept", async () => {
@@ -114,4 +118,216 @@ test("a record nothing has touched for a month is swept, and a current one is ke
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("a restarted started command retries its missing reply without running the command again", async () => {
+  const file = userTurnStateFile(commandState(), "interrupted-command")
+  const key = "message#1"
+  const running = userTurnState(file, await readUserTurnState(file))
+  await running.handle(key)
+  await running.queueCommand(key)
+  let handoffs = 0
+  await running.startCommand(
+    key,
+    () => undefined,
+    () => {
+      handoffs++
+    },
+  )
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.unansweredCommands()).toEqual([[key, "interrupted"]])
+  expect(await resumed.settleCommand(key, async () => false)).toBe(false)
+  // The on-disk enum stays readable by older plugins. Extra recovery metadata is optional.
+  expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
+  const again = userTurnState(file, await readUserTurnState(file))
+  expect(again.unansweredCommands()).toEqual([[key, "interrupted"]])
+  let replies = 0
+  expect(
+    await again.settleCommand(key, async () => {
+      replies++
+      return true
+    }),
+  ).toBe(true)
+  const answered = userTurnState(file, await readUserTurnState(file))
+  expect(answered.unansweredCommands()).toEqual([])
+  expect(replies).toBe(1)
+  expect(handoffs).toBe(1)
+})
+
+test("a known durable Codex queue item remains distinct from a native write after restart", async () => {
+  const file = userTurnStateFile(commandState(), "native-queue")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("message#1")
+  await state.queuedAtHost("message#1")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.hostQueued("message#1")).toBe(true)
+  expect(resumed.messageOf("message")).toBeUndefined()
+  expect(resumed.canRecover("message#1")).toBe(true)
+  await resumed.receiptMode("message#1", false)
+  expect(userTurnState(file, await readUserTurnState(file)).canRecover("message#1")).toBe(false)
+})
+
+test("modern reservations outlive frame settlement until their positive receipt is confirmed", async () => {
+  const file = userTurnStateFile(commandState(), "pending-native-receipt")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("message#1")
+  await state.queuedAtHost("message#1")
+  await state.delivered("native-row", "message")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.receiptAttempts()).toEqual(["message#1"])
+  await resumed.confirmReceipt("message#1")
+  const confirmed = userTurnState(file, await readUserTurnState(file))
+  expect(confirmed.receiptAttempts()).toEqual([])
+  expect(confirmed.canRecover("message#1")).toBe(true)
+  expect(confirmed.messageOf("native-row")).toBe("message")
+})
+
+test("later Sends never drop a reservation whose positive receipt is still missing", async () => {
+  const file = userTurnStateFile(commandState(), "receipt-retention")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("unconfirmed#1")
+  for (let attempt = 1; attempt <= HANDLED_ATTEMPTS_MAX; attempt++) {
+    await state.handle(`later-${attempt}#1`)
+    await state.confirmReceipt(`later-${attempt}#1`)
+  }
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.receiptAttempts()).toEqual(["unconfirmed#1"])
+  // Each settled reservation leaves with its confirmation, so the file stays bounded.
+  expect((await readUserTurnState(file)).receipt_states?.length).toBeLessThanOrEqual(
+    HANDLED_ATTEMPTS_MAX,
+  )
+  // A reservation a legacy host downgrades leaves too, and never returns as unresolved work.
+  await resumed.receiptMode("unconfirmed#1", false)
+  expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
+})
+
+test("native evidence survives handled and row history pruning until its receipt settles", async () => {
+  const file = userTurnStateFile(commandState(), "native-evidence-retention")
+  const key = "unconfirmed#1"
+  const later = Array.from({ length: HANDLED_ATTEMPTS_MAX }, (_, index) => `later-${index}#1`)
+  const state = userTurnState(file, {
+    handled: [key, ...later],
+    commands: [],
+    rows: [
+      { row: "native-row", message_id: "unconfirmed" },
+      ...later.map((message_id) => ({ row: `row-${message_id}`, message_id })),
+    ],
+    receipts: [key, ...later],
+    confirmed_receipts: later,
+  })
+  await expect(
+    state.settleNativeWrite(key, async () => {
+      expect(
+        (await readUserTurnState(file)).receipt_states?.find(([attempt]) => attempt === key),
+      ).toEqual([key, "written"])
+      throw new Error("receipt failed")
+    }),
+  ).rejects.toThrow("receipt failed")
+  await state.handle("newest#1")
+  await state.confirmReceipt("newest#1")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.handled(key)).toBe(false)
+  expect(resumed.messageOf("native-row")).toBeUndefined()
+  expect(resumed.nativeWritten(key)).toBe(true)
+  expect(resumed.receiptAttempts()).toEqual([key])
+  let confirmations = 0
+  await resumed.settleNativeWrite(key, async () => {
+    confirmations++
+  })
+  await resumed.settleNativeWrite(key, async () => {
+    confirmations++
+  })
+  const saved = userTurnState(file, await readUserTurnState(file))
+  expect(saved.receiptAttempts()).toEqual([])
+  expect(confirmations).toBe(1)
+})
+
+test("native confirmation shares pending work, retries a failure and leaves legacy attempts alone", async () => {
+  const file = userTurnStateFile(commandState(), "native-confirmation")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const key = "native#1"
+  await state.handle(key)
+  const posting = Promise.withResolvers<void>()
+  let confirmations = 0
+  const first = state.settleNativeWrite(key, async () => {
+    confirmations++
+    await posting.promise
+    throw new Error("receipt failed")
+  })
+  const again = state.settleNativeWrite(key, async () => {
+    throw new Error("a concurrent confirmation posted twice")
+  })
+  expect(again).toBe(first)
+  posting.resolve()
+  await expect(first).rejects.toThrow("receipt failed")
+  expect(state.receiptAttempts()).toEqual([key])
+  await state.settleNativeWrite(key, async () => {
+    confirmations++
+  })
+  expect(confirmations).toBe(2)
+  const restored = userTurnState(file, await readUserTurnState(file))
+  await restored.settleNativeWrite(key, async () => {
+    throw new Error("a successful confirmation posted after restart")
+  })
+  await restored.handle("legacy#1")
+  await restored.receiptMode("legacy#1", false)
+  await restored.settleNativeWrite("legacy#1", async () => {
+    throw new Error("legacy metadata gained a native receipt")
+  })
+  expect(restored.nativeWritten("legacy#1")).toBe(false)
+  expect(restored.receiptAttempts()).toEqual([])
+})
+
+test("receipt lifecycle migration keeps unresolved evidence and writes one lifecycle list", async () => {
+  const file = userTurnStateFile(commandState(), "receipt-migration")
+  const state = userTurnState(file, {
+    handled: ["reserved#1", "written#1", "confirmed#1"],
+    commands: [],
+    rows: [],
+    receipts: ["reserved#1", "written#1", "confirmed#1"],
+    native_writes: ["written#1", "confirmed#1"],
+    confirmed_receipts: ["confirmed#1"],
+  })
+  await state.delivered("row", "written")
+  const saved = await readUserTurnState(file)
+  expect(saved.receipt_states).toEqual([
+    ["reserved#1", "reserved"],
+    ["written#1", "written"],
+    ["confirmed#1", "confirmed"],
+  ])
+  expect(saved.receipts).toBeUndefined()
+  expect(saved.native_writes).toBeUndefined()
+  expect(saved.confirmed_receipts).toBeUndefined()
+  const resumed = userTurnState(file, saved)
+  expect(resumed.receiptAttempts()).toEqual(["reserved#1", "written#1"])
+  expect(resumed.nativeWritten("written#1")).toBe(true)
+})
+
+test("unresolved command replies survive the settled-history bound", async () => {
+  const file = userTurnStateFile(commandState(), "command-retention")
+  const pending = Array.from({ length: HANDLED_ATTEMPTS_MAX + 1 }, (_, i) => `pending-${i}#1`)
+  const state = userTurnState(file, {
+    handled: [],
+    commands: pending.map((key) => [key, "queued"]),
+    rows: [],
+  })
+  await state.queueCommand("newest#1")
+  await state.settleCommand("settled#1", async () => true)
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.unansweredCommands().map(([key]) => key)).toEqual([...pending, "newest#1"])
+  expect(resumed.command("settled#1")).toBeUndefined()
+})
+
+test("a failed receipt-state write remains recoverable and retries persistence", async () => {
+  const file = userTurnStateFile(commandState(), "failed-confirmation")
+  const key = "message#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await rm(file)
+  await mkdir(file)
+  await expect(state.confirmReceipt(key)).rejects.toThrow()
+  expect(state.receiptAttempts()).toEqual([key])
+  await rm(file, { recursive: true })
+  await state.confirmReceipt(key)
+  expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
 })

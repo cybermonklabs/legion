@@ -6,6 +6,7 @@ import {
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { controlSubscription } from "../control-subscription"
+import { messageIdsOf, withoutDispatchMarker } from "./codex-message-id"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
 /**
@@ -20,6 +21,10 @@ import type { CodexTranscriptEvent } from "./codex-transcript"
  * (`delivered`). The viewer's control subject is answered as the Claude Code and Oh My Pi
  * sessions answer it (`../agent-stream-runner`, `packages/pi-envoy`).
  */
+export type CodexExpectedReceipt =
+  | { readonly receipt: "legacy" }
+  | { readonly receipt: "unwritten"; readonly confirmWrite: (row: string) => Promise<void> }
+
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent): void
   /** Records a line the hook took into a running turn, as a message of the conversation, tagged
@@ -27,7 +32,8 @@ export interface CodexAgentStream {
   delivered(text: string, dispatchMessageId?: string): void
   /** Expects the user message a person's message is about to become through `codex queue`, so
    *  its row is tagged with the Dispatch message it is and the page shows it once. */
-  expect(text: string, dispatchMessageId: string): void
+  expect(text: string, dispatchMessageId: string, receipt: CodexExpectedReceipt): void
+  hasWritten(messageId: string, messageOf: (row: string) => string | undefined): boolean
   rebind(sessionId: string): void
   /** The session's NATS connection closed for good and the server opened `connection` in its
    *  place (`channelReopener`): frames go out on it from now on, and the control subject is taken
@@ -80,8 +86,13 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   /** The last timestamp handed to a message: each gets one strictly past it, since the publisher
    *  keys an assistant message by its timestamp. */
   let allocated = 0
-  const expected: { key: string; dispatchMessageId: string }[] = []
+  const expected: ({
+    key: string
+    dispatchMessageId: string
+  } & CodexExpectedReceipt)[] = []
   const toolNames = new Map<string, string>()
+  const nativeRows = new Set<string>()
+  const nativeByMessage = new Map<string, string>()
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
   const at = (wanted: number): number => {
@@ -91,12 +102,26 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const record = (message: Record<string, unknown>, dispatchMessageId?: string): void => {
     publisher.record(framesSubject(), message, false, dispatchMessageId)
   }
-  const tagFor = (text: string): string | undefined => {
-    const key = comparableLines(text).join("\n")
-    const index = expected.findIndex((entry) => entry.key === key)
-    if (index < 0) return undefined
+  const confirm = (messageId: string, row: string): void => {
+    nativeByMessage.set(messageId, row)
+    const index = expected.findIndex((entry) => entry.dispatchMessageId === messageId)
+    if (index < 0) return
     const [entry] = expected.splice(index, 1)
-    return entry?.dispatchMessageId
+    if (entry?.receipt === "unwritten")
+      void entry
+        .confirmWrite(row)
+        .catch((error: unknown) => warn(`could not confirm a Codex native write: ${String(error)}`))
+  }
+  const tagFor = (event: Extract<CodexTranscriptEvent, { kind: "user" }>): string | undefined => {
+    const [messageId] = messageIdsOf(event)
+    if (messageId !== undefined) {
+      return messageId
+    }
+    // Equal text remains a legacy view-only tag. It must never confirm a modern reservation.
+    const key = comparableLines(event.text).join("\n")
+    const index = expected.findIndex((entry) => entry.receipt === "legacy" && entry.key === key)
+    if (index < 0) return undefined
+    return expected.splice(index, 1)[0]?.dispatchMessageId
   }
 
   const publishSettings = (): void => {
@@ -133,7 +158,17 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   return {
     event(event) {
       if (control.stopped) return
+      if ("id" in event) {
+        for (const messageId of messageIdsOf(event)) confirm(messageId, event.id)
+      }
+      if (event.kind === "user" || event.kind === "hook-context") nativeRows.add(event.id)
       switch (event.kind) {
+        case "native-user": {
+          nativeRows.add(event.id)
+          return
+        }
+        case "hook-context":
+          return
         case "settings":
           if (event.model !== model) {
             model = event.model
@@ -143,12 +178,12 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         case "user":
           record(
             {
-              content: [{ text: event.text, type: "text" }],
+              content: [{ text: withoutDispatchMarker(event.text), type: "text" }],
               role: "user",
               tag: event.id,
               timestamp: at(event.at),
             },
-            tagFor(event.text),
+            tagFor(event),
           )
           return
         case "assistant":
@@ -200,22 +235,49 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       // tag kept for that row is dropped rather than left for a later message with the same words.
       if (dispatchMessageId !== undefined) {
         const index = expected.findIndex((entry) => entry.dispatchMessageId === dispatchMessageId)
-        if (index >= 0) expected.splice(index, 1)
+        if (index >= 0 && expected[index]?.receipt === "legacy") expected.splice(index, 1)
       }
       record(
         { content: [{ text, type: "text" }], role: "user", timestamp: at(now()) },
         dispatchMessageId,
       )
     },
-    expect(text, dispatchMessageId) {
-      expected.push({ dispatchMessageId, key: comparableLines(text).join("\n") })
-      while (expected.length > EXPECTED_MAX) expected.shift()
+    expect(text, dispatchMessageId, receipt) {
+      const known = nativeByMessage.get(dispatchMessageId)
+      if (known !== undefined) {
+        if (receipt.receipt === "unwritten")
+          void receipt
+            .confirmWrite(known)
+            .catch((error: unknown) =>
+              warn(`could not confirm a Codex native write: ${String(error)}`),
+            )
+        return
+      }
+      const prior = expected.findIndex((entry) => entry.dispatchMessageId === dispatchMessageId)
+      if (prior >= 0) expected.splice(prior, 1)
+      expected.push({
+        dispatchMessageId,
+        key: comparableLines(text).join("\n"),
+        ...receipt,
+      })
+      while (expected.length > EXPECTED_MAX) {
+        const removable = expected.findIndex((entry) => entry.receipt === "legacy")
+        if (removable < 0) break
+        expected.splice(removable, 1)
+      }
+    },
+    hasWritten(messageId, messageOf) {
+      if (nativeByMessage.has(messageId)) return true
+      for (const row of nativeRows) if (messageOf(row) === messageId) return true
+      return false
     },
     rebind(next) {
       if (control.stopped || next === session) return
       session = next
       publisher.reset()
       expected.length = 0
+      nativeRows.clear()
+      nativeByMessage.clear()
       toolNames.clear()
       publishSettings()
       // The old id's control subject goes at once, and the new id's is taken once the connection

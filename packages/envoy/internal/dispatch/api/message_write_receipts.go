@@ -1,0 +1,306 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/session"
+	"golang.org/x/sync/errgroup"
+)
+
+const unconfirmedWriteError = "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still receive this message if it resumes."
+const writeReceiptMinGap = 100 * time.Millisecond
+const writeReceiptLookupBound = 10 * time.Second
+const writeReceiptLookupWorkers = 4
+
+// Receipt evidence is independent of the outcome. completeMessageDelivery keeps a listener
+// failure recoverable once the host accepted the Send; acceptance proves receipt, not a write.
+// Only Dispatch's own missing-write failure may be corrected by a late receipt; a stored reply,
+// host failure or withdrawal stays settled.
+const messageDeliverySettledSQL = `(withdrawn_at is not null or reply_id is not null or
+	(state = 'failed' and error is distinct from '` + unconfirmedWriteError + `'))`
+
+const pendingWriteReceiptSQL = `write_receipt = 'pending' and not ` + messageDeliverySettledSQL
+
+func messageDeliverySettled(attempt model.MessageDelivery) bool {
+	return attempt.WithdrawnAt != nil || attempt.ReplyID != nil ||
+		attempt.State == model.DeliveryStateFailed && deref(attempt.Error) != unconfirmedWriteError
+}
+
+func (s *server) writeReceiptHorizon() time.Duration {
+	if s.deps.DeliveryGoneHorizon > 0 {
+		return s.deps.DeliveryGoneHorizon
+	}
+	return session.GoneHorizon
+}
+
+func (s *server) writeReceiptRetry() time.Duration {
+	return max(writeReceiptMinGap, min(time.Minute, s.writeReceiptHorizon()/10))
+}
+
+// writtenDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/written. Only the
+// accepting session may confirm its native transcript write (403 ACCEPT_FORBIDDEN); a missing
+// message or attempt is 404 MESSAGE_NOT_FOUND. It answers 200 the attempt and stored body,
+// idempotently. Receipt evidence never replaces a reply, host failure or withdrawal, and a
+// pending attempt's state remains the delivery sender's to settle.
+func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
+	var input actorInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	actor, ok := s.requireActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	number, err := strconv.Atoi(r.PathValue("attempt"))
+	if err != nil || number < 1 || !fitsIntegerColumn(number) {
+		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+		return
+	}
+	ctx := r.Context()
+	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.MessageNotFound, "message not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	var writtenAt time.Time
+	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `select `+messageDeliveryColumns+`, now()
+		from message_deliveries where message_id = $1 and attempt = $2 for update`, message.ID, number), &writtenAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if actor.Kind != "session" || actor.ID != attempt.SessionID || attempt.AcceptedAt == nil {
+		writeError(w, r, apicode.AcceptForbidden, "only the accepting session may confirm its transcript write")
+		return
+	}
+	if attempt.WrittenAt != nil {
+		WriteJSON(w, http.StatusOK, acceptedDelivery{
+			MessageDelivery: attempt, Body: message.Body, Answered: messageDeliverySettled(attempt),
+		})
+		return
+	}
+	// Acceptance and native confirmation can both arrive before the listener's send answers.
+	// Preserve that sender's pending claim, envelope and duplicate result.
+	reached := attempt.State != model.DeliveryStatePending && attempt.State != model.DeliveryStateSent && !messageDeliverySettled(attempt) &&
+		(deref(attempt.WriteReceipt) == model.WriteReceiptPending || deref(attempt.WriteReceipt) == model.WriteReceiptUnconfirmed)
+	updated := attempt
+	updated.WriteReceipt = new(model.WriteReceiptWritten)
+	updated.WrittenAt = new(writtenAt)
+	if reached {
+		updated.State, updated.Error = model.DeliveryStateSent, nil
+	}
+	var event model.Event
+	if updated.State != model.DeliveryStatePending {
+		event = messageDeliveryReceipt(message, actor, updated, "")
+	}
+	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("", `update message_deliveries set written_at = $6, write_receipt = $3,
+			state = $4, error = $5, write_receipt_due_at = null
+			where message_id = $1 and attempt = $2 returning `+messageDeliveryColumns,
+			message.ID, number, model.WriteReceiptWritten, updated.State, updated.Error, updated.WrittenAt,
+		).QueryRow(func(row pgx.Row) error {
+			var err error
+			updated, err = scanMessageDelivery(row)
+			return err
+		})
+		if updated.State == model.DeliveryStatePending {
+			// The sender appends the one settled receipt, including this evidence.
+			return nil
+		}
+		// A state transition and its session node share this batch and the receipt's cause.
+		if err := s.deps.Events.QueueAppend(b, event, func(written model.Event) { event = written }); err != nil {
+			return err
+		}
+		if reached {
+			return graphstore.QueueSessionRecorded(b, attempt.SessionID, actor, attempt.CreatedAt, graphstore.LatestEvent)
+		}
+		return nil
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if event.ID != 0 {
+		s.publish(ctx, event)
+	}
+	WriteJSON(w, http.StatusOK, acceptedDelivery{
+		MessageDelivery: updated, Body: message.Body, Answered: messageDeliverySettled(updated),
+	})
+}
+
+// No lease connection: the attempt row serializes every receipt, reply and expiry. Each process
+// has its own pglisten wake, and startup rereads deadlines, including work a dead process left.
+func (s *server) runWriteReceipts(ctx context.Context, wake <-chan struct{}) {
+	ctx = store.WithTransactionTracking(ctx)
+	duty.RunWoken(ctx, duty.WokenLoop{
+		Wake: wake, MinGap: writeReceiptMinGap,
+		Pass: func(ctx context.Context) time.Time {
+			next, err := s.writeReceiptPass(ctx)
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("dispatch: reconcile accepted transcript writes", "error", err)
+				return time.Now().Add(s.writeReceiptRetry())
+			}
+			return next
+		},
+	})
+}
+
+type dueWriteReceipt struct {
+	message string
+	attempt int
+	session string
+	due     time.Time
+	gone    bool // Listener result, collected before due-order reconciliation.
+}
+
+func (s *server) writeReceiptPass(ctx context.Context) (time.Time, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select message_id::text, attempt, session_id, write_receipt_due_at
+		from message_deliveries where write_receipt_due_at <= now() and `+pendingWriteReceiptSQL+`
+		order by write_receipt_due_at, message_id, attempt limit 100`)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var due []dueWriteReceipt
+	for rows.Next() {
+		var row dueWriteReceipt
+		if err := rows.Scan(&row.message, &row.attempt, &row.session, &row.due); err != nil {
+			rows.Close()
+			return time.Time{}, err
+		}
+		due = append(due, row)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return time.Time{}, err
+	}
+	// Resolve independently, without a transaction or pooled connection held. Only the
+	// lookups run concurrently; reconciliation keeps the database's original due order.
+	if s.deps.Envoy != nil && len(due) != 0 {
+		group, lookups := errgroup.WithContext(ctx)
+		group.SetLimit(writeReceiptLookupWorkers)
+		for index := range due {
+			if lookups.Err() != nil {
+				break
+			}
+			group.Go(func() error {
+				lookup, cancel := s.clock().WithTimeout(lookups, writeReceiptLookupBound)
+				found, err := s.deps.Envoy.Session(lookup, due[index].session)
+				cancel()
+				// Failure means unknown, never gone. A live or unresponsive session
+				// may be in an arbitrarily long model step.
+				due[index].gone = errors.Is(err, envoy.ErrNotFound) || err == nil && found.State == envoy.StateGone
+				return lookups.Err()
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return time.Time{}, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
+	for _, row := range due {
+		if err := s.reconcileWriteReceipt(ctx, row); err != nil {
+			return time.Time{}, err
+		}
+	}
+	var seconds *float64
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select extract(epoch from min(write_receipt_due_at) - now())
+		from message_deliveries where write_receipt_due_at is not null and `+pendingWriteReceiptSQL).Scan(&seconds); err != nil {
+		return time.Time{}, err
+	}
+	if seconds == nil {
+		return time.Time{}, nil
+	}
+	return time.Now().Add(time.Duration(*seconds * float64(time.Second))), nil
+}
+
+func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt) error {
+	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", row.message)
+	if err != nil {
+		return err
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var pending bool
+	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `select `+messageDeliveryColumns+`,
+		coalesce(`+pendingWriteReceiptSQL+`, false)
+		from message_deliveries where message_id = $1 and attempt = $2
+		and write_receipt_due_at = $3 for update`,
+		row.message, row.attempt, row.due), &pending)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !pending {
+		// An older release may have stored a reply or failure after selection without
+		// knowing about deadlines. Cancel only the deadline we locked, never a newer one.
+		if _, err := tx.Exec(ctx, `update message_deliveries set write_receipt_due_at = null
+			where message_id = $1 and attempt = $2`, row.message, row.attempt); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	if !row.gone {
+		_, err = tx.Exec(ctx, `update message_deliveries set write_receipt_due_at = now() + $3::bigint * interval '1 microsecond'
+			where message_id = $1 and attempt = $2`, row.message, row.attempt, s.writeReceiptRetry().Microseconds())
+		if err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	attempt, err = scanMessageDelivery(tx.QueryRow(ctx, `update message_deliveries
+		set write_receipt = 'unconfirmed', write_receipt_due_at = null, state = 'failed', error = $3
+		where message_id = $1 and attempt = $2 returning `+messageDeliveryColumns,
+		row.message, row.attempt, unconfirmedWriteError))
+	if err != nil {
+		return err
+	}
+	event, err := s.appendEvent(ctx, tx, messageDeliveryReceipt(message, model.Actor{Kind: "system", ID: "dispatch"}, attempt, ""))
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.publish(ctx, event)
+	return nil
+}

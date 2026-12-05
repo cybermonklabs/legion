@@ -468,13 +468,13 @@ func receiptError(failure *string) string {
 //
 // settle updates the pending row this sender claimed and returns it. When settle is nil or
 // returns pgx.ErrNoRows, answered reads the row, whether its claim is still this sender's, and
-// the reply that settled it. In that case receipt supplies only the owner to lock.
+// the reply that settled it. receipt supplies the owner to lock; buildReceipt constructs the
+// event from the returned row on either branch, including evidence recorded during the send.
 // Whether the attempt's receipt is still owed is a property of the row: both reply handlers append
 // the attempt's own delivery receipt on their error branch and only *.answered on their body
 // branch, and only the body branch records a reply. So this transaction owes the receipt when
-// the row whose claim it still holds carries a reply_id, and answeredReceipt builds that
-// receipt from the row, stating what the reply recorded rather than what this send reported -
-// so every attempt carries exactly one receipt and that receipt agrees with its row.
+// the row whose claim it still holds carries a reply_id, stating what the reply recorded rather
+// than what this send reported, so every attempt's settled receipt agrees with its row.
 //
 // stated queues what the attempt states in the node and tuple store in the batch that appends the
 // receipt, right after the receipt: the node of the session a sent attempt reached
@@ -490,7 +490,7 @@ func settleDeliveryAttempt[T any](
 	receipt model.Event,
 	settle func(context.Context, pgx.Tx) (T, error),
 	answered func(context.Context, pgx.Tx) (row T, mine bool, replyID *string, err error),
-	answeredReceipt func(T) model.Event,
+	buildReceipt func(T) model.Event,
 	stated func(b *store.WriteBatch, attempt T) error,
 ) (T, error) {
 	var zero T
@@ -524,8 +524,9 @@ func settleDeliveryAttempt[T any](
 		}
 		// The owed receipt reports the same attempt of the same message or comment, so its
 		// owner is the one locked above.
-		attempt, receipt = settled, answeredReceipt(settled)
+		attempt = settled
 	}
+	receipt = buildReceipt(attempt)
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if err := s.deps.Events.QueueAppend(b, receipt, func(written model.Event) { event = written }); err != nil {

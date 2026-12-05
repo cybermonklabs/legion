@@ -32,6 +32,11 @@
 // as user turns over the inbox socket the bridge opens and names to Claude Code, and so to its MCP
 // servers, as LEGION_CLAUDE_INBOX (inbox.go), since Claude Code's print mode delivers no channel
 // notification.
+//
+// A new inbox client supplies the native user UUID. Before replaying a delivery, the bridge reads
+// this session's native transcript and checks that exact UUID. An existing user row is acknowledged
+// without another turn; an unwritten UUID is still delivered. A failed native read acknowledges
+// nothing. Claude Code preserves the input UUID in its native user row and replayed user frame.
 package claudebridge
 
 import (

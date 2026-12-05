@@ -1,6 +1,17 @@
 {
   "description": "Envoy for the Codex CLI: record which session the codex process runs for the Envoy MCP server and tell the model its open Dispatch asks and how to run dispatch, load the dispatch-first skill and what people wrote to the session in the last 72 hours, put messages that arrive during a turn into it at the next tool call, and stop delivering to a session once it ends.",
   "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"${PLUGIN_ROOT}/dist/codex-admission-hook.js\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [

@@ -1,6 +1,7 @@
 import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
+import { dispatchMessageId } from "./codex-message-id"
 
 /**
  * What a Codex session's transcript says, one line at a time.
@@ -22,6 +23,18 @@ export type CodexTranscriptEvent =
       readonly at: number
     }
   | { readonly kind: "user"; readonly id: string; readonly text: string; readonly at: number }
+  | {
+      readonly kind: "native-user"
+      readonly id: string
+      readonly text: string
+      readonly at: number
+    }
+  | {
+      readonly kind: "hook-context"
+      readonly id: string
+      readonly text: string
+      readonly at: number
+    }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
   | { readonly kind: "reasoning"; readonly id: string; readonly text: string; readonly at: number }
   | {
@@ -82,7 +95,15 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
   } catch {
     return []
   }
-  const line = record(parsed)
+  return transcriptEventsFromValue(parsed, now)
+}
+
+/** Maps a decoded rollout line; callers decide whether malformed JSON is an error. */
+export function transcriptEventsFromValue(
+  value: unknown,
+  now: number = Date.now(),
+): CodexTranscriptEvent[] {
+  const line = record(value)
   const payload = record(line?.["payload"])
   if (line === undefined || payload === undefined) return []
   const at = lineTime(line, now)
@@ -115,6 +136,34 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
       return [{ at, effort, kind: "settings", model }]
     }
     case "response_item": {
+      if (kind === "message" && payload["role"] === "developer") {
+        const metadata = record(payload["internal_chat_message_metadata_passthrough"])
+        const kinds = metadata?.["content_item_kinds"]
+        if (Array.isArray(kinds) && kinds.includes("hooks.additional_context")) {
+          return [
+            {
+              at,
+              kind: "hook-context",
+              id: text(payload["id"]) ?? `hook-${at}`,
+              text: contentText(payload["content"]),
+            },
+          ]
+        }
+      }
+      if (kind === "message" && payload["role"] === "user") {
+        const metadata = record(payload["internal_chat_message_metadata_passthrough"])
+        const kinds = metadata?.["content_item_kinds"]
+        const id = text(payload["id"])
+        const prompt = contentText(payload["content"])
+        if (
+          id !== undefined &&
+          Array.isArray(kinds) &&
+          kinds.includes("user.text") &&
+          dispatchMessageId(prompt) !== undefined
+        ) {
+          return [{ at, id, kind: "native-user", text: prompt }]
+        }
+      }
       if (kind === "message" && payload["role"] === "assistant") {
         const id = text(payload["id"]) ?? `assistant-${at}`
         return [{ at, id, kind: "assistant", text: contentText(payload["content"]) }]
