@@ -451,6 +451,8 @@
     "IssuePriority": "type",
     "IssueProgress": "type",
     "IssuePullRequestAttributionEventPayload": "type",
+    "IssuePullRequestClosedEventPayload": "type",
+    "IssuePullRequestClosedEventPayloadSchema": "schema:strict",
     "IssueRankInput": "type",
     "IssueRead": "type",
     "IssueRefResolved": "type",

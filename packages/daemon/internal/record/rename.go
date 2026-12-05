@@ -3,7 +3,6 @@ package record
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -144,11 +143,11 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 }
 
 // RenameWrite is what one issue's write came to (RenameIssueRepository): the rows of each table
-// (RenameTables) it wrote the new name on, and the issue's pull request row it deleted, nil for
-// none.
+// (RenameTables) it wrote the new name on, and each of the issue's pull request rows it deleted, by
+// branch, none for none.
 type RenameWrite struct {
 	Rows    map[RenameTable]int
-	Deleted *RenameCollision
+	Deleted []RenameCollision
 }
 
 // RenameCollision is an issue's pull request row that RenameIssueRepository deleted rather than
@@ -166,20 +165,24 @@ type RenameCollision struct {
 
 // RenameIssueRepository writes to over from, compared without case, on each column of issue's
 // rows that holds a repository name: its record's repository and GitHub's spelling of it, its pull
-// request, the pull requests a new generation of it cleared, its production check, its
+// requests, the pull requests a new generation of it cleared, its production check, its
 // repository note and its merge snapshot. It runs in the caller's transaction, so the rows of one
 // issue are written together or not at all, and a write of rows that name to already changes
 // nothing.
 //
-// Its pull request row is deleted instead where the new name would make it a second row of one
+// A pull request row of it is deleted instead where the new name would make it a second row of one
 // repository and branch: pull_requests_repo_branch (0004) is unique on (repo, branch), and the
 // reads that key the table on its repository compare the name without case (PullRequestByBranch),
 // so another issue's row on the new name in any spelling and on the same branch already holds that
-// key. The row under the new name stays, and the deletion is returned for the pass to log, naming
-// both issues. The deletion is the one clear writer's, in whatever state the row is
-// (clearPullRequests): a merged row's merge is saved as the issue's snapshot, and the row's clock
-// is kept, so the evidence of the issue's merge outlives the row (MergeHistoryOf). The writes
-// below then move both to the new name.
+// key. The issue keeps a row for each branch of its tasks (pull_requests is keyed by the issue and
+// the branch), so only the row of each branch that collides is deleted, and every other row of the
+// issue is written the new name. The row under the new name stays, and each deletion is returned
+// for the pass to log, naming both issues.
+//
+// Each deletion is the one clear writer's, of the issue's row on the old name and that branch
+// alone, in whatever state the row is (clearPullRequests): a merged row's merge is saved as the
+// issue's snapshot, and the row's clock is kept, so the evidence of the issue's merge outlives the
+// row (MergeHistoryOf). The writes below then move both to the new name.
 //
 // A cleared pull request's row is merged into the row to already holds for the same number, where
 // there is one, since cleared_pull_requests is keyed on (repo, number): the merged row keeps the
@@ -197,32 +200,41 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	}
 	written.Rows[RenameTableIssues] = int(tag.RowsAffected())
 
-	var collision RenameCollision
-	err = tx.QueryRow(ctx, `select other.issue, other.repo, mine.repo, mine.branch, mine.number
+	rows, err := tx.Query(ctx, `select distinct on (mine.branch) other.issue, other.repo, mine.repo, mine.branch, mine.number
 		from pull_requests mine join pull_requests other
 		on other.branch = mine.branch and lower(other.repo) = lower($3) and other.issue <> mine.issue
 		where mine.issue = $1 and lower(mine.repo) = lower($2)
-		order by other.issue limit 1`, issue, from, to).
-		Scan(&collision.Holder, &collision.To, &collision.Repo, &collision.Branch, &collision.Number)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		tag, err := tx.Exec(ctx, "update pull_requests set repo = $3 where issue = $1 and lower(repo) = lower($2)", issue, from, to)
-		if err != nil {
-			return RenameWrite{}, fmt.Errorf("write %s over %s on the pull request of %s: %w", to, from, issue, err)
-		}
-		written.Rows[RenameTablePullRequests] = int(tag.RowsAffected())
-	case err != nil:
-		return RenameWrite{}, fmt.Errorf("read whether the pull request of %s would hold %s twice: %w", issue, to, err)
-	default:
-		// The clear keeps the deleted row's merge as its issue's snapshot and its clock, at the
-		// moment of this transaction, as every clear does (clearPullRequests).
-		describe := fmt.Sprintf("delete the pull request of %s, which %s holds on %s", issue, collision.Holder, to)
-		if err := NewStore().clearPullRequests(ctx, tx, "issue = $1 and lower(repo) = lower($2)", describe, issue, from); err != nil {
-			return RenameWrite{}, err
-		}
-		collision.Issue = issue
-		written.Deleted = &collision
+		order by mine.branch, other.issue`, issue, from, to)
+	if err != nil {
+		return RenameWrite{}, fmt.Errorf("read whether a pull request of %s would hold %s twice: %w", issue, to, err)
 	}
+	collisions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RenameCollision, error) {
+		collision := RenameCollision{Issue: issue}
+		err := row.Scan(&collision.Holder, &collision.To, &collision.Repo, &collision.Branch, &collision.Number)
+		return collision, err
+	})
+	if err != nil {
+		return RenameWrite{}, fmt.Errorf("read whether a pull request of %s would hold %s twice: %w", issue, to, err)
+	}
+	if len(collisions) > 0 {
+		records := NewStore()
+		for _, collision := range collisions {
+			// The clear keeps the deleted row's merge as its issue's snapshot and its clock, at the
+			// moment of this transaction, as every clear does (clearPullRequests). It deletes one
+			// row of the issue, so it has no merge to choose and names no generation.
+			describe := fmt.Sprintf("delete the pull request of %s on %s, which %s holds on %s", issue, collision.Branch, collision.Holder, to)
+			if err := records.clearPullRequests(ctx, tx, "issue = $1 and lower(repo) = lower($2) and branch = $3", describe, "", 0,
+				issue, from, collision.Branch); err != nil {
+				return RenameWrite{}, err
+			}
+		}
+		written.Deleted = collisions
+	}
+	tag, err = tx.Exec(ctx, "update pull_requests set repo = $3 where issue = $1 and lower(repo) = lower($2)", issue, from, to)
+	if err != nil {
+		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests of %s: %w", to, from, issue, err)
+	}
+	written.Rows[RenameTablePullRequests] = int(tag.RowsAffected())
 
 	var cleared int
 	if err := tx.QueryRow(ctx, `with moved as (

@@ -65,6 +65,8 @@ flowchart LR
 - [Troubleshooting](/legion/legion/troubleshooting/): the failures Legion reports, and the command
   that shows each one.
 - [Walkthrough](/legion/legion/walkthrough/): an issue going through Legion, end to end.
+- [Guides for your repository](/legion/legion/repository-guides/): what to write for each kind of
+  change and how Legion's agents use those guides.
 - Reference: the [CLI](/legion/legion/reference/cli/), the
   [configuration reference](/legion/legion/reference/config/) — every key of `legion.yaml`, its
   nested keys and the example files Legion ships — and the

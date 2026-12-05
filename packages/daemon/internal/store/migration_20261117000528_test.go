@@ -34,10 +34,11 @@ var stepRecordReleaseKinds = []string{
 // role-holders publication's list (20261116165926), which this version stands above. After it the
 // row is queued, and so is every kind the constraint already named, since the migration rewrites
 // the list whole and a kind left out would stop its own effect. A kind that is none is still
-// refused, with the check's own SQLSTATE. The rows the release before it left pending — the
-// role-holders publication and the merge-queue kinds its lists added among them, each on an issue
-// and with a payload of its own — come through the migration whole: the same id, kind, issue,
-// payload, attempts, due time and error.
+// refused, after the whole set by the outbox kinds' foreign key (20261203030347, SQLSTATE 23503),
+// which replaces the check. The rows the release before it left pending — the role-holders
+// publication and the merge-queue kinds its lists added among them, each on an issue and with a
+// payload of its own — come through the migration whole: the same id, kind, issue, payload,
+// attempts, due time and error.
 func TestTheOutboxCheckTakesTheStepRecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -79,10 +80,10 @@ func TestTheOutboxCheckTakesTheStepRecord(t *testing.T) {
 			t.Fatalf("queue a %s row after the migration: %v", kind, err)
 		}
 	}
-	if err := queue("nope"); !refusedByTheCheck(err) {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it (23514)", err)
+	if err := queue("nope"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a row of a kind that is none = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
-	if err := queue("ready_merge"); !refusedByTheCheck(err) {
-		t.Fatalf("queueing a ready_merge row = %v, want the constraint to refuse it: the merge lane's kinds went with the merge the daemon no longer submits", err)
+	if err := queue("ready_merge"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a ready_merge row = %v, want the outbox kinds' foreign key to refuse it (23503): the merge lane's kinds went with the merge the daemon no longer submits", err)
 	}
 }

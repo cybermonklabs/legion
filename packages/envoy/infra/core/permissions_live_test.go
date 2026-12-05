@@ -2,7 +2,7 @@
 
 package core_test
 
-//ci:builds packages/envoy ./cmd/dispatch ./cmd/listener buildEnvoyCommand builds . in ../../cmd/<dispatch|listener> (root go.work)
+//ci:builds packages/envoy ./cmd/dispatch ./cmd/listener buildEnvoyCommand builds . in ../../cmd/<dispatch|listener> (packages/envoy/go.work)
 
 import (
 	"context"
@@ -31,7 +31,7 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// The live tests of the host grant: one nkey user holding HostPermissions, on the 2.10 image and on
+// The live tests of the host grant: one nkey user holding HostPermissions, on the plain image and on
 // the hub's, each run with the hub's own server arguments. This branch's listener connects as that
 // user with the environment host:Listener gives it, and a session connects as the same user, as
 // every session on a host does.
@@ -340,10 +340,10 @@ func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 // its own relay subject, the subject the listener that owns the session publishes the session's
 // consumer messages on, and answers that frame on the inbox the listener named in it; the server
 // refuses it every notification topic beside that one, a subscribe to the reply inboxes and a
-// JetStream API request, on the 2.10 image and on testnats.HubImage (2.15.3). A session takes no
-// message from a notification subscription of its own: not notifications.>, not the agent
-// subjects (notifications.agent.*), not even its own agent subject. Request/reply from such a
-// session is refused by design, and it reads the stream through no call of its own.
+// JetStream API request, on nats:2.15.1 (testnats.Image) and on testnats.HubImage (2.15.3). A
+// session takes no message from a notification subscription of its own: not notifications.>, not
+// the agent subjects (notifications.agent.*), not even its own agent subject. Request/reply from
+// such a session is refused by design, and it reads the stream through no call of its own.
 //
 // The narrowing of this set is of the subscribe side alone: a session keeps every publish entry
 // it had, _INBOX.> among them, because every relay frame is answered on the listener's own inbox
@@ -466,7 +466,7 @@ func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (
 }
 
 // buildEnvoyCommand builds packages/envoy/cmd/<name> from this branch as Envoy's own jobs do, in
-// the workspace of the repository's root go.work, and returns the binary envoy-<name>.
+// the workspace of packages/envoy/go.work, and returns the binary envoy-<name>.
 func buildEnvoyCommand(t *testing.T, name string) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name)})

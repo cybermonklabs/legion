@@ -1485,10 +1485,10 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 // A sender that dies in between leaves the attempt pending: a retry records its own attempt,
 // and the session's own reply still lands on the pending one. The server's clock is held, so
 // the listener client's window on the send never ends while the stand-in reads the attempt's
-// row: the send answers once that read is done, however long it takes. The server's lapse of a
-// message's delivery claim is what is left of the run (messageClaimLapse = runLeft), so the
-// claim the test writes at the database's now() is live whenever the retry reads it, however late
-// in the run that comes.
+// row: the send answers once that read is done, however long it takes. The database judges a
+// claim on a lease of the row's own that outlasts the row (lapsedStore), so the claim the test
+// writes at the database's now() is live whenever the retry reads it, however late in the run
+// that comes.
 func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 	t.Parallel()
 	var database *store.Store
@@ -1538,8 +1538,10 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
-	served.messageClaimLapse = runLeft(t)
+	lapsed, _ := lapsedStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{
+		store: lapsed, envoyURL: listener.URL, clock: clocktest.Held(),
+	})
 	issue := createInteractionIssue(t, handler, "TEST", "Durable targeted attempt", "before")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "This attempt must be durable before its send.", "target": "session:s1", "delivery": "steer",

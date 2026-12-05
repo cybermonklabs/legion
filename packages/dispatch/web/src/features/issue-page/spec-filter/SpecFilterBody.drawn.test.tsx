@@ -2185,7 +2185,10 @@ test("Enter on a statement puts the caret in its words through the outline's edi
     await user.keyboard("{Enter}");
 
     expect(locationOf(view)).toBe("/");
-    expect(onEditing).toHaveBeenCalledWith("artifact-spec", expect.any(Function));
+    expect(onEditing).toHaveBeenCalledWith(
+      "artifact-spec",
+      expect.objectContaining({ constructed: expect.any(Function), handle: expect.any(Function) })
+    );
     const editor = words?.querySelector<HTMLElement>("[data-test-spec-editor]");
     expect(editor).toBeInTheDocument();
     expect(words?.textContent).not.toContain(original);
@@ -2234,7 +2237,10 @@ test("a press on a statement's words puts the caret in them, and a press on a li
     expect(link).toBeInTheDocument();
     await user.pointer({ keys: "[/MouseLeft]" });
     await waitFor(() =>
-      expect(onEditing).toHaveBeenCalledWith("artifact-spec", expect.any(Function))
+      expect(onEditing).toHaveBeenCalledWith(
+        "artifact-spec",
+        expect.objectContaining({ constructed: expect.any(Function), handle: expect.any(Function) })
+      )
     );
     expect(words.querySelector("[data-test-spec-editor]")).toBeInTheDocument();
     expect(link).not.toBeInTheDocument();
@@ -2269,8 +2275,8 @@ test("an edit in a statement's editor that takes the words filter's match out of
       ]),
     }),
   });
-  const onEditing = mock<OnEditing>((artifactId, onEditor) => {
-    if (artifactId !== undefined) onEditor?.({ view: editorView });
+  const onEditing = mock<OnEditing>((artifactId, handlers) => {
+    if (artifactId !== undefined) handlers?.handle({ view: editorView });
   });
   const editor = (
     <DocumentStage artifactId="artifact-spec">

@@ -529,25 +529,6 @@ func (h *harness) recordAt(repository string, number int64, sha string) (*cistor
 	return &state, entry.Revision()
 }
 
-// putUnmarkedRecord writes the head's record as a writer that does not know the webhook mark
-// leaves it: one check run, named test, of id and conclusion, and no `webhook` field. Every record
-// in the bucket when this release is deployed is such a record, and so is one a listener or a
-// Dispatch of the release before writes again.
-func (h *harness) putUnmarkedRecord(id int, conclusion string) {
-	h.t.Helper()
-	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
-	if err != nil {
-		h.t.Fatalf("open the CI bucket: %v", err)
-	}
-	raw := fmt.Sprintf(`{"owner":%q,"repo":%q,"number":%q,"sha":%q,`+
-		`"checks":{"test":{"name":"test","check_run_id":%d,"url":"","status":"completed","conclusion":%q,"observed_at":"2026-11-05T03:01:00Z"}},`+
-		`"suites":{},"last_event_at":%d,"generation":1,"emitted_count":0,"settled_emitted":false,"schema":1}`,
-		gitHubOwner, gitHubName, pullNumber, headSHA, id, conclusion, time.Now().UnixMilli())
-	if _, err := kv.Put(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA), []byte(raw)); err != nil {
-		h.t.Fatalf("store the record written without the webhook mark: %v", err)
-	}
-}
-
 // post sends the listener's real webhook handler one GitHub event, as GitHub sends it, and fails
 // the test unless the handler answers 200.
 func (h *harness) post(event, body, delivery string) {

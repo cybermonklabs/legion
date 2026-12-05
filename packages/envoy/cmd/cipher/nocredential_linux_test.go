@@ -9,7 +9,7 @@
 package main
 
 import (
-	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,16 +29,10 @@ const notLoggedInNotice = "agent-secrets: this machine's agent-secrets-helper ho
 
 // runInSession runs `agent-secrets register --exec -- binary args...` against the helper at sock,
 // so the command runs as a freshly registered machine session, and returns its exit code and output.
-// AGENT_SECRETS_URL is broker.
 func runInSession(t *testing.T, binary, sock, broker string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
-	cmd := exec.Command(binary, append([]string{"register", "--exec", "--", binary}, args...)...)
-	cmd.Env = append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_HELPER_SOCK="+sock, "AGENT_SECRETS_KEY_DIR=",
-		"AGENT_SECRETS_URL="+broker)
-	var out, errOut strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &errOut
-	_ = cmd.Run()
-	return cmd.ProcessState.ExitCode(), out.String(), errOut.String()
+	stdout, stderr, code = runAgentSecrets(t, binary, broker, "", []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, append([]string{"register", "--exec", "--", binary}, args...)...)
+	return code, stdout, stderr
 }
 
 // TestIdentityOnAHelperWithoutALauncherCredential: a registered session whose helper was never
@@ -84,8 +78,9 @@ func TestRegisterWaitReturnsAtOnceWithoutALauncherCredential(t *testing.T) {
 
 // TestIdentityWhileAHelperWithACredentialEnrolls: once the helper holds a launcher credential, a
 // registered session it has not enrolled yet is an agent session (NOT_ENROLLED), and identity
-// exits 0 silently. The broker here issues the machine login and refuses every enrollment, so the
-// session stays unenrolled for the whole test.
+// exits 0 silently. The broker here issues the machine login at its first poll and refuses every
+// enrollment, so the session stays unenrolled for the whole test. The helper's wait before that
+// poll, the broker's 1 s interval, is on a fake clock the test moves (serveLoginHelper's poll).
 func TestIdentityWhileAHelperWithACredentialEnrolls(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
@@ -105,19 +100,17 @@ func TestIdentityWhileAHelperWithACredentialEnrolls(t *testing.T) {
 	defer broker.Close()
 
 	binary := buildAgentSecrets(t)
-	srv, sock := serveRealHelper(t, broker.URL, "ada@example.com")
-	if _, err := srv.Broker.Login(context.Background(), srv.Hostname); err != nil {
+	h := serveLoginHelper(t, broker.URL, "ada@example.com", time.Second, nil)
+	if _, err := h.srv.Broker.Login(testwait.Context(t), h.srv.Hostname); err != nil {
 		t.Fatal(err)
 	}
-	for !srv.Broker.HasCredential() {
-		if waitsGaveUp(t) {
-			t.Fatalf("the helper never installed the issued launcher credential, %s before the test binary's deadline", waitMargin)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	h.poll(t)
+	testwait.Until(t, "the helper to install the issued launcher credential (its login state)", func() (string, bool) {
+		return fmt.Sprintf("%+v", h.srv.Broker.LoginStatus()), h.srv.Broker.HasCredential()
+	})
 	// The session's AGENT_SECRETS_URL is a port this test holds that refuses each dial, not the
 	// helper's broker: identity asks the helper alone.
-	code, stdout, stderr := runInSession(t, binary, sock, "http://"+testport.Refused(t), "identity")
+	code, stdout, stderr := runInSession(t, binary, h.sock, "http://"+testport.Refused(t), "identity")
 	if code != 0 || stdout != "" || stderr != "" {
 		t.Fatalf("identity in a registered, enrolling session on a logged-in helper: exit %d, stdout %q, stderr %q; want 0 and nothing", code, stdout, stderr)
 	}

@@ -29,6 +29,7 @@ func longValue(size int, start, end string) string {
 // value that the kind's line must show, and where that line is: "tree" for a problem of the files,
 // which tree and state print and compare prints for an Effect of LosesNode; "compare" for a problem
 // of Compare; "approved" for a refusal of the approved spec, which compare and state print.
+// "models" is a problem that tree and print check against the caller's manifest.
 type longRow struct {
 	name     string
 	kind     string
@@ -38,6 +39,7 @@ type longRow struct {
 	retired  []string
 	shows    []string
 	in       string
+	manifest bool
 }
 
 // Each line of tree, compare and state that names a value of the input prints a value of 262,144
@@ -65,6 +67,8 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 	// badID is a long text that is not in the shape of an id, as the upper-case V makes it.
 	badID, badIDShows := longValue(1<<18, "Value-start-", "-value-end"), []string{"Value-start-", "-value-end"}
 	both := []string{"value-start-", "-value-end", "other-start-", "-other-end"}
+	property := longValue(1<<18, "propertyStart", "PropertyEnd")
+	modelShows := []string{"value-start-", "-value-end", "propertyStart", "PropertyEnd"}
 	term := func(id, name, definition string) string {
 		return "---\ntype: term\nid: " + id + "\nname: " + name + "\ndefinition:\n  - " + definition + "\n"
 	}
@@ -137,7 +141,11 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 		{name: "a failing example of no word", kind: "no-failing-example: the check has no failing example", files: files(agentCheck(v, "messages-reach-sessions", "", "The page shows it.", "An agent opens the page.", "…")), shows: shows},
 		{name: "a claim of two sentences", kind: "bad-claim: a claim is one sentence", files: files(agentCheck(v, "messages-reach-sessions", "", "The page shows it. It shows all.", "An agent opens the page.", "A page that shows nothing.")), shows: shows},
 		{name: "a test with no selector", kind: "no-test: a program check names its runner and its selector", files: files(programCheck(v, "go", "…", "go-checks")), shows: shows},
-		{name: "a selector of no test", kind: `bad-selector: a go selector is "<import path> <TopLevelTestName>"`, files: files(programCheck(v, "go", "no test", "go-checks")), shows: shows},
+		{name: "a selector of no test", kind: ruleFormat(t, "bad-selector: "), files: files(programCheck(v, "go", "no test", "go-checks")), shows: shows},
+		{name: "a model property the manifest does not hold", kind: "no-model-property: models selector %q names no property in %s",
+			files: files(programCheck(v, "models", "fixture "+property, "formal-models")), shows: modelShows, in: "models", manifest: true},
+		{name: "a model whose manifest cannot be read", kind: "model-manifest: cannot look up models selector %q: %s",
+			files: files(programCheck(v, "models", "fixture "+property, "formal-models")), shows: modelShows, in: "models"},
 		{name: "a test with no job", kind: "no-job: a program check names the job that runs its test", files: files(programCheck(v, "go", "github.com/sjawhar/envoy/cmd/listener TestARestartLosesNoMessage", "…")), shows: shows},
 		{name: "a purpose of no word", kind: "bad-component: a component has a name and one sentence of purpose", files: files(component(v, "component", "", "…")), shows: shows},
 		{name: "a parent that is no component", kind: ruleFormat(t, "bad-component: parent "), files: files(component("a-part", "component", "parent: "+v+"\n", "It holds a part.")), shows: shows},
@@ -193,7 +201,14 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
+			root := t.TempDir()
+			dir := root
+			if row.in == "models" {
+				dir = modelsSpecDir(t, root)
+				if row.manifest {
+					writeModelManifest(t, root, "mutex")
+				}
+			}
 			for name, content := range row.files {
 				writeFile(t, filepath.Join(dir, name), []byte(content))
 			}
@@ -211,7 +226,7 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 			// want names each run whose output must hold the kind's line.
 			want := map[string]bool{}
 			switch row.in {
-			case "", "retired":
+			case "", "retired", "models":
 				want["tree"] = true
 				if row.in == "" {
 					want["state"] = true

@@ -10,7 +10,10 @@
 // moves it itself: each step of a hold is a timer the read arms on it, so a row reads when the read
 // is held, where its next step is armed and what it answers once the clock reaches it, and the
 // time a verdict turns on is the one the row set. A stall of the store is a table lock the row
-// holds, and the read queued behind it is read off the database (storetest.AwaitLockWaiters).
+// holds, and the read queued behind it is read off the database (storetest.AwaitLockWaiters). One
+// row keeps the deployment's wiring instead, a server with no Deps.Clock
+// (TestAHeldReadStepsOnTheDefaultClock): it reads no time, and learns that the read stepped from
+// the store, which sees the read's second read of its request.
 package api_test
 
 import (
@@ -24,10 +27,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -172,8 +177,10 @@ type stepOrAnswer struct {
 }
 
 // nextOf waits until read has either armed its next step on fake, the server's clock, or answered.
-// Nothing else of the server arms a timer on that clock, so a pending timer is the read's step,
-// and the read answers nothing until it fires.
+// Nothing else of the server arms a timer on that clock while the read is held — GET
+// /v1/requests/{id} carries no bound, and any bounded route's own arm is disarmed when its
+// handler returns — so a pending timer is the read's step, and the read answers nothing until it
+// fires.
 func nextOf(t *testing.T, fake *clocktest.Fake, read heldRead) stepOrAnswer {
 	t.Helper()
 	return testwait.Until(t, "the held read to arm its next step or answer", func() (stepOrAnswer, bool) {
@@ -402,6 +409,80 @@ func TestReadRequestWaitEndsWhenTheRequestMoves(t *testing.T) {
 	}
 	if end := arrived.Add(5 * time.Second); !step.Before(end) {
 		t.Fatalf("GET /v1/requests/{id}?wait=5 read again at %s, want the step after the move, before the wait's end at %s", step, end)
+	}
+}
+
+// ownerAndStateTracer is a pgx.QueryTracer that holds a held read's second read of its request
+// (requests.Machine.OwnerAndState), the one readHeld makes once its first step has fired, until
+// the test lets it go. Once armed, the second OwnerAndState statement it sees sends on second and
+// waits for release, or for the end of its own context, as when the read's caller goes away. It
+// knows the statement by its judge test, which Machine.Get's, the read's last, spells otherwise.
+type ownerAndStateTracer struct {
+	armed       atomic.Bool
+	seen        atomic.Int32
+	second      chan struct{}
+	release     chan struct{}
+	releaseOnce sync.Once
+}
+
+func (tr *ownerAndStateTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if tr.armed.Load() && strings.Contains(data.SQL, "r.state = 'pending' and r.judge_until > now()") {
+		if tr.seen.Add(1) == 2 {
+			select {
+			case tr.second <- struct{}{}:
+			default:
+			}
+			select {
+			case <-tr.release:
+			case <-ctx.Done():
+			}
+		}
+	}
+	return ctx
+}
+
+func (*ownerAndStateTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (tr *ownerAndStateTracer) unblock() { tr.releaseOnce.Do(func() { close(tr.release) }) }
+
+// TestAHeldReadStepsOnTheDefaultClock: on a server registered without Deps.Clock, as cmd/cipherd
+// registers it, so on clock.Real(), a read with ?wait=record.MaxRequestWaitSeconds of a pending
+// request is held and steps: it reads its request a second time once its first step fires on the
+// wall clock, rather than answering at once or panicking on a clock it was not given. The server's
+// store is traced (ownerAndStateTracer), which holds that second read while the request is denied;
+// let go, the read answers denied. A read that answered before it stepped, or panicked and
+// dropped its connection, answers before the second read comes, which fails the row.
+func TestAHeldReadStepsOnTheDefaultClock(t *testing.T) {
+	t.Parallel()
+	tracer := &ownerAndStateTracer{second: make(chan struct{}, 1), release: make(chan struct{})}
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		traced, err := store.Open(testwait.Context(t), d.Machine.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) { c.ConnConfig.Tracer = tracer })
+		if err != nil {
+			t.Fatalf("open a traced store on the test schema: %v", err)
+		}
+		t.Cleanup(traced.Close)
+		d.Machine.Store = traced
+	})
+	t.Cleanup(tracer.unblock)
+	enrollmentID, key, asked := ts.pendingRequest(t)
+
+	tracer.armed.Store(true)
+	read := ts.startRead(t, key, enrollmentID, "/v1/requests/"+asked.RequestID, "wait="+strconv.Itoa(record.MaxRequestWaitSeconds))
+	select {
+	case <-tracer.second:
+	case got := <-read.answered:
+		t.Fatalf("GET /v1/requests/{id}?wait=%d answered %d %s (%v) before it read its request a second time, want it held and stepping on the default clock",
+			record.MaxRequestWaitSeconds, got.status, got.body, got.err)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("gave up waiting for GET /v1/requests/{id}?wait=%d to read its request a second time on the default clock", record.MaxRequestWaitSeconds)
+	}
+	if err := ts.decideOnThePage(t, ts.machine, *asked.RecordID, false); err != nil {
+		t.Fatalf("deny the request while its read is held: %v", err)
+	}
+	tracer.unblock()
+	got := testwait.Receive(t, "GET /v1/requests/{id}?wait=20 to answer denied after stepping on the default clock", read.answered)
+	if got.err != nil || got.status != http.StatusOK || decode[wireRequestStatus](t, got.body).State != "denied" {
+		t.Fatalf("GET /v1/requests/{id}?wait=%d = %d %s (%v), want 200 denied: the decision made while it stepped", record.MaxRequestWaitSeconds, got.status, got.body, got.err)
 	}
 }
 

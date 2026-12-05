@@ -14,7 +14,7 @@ first sections below.
 Every browser job of the Dispatch suite, in one place. ci.yaml calls it from three jobs, each
 with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request,
 dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
-labelled `full-ci` or `lane:dispatch_browser`, and dispatch-references with the references lane
+labelled `lane:dispatch_browser`, and dispatch-references with the references lane
 on a pull request that changes what the reference rows test and whose run does not run that full
 lane; the nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
@@ -229,12 +229,14 @@ all. .github/workflows/docs-site.yaml builds this same SPA without one, and so d
 
 ## The dashboard job's budget
 
-The shard census below gives a sizing reference for the producer. It
-records 146 s across comparable steps: 2 s setup, 20 s checkout, 7 s Bun setup, 52 s install,
-45 s build, 8 s upload, and 12 s cleanup. Shards run in a container; the producer runs on the
-host. The visual job's host also took up to 218 s to install Bun during a release CDN outage.
-Using 218 s in place of 7 s gives 357 s. The job limit rounds that estimate up to 6 minutes;
-measure the producer itself before using either estimate as its usual run time.
+The frozen sample spans 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z.
+It includes 1,033 successful queue runs plus saved successful jobs from other runs.
+The [longest dashboard job](https://github.com/cybermonklabs/legion/actions/runs/46929397036/job/143634543101)
+took 141 s. The [longest remainder](https://github.com/cybermonklabs/legion/actions/runs/46928804842/job/143631866255)
+after excluding the Bun dependency install was 110 s (116 s minus 6 s for Bun).
+The wrapper allows up to 220 s for two attempts, each with a 105 s limit and 5 s before a forced kill.
+The 110 s measured remainder plus that bound fits in 6 minutes.
+This measurement does not guarantee future run times.
 
 ## What a job that runs rows downloads in place of a dashboard build
 
