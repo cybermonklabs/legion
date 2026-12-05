@@ -1171,12 +1171,12 @@ runs:
   steps:
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/bazel-repository-cache
+        path: /tmp/legion-bazel/repository-cache
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/bazel-disk-cache
+        path: /tmp/legion-bazel/disk-cache
         key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
         restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
 YAML
@@ -1189,7 +1189,7 @@ YAML
       - uses: ./.github/actions/setup-bazel
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/bazel-repository-cache
+          path: /tmp/legion-bazel/repository-cache
           key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
   bazel:
     runs-on: ubuntu-24.04
@@ -1199,7 +1199,7 @@ YAML
           job: ${{ matrix.job }}
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/bazel-disk-cache
+          path: /tmp/legion-bazel/disk-cache
           key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}
 YAML
 }
@@ -1225,12 +1225,96 @@ echo "case: a fill saving a composite action's cache from another path drifts fr
 root=$(fixture cache-action-shared-repo-path-drift)
 action_cache_fixture "$root"
 replace "$root/.github/workflows/ci-caches.yaml" \
-  'path: ${{ runner.temp }}/bazel-repository-cache' \
-  'path: ${{ runner.temp }}/other-repo-cache'
+  'path: /tmp/legion-bazel/repository-cache' \
+  'path: /tmp/legion-bazel/other-repo-cache'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the fill job, the action and both paths" \
-  "$(contains "$out" 'job bazel-repository saves family bazel-repository from .*other-repo-cache, but action .github/actions/setup-bazel/action.yml restores it into .*bazel-repository-cache')"
+  "$(contains "$out" 'job bazel-repository saves family bazel-repository from .*other-repo-cache, but action .github/actions/setup-bazel/action.yml restores it into .*legion-bazel/repository-cache')"
+
+# container_bazel_job <root>: after action_cache_fixture and calls_workflow, the called workflow's
+# rows job runs in a container: and sets Bazel up there, as dispatch-browser.yaml's shard and
+# alone jobs do, while ci-caches.yaml's fills run on the bare runner.
+container_bazel_job() {
+  container_job "$1"
+  replace "$1/.github/workflows/suite.yaml" "      - name: Build the app" \
+    $'      - uses: ./.github/actions/setup-bazel\n        with:\n          job: suite\n      - name: Build the app'
+}
+
+# container_job <root>: after calls_workflow, the called workflow's rows job runs in a container:.
+container_job() {
+  replace "$1/.github/workflows/suite.yaml" $'  rows:\n    runs-on: ubuntu-24.04' \
+    $'  rows:\n    runs-on: ubuntu-24.04\n    container:\n      image: ghcr.io/example/ci:1\n      options: --user 1001'
+}
+
+# bazel_cache_root <root> <dir>: setup-bazel's restores and ci-caches.yaml's saves of both Bazel
+# caches under <dir> in place of /tmp/legion-bazel, the two still naming the same paths.
+bazel_cache_root() {
+  local cache
+  for cache in repository disk; do
+    replace "$1/.github/actions/setup-bazel/action.yml" "path: /tmp/legion-bazel/$cache-cache" "path: $2/bazel-$cache-cache"
+    replace "$1/.github/workflows/ci-caches.yaml" "path: /tmp/legion-bazel/$cache-cache" "path: $2/bazel-$cache-cache"
+  done
+}
+
+echo "case: a container: job restores setup-bazel's caches from a fixed path outside the work directory"
+root=$(fixture cache-action-container-fixed-path)
+action_cache_fixture "$root"
+calls_workflow "$root"
+container_bazel_job "$root"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+# The three roots a runner gives a container job's steps as other directories than a bare job's.
+for named in 'runner-temp|${{ runner.temp }}|\${{ runner.temp }}' \
+  'workspace|${{ github.workspace }}|\${{ github.workspace }}' 'home|~|~'; do
+  IFS='|' read -r name dir pattern <<<"$named"
+  echo "case: a container: job restores setup-bazel's caches under $dir from a bare fill's save"
+  root=$(fixture "cache-action-container-$name")
+  action_cache_fixture "$root"
+  calls_workflow "$root"
+  container_bazel_job "$root"
+  bazel_cache_root "$root" "$dir"
+  run_check "$root"
+  check "fails" "$(is "$status" 1)"
+  check "names the fill job, the action in the container job and the repository cache's path" \
+    "$(contains "$out" "job bazel-repository saves family bazel-repository on the runner, and action .github/actions/setup-bazel/action.yml in job rows of .github/workflows/suite.yaml, which runs in a container:, restores it, naming $pattern/bazel-repository-cache:")"
+  check "names the disk cache's path too" \
+    "$(contains "$out" "job bazel saves family bazel-disk on the runner, .* naming $pattern/bazel-disk-cache:")"
+done
+
+echo "case: a bare job restores setup-bazel's caches under runner.temp from a bare fill's save"
+root=$(fixture cache-action-bare-runner-temp)
+action_cache_fixture "$root"
+calls_workflow "$root"
+replace "$root/.github/workflows/suite.yaml" "      - name: Build the app" \
+  $'      - uses: ./.github/actions/setup-bazel\n        with:\n          job: suite\n      - name: Build the app'
+bazel_cache_root "$root" '${{ runner.temp }}'
+run_check "$root"
+check "exits 0: the runner gives both jobs the same path" "$(is "$status" 0)"
+
+echo "case: a container: job's own restore under ~ of a family a bare fill saves"
+root=$(fixture cache-called-workflow-container-home)
+cache_workflow "$root"
+calls_workflow "$root"
+suite_cache "$root"
+container_job "$root"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the fill job, the container job and both paths" \
+  "$(contains "$out" 'job fill saves family go-suite on the runner, and job rows of .github/workflows/suite.yaml, which runs in a container:, restores it, naming ~/go/pkg/mod, ~/.cache/go-build:')"
+
+echo "case: a container: job's restore under ~ of a family a container fill saves"
+root=$(fixture cache-called-workflow-container-both)
+cache_workflow "$root"
+calls_workflow "$root"
+suite_cache "$root"
+container_job "$root"
+replace "$root/.github/workflows/ci-caches.yaml" $'  fill:\n    runs-on: ubuntu-24.04' \
+  $'  fill:\n    runs-on: ubuntu-24.04\n    container:\n      image: ghcr.io/example/ci:1\n      options: --user 1001'
+run_check "$root"
+check "exits 0: the save and the restore see one home" "$(is "$status" 0)"
+
 echo "case: the merge-group trigger belongs to ci.yaml alone"
 # ci-ok-report.sh POSTs the failing ci-ok of a merge-group run the reporting job's own result
 # decides, and a POSTed check run joins the Actions App's first check suite at that commit

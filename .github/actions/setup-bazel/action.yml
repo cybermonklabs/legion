@@ -8,8 +8,12 @@ description: >-
   that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
   It then writes ~/.bazelrc, which every Bazel command of the job reads (bazel-diff's queries
-  among them), with a repository cache and a disk cache under the runner's temporary directory,
-  and restores both from the Actions cache: neither where `restore-cache` is 'false', and the
+  among them), with a repository cache at /tmp/legion-bazel/repository-cache and a disk cache at
+  /tmp/legion-bazel/disk-cache: one fixed path outside the runner's work directory, which a
+  `container:` job's steps see as the same string as a bare job's, so a container job restores
+  what a fill on a bare runner saved
+  (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why).
+  It restores both from the Actions cache: neither where `restore-cache` is 'false', and the
   shared repository cache alone where `restore-disk-cache` is 'false'. It restores and never
   saves: the caches are saved only by .github/workflows/ci-caches.yaml, on a push to main, or a
   dispatch of it on a branch, into that branch's scope (one shared repository cache per OS and
@@ -132,12 +136,15 @@ runs:
         echo "$bin" >> "$GITHUB_PATH"
         # The caches every Bazel command of this job reads: `common` applies an option to each
         # command that takes it (Bazel 8), so a query uses the repository cache and a test the disk
-        # cache as well.
+        # cache as well. Under /tmp, not $RUNNER_TEMP: the runner gives a container job's steps
+        # $RUNNER_TEMP as /__w/_temp, and the restores below hash their path into the entry's
+        # version, so a path under it would miss in a container every entry a bare fill saved
+        # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
         {
-          echo "common --repository_cache=$RUNNER_TEMP/bazel-repository-cache"
-          echo "common --disk_cache=$RUNNER_TEMP/bazel-disk-cache"
+          echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
+          echo "common --disk_cache=/tmp/legion-bazel/disk-cache"
         } > "$HOME/.bazelrc"
-        echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, caches under $RUNNER_TEMP"
+        echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, caches under /tmp/legion-bazel"
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
     # bazel-repository job saves it under this key). At the exact commit a fill saved (such as the
@@ -147,7 +154,7 @@ runs:
     - if: inputs.restore-cache != 'false'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/bazel-repository-cache
+        path: /tmp/legion-bazel/repository-cache
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
 
@@ -158,6 +165,6 @@ runs:
     - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/bazel-disk-cache
+        path: /tmp/legion-bazel/disk-cache
         key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
         restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-

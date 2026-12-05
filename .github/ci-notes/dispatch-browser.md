@@ -88,9 +88,10 @@ two: its call passes no `ci-ok-changes`, so the report step skips there and no c
 
 Each job that runs rows runs them as a Bazel target.
 Two steps come before its browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
+"Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory: the shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`, so a restore under it hashed another path than the bare fill's save and found no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
 Each job's `timeout-minutes` is a ceiling no change raises unless a person approves it.
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.
-The two Bazel steps carry no budget of their own, and the job counts each at its maximum over a run that restored no Bazel cache, so it built cold.
+The two Bazel steps carry no budget of their own, and the job counts each at its maximum over a run that restored no Bazel cache, so it built cold; until the caches moved to `/tmp/legion-bazel`, no shard or alone job restored one.
 A budget on each would cost the rule's two-minute floor twice, where the steps took 2 to 5 s and 43 to 62 s.
 The browser step's bound is then what the job's ceiling leaves, in whole minutes, but never less than the step's own longest run plus 15 per cent, which would cancel a run that passes, and never more than the bound the step's own section derives:
 

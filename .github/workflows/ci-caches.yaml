@@ -1071,11 +1071,15 @@ jobs:
         env:
           OS: ${{ matrix.os }}
           ARCH: ${{ matrix.arch }}
-          REPOSITORY_CACHE: ${{ runner.temp }}/bazel-repository-cache
+          REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
         run: bazel/cache-fill.sh repository "$OS" "$ARCH"
+      # setup-bazel's path, outside the runner's work directory: a container: job's restore (the
+      # browser shard and alone jobs) hashes this same string into the entry's version, where it
+      # would see a path under runner.temp as /__w/_temp/...
+      # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/bazel-repository-cache
+          path: /tmp/legion-bazel/repository-cache
           key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
   # For each (job, architecture) pair that restores a disk cache, a build with no test of what the
@@ -1121,11 +1125,12 @@ jobs:
         env:
           JOB: ${{ matrix.job }}
           RUNNER_LABEL: ${{ matrix.runner }}
-          DISK_CACHE: ${{ runner.temp }}/bazel-disk-cache
+          DISK_CACHE: /tmp/legion-bazel/disk-cache
         run: bazel/cache-fill.sh build "$JOB" "$RUNNER_LABEL"
+      # setup-bazel's path, outside the work directory, as bazel-repository's save says.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/bazel-disk-cache
+          path: /tmp/legion-bazel/disk-cache
           key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}
 
   # The Bazel entries of this ref that the fills above superseded, each deleted once its platform's

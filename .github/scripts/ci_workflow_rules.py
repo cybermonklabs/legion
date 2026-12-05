@@ -657,6 +657,40 @@ def action_restores(documents: dict) -> dict:
                 restores[family].append((f"action {path}", given))
     return restores
 
+
+# A cache path's root that a GitHub runner gives a `container:` job's steps as another directory
+# than a bare job's: runner.temp and github.workspace are under the runner's work directory, which
+# the runner rewrites in every environment value of a container step, the action's INPUT_PATH among
+# them, to /__w (actions/runner Handler.cs AddInputsToEnvironment, StepHost.cs
+# TranslateToContainerPath, ContainerInfo.cs's path mappings), and ~ is the container's own home,
+# /github/home (ContainerOperationProvider.cs). actions/cache hashes the path as the step gets it
+# into the entry's version (actions/toolkit cacheUtils.ts getCacheVersion), and unpacks the entry
+# relative to the workspace, so the first two miss in a container every entry a bare job saved, and
+# the third unpacks where the container job does not read it.
+RUNNER_REWRITTEN = re.compile(r"(\$\{\{\s*(runner\.temp|github\.workspace)\s*\}\}|~)(/|$)")
+
+
+def container_restores(workflows: dict) -> dict:
+    """Every restore that runs in a job with a `container:`, as family -> [(where it is, its
+    with:)]: the job's own actions/cache/restore steps, and those of each composite action of this
+    repository that the job uses (dispatch-browser.yaml's shard and alone jobs run setup-bazel's)."""
+    actions = {path.rsplit("/", 1)[0]: (path, action) for path, action in local_actions().items()}
+    restores = defaultdict(list)
+    for path, document in workflows.items():
+        for job_id, job in (document.get("jobs") or {}).items():
+            if (job or {}).get("container") is None:
+                continue
+            for family, given in job_cache_steps(job, "restore"):
+                restores[family].append((f"job {job_id} of {path}", given))
+            for step in job.get("steps") or []:
+                used = actions.get(str((step or {}).get("uses", "")).removeprefix("./").rstrip("/"))
+                if used is None:
+                    continue
+                for family, given in job_cache_steps(used[1].get("runs") or {}, "restore"):
+                    restores[family].append((f"action {used[0]} in job {job_id} of {path}", given))
+    return restores
+
+
 def saves_of(caches: dict, where: str, problems: list) -> list:
     """Every save of the fill workflow `where`, as (its job, its family, its key as its restores
     write it, its with:). A save under COMPUTED_KEY of a restore step of its own job takes that step's key text,
@@ -743,7 +777,15 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     the existence check above stays ci.yaml's: a fill is for ci.yaml's run, so a family only
     another workflow restores is still a fill ci.yaml does not read. A family a composite action
     restores for a job of ci.yaml's run counts as read there, with its paths paired and its key
-    paired too where it holds no `inputs.` (action_restores)."""
+    paired too where it holds no `inputs.` (action_restores).
+
+    A family a job without a `container:` saves and a job with one restores (container_restores:
+    its own restore, or a composite action's it uses, in any workflow of the directory) names no
+    path under runner.temp, github.workspace or ~ (RUNNER_REWRITTEN): the runner gives the
+    container job's steps those as other paths than the saving job's, so the entry's version or
+    the directory it unpacks into differs, and the restore never brings back what the fill saved.
+    The browser shard and alone jobs restored setup-bazel's caches under runner.temp and logged
+    "Cache not found" for every key the bare jobs of the same run restored (run 47506943674)."""
     workflows = directory_workflows()
     fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
@@ -752,6 +794,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     read_by_actions = action_restores(documents)
     elsewhere = restores_of({path: document for path, document in directory_workflows().items()
                              if path not in documents})
+    in_containers = container_restores({**directory_workflows(), **documents})
     per_file = {where: saves_of(caches, where, problems) for where, caches in fills.items()}
     saves = [(where, *save) for where, file_saves in per_file.items() for save in file_saves]
     saved_anywhere, unread = set(), []
@@ -835,6 +878,21 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                              f"it into {', '.join(restored_paths) or '(no path)'}: the "
                                              f"entry then holds other directories than the job reads, and the job rebuilds what "
                                              f"the fill already built"))
+        if ((fills[where].get("jobs") or {}).get(job_id) or {}).get("container") is None:
+            for restore_where, restored in in_containers.get(family, []):
+                rewritten = [path for path in dict.fromkeys(paths + path_lines(restored.get("path", "")))
+                             if RUNNER_REWRITTEN.match(path)]
+                if rewritten:
+                    problems.append(error(where, f"job {job_id} saves family {family} on the runner, and "
+                                                 f"{restore_where}, which runs in a container:, restores it, "
+                                                 f"naming {', '.join(rewritten)}: the runner gives a container "
+                                                 f"job's steps runner.temp and github.workspace as paths under "
+                                                 f"/__w and ~ as /github/home, so actions/cache hashes another "
+                                                 f"path into the entry's version or unpacks it where the job "
+                                                 f"does not read it, and the restore never brings back what the "
+                                                 f"fill saved; name one fixed absolute path outside the work "
+                                                 f"directory and the home, as setup-bazel's /tmp/legion-bazel "
+                                                 f"(.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel)"))
     for where, caches in fills.items():
         refilled = {family for _, family, key, _ in per_file[where] if key.endswith(COMMIT_SUFFIX)}
         check_fill_restores(where, caches, refilled, problems)
