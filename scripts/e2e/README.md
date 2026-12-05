@@ -4758,6 +4758,7 @@ Pre-fix runs remain recorded evidence, not a permanent runtime feature.
 
 The original held-model-step Claude reproduction sends a person's Send, stops the host after its native user row exists, publishes another Send while it is stopped, and resumes it.
 Both Sends must appear once as native user rows, with no card, written receipts and drained consumer acknowledgements.
+Every scenario that requires one native user row, these two Sends included, also requires the live view to show that Send's row as delivered ("Delivered to the session's conversation.") with no failure notice.
 For both Claude and Pi, five more windows hold actual HTTP requests at a loopback reverse proxy:
 
 - `accept-never`: SIGTERM while accept is in flight, commit that accept only after process death, never resume that session, and require Dispatch's unconfirmed outcome and the live-view not-delivered/late-resume notice.
