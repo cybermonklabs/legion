@@ -1938,6 +1938,93 @@ func TestWorkHoldOpensEachAgentOfARoleOnItsOwnStep(t *testing.T) {
 	}
 }
 
+// H17 for the steps of roles the deployment defines (dispatch://INFRA-4333): each such role runs
+// as the phase step, so two of them stand at step at once, each at its own place. Task a stands at
+// step 2 of `implementer checker`, the checker's, and task b at step 3 of `implementer checker
+// linter`, the linter's, each on the branch the store gave it; task c needs both and waits as the
+// task that merges. The close lists both roles by their running steps (treeClaims) and stops each
+// by its own claim; the opening starts each once, on the step its own agent works (HeldStep), with
+// the work of its own task at its own place behind the opening's sentences (startHeldPhase,
+// scopeOfStep): the checker's task a at step 2, and the linter's task b at step 3, not at the
+// checker's place, the first of b's line that runs as step.
+func TestWorkHoldStopsAndOpensEachDeploymentStepAtItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Step)
+	seedGate(t, pool, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
+		LatestVersion: 3, ApprovedVersion: new(3), ApprovedMark: record.EventMark{Seq: 3}, EverOpened: true})
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: holdNow})
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"implementer", "checker"},
+			state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer", "checker", "linter"}, agents: []claim.Agent{"implementer", "checker", "linter"},
+			state: record.TaskRunning, place: stepPlace(3)},
+		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	// The branch each start names (nameStartBranch): the one the store gave the task, and none
+	// where that is the issue's own.
+	branches := map[string]string{}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		for _, id := range []string{"a", "b"} {
+			branch, err := record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, id)
+			if err != nil {
+				return err
+			}
+			if branch != claim.IssueBranch(root.Key) {
+				branches[id] = branch
+			}
+		}
+		return nil
+	})
+	engine := withDeployment(holdEngine("LEGION", config.HoldWork, config.DesignGateRootIssues.Steps(), slog.New(slog.NewTextHandler(io.Discard, nil))))
+	steps := []struct {
+		role       claim.Role
+		task, says string
+	}{
+		{role: "checker", task: "a", says: "Step 2 of 2: checker."},
+		{role: "linter", task: "b", says: "Step 3 of 3: linter."},
+	}
+	for _, step := range steps {
+		seedHoldClaim(t, pool, "legion", root.Key, root.Key, step.role, supervise.StateIdle, "")
+	}
+
+	applyMirrored(t, pool, engine, "version-4", intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-208",
+		Kind: intake.DispatchArtifactVersion, Version: 4})
+	stops := map[string]claim.Role{}
+	for _, message := range roleMessagesOf(t, pool, root.Key) {
+		if message.Stop != nil {
+			stops[message.Role] = message.Stop.Role
+		}
+	}
+	if len(stops) != len(steps) {
+		t.Fatalf("the close stopped %v, want the checker and the linter, each by its own claim", stops)
+	}
+	for _, step := range steps {
+		token := treeRoleToken(t, root.Key, step.role)
+		if stops[token] != step.role {
+			t.Fatalf("the close stopped %v, want the %s by its own claim %s", stops, step.role, token)
+		}
+		stopByTheHold(t, pool, token)
+	}
+	applyMirrored(t, pool, engine, "approved-4", stepApproval(root.Key, "artifact-208", 4, record.EventMark{Seq: 12}))
+
+	starts := holdStartsOf(t, pool, root.Key)
+	if len(starts) != len(steps) {
+		t.Fatalf("the opening's starts are %s, want one start of the checker and one of the linter", asJSON(starts))
+	}
+	if len(branches) == 0 {
+		t.Fatal("the store gave neither task a branch of its own, so no start's branch would be checked")
+	}
+	for _, step := range steps {
+		i := slices.IndexFunc(starts, func(start record.SuperviseRequest) bool { return start.Role == step.role })
+		branch := branches[step.task]
+		if i < 0 || starts[i].Phase != phase.Step || starts[i].PlanTask != step.task || starts[i].Branch != branch ||
+			!strings.HasPrefix(starts[i].Task, legionHold.opening(4, 4)+"\n\n") || !strings.Contains(starts[i].Task, step.says) {
+			t.Fatalf("the opening's starts are %s, want the %s started at step on task %s, branch %q, with %q behind the opening's sentences",
+				asJSON(starts), step.role, step.task, branch, step.says)
+		}
+	}
+}
+
 // HeldStep on a claim whose own agent stands on a held task (RunningStep.Held, task_held) answers
 // false rather than falling through to an unnamed open step of the same role in another task.
 func TestWorkHoldHeldStepNeverStealsAnUnnamedStepFromAHeldTask(t *testing.T) {

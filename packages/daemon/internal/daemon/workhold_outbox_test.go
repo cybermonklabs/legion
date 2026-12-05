@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -80,12 +81,17 @@ const holdGrace = 2 * time.Minute
 // later version then owes the holders its news, and the design_changes row that approval queues
 // records what changed (outboxDispatch answers no changed section). The merger's start waits until
 // that is recorded, and a start carries that news after its work (heldNews).
+//
+// deployment is the roles a step may name, as the deployment gives the rig's engine them
+// (workflow.Config.Deployment), Legion's own where it sets none; the outbox judges each
+// merge-forward message by the engine's (outbox.deployment), as attach wires it.
 type holdTree struct {
 	key, project, document string
 	approved, took         int
 	at                     phase.Phase
 	hold                   config.Hold
 	steps                  []record.DesignStep
+	deployment             planwords.Deployment
 }
 
 // withNews is tree with its holders' told rows at the approved version, so each approval of a later
@@ -194,10 +200,11 @@ func newWorkHoldRig(t *testing.T, tree holdTree) *workHoldRig {
 	return r
 }
 
-// deploy builds the rig's engine and admission under hold, as a boot builds them from the
-// deployment's config, and has the outbox run under hold with them. The engine reads the rig's
-// clock, as the runner does, so the clock a restart puts in its place (restart) is the one every
-// later fact reads.
+// deploy builds the rig's engine and admission under hold and the tree's deployment, as a boot
+// builds them from the deployment's config, and has the outbox run under hold with them and judge
+// each merge-forward message by the engine's deployment, as attach wires it. The engine reads the
+// rig's clock, as the runner does, so the clock a restart puts in its place (restart) is the one
+// every later fact reads.
 func (r *workHoldRig) deploy(hold config.Hold) {
 	r.t.Helper()
 	podRecords, err := r.trees.PodRecordsOf(r.tree.project)
@@ -207,10 +214,11 @@ func (r *workHoldRig) deploy(hold config.Hold) {
 	r.tree.hold = hold
 	r.engine = workflow.New(r.records, workflow.Config{Project: r.tree.project, Repositories: testRepositories,
 		Steps: r.tree.steps, Hold: hold, Pods: podRecords, Linger: time.Hour, Clock: func() time.Time { return r.clock.Now() },
+		Deployment: r.tree.deployment,
 		Hooks: []workflow.Hook{{Name: "back-to-implementing", On: workflow.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
 			Prompt: "Read the tester's report before you write anything."}}}, quietLogger())
 	r.admission = admit.New(r.records, r.engine, 2, r.tree.project, quietLogger())
-	r.runner.handlers, r.runner.gateHold = []intake.Handler{r.engine, r.admission}, hold
+	r.runner.handlers, r.runner.gateHold, r.runner.deployment = []intake.Handler{r.engine, r.admission}, hold, r.engine.Deployment()
 }
 
 // supervise gives the rig a supervisor over the rig's store, on clock, as a daemon's boot builds
@@ -954,6 +962,49 @@ func waitingStepAtTheClose(t *testing.T) *workHoldRig {
 	return r
 }
 
+// securityReviewer is a role the deployment of deploymentStepAtTheClose defines and Legion's own
+// roles do not name (claim.IsDeploymentRole).
+const securityReviewer claim.Role = "security-reviewer"
+
+// deploymentStepAtTheClose is a tree under `work` of a deployment that defines the
+// security-reviewer (holdTree.deployment), whose root walks the plan `implementer
+// security-reviewer` and stands at step 2, the security-reviewer's, at entry 1 of its phases row,
+// when the close at version 4 has just closed the gate: the root's architect is at work, and the
+// security-reviewer, released before the close, is the one worker the close stops, its stop
+// queued and not made yet.
+func deploymentStepAtTheClose(t *testing.T) *workHoldRig {
+	t.Helper()
+	tree := legionTree(phase.Step, config.HoldWork)
+	roles := planwords.BuiltinRoles()
+	roles[string(securityReviewer)] = planwords.RoleDef{Name: string(securityReviewer), Type: planwords.TypeReview}
+	tree.deployment = planwords.Deployment{Roles: roles}
+	r := newWorkHoldRig(t, tree)
+	r.live(claim.RoleArchitect)
+	r.released(securityReviewer)
+	r.inTx(func(tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: r.tree.key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: r.token(claim.RoleArchitect), GivenAt: r.clock.Now()}
+		task := record.PlanTask{Issue: r.tree.key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", Merges: true,
+			State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: r.tree.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: planwords.TypeImplementation,
+				Agent: "implementer"},
+			{Issue: r.tree.key, Generation: 1, Task: "a", Position: 2, Role: string(securityReviewer), Type: planwords.TypeReview,
+				Agent: claim.Agent(securityReviewer)},
+		}
+		if err := r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		if err := r.records.MoveTask(r.ctx, tx, r.tree.key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: securityReviewer, Claim: r.token(securityReviewer),
+			StepTask: "a", StepPlace: 2, Entry: 1})
+	})
+	r.close(4)
+	return r
+}
+
 // cutoverMergerRepaired is the cutover's repair of the merger the `awaiting_merge` cutover left
 // released in r, whose merger's phase row holds a READY head: the repair writes the merger's start.
 func cutoverMergerRepaired(r *workHoldRig) {
@@ -1170,6 +1221,16 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 					r.t.Fatalf("tester's pending delivery after the opening = %+v, want PlanTask \"b\" and Branch %q", p, wantBranch)
 				}
 			}},
+		// The merge forward at a step (dispatch://INFRA-4333): a head in conflict at the step of a
+		// role the deployment defines tells that role to hold (workflow's mergeForwardWorker), a
+		// message deliverHeld delivers, which wakes a released role; the hold's fence holds it as
+		// it holds the role's start.
+		{name: "deliverHeld: a merge forward's hold to the role of a deployment's step", rig: deploymentStepAtTheClose,
+			held: []claim.Role{securityReviewer}, act: func(r *workHoldRig) {
+				r.putMergeForward("")
+				r.enqueue(record.MergeForwardMessage{Role: securityReviewer, Step: record.MergeForwardHold, Head: "head1", Base: "main",
+					Phase: phase.Step, PullRequest: 42, Why: record.ConflictCheckNotGreen})
+			}, left: []record.OutboxKind{record.OutboxKindMergeForward}, registers: securityReviewer},
 	}
 	for _, w := range writers {
 		t.Run(w.name, func(t *testing.T) {

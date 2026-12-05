@@ -218,7 +218,9 @@ and drops a connection that leaves two pings unanswered, so a connection that st
 without closing is left within 30 seconds and redialed, and the listener restarts the relay at
 the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
-runs nothing. What the consumer does not hold: anything older than 72 hours, anything published
+runs nothing. If the relay already received a side question but closed before it could start,
+the original session posts one refusal instead. That question does not return as a card.
+What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
 fails to show three times is replaced by one card naming it and saying how to read it. The
@@ -258,10 +260,31 @@ Envoy inbound is unavailable nor that it is restored.
 A person's Send or Aside becomes the session's own user turn only through `acceptUserTurn`
 (`@legion/pi-shared/accept-user-turn`), which claude-envoy runs too. Only Dispatch's 200 to the
 accept makes a turn, and the turn runs the stored body that answer carries, never the frame's own
-text; every other frame, and every accept that fails, times out or is refused, stays a card. The
-record of handled attempts keys on the attempt a frame names, so a client on the bus that reads
-the `message.created` event and names that attempt first spends it, and the person's own frame
-then stays a card: that is the record's limit, which `acceptUserTurn`'s doc comment explains.
+text. Other messages stay cards unless the recipient check stops an accept for a command
+candidate. The attempt record keys on the attempt a frame names. A client on the bus that
+reads the `message.created` event and names that attempt first can prevent the person's turn.
+
+If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
+from the original session. The message can still appear as a card when that session resumes,
+without a second accept.
+
+If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
+clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
+not returned at the deadline and Pi is still running, the original session replies that the
+command did not run. A later return neither runs it nor posts another reply.
+
+When the relay closes before a confirmed `/` reaches the host, the original session replies
+that it did not run, without waiting for the host or redelivery. If Dispatch confirms the `/`
+after the relay closes, Pi replies as soon as the accept succeeds. Pi still refuses a command
+on return if the recipient check stopped its first accept POST. When a `!` accept answers after
+the host has left, Pi replies that it did not run and never runs it on return. A host without
+`sendUserInput` treats `!` lines as ordinary text and still refuses slash commands.
+
+If Pi stops during or after shell launch without delivering a result, it does not run the
+command again on return. The Dispatch reply says the result is unknown. If Dispatch already
+stored a reply, that reply stands. A reply still in flight across a session switch can finish
+before Pi settles the returned frame. The agent does not receive the raw line of a command
+Pi handles as a command on return.
 
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn
 record (`matchInjectedUserTurn` in `@legion/pi-shared/injected-user-turns`), and Dispatch's page

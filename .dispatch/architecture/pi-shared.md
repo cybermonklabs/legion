@@ -13,3 +13,9 @@ The private workspace package both Oh My Pi plugins bundle (`@legion/pi-shared`)
 The daemon client (`src/daemon-client.ts`) reads `POST /legion/v1/claims/approval` as `approval`, under an abort signal the caller passes, so pi-legion's 800 ms deadline leaves no request open. The host types (`src/pi-types.ts`) carry the context's `model`, whose `compat.supportsMidConversationSystem` says whether the model takes a `system` message inside the conversation, and the `before_provider_request` event, whose result replaces the wire body.
 
 The handoff record's Dispatch read (`src/handoff-record.ts`) names no program of its own: its caller passes the `User-Agent` it sends, so a harness's `legion` tool names itself. That read still calls `/api/v1`, which is deprecated from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`, and which ends at the instant a deployment sets in `DISPATCH_API_V1_END`; the `User-Agent` is how Dispatch's access log tells such a caller apart until it moves.
+
+`acceptUserTurn` records the handled attempt before it asks Dispatch to accept. Oh My Pi, Claude Code and Codex supply the recipient check.
+The shared step checks the recipient around configuration and passes the check to `DispatchClient` for the first accept POST after authentication is ready.
+Dispatch decides whether to accept and supplies the stored body for the turn.
+The host can use the same candidate check to prepare a reply, but only Dispatch's acceptance authorizes a user turn.
+The host plugins share the reply text for an accepted message returned before handoff, a slash command refused before it runs, and a side question refused after closure.

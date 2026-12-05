@@ -1484,32 +1484,39 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 	return pr.ConflictRead != nil && pr.ConflictRead.Head == pr.HeadSHA
 }
 
-// MergeForwardStands says whether a merge forward is asked, and stands, where issue stands, on
-// line, the phases its task walks (the workflow's Walk.Line: one for each step, then retro and
-// merging; phase.Order for an issue with no plan rows): implementing, where the work already is,
-// or any phase after implementing on that line (dispatch://INFRA-4374 R1). On the default steps
-// that is testing, reviewing, accepting, retro and merging. Where the task places a planner step
-// after the implementer, its planning is one too, since it works on a branch whose pull request is
-// open. The issue keeps that phase while the role asked (record.MergeForwardAsker) merges. An
-// issue that stands anywhere else - admitted, awaiting_person, a planning before the implementer,
-// or out of the workflow - has no pull request work to merge forward and is asked for none. A hold
-// counts as standing in the phase it is held from (record.StandsAt). Where the merge comes next
-// before merging - retro, or accepting where no step of the task follows the acceptance
-// (MergeComesNext) - nothing is asked (ConflictNeedsMerge): the merger merges the base forward once
-// the issue reaches merging (cybermonklabs/legion#4979), and an ask made before stands there until
-// it lands.
-func MergeForwardStands(issue record.Issue, line []phase.Phase) bool {
-	at := record.StandsAt(issue)
-	implementing, here := -1, -1
-	for i, p := range line {
-		switch p {
-		case phase.Implementing:
-			implementing = i
-		case at:
-			here = i
+// MergeForwardStands says whether a merge forward is asked, and stands, at place, where a task
+// that walks line stands (the workflow's Walk.Line: one phase for each step, then retro and merging;
+// phase.Order for an issue with no plan rows): the implementer's place, where the work already is,
+// or any place after it on that line (dispatch://INFRA-4374 R1). On the default steps that is
+// testing, reviewing, accepting, retro and merging. Where the task places a planner step after the
+// implementer, its planning is one too, since it works on a branch whose pull request is open. The
+// issue keeps that phase while the role asked (record.MergeForwardAsker) merges.
+//
+// It reads the place and never the phase, because every step of a role the deployment defines
+// runs as step: `checker implementer linter` reads step at place 1 and at place 3, and only the
+// place says that the checker's comes before the implementer's and the linter's after it. The
+// caller hands it the place the task stands at while its issue stands where it does (the
+// workflow's Walk.placeIn of record.StandsAt, so a hold counts as standing at the place it is held
+// from), which is no place for an issue that stands anywhere else - admitted, awaiting_person, or
+// out of the workflow - and such an issue, and one at a planner's step before the implementer, has
+// no pull request work to merge forward and is asked for none. Where the merge comes next before
+// merging - retro, or accepting where no step of the task follows the acceptance (MergeComesNext) -
+// nothing is asked (ConflictNeedsMerge): the merger merges the base forward once the issue reaches
+// merging (cybermonklabs/legion#4979), and an ask made before stands there until it lands.
+func MergeForwardStands(line []phase.Phase, place record.TaskPlace) bool {
+	implementer, held := implementerPlace(line)
+	return held && place.Started() && place.Rank() >= implementer.Rank()
+}
+
+// implementerPlace is the place of the implementer's step on line, and whether line holds one: a
+// line holds each step first, at its place from 1, and the implementer runs one step at most.
+func implementerPlace(line []phase.Phase) (record.TaskPlace, bool) {
+	for at, p := range line {
+		if p == phase.Implementing {
+			return record.TaskPlace{Kind: record.PlaceStep, Position: at + 1}, true
 		}
 	}
-	return at == phase.Implementing && implementing >= 0 || implementing >= 0 && here > implementing
+	return record.TaskPlace{}, false
 }
 
 // ConflictDefersForRound reports whether the issue stands in testing or reviewing, the tester's
