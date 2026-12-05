@@ -22,31 +22,18 @@ import {
   tIntervals,
 } from "../pool-runs";
 
-/**
- * The pooled reading over hand-written runs: nothing here reads a corpus, a round or an agent.
- * What it holds the reading to is what the pooling is for - a case is the mean over the runs of
- * each arm's outcome, the estimate is the mean of the case-level differences, the bootstrap
- * draws the same interval under the same seed, runs covering different cases are refused by
- * name, a t interval too few differences cannot read is said to be absent rather than printed
- * as a pair of zeros, and the spread between the runs is printed beside an interval that does
- * not carry it, in the whole reading and in the section of each build of several runs.
- */
-
-/** The directories this file made, each removed by its own exact path. */
 const made: string[] = [];
 
 afterEach(async () => {
   for (const directory of made.splice(0)) await rm(directory, { recursive: true, force: true });
 });
 
-/** One scratch directory under the scratch volume, never under the workspace. */
 async function scratch(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "pool-runs-"));
   made.push(directory);
   return directory;
 }
 
-/** One run as the pooling reads it, from the outcome of each arm on each case. */
 function run(
   directory: string,
   cases: Record<string, [boolean, boolean]>,
@@ -61,7 +48,6 @@ function run(
   return { directory, cases: held, finishedAt: null, skillSha };
 }
 
-/** One answer row as `fresh-agent.ts` writes it. */
 function row(arm: AnswerRow["arm"], caseId: string, agreed: boolean): string {
   const written: AnswerRow = {
     arm,
@@ -78,7 +64,6 @@ function row(arm: AnswerRow["arm"], caseId: string, agreed: boolean): string {
   return JSON.stringify(written);
 }
 
-/** One run directory of answers, as `fresh-agent.ts` left it. */
 async function runDirectory(
   cases: Record<string, [boolean, boolean]>,
   options: { skill?: string; finishedAt?: string } = {}
@@ -113,19 +98,15 @@ const nothing: CheckoutBuild = { command: null, skill: null };
 /** The resamples and the seed a record is drawn under where a test asks for no others. */
 const options = { resamples: 128, seed: 7 };
 
-/** One row of the spread table, which is what every reading that has a spread prints. */
 const spreadField = /^(run differences|lowest|highest|range|standard deviation)\b/;
 
-/** How wide the label beside an interval statement is, which is where that statement starts. */
 const STATEMENT_HEAD = 18;
 
-/** One field of a record, read back off the line that prints it, and null where none does. */
 function fieldOf(printed: string, label: string): string | null {
   const found = new RegExp(`^${label} +(.+)$`, "m").exec(printed);
   return found === null ? null : found[1];
 }
 
-/** Every statement of one interval the record prints, in the order it prints them. */
 function statementsOf(printed: string, label: "bootstrap" | "t interval"): string[] {
   return printed
     .split("\n")
@@ -134,9 +115,6 @@ function statementsOf(printed: string, label: "bootstrap" | "t interval"): strin
 }
 
 describe("the case-level mean and the pooled difference", () => {
-  // Three runs over four cases. The skill arm agreed on case-a in every run and the control in
-  // one, so that case carries 1 − 1/3; case-b is the other way about; case-c both arms always
-  // agreed on, and case-d neither ever did.
   const runs = [
     run("/run-1", {
       "case-a": [true, true],
@@ -183,8 +161,6 @@ describe("the case-level mean and the pooled difference", () => {
   });
 
   test("a case-level difference is not the difference of the two arms' own agreements alone", () => {
-    // The skill arm agreed 7 of 12 and the control 7 of 12, so the arms' own agreements tie,
-    // which a pooled reading says only because it read each case and found the gains cancel.
     const pooling = pooledOf(runs, { resamples: 100, seed: 1 });
     expect(pooling.runs.map((one) => one.skill)).toEqual([0.75, 0.5, 0.5]);
     expect(pooling.runs.map((one) => one.control)).toEqual([0.75, 0.5, 0.5]);
@@ -225,8 +201,6 @@ describe("the bootstrap interval", () => {
   });
 
   test("reads the wider level further out on the one draw the narrower was read off", () => {
-    // Both levels are quantiles of one set of resample means, so the 95 per cent pair holds
-    // the 90 per cent pair, and asking for the 90 per cent level alone gives that same pair.
     const pooling = pooledOf(gaining, { resamples: 2_000, seed: 7 });
     expect(pooling.bootstrapWider.lower).toBeLessThanOrEqual(pooling.bootstrap.lower);
     expect(pooling.bootstrapWider.upper).toBeGreaterThanOrEqual(pooling.bootstrap.upper);
@@ -261,8 +235,6 @@ describe("the t interval beside it", () => {
       run("/run-2", { a: [true, false], b: [false, false], c: [true, false], d: [true, true] }),
     ];
     const pooling = pooledOf(runs, { resamples: 2_000, seed: 7 });
-    // Each level of the t against the same level of the bootstrap, which is the reading a
-    // reader of this record compares it with.
     const beside: [TReading, BootstrapReading][] = [
       [pooling.t, pooling.bootstrap],
       [pooling.tWider, pooling.bootstrapWider],
@@ -327,7 +299,6 @@ describe("the spread between the runs", () => {
     expect(pooling.spread.lowest).toBeCloseTo(0.25, 12);
     expect(pooling.spread.highest).toBeCloseTo(1, 12);
     expect(pooling.spread.range).toBeCloseTo(0.75, 12);
-    // The sample standard deviation of 1, 0.25 and 0.5, which is 0.3818813.
     expect(pooling.spread.deviation ?? 0).toBeCloseTo(0.3818813, 6);
   });
 
@@ -351,7 +322,6 @@ describe("the spread between the runs", () => {
     const record = recordOf(runs, nothing, { resamples: 200, seed: 7 });
     const printed = reportLines(record).join("\n");
     const { spread } = record.whole;
-    // Every field printed is the spread the record holds, number for number.
     expect(fieldOf(printed, "run differences")).toBe(
       record.whole.runs.map((one) => signed(one.difference)).join(", ")
     );
@@ -368,12 +338,6 @@ describe("the record a reader meets the number in", () => {
   const bytesA = "a1".repeat(32);
   const bytesB = "b2".repeat(32);
 
-  /**
-   * Three runs over two cases. The two runs of build A agreed on both cases in the skill arm
-   * and on neither in the control, so build A alone reads +1.000; the one run of build B reads
-   * +0.000; and over all three runs each case carries 2/3 less 0, so the whole reads +0.667.
-   * So the narrowing to build A raises the estimate and the narrowing to build B lowers it.
-   */
   const builtRuns = [
     run("/build-a-1", { a: [true, false], b: [true, false] }, bytesA),
     run("/build-a-2", { a: [true, false], b: [true, false] }, bytesA),
@@ -387,7 +351,6 @@ describe("the record a reader meets the number in", () => {
   const builtRecord = recordOf(builtRuns, nothing, options);
   const builtPrinted = reportLines(builtRecord).join("\n");
 
-  /** Two runs of build A alone, so the one build they fall into holds every run given. */
   const ofOneBuild = [builtRuns[0] as RunOutcomes, builtRuns[1] as RunOutcomes];
   const oneBuildRecord = recordOf(ofOneBuild, nothing, options);
 
@@ -398,7 +361,6 @@ describe("the record a reader meets the number in", () => {
     ];
     const record = recordOf(runs, nothing, { resamples: 100, seed: 7 });
     const printed = reportLines(record).join("\n");
-    // One row per run the record holds, each carrying that run's own directory and time.
     for (const reading of record.whole.runs) {
       expect(printed).toContain(reading.directory);
       expect(printed).toContain(reading.finishedAt ?? "not recorded");
@@ -442,7 +404,6 @@ describe("the record a reader meets the number in", () => {
     expect(record.builds[1]?.runs.map((place) => place.directory)).toEqual(["/build-b-1"]);
     expect(record.builds[1]?.pooling.difference).toBeCloseTo(0, 12);
     expect(record.whole.difference).toBeCloseTo(2 / 3, 12);
-    // Each build is read under the same resamples and seed as the reading over every run.
     expect(record.builds.map((build) => build.pooling.resamples)).toEqual([128, 128]);
     expect(record.builds.map((build) => build.pooling.seed)).toEqual([7, 7]);
     const printed = reportLines(record).join("\n");
@@ -460,14 +421,10 @@ describe("the record a reader meets the number in", () => {
 
   test("a narrowing says which runs it leaves out, and which way they move the estimate", () => {
     const [raised, lowered] = builtRecord.builds;
-    // Build A leaves out the one run of build B and reads higher without it; build B leaves
-    // out both runs of build A and reads lower without them.
     expect(raised.leftOut.map((place) => place.directory)).toEqual(["/build-b-1"]);
     expect(raised.shift).toBeCloseTo(1 / 3, 12);
     expect(lowered.leftOut.map((place) => place.directory)).toEqual(["/build-a-1", "/build-a-2"]);
     expect(lowered.shift).toBeCloseTo(-2 / 3, 12);
-    // One sentence per reading narrower than the reading over every run, each naming the runs
-    // it leaves out and which way leaving them out moved the number.
     expect(builtPrinted.match(/^This reading is narrower/gm)).toHaveLength(2);
     expect(builtPrinted).toContain(
       `leaves out run ${raised.leftOut[0].place} (${raised.leftOut[0].directory})`
@@ -485,7 +442,6 @@ describe("the record a reader meets the number in", () => {
       run("/near-b-1", { a: [true, true], b: [false, false] }, bytesB),
     ];
     const record = recordOf(near, nothing, options);
-    // A shift that is not 0 in arithmetic and is 0.000 at the precision the sentence prints.
     expect(record.builds[0]?.shift).not.toBe(0);
     expect(num(Math.abs(record.builds[0]?.shift ?? 1))).toBe(num(0));
     const printed = reportLines(record).join("\n");
@@ -514,7 +470,6 @@ describe("the record a reader meets the number in", () => {
   test("a build of one run is that run's own reading and not a pooling of several", () => {
     const build = builtRecord.builds[1];
     expect(build.pooling.runs).toHaveLength(1);
-    // A reading of one run is headed `difference` and not `pooled difference`.
     expect(builtPrinted).toContain(
       `difference        ${signed(build.pooling.difference)} over 2 cases`
     );
@@ -547,7 +502,6 @@ describe("the record a reader meets the number in", () => {
       "/build-a-2",
       "/build-b-1",
     ]);
-    // It stays in the reading over every run, which is over four runs and not three.
     expect(record.whole.runs).toHaveLength(4);
     const printed = reportLines(record).join("\n");
     expect(printed).toContain("run 4 (/no-copy)");
@@ -734,11 +688,9 @@ describe("the record over one run", () => {
 describe("the sentences the record builds from the run count", () => {
   const bytes = "c3".repeat(32);
 
-  /** One run, which is an input the command takes, read as the record prints it. */
   const alone = [run("/the/only", { a: [true, false], b: [false, false] }, bytes)];
   const overOne = reportLines(recordOf(alone, nothing, options)).join("\n");
 
-  /** Three runs of that same build, which is the record this change leaves as it was. */
   const several = [
     run("/run-1", { a: [true, false], b: [true, false] }, bytes),
     run("/run-2", { a: [true, false], b: [false, false] }, bytes),
@@ -754,7 +706,6 @@ describe("the sentences the record builds from the run count", () => {
   const oneCase = [run("/one-case", { a: [true, false] }, bytes)];
   const oneCaseOverOne = reportLines(recordOf(oneCase, nothing, oneResample)).join("\n");
 
-  /** Three runs over that one case, which is the record the spread section counts cases in. */
   const oneCaseRuns = [
     run("/one-case-1", { a: [true, false] }, bytes),
     run("/one-case-2", { a: [false, false] }, bytes),
@@ -763,8 +714,6 @@ describe("the sentences the record builds from the run count", () => {
   const oneCaseOverSeveral = reportLines(recordOf(oneCaseRuns, nothing, options)).join("\n");
 
   test("counts no one thing in the plural, wherever the count is built", () => {
-    // A count written into a sentence beside a plural noun is the defect, and the record over
-    // one run should hold none of them.
     expect(overOne.match(/\b1 [a-z]+s\b/g)).toBeNull();
   });
 
@@ -780,7 +729,6 @@ describe("the sentences the record builds from the run count", () => {
     const bare = [run("/no-copy", { a: [true, false], b: [false, false] })];
     const record = recordOf(bare, nothing, options);
     const printed = reportLines(record).join("\n");
-    // The one run is of no build, and the record names it where it says so.
     expect(record.builds).toEqual([]);
     expect(record.unrecorded).toEqual([{ place: 1, directory: "/no-copy", skillSha: null }]);
     expect(printed).toContain("/no-copy");
@@ -788,7 +736,6 @@ describe("the sentences the record builds from the run count", () => {
   });
 
   test("says which bytes a reading was made against, over one run and over several", () => {
-    // The noun agrees with the run count, which is the one thing this sentence turns on.
     const checkout = { command: null, skill: "ab".repeat(32) };
     const one = reportLines(recordOf(alone, checkout, options)).join("\n");
     const three = reportLines(recordOf(several, checkout, options)).join("\n");
@@ -802,7 +749,6 @@ describe("the sentences the record builds from the run count", () => {
 describe("a t interval under two differences, which cannot be read at all", () => {
   const bytes = "d4".repeat(32);
 
-  /** The one-case run the record printed a pair of zeros for, and the words it prints now. */
   const oneCase = recordOf([run("/the/only", { a: [true, false] }, bytes)], nothing, {
     resamples: 1,
     seed: 7,
@@ -827,7 +773,6 @@ describe("a t interval under two differences, which cannot be read at all", () =
   test("says so once of both levels, and the estimate above it stands", () => {
     const printed = reportLines(oneCase).join("\n");
     expect(printed).toContain(`difference        ${signed(oneCase.whole.difference)} over 1 case`);
-    // One statement for both levels, in the reading over the run and in its build's alike.
     expect(statementsOf(printed, "t interval")).toEqual([absent, absent]);
     expect(printed).not.toContain("[+0.000, +0.000]");
   });
@@ -870,7 +815,6 @@ describe("a t interval under two differences, which cannot be read at all", () =
       expect(reading.upper).toBeGreaterThanOrEqual(two.whole.difference);
     }
     const printed = reportLines(two).join("\n");
-    // Two readings, each stating the t at both levels, and none of them stating an absence.
     expect(statementsOf(printed, "t interval")).toHaveLength(4);
     expect(printed).not.toContain("no interval at this count");
   });
@@ -967,11 +911,6 @@ describe("the spread a build's own section carries", () => {
   const bytesA = "d4".repeat(32);
   const bytesB = "e5".repeat(32);
 
-  /**
-   * Three runs over four cases: two of build A, whose own differences are +1.000 and +0.500,
-   * and one of build B, whose difference is +0.000. So build A's runs spread over 0.500 and
-   * every run over 1.000, and the two numbers are told apart by which section carries them.
-   */
   const runs = [
     run("/a-1", { a: [true, false], b: [true, false], c: [true, false], d: [true, false] }, bytesA),
     run(
@@ -988,7 +927,6 @@ describe("the spread a build's own section carries", () => {
   const record = recordOf(runs, nothing, options);
   const printed = reportLines(record).join("\n");
 
-  /** One section of the record, from its own heading to the next heading of any depth. */
   function sectionOf(heading: string): string {
     const lines = printed.split("\n");
     const at = lines.findIndex((line) => line.startsWith(heading));
@@ -1002,7 +940,6 @@ describe("the spread a build's own section carries", () => {
     const section = sectionOf(`### Build ${bytesA.slice(0, 16)}`);
     const build = record.builds[0];
     const { spread } = build.pooling;
-    // Every field of the section is the spread that build holds, number for number.
     expect(fieldOf(section, "run differences")).toBe(
       build.pooling.runs.map((one) => signed(one.difference)).join(", ")
     );
@@ -1018,8 +955,6 @@ describe("the spread a build's own section carries", () => {
     expect(record.builds[0]?.pooling.spread.highest).toBeCloseTo(1, 12);
     expect(record.builds[0]?.pooling.spread.range).toBeCloseTo(0.5, 12);
     expect(record.builds[0]?.pooling.spread.deviation ?? 0).toBeCloseTo(0.3535534, 6);
-    // Every run spreads over 1.000, which is the number a reader of the build's section would
-    // have read had it carried the spread of runs it is not a reading of.
     expect(record.whole.spread.range).toBeCloseTo(1, 12);
     expect(spreadOf(record.whole.runs).range).toBeCloseTo(1, 12);
     expect(printed).toContain(`ranged over ${num(record.whole.spread.range)} of agreement`);
@@ -1057,7 +992,6 @@ describe("the spread a build's own section carries", () => {
  * several, and 3 and 20 are already several.
  */
 describe("what must hold of every record, over the inputs the command takes", () => {
-  /** Two builds of the skill, named by the bytes alone, as a run directory names its build. */
   const bytesA = "f6".repeat(32);
   const bytesB = "0b".repeat(32);
 
@@ -1069,19 +1003,16 @@ describe("what must hold of every record, over the inputs the command takes", ()
    * a span to have and the runs a range to spread over.
    */
   const outcomes: [boolean, boolean][][] = [
-    // case-0, in run 1, run 2 and run 3.
     [
       [true, false],
       [true, false],
       [false, false],
     ],
-    // case-1, in those same three runs.
     [
       [true, true],
       [false, true],
       [true, false],
     ],
-    // case-2, in those same three runs.
     [
       [false, false],
       [true, false],
@@ -1089,7 +1020,6 @@ describe("what must hold of every record, over the inputs the command takes", ()
     ],
   ];
 
-  /** The fourth axis: which build each run of a point holds its own copy of the skill of. */
   const shapes: Record<string, (runs: number) => (string | null)[]> = {
     "all one build": (runs) => Array.from({ length: runs }, () => bytesA),
     "two builds": (runs) => Array.from({ length: runs }, (_, at) => (at === 0 ? bytesA : bytesB)),
@@ -1110,7 +1040,6 @@ describe("what must hold of every record, over the inputs the command takes", ()
     ["this checkout holds bytes of no build", { command: null, skill: "9c".repeat(32) }],
   ];
 
-  /** One point of the product: the runs it pools, how they are read, and against what. */
   interface Point {
     name: string;
     /** One sha per run, in the order the runs are given, and null where a run holds no copy. */
@@ -1145,7 +1074,6 @@ describe("what must hold of every record, over the inputs the command takes", ()
     }
   }
 
-  /** The runs of one point, as `readRun` would have read them back off a disk. */
   function runsOf(point: Point): RunOutcomes[] {
     return point.shas.map((skillSha, at) => {
       const answers: Record<string, [boolean, boolean]> = {};
@@ -1154,7 +1082,6 @@ describe("what must hold of every record, over the inputs the command takes", ()
     });
   }
 
-  /** One number as the record prints it, read back: minus is printed U+2212. */
   function printedNumber(text: string): number {
     return Number(text.replace("−", "-"));
   }
@@ -1162,12 +1089,6 @@ describe("what must hold of every record, over the inputs the command takes", ()
   /** The two-sided levels every interval the record states must be stated at, in that order. */
   const levels = [90, 95];
 
-  /**
-   * What the lines stating one interval must say, given what the record holds of that interval:
-   * one line per level it was read at, each naming its own level and its sidedness where its
-   * bounds are and holding the estimate it is stated beside, and one line for the levels it was
-   * not read at, which names those together and carries no bounds at all.
-   */
   function statementFaults(
     what: string,
     where: string,
@@ -1234,7 +1155,6 @@ describe("what must hold of every record, over the inputs the command takes", ()
     upper: number | null;
   }
 
-  /** One reading as the JSON carries it: each interval under its own name, at its own level. */
   interface Face {
     bootstrap: Written;
     bootstrapWider: Written;
@@ -1254,7 +1174,6 @@ describe("what must hold of every record, over the inputs the command takes", ()
       });
       const lines = reportLines(record);
       const printed = lines.join("\n");
-      /** Every reading the record carries: the one over every run, and each build's own. */
       const readings: [string, Pooling][] = [
         ["the reading over every run", record.whole],
         ...record.builds.map((build): [string, Pooling] => [
@@ -1266,10 +1185,6 @@ describe("what must hold of every record, over the inputs the command takes", ()
       // not only the first, and the test's own name says which input broke them.
       const faults: string[] = [];
 
-      // Every interval the record states names its level and its sidedness where its numbers
-      // are, holds the estimate it is stated beside, and is stated at both levels: one line per
-      // level read, and one line for the levels it could not be read at at all.
-      /** One reading as the record states it: its estimate, and each interval's statements. */
       interface Stated {
         estimate: number;
         bootstrap: string[];
@@ -1351,9 +1266,6 @@ describe("what must hold of every record, over the inputs the command takes", ()
         }
       }
 
-      // No sentence claims a quantity the input cannot carry. A t interval is read over two
-      // case-level differences or more, on one degree of freedom or more, and under that count
-      // the reading carries what it lacks instead.
       for (const [where, reading] of readings) {
         const differences = reading.cases.length;
         for (const t of [reading.t, reading.tWider]) {
@@ -1419,7 +1331,6 @@ describe("what must hold of every record, over the inputs the command takes", ()
         if (Number(digits) < 2) faults.push(`prints "${said}", which says nothing`);
       }
 
-      // Every count the head prints is a count of the record it heads.
       const head: [string, RegExpExecArray | null, number[]][] = [
         ["the runs pooled", /^runs pooled\s+(\d+)$/m.exec(printed), [record.whole.runs.length]],
         [
