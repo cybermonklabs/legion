@@ -1,0 +1,541 @@
+import { prosePluginsCtx } from "@milkdown/core";
+import type { Ctx } from "@milkdown/ctx";
+import { closeHistory, isHistoryTransaction, redo, undo } from "@milkdown/kit/prose/history";
+import { Fragment, type Node } from "@milkdown/kit/prose/model";
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  Selection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
+import type { EditorProps, EditorView } from "@milkdown/kit/prose/view";
+import { $prose } from "@milkdown/kit/utils";
+import type { CollabService } from "@milkdown/plugin-collab";
+import {
+  defaultDeleteFilter,
+  defaultProtectedNodes,
+  ySyncPluginKey,
+  yUndoPluginKey,
+} from "y-prosemirror";
+import * as Y from "yjs";
+import { blockIdOf } from "./editor/schema/block-ids";
+import { captureFolds, restoreFolds } from "./outliner-folds";
+import { hasMod } from "./outliner-keys";
+import {
+  moveOutlineRange,
+  type OutlineMove,
+  type OutlineNode,
+  outlineMoveKey,
+} from "./outliner-structure";
+import { readThePage } from "./progressive-build";
+
+const liveUndoManagers = new WeakMap<EditorView, EditorUndoManager>();
+
+type UndoItem = Y.UndoManager["undoStack"][number];
+
+interface MovePlace {
+  parent: string | null;
+  before: string | null;
+  after: string | null;
+  index: number;
+  /** Only the attributes of a list emptied by this move, never its old text. */
+  wrapper?: Node;
+}
+
+interface MoveBack {
+  blocks: readonly string[];
+  place: MovePlace;
+}
+
+const moveHistory = Symbol("outline-move-history");
+
+function inverseMove(doc: Node, move: OutlineMove): MoveBack {
+  let $from = doc.resolve(move.from);
+  let $to = doc.resolve(move.to);
+  const blocks: string[] = [];
+  for (let index = $from.index(); index < $to.index(); index++) {
+    const id = blockIdOf($from.parent.child(index));
+    if (!id) throw new Error("An outliner move requires stable block IDs");
+    blocks.push(id);
+  }
+  let wrapper: Node | undefined;
+  if (move.emptiedList) {
+    wrapper = move.emptiedList.copy(Fragment.empty);
+    const from = $from.before();
+    const to = $from.after();
+    $from = doc.resolve(from);
+    $to = doc.resolve(to);
+  }
+  return {
+    blocks,
+    place: {
+      parent: $from.depth === 0 ? null : blockIdOf($from.parent),
+      before: $from.nodeBefore ? blockIdOf($from.nodeBefore) : null,
+      after: $to.nodeAfter ? blockIdOf($to.nodeAfter) : null,
+      index: $from.index(),
+      wrapper,
+    },
+  };
+}
+
+/** Step `index` of the move `tr` as a transaction of its own on `state`. */
+function movePart(
+  state: EditorState,
+  tr: Transaction,
+  index: number,
+  localHistory: boolean,
+  first: Transaction | undefined
+): Transaction {
+  const part = state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
+  if (first) part.setMeta("appendedTransaction", first);
+  else closeHistory(part);
+  if (index === tr.steps.length - 1) {
+    part.setSelection(Selection.fromJSON(part.doc, tr.selection.toJSON()));
+    // This is ProseMirror's moved-selection scroll, not the page's saved reading place.
+    if (tr.scrolledIntoView) part.scrollIntoView();
+  }
+  return part;
+}
+
+/** Cut and paste must reach Yjs separately. Its same-name diff otherwise rewrites the
+ * paragraphs a move passes, giving their live text types to different block IDs.
+ * The intermediate state never paints: both writes run in this same synchronous command.
+ * A cut creates new Yjs types: concurrent edits to the not-yet-delivered old moved types do
+ * not follow it. Undo/Redo instead read the moved blocks' current, post-delivery content.
+ * A host's filter, such as the issue page's row hold, may refuse any part. A refused cut makes
+ * the paste throw, and a refused paste loses the moved blocks, so every part first goes through
+ * a probe state; where one is refused, nothing is dispatched and the result is undefined. */
+function dispatchMove(
+  view: EditorView,
+  tr: Transaction,
+  localHistory: boolean
+): MoveBack[] | undefined {
+  let probe = view.state;
+  let probeFirst: Transaction | undefined;
+  for (let index = 0; index < tr.steps.length; index++) {
+    const part = movePart(probe, tr, index, localHistory, probeFirst);
+    const applied = probe.applyTransaction(part);
+    if (applied.transactions.length === 0) return undefined;
+    probe = applied.state;
+    probeFirst ??= part;
+  }
+  const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
+  const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
+  const folds = captureFolds(view.state);
+  // Only a move that applies closes the shared typing group before its writes.
+  closeSharedUndoStep(view);
+  // Each part is built again on the editor's own state: a plugin view, such as the derived
+  // heading IDs, can dispatch between the cut and the paste.
+  let first: Transaction | undefined;
+  for (let index = 0; index < tr.steps.length; index++) {
+    const part = movePart(view.state, tr, index, localHistory, first);
+    view.dispatch(part);
+    first ??= part;
+  }
+  // A cut temporarily removes its fold anchors. Restore this reader's folds only after the paste.
+  restoreFolds(view, folds);
+  return inverse;
+}
+
+/** Add the inverse to `tr`, resolved against its current blocks, not saved paragraph contents.
+ * Neighbour IDs keep its insertion point through peer typing and insertions; a deleted parent
+ * stays deleted. False where the moved blocks are gone or no longer one run of siblings. */
+function replayMove(tr: Transaction, back: MoveBack): boolean {
+  const { doc } = tr;
+  const needed = new Set(back.blocks);
+  for (const id of [back.place.parent, back.place.before, back.place.after]) if (id) needed.add(id);
+  const found = new Map<string, OutlineNode>();
+  doc.descendants((node, pos) => {
+    const id = blockIdOf(node);
+    if (id && needed.has(id)) found.set(id, { node, pos });
+    return found.size < needed.size;
+  });
+  const blocks: OutlineNode[] = [];
+  for (const id of back.blocks) {
+    const block = found.get(id);
+    if (block) blocks.push(block);
+  }
+  if (blocks.length === 0) return false;
+  // A peer may have reordered the blocks or put another block between them. The range from
+  // the first to the last then holds a block this move never moved, or runs backwards.
+  blocks.sort((a, b) => a.pos - b.pos);
+  for (let index = 1; index < blocks.length; index++) {
+    const previous = blocks[index - 1];
+    if (blocks[index].pos !== previous.pos + previous.node.nodeSize) return false;
+  }
+  const first = blocks[0];
+  const last = blocks[blocks.length - 1];
+  const parent = back.place.parent === null ? { node: doc, pos: -1 } : found.get(back.place.parent);
+  if (!parent) return false;
+  const after = back.place.after && found.get(back.place.after);
+  const before = back.place.before && found.get(back.place.before);
+  let destination: number;
+  if (after && doc.resolve(after.pos).parent === parent.node) destination = after.pos;
+  else if (before && doc.resolve(before.pos).parent === parent.node)
+    destination = before.pos + before.node.nodeSize;
+  else
+    destination = doc
+      .resolve(parent.pos + 1)
+      .posAtIndex(Math.min(back.place.index, parent.node.childCount));
+  return moveOutlineRange(tr, first.pos, last.pos + last.node.nodeSize, destination, {
+    wrapper: back.place.wrapper,
+    // Passed paragraphs can now follow this heading. They were not part of the original cut.
+    expandSections: false,
+  });
+}
+
+function moveItem(moves: readonly MoveBack[]): UndoItem {
+  // UndoManager's public stack entries hold delete sets plus extensible metadata. A move's
+  // history is operational metadata, not Yjs's deletion of its stale pre-cut text types.
+  return {
+    deletions: Y.createDeleteSet(),
+    insertions: Y.createDeleteSet(),
+    meta: new Map([[moveHistory, moves]]),
+  };
+}
+
+type UndoAction = "undo" | "redo";
+
+function runSharedUndo(view: EditorView, action: UndoAction): boolean {
+  const manager: Y.UndoManager | undefined =
+    yUndoPluginKey.getState(view.state)?.undoManager ?? liveUndoManagers.get(view);
+  if (!manager) return false;
+  manager[action]();
+  // A shared editor never falls back to ProseMirror history, even with an empty stack.
+  return true;
+}
+
+function runLocalUndo(view: EditorView, action: UndoAction): boolean {
+  (action === "undo" ? undo : redo)(view.state, view.dispatch);
+  // Answered with nothing to do too: offered on, a Mod-Shift-z whose key is `z` (Caps Lock) would
+  // be read again by prosemirror-keymap, once Redo declined it, without Shift, as Mod-z's Undo.
+  return true;
+}
+
+/** What a key asks of an editable view: Undo for Mod-z, and Redo for Mod-y and for Mod-Shift-z,
+ *  whose key reads `Z`, or `z` with Caps Lock on. Alt, Mod-Shift-y and a key during a
+ *  composition ask for neither. */
+function undoKeyAction(view: EditorView, event: KeyboardEvent): UndoAction | null {
+  if (view.isDestroyed || !view.editable || event.isComposing || view.composing || event.altKey)
+    return null;
+  const mod = hasMod(event);
+  const key = event.key.toLowerCase();
+  if (!mod || (key !== "z" && key !== "y") || (key === "y" && event.shiftKey)) return null;
+  return event.shiftKey || key === "y" ? "redo" : "undo";
+}
+
+/** `props` with an Undo or Redo key offered first in its `keydown` to `run`, which says whether
+ *  it took the key. A key taken is prevented and goes no further; every other key goes on to
+ *  `props`' own handler. */
+function withUndoKeyDown(
+  props: EditorProps,
+  run: (view: EditorView, action: UndoAction) => boolean
+): EditorProps {
+  const handlers = props.handleDOMEvents;
+  return {
+    ...props,
+    handleDOMEvents: {
+      ...handlers,
+      keydown(view, event) {
+        const action = undoKeyAction(view, event);
+        if (action !== null) {
+          readThePage(view);
+          if (run(view, action)) {
+            event.preventDefault();
+            return true;
+          }
+        }
+        return handlers?.keydown?.(view, event) ?? false;
+      },
+    },
+  };
+}
+
+function sharedUndoBeforeInput(view: EditorView, event: InputEvent): boolean {
+  if (view.isDestroyed || !view.editable) return false;
+  const action =
+    event.inputType === "historyUndo" ? "undo" : event.inputType === "historyRedo" ? "redo" : null;
+  if (action === null) return false;
+  readThePage(view);
+  if (!runSharedUndo(view, action)) return false;
+  event.preventDefault();
+  return true;
+}
+
+/** `props` with shared Undo and Redo answered first in its `keydown` and `beforeinput`. What
+ *  either answers goes no further; every other event goes on to `props`' own handler. */
+export function withSharedUndoKeys(props: EditorProps): EditorProps {
+  const keyed = withUndoKeyDown(props, runSharedUndo);
+  return {
+    ...keyed,
+    handleDOMEvents: {
+      ...keyed.handleDOMEvents,
+      beforeinput(view, event) {
+        if (sharedUndoBeforeInput(view, event)) return true;
+        return props.handleDOMEvents?.beforeinput?.(view, event) ?? false;
+      },
+    },
+  };
+}
+
+/** `props` with ProseMirror history's Undo and Redo answered first in its `keydown`, for an
+ *  editor whose Undo and Redo are that history's alone (`undo: 'local'`): each Undo or Redo key
+ *  (`undoKeyAction`) runs its own action alone, and is prevented, even with nothing to do. Every
+ *  other key goes on to `props`' own handler, and the browser's `historyUndo` and `historyRedo`
+ *  input to prosemirror-history's own. */
+export function withLocalUndoKeys(props: EditorProps): EditorProps {
+  return withUndoKeyDown(props, runLocalUndo);
+}
+
+const { destroy: destroyUndoListeners } = Object.getPrototypeOf(Y.UndoManager.prototype) as {
+  destroy(this: Y.UndoManager): void;
+};
+
+export class EditorUndoManager extends Y.UndoManager {
+  constructor(
+    private readonly view: EditorView,
+    fragment: Y.XmlFragment
+  ) {
+    super(fragment, {
+      trackedOrigins: new Set([ySyncPluginKey]),
+      deleteFilter: (item) => defaultDeleteFilter(item, defaultProtectedNodes),
+      // Unmarked sync writes are repairs. Native Undo/Redo use this manager as their origin.
+      captureTransaction: (tr) =>
+        tr.meta.get("addToHistory") !== false &&
+        (tr.origin !== ySyncPluginKey || tr.meta.has("addToHistory")),
+    });
+    // The progressive write path is live before yUndoPlugin can use the complete mapping.
+    liveUndoManagers.set(view, this);
+  }
+
+  closeStep(): void {
+    super.stopCapturing();
+  }
+
+  override stopCapturing(): void {
+    // y-prosemirror calls this for derived non-history writes, including heading IDs.
+    // Those writes must not split consecutive typing. Undo and Redo still need their boundary.
+    if (this.undoing || this.redoing) super.stopCapturing();
+  }
+
+  recordMove(moves: readonly MoveBack[]): void {
+    this.clear(false, true);
+    const stackItem = moveItem(moves);
+    this.undoStack.push(stackItem);
+    this.emit("stack-item-added", [
+      { stackItem, type: "undo", origin: ySyncPluginKey, changedParentTypes: new Map() },
+      this,
+    ]);
+  }
+
+  private pop(action: "undo" | "redo"): UndoItem | null {
+    const stack = action === "undo" ? this.undoStack : this.redoStack;
+    const opposite = action === "undo" ? this.redoStack : this.undoStack;
+    while (stack.length > 0) {
+      const item = stack[stack.length - 1];
+      const moves = item.meta.get(moveHistory) as readonly MoveBack[] | undefined;
+      if (!moves) {
+        // Native UndoManager skips empty entries internally. Isolate one entry so an earlier
+        // text edit invalidated by a cut cannot also skip our next operational move entry.
+        stack.pop();
+        const one = [item];
+        let result: UndoItem | null;
+        if (action === "undo") {
+          this.undoStack = one;
+          try {
+            result = super.undo();
+          } finally {
+            this.undoStack = stack;
+          }
+        } else {
+          this.redoStack = one;
+          try {
+            result = super.redo();
+          } finally {
+            this.redoStack = stack;
+          }
+        }
+        if (result) {
+          // Plugin state read the isolated native stack during its Yjs transaction. Publish
+          // the restored stack's availability before another command or menu reads it.
+          separateUndoStep(this.view);
+          return result;
+        }
+        continue;
+      }
+      const tr = this.view.state.tr;
+      // An entry whose blocks a peer removed or scattered is stale. Yjs skips an entry it
+      // cannot apply too. Every move of the entry goes in one transaction, or none does.
+      if (!moves.every((move) => replayMove(tr, move))) {
+        stack.pop();
+        continue;
+      }
+      this.undoing = action === "undo";
+      this.redoing = action === "redo";
+      try {
+        const inverse = dispatchMove(this.view, tr, false);
+        // A host's filter refused the replay. That is the host's policy, not a stale entry:
+        // the entry stays on its stack, and this Undo or Redo does nothing.
+        if (!inverse) break;
+        stack.pop();
+        const stackItem = moveItem(inverse);
+        opposite.push(stackItem);
+        this.emit("stack-item-added", [
+          {
+            stackItem,
+            type: action === "undo" ? "redo" : "undo",
+            origin: this,
+            changedParentTypes: new Map(),
+          },
+          this,
+        ]);
+        // yUndoPlugin stores a relative selection under its binding key. This operation has
+        // already carried the current selection with the current text, so do not restore one
+        // captured before the cut on a subsequent native Yjs transaction.
+        const binding = ySyncPluginKey.getState(this.view.state)?.binding;
+        if (binding) item.meta.delete(binding);
+        this.emit("stack-item-popped", [
+          { stackItem: item, type: action, origin: this, changedParentTypes: new Map() },
+          this,
+        ]);
+        separateUndoStep(this.view);
+        return item;
+      } finally {
+        this.undoing = false;
+        this.redoing = false;
+      }
+    }
+    separateUndoStep(this.view);
+    return null;
+  }
+
+  override undo(): UndoItem | null {
+    return this.pop("undo");
+  }
+
+  override redo(): UndoItem | null {
+    return this.pop("redo");
+  }
+
+  override destroy(): void {
+    // Plugin reconfiguration replaces the yUndo view, not its state. Remove its old stack
+    // listeners without detaching the manager's document observers.
+    destroyUndoListeners.call(this);
+  }
+
+  release(): void {
+    liveUndoManagers.delete(this.view);
+    super.destroy();
+  }
+}
+
+/** `view`'s manager over `fragment`, made at the first ask and the same one at every later ask.
+ *  The editor asks as its first editable batch goes live, so the manager captures the reader's
+ *  edits from then on, while more batches load, and again at the adoption
+ *  (`connectWithSharedUndo`), where it is made for a document that had no batch. */
+export function startSharedUndo(view: EditorView, fragment: Y.XmlFragment): EditorUndoManager {
+  return liveUndoManagers.get(view) ?? new EditorUndoManager(view, fragment);
+}
+
+/** Connects `collabService` with `view`'s manager (`startSharedUndo`) as yUndoPlugin's, then
+ *  puts the collab plugins before every plugin `ctx` held before the connection, the host's
+ *  plugins among them, in the order they had. ySync then writes a local edit to the shared
+ *  document before a plugin view dispatches a derived non-history write after it. */
+export function connectWithSharedUndo(
+  view: EditorView,
+  ctx: Ctx,
+  collabService: CollabService,
+  fragment: Y.XmlFragment
+): void {
+  const beforeConnect = ctx.get(prosePluginsCtx);
+  collabService.mergeOptions({ yUndoOpts: { undoManager: startSharedUndo(view, fragment) } });
+  collabService.connect();
+  const collabPlugins = view.state.plugins.filter((plugin) => !beforeConnect.includes(plugin));
+  const plugins = [...collabPlugins, ...beforeConnect];
+  ctx.set(prosePluginsCtx, plugins);
+  view.updateState(view.state.reconfigure({ plugins }));
+}
+
+/** Connects `collabService` for an editor whose Undo and Redo are ProseMirror history's alone
+ *  (`undo: 'local'`): yUndoPlugin's manager over `fragment` captures nothing. `withLocalUndoKeys`
+ *  answers Mod-z, Mod-y and Mod-Shift-z before any keymap, and where another key reaches the
+ *  collab keymap's `undo` or `redo` once Milkdown's history has declined it, as Mod-Shift-y read
+ *  as `y` does, y-prosemirror's `undo` and `redo` answer false on an empty stack, so the key
+ *  changes nothing there.
+ *  yUndoPlugin's default manager would record the editor's writes, its history's Undo among
+ *  them, and would bring what it takes back from the room, as the collaboration's change, which
+ *  a host's filter of the reader's own edits lets through. */
+export function connectWithLocalUndo(collabService: CollabService, fragment: Y.XmlFragment): void {
+  const undoManager = new Y.UndoManager(fragment, { captureTransaction: () => false });
+  collabService.mergeOptions({ yUndoOpts: { undoManager } });
+  collabService.connect();
+}
+
+/** Releases `view`'s manager, where it has one, as the editor is torn down. */
+export function releaseSharedUndo(view: EditorView): void {
+  liveUndoManagers.get(view)?.release();
+}
+
+/** Close the Yjs typing group without dispatching an editor transaction. */
+function closeSharedUndoStep(view: EditorView): void {
+  const manager: Y.UndoManager | undefined =
+    yUndoPluginKey.getState(view.state)?.undoManager ?? liveUndoManagers.get(view);
+  if (manager instanceof EditorUndoManager) manager.closeStep();
+  else manager?.stopCapturing();
+}
+
+/** Close both typing groups before or after a discrete editor action. */
+export function separateUndoStep(view: EditorView): void {
+  if (view.isDestroyed) return;
+  view.dispatch(closeHistory(view.state.tr));
+  closeSharedUndoStep(view);
+}
+
+/** Record the action apart from typing on either side in both histories. A move a host's
+ * filter refuses changes nothing: no document, no undo entry, no redo stack, no history step. */
+export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
+  if (view.isDestroyed || !view.editable) return;
+  if (tr.getMeta(outlineMoveKey)) {
+    const manager = liveUndoManagers.get(view);
+    const inverse = dispatchMove(view, tr, !manager);
+    if (!inverse) return;
+    manager?.recordMove(inverse);
+  } else {
+    closeSharedUndoStep(view);
+    view.dispatch(closeHistory(tr));
+  }
+  separateUndoStep(view);
+}
+
+const batchMarker = new PluginKey("sharedUndoBatch");
+
+// y-prosemirror reads addToHistory from only the last transaction in a batch. An appended
+// non-history write must not hide the local edit that caused it. This no-step marker changes
+// Yjs's capture decision without adding a ProseMirror history step.
+export const sharedUndoBatchPlugin = $prose(
+  () =>
+    new Plugin({
+      key: batchMarker,
+      filterTransaction(tr) {
+        // ySync can flush pending derived heading IDs on a selection-only view update.
+        // Keep that write out of history without hiding a real edit's final batch marker.
+        if (!tr.docChanged && !tr.getMeta(batchMarker)) tr.setMeta("addToHistory", false);
+        return true;
+      },
+      appendTransaction(transactions, _oldState, state) {
+        const last = transactions.at(-1);
+        if (!last || last.getMeta(batchMarker) || last.getMeta("addToHistory") !== false) return;
+        const root = last.getMeta("appendedTransaction") as Transaction | undefined;
+        if (
+          !root?.docChanged ||
+          root.getMeta("addToHistory") === false ||
+          root.getMeta(ySyncPluginKey) !== undefined ||
+          isHistoryTransaction(root)
+        ) {
+          return;
+        }
+        return state.tr.setMeta(batchMarker, true);
+      },
+    })
+);

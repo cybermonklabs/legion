@@ -3,7 +3,15 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.css
 +++ b/src/lib.css
-@@ -64,6 +64,7 @@
+@@ -2,6 +2,7 @@
+  * Standalone Proof editor library styles.
+  * Host applications import this file alongside the browser entry point.
+  */
++@import "./outliner.css";
+ 
+ .proof-editor {
+   --sab: env(safe-area-inset-bottom, 0px);
+@@ -64,6 +65,7 @@
    position: relative;
    word-wrap: break-word;
    white-space: pre-wrap;
@@ -11,7 +19,7 @@
    white-space: break-spaces;
    -webkit-font-variant-ligatures: none;
    font-variant-ligatures: none;
-@@ -671,12 +672,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -671,12 +673,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    overflow-x: auto;
    padding: 24px;
  }
@@ -24,7 +32,7 @@
  .proof-mermaid-status {
    padding: 14px 16px 0;
    color: #b91c1c;
-@@ -718,9 +713,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -718,9 +714,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    .proof-mermaid-preview {
      padding: 16px;
    }
@@ -34,7 +42,7 @@
  }
  .milkdown blockquote {
    border-left: 4px solid var(--blockquote-border);
-@@ -948,3 +940,48 @@ span[data-dispatch="ask"] {
+@@ -948,3 +941,48 @@ span[data-dispatch="ask"] {
    animation: dispatch-mark-pulse 1.2s ease-out;
    border-radius: 2px;
  }

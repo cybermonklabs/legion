@@ -1,0 +1,1284 @@
+import { expect, test } from "bun:test";
+import type { Node } from "@milkdown/kit/prose/model";
+import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import type { Window as HappyDomWindow } from "happy-dom";
+import {
+  prosemirrorToYXmlFragment,
+  yDocToProsemirrorJSON,
+  ySyncPluginKey,
+  yUndoPluginKey,
+} from "y-prosemirror";
+import * as Y from "yjs";
+import { constructProofEditor } from "../src/lib";
+import { createHeadlessProof } from "../src/lib-headless";
+import { linkAddress } from "../src/outliner-actions";
+import { dropAfter } from "../src/outliner-controls";
+import { foldAtSelection, foldRange, outlineFoldsKey, toggleFold } from "../src/outliner-folds";
+import {
+  moveOutlineRange,
+  moveSelectedOutline,
+  type OutlineNode,
+  outlineMoveKey,
+  selectedOutlineNodes,
+} from "../src/outliner-structure";
+import { endOfTask } from "../src/progressive-build";
+import { dispatchAsOwnUndoStep, EditorUndoManager } from "../src/shared-undo";
+import { serverBlockSchema } from "./block-schema-fixture";
+import { withDomWindow } from "./dom-window";
+import { withMarksEditor } from "./marks-editor";
+import { paragraphs } from "./progressive-build-fixture";
+
+function paragraph(doc: Node, text: string): { node: Node; pos: number } {
+  let result: { node: Node; pos: number } | undefined;
+  doc.descendants((node, pos) => {
+    if (node.isTextblock && node.textContent === text) result = { node, pos };
+  });
+  if (!result) throw new Error(`Missing text block ${JSON.stringify(text)}`);
+  return result;
+}
+
+/** The list item whose first paragraph reads `text`. */
+function listItem(doc: Node, text: string): OutlineNode {
+  const $pos = doc.resolve(paragraph(doc, text).pos);
+  if ($pos.parent.type.name !== "list_item" || $pos.index() !== 0)
+    throw new Error(`Missing list item ${JSON.stringify(text)}`);
+  return { node: $pos.parent, pos: $pos.before() };
+}
+
+/** Select from the start of the text block reading `text` to the end of the one reading `last`. */
+function select(view: EditorView, text: string, last = text): void {
+  const block = paragraph(view.state.doc, text);
+  const end = paragraph(view.state.doc, last);
+  view.dispatch(
+    view.state.tr.setSelection(
+      TextSelection.create(view.state.doc, block.pos + 1, end.pos + 1 + last.length)
+    )
+  );
+  view.focus();
+}
+
+/** Offer a key to the DOM handlers, then the keymaps, as ProseMirror's listener does. */
+function press(view: EditorView, key: string, held: KeyboardEventInit): boolean {
+  const event = new window.KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    key,
+    ...held,
+  });
+  if (view.someProp("handleDOMEvents", (handlers) => handlers.keydown?.(view, event))) return true;
+  if (!view.editable) return false;
+  const handled = view.someProp("handleKeyDown", (handler) => handler(view, event)) === true;
+  if (handled) event.preventDefault();
+  return handled;
+}
+
+test("a reversed selection moves every touched paragraph and heading and keeps its offsets and IDs", async () => {
+  const { parseMarkdown } = await createHeadlessProof();
+  const doc = parseMarkdown("Before\n\n## Heading\n\nMiddle\n\n## After\n");
+  const heading = paragraph(doc, "Heading");
+  const middle = paragraph(doc, "Middle");
+  const state = EditorState.create({
+    doc,
+    selection: TextSelection.create(doc, middle.pos + 4, heading.pos + 3),
+  });
+  const tr = moveSelectedOutline(state, 1);
+  expect(tr).toBeDefined();
+  if (!tr) throw new Error("Move declined");
+  const moved = state.apply(tr);
+  expect(
+    Array.from({ length: moved.doc.childCount }, (_, index) => moved.doc.child(index).textContent)
+  ).toEqual(["Before", "After", "Heading", "Middle"]);
+  expect(moved.doc.child(2).toJSON()).toEqual(heading.node.toJSON());
+  expect(moved.doc.child(3).toJSON()).toEqual(middle.node.toJSON());
+  expect(moved.selection.$anchor.parent.textContent).toBe("Middle");
+  expect(moved.selection.$anchor.parentOffset).toBe(3);
+  expect(moved.selection.$head.parent.textContent).toBe("Heading");
+  expect(moved.selection.$head.parentOffset).toBe(2);
+  moved.doc.check();
+});
+
+test("moving nested sibling items carries their descendants without moving the outer list", async () => {
+  const { parseMarkdown } = await createHeadlessProof();
+  const doc = parseMarkdown("- Parent\n  - First\n  - Second\n    - Child\n  - Third\n- Outside\n");
+  const second = paragraph(doc, "Second");
+  const state = EditorState.create({ doc, selection: TextSelection.create(doc, second.pos + 4) });
+  const item = selectedOutlineNodes(state)[0];
+  expect(item.node.type.name).toBe("list_item");
+  expect(item.node.textContent).toBe("SecondChild");
+  const tr = moveSelectedOutline(state, -1);
+  if (!tr) throw new Error("Move declined");
+  const moved = state.apply(tr);
+  const children = moved.doc.child(0).child(0).child(1);
+  expect(children.child(0).toJSON()).toEqual(item.node.toJSON());
+  expect(children.child(1).textContent).toBe("First");
+  expect(children.child(2).textContent).toBe("Third");
+  expect(moved.doc.child(0).child(1).textContent).toBe("Outside");
+  expect(moved.selection.$from.parent.textContent).toBe("Second");
+  expect(moved.selection.$from.parentOffset).toBe(3);
+  moved.doc.check();
+});
+
+test("first and last list-item boundary moves are no-ops", async () => {
+  const { parseMarkdown } = await createHeadlessProof();
+  const doc = parseMarkdown("4. First\n5. Last\n");
+  for (const [text, direction] of [
+    ["First", -1],
+    ["Last", 1],
+  ] as const) {
+    const at = paragraph(doc, text).pos + 1;
+    const state = EditorState.create({ doc, selection: TextSelection.create(doc, at) });
+    expect(moveSelectedOutline(state, direction)).toBeUndefined();
+  }
+});
+
+test("the shared drop command removes an emptied source list and preserves its moved subtree", async () => {
+  const { parseMarkdown } = await createHeadlessProof();
+  const doc = parseMarkdown("- Only\n  - Descendant\n\nBetween\n\n1. Target\n2. End\n");
+  const source = listItem(doc, "Only");
+  const target = listItem(doc, "Target");
+  const tr = EditorState.create({ doc }).tr;
+  expect(moveOutlineRange(tr, source.pos, source.pos + source.node.nodeSize, target.pos)).toBe(
+    true
+  );
+  expect(tr.doc.childCount).toBe(2);
+  expect(tr.doc.child(0).textContent).toBe("Between");
+  expect(tr.doc.child(1).type.name).toBe("ordered_list");
+  expect(tr.doc.child(1).child(0).toJSON()).toEqual(source.node.toJSON());
+  tr.doc.check();
+});
+
+test("tables and immutable typed-block contents are not outer paragraphs or move handles", async () => {
+  const { parseMarkdown } = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const doc = parseMarkdown(
+    "| Cell |\n| --- |\n| Value |\n\n:::ask{#decision}\nQuestion?\n\n- Option\n:::\n"
+  );
+  for (const text of ["Cell", "Value", "Question?", "Option"]) {
+    const at = paragraph(doc, text).pos + 1;
+    const state = EditorState.create({ doc, selection: TextSelection.create(doc, at) });
+    expect(selectedOutlineNodes(state)).toEqual([]);
+    expect(moveSelectedOutline(state, -1)).toBeUndefined();
+  }
+});
+
+test("a drop refuses a subtree that exceeds the document nesting limit", async () => {
+  const { parseMarkdown } = await createHeadlessProof();
+  const ancestors = Array.from(
+    { length: 50 },
+    (_, index) => `${"  ".repeat(index)}- Level ${index}\n`
+  ).join("");
+  const doc = parseMarkdown(`${ancestors}\n- Source\n  - Child\n`);
+  const source = listItem(doc, "Source");
+  const target = listItem(doc, "Level 49");
+  const tr = EditorState.create({ doc }).tr;
+  expect(moveOutlineRange(tr, source.pos, source.pos + source.node.nodeSize, target.pos)).toBe(
+    false
+  );
+  expect(tr.doc).toBe(doc);
+});
+
+test("a range move refuses an empty or reversed range and leaves its transaction unchanged", async () => {
+  const { parseMarkdown } = await createHeadlessProof();
+  const doc = parseMarkdown("First\n\nSecond\n\nThird\n");
+  const second = paragraph(doc, "Second");
+  const third = paragraph(doc, "Third");
+  for (const [from, to] of [
+    [second.pos, second.pos],
+    [third.pos + third.node.nodeSize, second.pos],
+  ]) {
+    const tr = EditorState.create({ doc }).tr;
+    expect(moveOutlineRange(tr, from, to, 0)).toBe(false);
+    expect(tr.steps).toHaveLength(0);
+    expect(tr.doc).toBe(doc);
+    expect(tr.getMeta(outlineMoveKey)).toBeUndefined();
+  }
+});
+
+test("folds write no Yjs update or undo step, map across edits, and reveal around a caret", async () => {
+  await withMarksEditor(
+    "# First\n\nHidden\n\n## Child\n\nChild body\n\n# Last\n\nVisible\n",
+    ({ view, ydoc, depths }) => {
+      const heading = paragraph(view.state.doc, "First");
+      const before = Y.encodeStateAsUpdate(ydoc);
+      const history = depths();
+      expect(toggleFold(view, heading.pos)).toBe(true);
+      expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+      expect(depths()).toEqual(history);
+      expect(view.dom.querySelectorAll('[hidden="until-found"]')).toHaveLength(3);
+      expect(foldRange(view.state.doc, heading.pos)?.to).toBe(
+        paragraph(view.state.doc, "Last").pos
+      );
+      const visible = paragraph(view.state.doc, "Visible");
+      view.dispatch(view.state.tr.insertText("!", visible.pos + 1));
+      expect(outlineFoldsKey.getState(view.state)?.folds.has(heading.pos)).toBe(true);
+      select(view, "Hidden");
+      const hidden = paragraph(view.state.doc, "Hidden");
+      view.dispatch(
+        view.state.tr.setSelection(TextSelection.create(view.state.doc, hidden.pos + 2))
+      );
+      expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
+      expect(view.dom.querySelectorAll('[hidden="until-found"]')).toHaveLength(0);
+    }
+  );
+});
+
+test("a synthetic beforematch reveals all containing folds without changing document state", async () => {
+  await withMarksEditor(
+    "# Heading\n\n- Parent\n  - Needle\n\n# End\n",
+    ({ view, ydoc, depths }) => {
+      toggleFold(view, listItem(view.state.doc, "Parent").pos);
+      expect(view.dom.querySelector("ul")?.hasAttribute("hidden")).toBe(false);
+      expect(view.dom.querySelector("li")?.hasAttribute("hidden")).toBe(false);
+      expect(view.dom.querySelector("li ul")?.getAttribute("hidden")).toBe("until-found");
+      toggleFold(view, paragraph(view.state.doc, "Heading").pos);
+      expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(2);
+      const before = Y.encodeStateAsUpdate(ydoc);
+      const history = depths();
+      const target = view.dom.querySelector("li ul");
+      if (!target) throw new Error("Missing folded list");
+      const event = new window.Event("beforematch", { bubbles: true });
+      target.dispatchEvent(event);
+      expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
+      expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+      expect(depths()).toEqual(history);
+    }
+  );
+});
+
+for (const access of ["comment", "read"] as const) {
+  test(`${access} access refuses every new content action and still permits local folds`, async () => {
+    await withMarksEditor(
+      "# Heading\n\n- [ ] Task\n  - Child\n\nWords\n",
+      ({ view, ydoc, depths }) => {
+        select(view, "Task");
+        const before = Y.encodeStateAsUpdate(ydoc);
+        const history = depths();
+        for (const [key, held] of [
+          ["Enter", { ctrlKey: true }],
+          ["ArrowUp", { altKey: true, shiftKey: true }],
+          ["k", { ctrlKey: true }],
+          ["z", { ctrlKey: true }],
+        ] as const)
+          press(view, key, held);
+        expect(document.querySelector('[role="dialog"][aria-label="Link address"]')).toBeNull();
+        toggleFold(view, paragraph(view.state.doc, "Heading").pos);
+        expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(1);
+        expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+        expect(depths()).toEqual(history);
+      },
+      { access, undo: "shared" }
+    );
+  });
+}
+
+test("a move is one Yjs undo item distinct from adjacent typing", async () => {
+  await withMarksEditor(
+    "Before\n\nMove me\n\nAfter\n",
+    ({ view, depths }) => {
+      const at = paragraph(view.state.doc, "Before").pos + 1;
+      view.dispatch(view.state.tr.insertText("typed ", at));
+      select(view, "Move me");
+      const before = depths().yjs;
+      const tr = moveSelectedOutline(view.state, 1);
+      if (!tr) throw new Error("Move declined");
+      dispatchAsOwnUndoStep(view, tr);
+      expect(depths().yjs).toBe(before + 1);
+      expect(press(view, "z", { ctrlKey: true })).toBe(true);
+      expect(view.state.doc.child(0).textContent).toBe("typed Before");
+      expect(view.state.doc.child(1).textContent).toBe("Move me");
+      expect(view.state.doc.child(2).textContent).toBe("After");
+      expect(press(view, "z", { ctrlKey: true })).toBe(true);
+      expect(view.state.doc.child(0).textContent).toBe("Before");
+      expect(press(view, "z", { ctrlKey: true, shiftKey: true })).toBe(true);
+      expect(view.state.doc.child(0).textContent).toBe("typed Before");
+      expect(press(view, "z", { ctrlKey: true, shiftKey: true })).toBe(true);
+      expect(view.state.doc.child(2).textContent).toBe("Move me");
+    },
+    { undo: "shared" }
+  );
+});
+
+test("link addresses reject executable schemes and keep safe external and Dispatch URLs", () => {
+  for (const address of [
+    "javascript:alert(1)",
+    "java\tscript:alert(1)",
+    "data:text/html,test",
+    "https://",
+  ]) {
+    expect(linkAddress(address)).toBeUndefined();
+  }
+  for (const address of [
+    "https://example.com/page",
+    "mailto:reader@example.com",
+    "dispatch://CORE-1/spec",
+  ]) {
+    expect(linkAddress(` ${address} `)).toBe(address);
+  }
+});
+
+test("staged link and list-item creation gates refuse the new mark and task input", async () => {
+  const blockSchema = {
+    ...structuredClone(serverBlockSchema),
+    marks: [
+      ...(serverBlockSchema.marks ?? []).filter((mark) => mark.name !== "link"),
+      { name: "link", since: 1, creatable_since: serverBlockSchema.version + 1 },
+    ],
+    nodes: [
+      ...(serverBlockSchema.nodes ?? []).filter((node) => node.name !== "list_item"),
+      { name: "list_item", since: 1, creatable_since: serverBlockSchema.version + 1 },
+    ],
+  };
+  await withMarksEditor(
+    "Words\n\n- Marker\n",
+    ({ view, ydoc }) => {
+      select(view, "Words");
+      const before = Y.encodeStateAsUpdate(ydoc);
+      expect(press(view, "k", { ctrlKey: true })).toBe(false);
+      expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+      const marker = paragraph(view.state.doc, "Marker");
+      view.dispatch(
+        view.state.tr.insertText("[ ]", marker.pos + 1, marker.pos + 1 + marker.node.content.size)
+      );
+      const staged = Y.encodeStateAsUpdate(ydoc);
+      const at = marker.pos + 4;
+      expect(
+        view.someProp("handleTextInput", (handler) =>
+          handler(view, at, at, " ", () => view.state.tr.insertText(" ", at))
+        )
+      ).not.toBe(true);
+      expect(Y.encodeStateAsUpdate(ydoc)).toEqual(staged);
+    },
+    { blockSchema }
+  );
+});
+
+test("folds follow stable block IDs through a whole-parent replacement", async () => {
+  await withMarksEditor("# Section\n\nHidden\n\n# End\n\nVisible\n", ({ view }) => {
+    const heading = paragraph(view.state.doc, "Section");
+    toggleFold(view, heading.pos);
+    const { doc, schema } = view.state;
+    const last = doc.lastChild;
+    if (!last) throw new Error("Missing final paragraph");
+    const replacement = doc.content.replaceChild(
+      doc.childCount - 1,
+      last.type.create(last.attrs, schema.text("Visible changed"), last.marks)
+    );
+    view.dispatch(view.state.tr.replaceWith(0, doc.content.size, replacement));
+    expect(outlineFoldsKey.getState(view.state)?.folds.has(heading.pos)).toBe(true);
+    expect(view.dom.querySelector('[hidden="until-found"]')?.textContent).toBe("Hidden");
+    expect(view.state.doc.lastChild?.textContent).toBe("Visible changed");
+  });
+});
+
+test("a heading inside a list item moves its section and folds without moving the outer item", async () => {
+  const { parseMarkdown } = await createHeadlessProof();
+  const doc = parseMarkdown(
+    "- Parent\n\n  ## Nested heading\n\n  Body\n\n  ## Next\n\n- Outside\n"
+  );
+  const heading = paragraph(doc, "Nested heading");
+  const body = paragraph(doc, "Body");
+  const state = EditorState.create({
+    doc,
+    selection: TextSelection.create(doc, heading.pos + 2),
+  });
+  expect(selectedOutlineNodes(state).map(({ node }) => node.type.name)).toEqual(["heading"]);
+  expect(foldAtSelection(state)).toBe(heading.pos);
+  expect(foldRange(doc, heading.pos)).toEqual({
+    from: heading.pos + heading.node.nodeSize,
+    to: body.pos + body.node.nodeSize,
+  });
+  const tr = moveSelectedOutline(state, 1);
+  if (!tr) throw new Error("Nested heading move declined");
+  expect(tr.doc.child(0).child(0).child(0).textContent).toBe("Parent");
+  expect(tr.doc.child(0).child(0).child(1).textContent).toBe("Next");
+  expect(tr.doc.child(0).child(0).child(2).toJSON()).toEqual(heading.node.toJSON());
+  expect(tr.doc.child(0).child(0).child(3).toJSON()).toEqual(body.node.toJSON());
+  expect(tr.doc.child(0).child(1).textContent).toBe("Outside");
+  tr.doc.check();
+});
+
+test("destroy removes outliner chrome and stale gutter controls cannot write", async () => {
+  await withMarksEditor("# Heading\n\nBody\n", async ({ handle, view, ydoc }) => {
+    select(view, "Heading");
+    const button = document.querySelector<HTMLButtonElement>(
+      '.proof-outline-controls button[aria-label="Fold block"]'
+    );
+    expect(button?.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelectorAll(".proof-outline-drop-line")).toHaveLength(1);
+    const before = Y.encodeStateAsUpdate(ydoc);
+    await handle.destroy();
+    button?.click();
+    expect(document.querySelectorAll(".proof-outline-drop-line")).toHaveLength(0);
+    expect(document.querySelectorAll(".proof-outline-controls")).toHaveLength(0);
+    expect(document.querySelectorAll(".proof-link-box")).toHaveLength(0);
+    expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+  });
+});
+
+test("linking selected text across a hard break preserves the break without putting a mark on it", async () => {
+  await withMarksEditor("First  \nSecond\n", ({ view }) => {
+    const block = view.state.doc.child(0);
+    expect(block.childCount).toBe(3);
+    expect(block.child(1).isText).toBe(false);
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, block.nodeSize - 1))
+    );
+    view.focus();
+    expect(press(view, "k", { ctrlKey: true })).toBe(true);
+    const form = document.querySelector<HTMLFormElement>(".proof-link-box");
+    const input = form?.querySelector("input");
+    if (!form || !input) throw new Error("Missing link address box");
+    input.value = "https://example.com/lines";
+    form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    const linked = view.state.doc.child(0);
+    expect(linked.textContent).toBe(block.textContent);
+    expect(linked.childCount).toBe(3);
+    expect(linked.child(1).toJSON()).toEqual(block.child(1).toJSON());
+    expect(linked.child(0).marks.find((mark) => mark.type.name === "link")?.attrs.href).toBe(
+      "https://example.com/lines"
+    );
+    expect(linked.child(1).marks).toHaveLength(0);
+    expect(linked.child(2).marks.find((mark) => mark.type.name === "link")?.attrs.href).toBe(
+      "https://example.com/lines"
+    );
+    expect(document.querySelector(".proof-link-box")).toBeNull();
+  });
+});
+
+for (const action of ["move", "link", "task"] as const) {
+  test(`shared ${action} Undo and Redo survive plugin reconfiguration and preserve a peer edit`, async () => {
+    await withMarksEditor(
+      "Before\n\n## Words\n\n- [ ] Task\n\n## End\n\nPeer\n",
+      async ({ handle, view, ydoc }) => {
+        const manager = yUndoPluginKey.getState(view.state)?.undoManager;
+        if (!(manager instanceof EditorUndoManager)) throw new Error("Missing editor undo manager");
+        expect(manager.undoStack).toHaveLength(0);
+        for (let index = 0; index < 2; index++) {
+          view.updateState(
+            view.state.reconfigure({ plugins: [...view.state.plugins, new Plugin({})] })
+          );
+        }
+        const before = view.state.doc;
+        select(view, action === "task" ? "Task" : "Words");
+        if (action === "move") {
+          expect(press(view, "ArrowUp", { altKey: true, shiftKey: true })).toBe(true);
+        } else if (action === "link") {
+          expect(press(view, "k", { ctrlKey: true })).toBe(true);
+          const form = document.querySelector<HTMLFormElement>(".proof-link-box");
+          const input = form?.querySelector("input");
+          if (!form || !input) throw new Error("Missing link address box");
+          input.value = "https://example.com/words";
+          form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+        } else {
+          expect(press(view, "Enter", { ctrlKey: true })).toBe(true);
+        }
+        const after = view.state.doc;
+        expect(after.eq(before)).toBe(false);
+        expect(manager.undoStack).toHaveLength(1);
+
+        const peer = new Y.Doc();
+        try {
+          Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+          const last = peer.getXmlFragment("prosemirror").toArray().at(-1);
+          if (!(last instanceof Y.XmlElement)) throw new Error("Missing peer paragraph");
+          const text = last.get(0);
+          if (!(text instanceof Y.XmlText)) throw new Error("Missing peer text");
+          text.insert(text.length, " remotely");
+          Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+          const withPeerEdit = (doc: Node) => {
+            const at = paragraph(doc, "Peer").pos + 1 + "Peer".length;
+            return EditorState.create({ doc }).tr.insertText(" remotely", at).doc;
+          };
+          const expectShared = (expected: Node) => {
+            Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+            expect(view.state.doc.toJSON()).toEqual(expected.toJSON());
+            for (const doc of [ydoc, peer]) {
+              expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(doc)).toJSON()).toEqual(
+                expected.toJSON()
+              );
+            }
+          };
+          expectShared(withPeerEdit(after));
+          expect(manager.undoStack).toHaveLength(1);
+          expect(press(view, "z", { ctrlKey: true })).toBe(true);
+          expectShared(withPeerEdit(before));
+          expect(manager.undoStack).toHaveLength(0);
+          expect(manager.redoStack).toHaveLength(1);
+          // An empty shared stack must not undo through the independent ProseMirror history.
+          expect(press(view, "z", { ctrlKey: true })).toBe(true);
+          expectShared(withPeerEdit(before));
+          expect(press(view, "z", { ctrlKey: true, shiftKey: true })).toBe(true);
+          expectShared(withPeerEdit(after));
+          expect(manager.undoStack).toHaveLength(1);
+          expect(manager.redoStack).toHaveLength(0);
+
+          manager.closeStep();
+          const recorded = [...manager.undoStack];
+          await handle.destroy();
+          const ownLast = ydoc.getXmlFragment("prosemirror").toArray().at(-1);
+          if (!(ownLast instanceof Y.XmlElement)) throw new Error("Missing own paragraph");
+          const ownText = ownLast.get(0);
+          if (!(ownText instanceof Y.XmlText)) throw new Error("Missing own text");
+          ydoc.transact(() => ownText.insert(ownText.length, "!"), ySyncPluginKey);
+          expect(ownText.toString()).toBe("Peer remotely!");
+          expect(manager.undoStack).toEqual(recorded);
+        } finally {
+          peer.destroy();
+        }
+      },
+      { undo: "shared" }
+    );
+  });
+}
+
+test("shared Undo captures a split together with its appended block ID and Redo restores both IDs", async () => {
+  await withMarksEditor(
+    "Alpha Bravo\n\nPeer\n",
+    ({ view }) => {
+      const before = view.state.doc;
+      const originalId = before.child(0).attrs.blockId;
+      expect(originalId).toBeTruthy();
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 6)));
+      view.focus();
+      expect(press(view, "Enter", {})).toBe(true);
+      expect(view.state.doc.child(0).textContent).toBe("Alpha");
+      expect(view.state.doc.child(1).textContent).toBe(" Bravo");
+      expect(view.state.doc.child(0).attrs.blockId).toBe(originalId);
+      expect(view.state.doc.child(1).attrs.blockId).toBeTruthy();
+      expect(view.state.doc.child(1).attrs.blockId).not.toBe(originalId);
+      const after = view.state.doc;
+      expect(yUndoPluginKey.getState(view.state)?.undoManager.undoStack).toHaveLength(1);
+      expect(press(view, "z", { ctrlKey: true })).toBe(true);
+      expect(view.state.doc.toJSON()).toEqual(before.toJSON());
+      expect(press(view, "z", { ctrlKey: true, shiftKey: true })).toBe(true);
+      expect(view.state.doc.toJSON()).toEqual(after.toJSON());
+    },
+    { undo: "shared" }
+  );
+});
+
+test("derived heading IDs do not hide or split shared typing and beforeinput uses only shared history", async () => {
+  await withMarksEditor(
+    "## Heading\n\nPeer\n",
+    ({ view }) => {
+      const before = view.state.doc;
+      for (const letter of "XYZ") {
+        view.dispatch(view.state.tr.insertText(letter, 1 + view.state.doc.child(0).content.size));
+      }
+      expect(view.state.doc.child(0).attrs.id).toBe("headingxyz");
+      expect(yUndoPluginKey.getState(view.state)?.undoManager.undoStack).toHaveLength(1);
+      const after = view.state.doc;
+      for (const [inputType, expected] of [
+        ["historyUndo", before],
+        ["historyUndo", before],
+        ["historyRedo", after],
+      ] as const) {
+        const event = new window.InputEvent("beforeinput", { cancelable: true, inputType });
+        expect(
+          view.someProp("handleDOMEvents", (handlers) => handlers.beforeinput?.(view, event))
+        ).toBe(true);
+        expect(event.defaultPrevented).toBe(true);
+        expect(view.state.doc.toJSON()).toEqual(expected.toJSON());
+      }
+    },
+    { undo: "shared" }
+  );
+});
+
+for (const pending of ["Undo", "Redo"] as const) {
+  test(`shared first-batch ${pending} survives adoption without undoing a peer edit`, async () => {
+    const { parseMarkdown } = await createHeadlessProof();
+    const ydoc = new Y.Doc();
+    const peer = new Y.Doc();
+    const fragment = ydoc.getXmlFragment("prosemirror");
+    prosemirrorToYXmlFragment(
+      parseMarkdown(`# Heading\n\nBody\n\nPeer\n\n${paragraphs(16)}`),
+      fragment
+    );
+    const heading = fragment.get(0);
+    if (!(heading instanceof Y.XmlElement)) throw new Error("Missing heading");
+    heading.setAttribute("id", "heading");
+    try {
+      await withDomWindow(async () => {
+        const root = document.body.appendChild(document.createElement("div"));
+        const held = Promise.withResolvers<"held">();
+        const released = Promise.withResolvers<void>();
+        const construction = await constructProofEditor(root, {
+          betweenBatches: (batchesDone) => {
+            if (batchesDone !== 1) return endOfTask();
+            held.resolve("held");
+            return released.promise;
+          },
+          heatMapMode: "hidden",
+          onMarkClick: () => {},
+          onMarkHover: () => {},
+          undo: "shared",
+          user: { color: "#0369a1", name: "alice" },
+          ydoc,
+        });
+        const { view } = construction;
+        const building = construction.bind();
+        try {
+          expect(await Promise.race([held.promise, building.then(() => "ended" as const)])).toBe(
+            "held"
+          );
+          expect(root.dataset.writePath).toBe("live");
+          expect(root.style.display).not.toBe("none");
+          expect(view.editable).toBe(true);
+          expect(view.state.doc.childCount).toBeLessThan(fragment.length);
+          const before = view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc));
+          const folded = Y.encodeStateAsUpdate(ydoc);
+          expect(toggleFold(view, 0)).toBe(true);
+          expect(toggleFold(view, 0)).toBe(true);
+          expect(Y.encodeStateAsUpdate(ydoc)).toEqual(folded);
+          expect(press(view, "z", { ctrlKey: true })).toBe(true);
+          expect(view.state.doc.child(0).textContent).toBe("Heading");
+          select(view, "Heading");
+          for (const letter of "XYZ") {
+            const at = 1 + view.state.doc.child(0).content.size;
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+            const insert = () => view.state.tr.insertText(letter, at, at);
+            const handled = view.someProp("handleTextInput", (handler) =>
+              handler(view, at, at, letter, insert)
+            );
+            if (!handled) view.dispatch(insert());
+          }
+          expect(view.state.doc.child(0).textContent).toBe("HeadingXYZ");
+          expect(view.state.doc.child(0).attrs.id).toBe("headingxyz");
+          const after = view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc));
+          Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+          const peerBlock = peer.getXmlFragment("prosemirror").get(2);
+          if (!(peerBlock instanceof Y.XmlElement)) throw new Error("Missing peer paragraph");
+          const peerText = peerBlock.get(0);
+          if (!(peerText instanceof Y.XmlText)) throw new Error("Missing peer text");
+          peerText.insert(peerText.length, " remotely");
+          Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+          const withPeerEdit = (doc: Node) => {
+            const at = paragraph(doc, "Peer").pos + 1 + "Peer".length;
+            return EditorState.create({ doc }).tr.insertText(" remotely", at).doc;
+          };
+          const withoutLocal = withPeerEdit(before);
+          const withLocal = withPeerEdit(after);
+          const expectShared = (expected: Node) => {
+            Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+            const end = expected.resolve(0).posAtIndex(view.state.doc.childCount);
+            const prefix = expected.copy(expected.content.cut(0, end));
+            expect(view.state.doc.toJSON()).toEqual(prefix.toJSON());
+            for (const doc of [ydoc, peer]) {
+              expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(doc)).toJSON()).toEqual(
+                expected.toJSON()
+              );
+            }
+          };
+          const beforeInput = (inputType: "historyUndo" | "historyRedo") => {
+            const event = new window.InputEvent("beforeinput", { cancelable: true, inputType });
+            expect(
+              view.someProp("handleDOMEvents", (handlers) => handlers.beforeinput?.(view, event))
+            ).toBe(true);
+            expect(event.defaultPrevented).toBe(true);
+          };
+          expectShared(withLocal);
+          expect(press(view, "z", { ctrlKey: true })).toBe(true);
+          expectShared(withoutLocal);
+          beforeInput("historyUndo");
+          expectShared(withoutLocal);
+          beforeInput("historyRedo");
+          expectShared(withLocal);
+          if (pending === "Redo") {
+            beforeInput("historyUndo");
+            expectShared(withoutLocal);
+          }
+          // The next batch removes an unknown block through ySyncPluginKey, not a peer origin.
+          // That conversion repair must neither add an undo step nor clear the pending redo.
+          const refused = new Y.XmlElement("quokka_block");
+          peer.getXmlFragment("prosemirror").insert(view.state.doc.childCount, [refused]);
+          Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+          expect(fragment.length).toBe(before.childCount + 1);
+          released.resolve();
+          await building;
+          expect(view.state.doc.childCount).toBe(before.childCount);
+          expectShared(pending === "Undo" ? withLocal : withoutLocal);
+          const manager = yUndoPluginKey.getState(view.state)?.undoManager;
+          expect(manager?.undoStack).toHaveLength(pending === "Undo" ? 1 : 0);
+          expect(manager?.redoStack).toHaveLength(pending === "Redo" ? 1 : 0);
+          if (pending === "Redo") {
+            beforeInput("historyRedo");
+            expectShared(withLocal);
+          }
+          expect(press(view, "z", { ctrlKey: true })).toBe(true);
+          expectShared(withoutLocal);
+          expect(press(view, "z", { ctrlKey: true })).toBe(true);
+          expectShared(withoutLocal);
+          expect(press(view, "z", { ctrlKey: true, shiftKey: true })).toBe(true);
+          expectShared(withLocal);
+          expect(manager?.undoStack).toHaveLength(1);
+          expect(manager?.redoStack).toHaveLength(0);
+        } finally {
+          await construction.destroy();
+          released.resolve();
+          await building;
+        }
+      });
+    } finally {
+      peer.destroy();
+      ydoc.destroy();
+    }
+  });
+}
+
+test("shared move Undo recreates an emptied list using current peer text, and Redo keeps another edit", async () => {
+  await withMarksEditor(
+    "- Only\n\nBetween\n\n1. Target\n2. End\n",
+    ({ view, ydoc }) => {
+      const before = view.state.doc;
+      const source = listItem(before, "Only");
+      const target = listItem(before, "Target");
+      const tr = view.state.tr;
+      expect(moveOutlineRange(tr, source.pos, source.pos + source.node.nodeSize, target.pos)).toBe(
+        true
+      );
+      dispatchAsOwnUndoStep(view, tr);
+      const after = view.state.doc;
+      const peer = new Y.Doc();
+      try {
+        const id = paragraph(before, "Only").node.attrs.blockId;
+        const appendPeer = (suffix: string) => {
+          Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+          const matches = [
+            ...peer
+              .getXmlFragment("prosemirror")
+              .createTreeWalker(
+                (node) => node instanceof Y.XmlElement && node.getAttribute("blockId") === id
+              ),
+          ];
+          const element = matches[0];
+          if (!(element instanceof Y.XmlElement)) throw new Error("Missing moved peer paragraph");
+          const text = element.get(0);
+          if (!(text instanceof Y.XmlText)) throw new Error("Missing moved peer text");
+          text.insert(text.length, suffix);
+          Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+        };
+        const expected = (doc: Node, suffix: string) => {
+          const block = paragraph(doc, "Only");
+          return EditorState.create({ doc }).tr.insertText(suffix, block.pos + 1 + "Only".length)
+            .doc;
+        };
+        const expectShared = (doc: Node) => {
+          Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+          expect(view.state.doc.toJSON()).toEqual(doc.toJSON());
+          for (const shared of [ydoc, peer])
+            expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(shared)).toJSON()).toEqual(
+              doc.toJSON()
+            );
+        };
+        appendPeer(" plus peer");
+        expectShared(expected(after, " plus peer"));
+        expect(press(view, "z", { ctrlKey: true })).toBe(true);
+        expectShared(expected(before, " plus peer"));
+        appendPeer(" again");
+        expect(press(view, "z", { ctrlKey: true, shiftKey: true })).toBe(true);
+        expectShared(expected(after, " plus peer again"));
+      } finally {
+        peer.destroy();
+      }
+    },
+    { undo: "shared" }
+  );
+});
+
+test("Undo of a move after a peer reversed the moved blocks puts each back once and moves no other", async () => {
+  await withMarksEditor(
+    "First\n\nOne\n\nTwo\n\nLast\n",
+    ({ view, ydoc }) => {
+      select(view, "One", "Two");
+      expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual(["First", "Last", "One", "Two"]);
+      const peer = new Y.Doc();
+      try {
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+        // A peer moves "Two" above "One": the same block, by its ID, in a new element.
+        const fragment = peer.getXmlFragment("prosemirror");
+        const two = fragment.get(3);
+        if (!(two instanceof Y.XmlElement)) throw new Error("Missing peer block Two");
+        const copy = two.clone();
+        peer.transact(() => {
+          fragment.delete(3);
+          fragment.insert(2, [copy]);
+        });
+        Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Last", "Two", "One"]);
+        expect(press(view, "z", { ctrlKey: true })).toBe(true);
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Two", "One", "Last"]);
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+        for (const shared of [ydoc, peer]) {
+          expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(shared)).toJSON()).toEqual(
+            view.state.doc.toJSON()
+          );
+        }
+        expect(press(view, "z", { ctrlKey: true, shiftKey: true })).toBe(true);
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Last", "Two", "One"]);
+      } finally {
+        peer.destroy();
+      }
+    },
+    { undo: "shared" }
+  );
+});
+
+test("Undo skips a move whose blocks a peer separated and moves no block between them", async () => {
+  await withMarksEditor(
+    "First\n\nOne\n\nTwo\n\nLast\n",
+    ({ view, ydoc }) => {
+      view.dispatch(view.state.tr.insertText("typed ", paragraph(view.state.doc, "First").pos + 1));
+      select(view, "One", "Two");
+      expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+      const manager = yUndoPluginKey.getState(view.state)?.undoManager;
+      expect(manager?.undoStack).toHaveLength(2);
+      const peer = new Y.Doc();
+      try {
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+        const between = new Y.XmlElement("paragraph");
+        between.setAttribute("blockId", "peer-block");
+        between.insert(0, [new Y.XmlText("Peer")]);
+        peer.getXmlFragment("prosemirror").insert(3, [between]);
+        Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+        expect(blockTexts(view.state.doc)).toEqual(["typed First", "Last", "One", "Peer", "Two"]);
+        // The stale move entry is dropped, and the same Undo takes back the typing before it.
+        expect(press(view, "z", { ctrlKey: true })).toBe(true);
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Last", "One", "Peer", "Two"]);
+        expect(manager?.undoStack).toHaveLength(0);
+        expect(manager?.redoStack).toHaveLength(1);
+      } finally {
+        peer.destroy();
+      }
+    },
+    { undo: "shared" }
+  );
+});
+
+/** Refuse each local edit that changes the block with `id`, as the issue page's row hold refuses
+ *  each edit outside its row's block; the shared document's own transactions pass. */
+function refuseChangesTo(view: EditorView, id: string): void {
+  const held = (doc: Node): Node | undefined => {
+    let found: Node | undefined;
+    doc.descendants((node) => {
+      if (node.attrs.blockId === id) found = node;
+      return found === undefined;
+    });
+    return found;
+  };
+  const hold = new Plugin({
+    filterTransaction: (tr, state) => {
+      if (tr.getMeta(ySyncPluginKey) !== undefined || !tr.docChanged) return true;
+      const before = held(state.doc);
+      return before !== undefined && held(tr.doc)?.eq(before) === true;
+    },
+  });
+  view.updateState(view.state.reconfigure({ plugins: [...view.state.plugins, hold] }));
+}
+
+for (const refused of ["cut", "paste"] as const) {
+  test(`a move whose ${refused} a host filter refuses changes nothing and keeps both undo stacks`, async () => {
+    await withMarksEditor(
+      "- Held\n  - Child\n\nTyped\n\n- Moved\n",
+      ({ view, ydoc }) => {
+        const typed = paragraph(view.state.doc, "Typed");
+        view.dispatch(view.state.tr.insertText("!", typed.pos + 1 + "Typed".length));
+        expect(press(view, "z", { ctrlKey: true })).toBe(true);
+        const manager = yUndoPluginKey.getState(view.state)?.undoManager;
+        expect(manager?.undoStack).toHaveLength(0);
+        expect(manager?.redoStack).toHaveLength(1);
+        const moved = listItem(view.state.doc, "Moved");
+        const child = listItem(view.state.doc, "Child");
+        // The cut removes "Moved"; the paste puts it into "Held"'s own list.
+        const frozen = refused === "cut" ? moved : listItem(view.state.doc, "Held");
+        refuseChangesTo(view, frozen.node.attrs.blockId);
+        const before = view.state.doc;
+        const shared = Y.encodeStateAsUpdate(ydoc);
+        const tr = view.state.tr;
+        expect(
+          moveOutlineRange(
+            tr,
+            moved.pos,
+            moved.pos + moved.node.nodeSize,
+            child.pos + child.node.nodeSize
+          )
+        ).toBe(true);
+        dispatchAsOwnUndoStep(view, tr);
+        expect(view.state.doc.toJSON()).toEqual(before.toJSON());
+        expect(Y.encodeStateAsUpdate(ydoc)).toEqual(shared);
+        expect(manager?.undoStack).toHaveLength(0);
+        expect(manager?.redoStack).toHaveLength(1);
+        expect(press(view, "z", { ctrlKey: true, shiftKey: true })).toBe(true);
+        expect(blockTexts(view.state.doc)).toEqual(["HeldChild", "Typed!", "Moved"]);
+      },
+      { undo: "shared" }
+    );
+  });
+}
+
+/** The text of each block a fold draws hidden, in document order. */
+function hiddenTexts(view: EditorView): string[] {
+  return [...view.dom.querySelectorAll("[data-outline-hidden]")].map(
+    (element) => element.textContent ?? ""
+  );
+}
+
+/** The position of each of the reader's folds. */
+function foldedAt(view: EditorView): number[] {
+  return [...(outlineFoldsKey.getState(view.state)?.folds.keys() ?? [])];
+}
+
+/** Put the caret `offset` characters into the text block reading `text`. */
+function caretIn(view: EditorView, text: string, offset: number): void {
+  const block = paragraph(view.state.doc, text);
+  view.dispatch(
+    view.state.tr.setSelection(TextSelection.create(view.state.doc, block.pos + 1 + offset))
+  );
+  view.focus();
+}
+
+/** The drawn text block that holds the caret. */
+function caretBlock(view: EditorView): Element {
+  const dom = view.nodeDOM(view.state.selection.$from.before());
+  if (!(dom instanceof window.Element)) throw new Error("Missing caret block");
+  return dom;
+}
+
+test("a paragraph moved down past a folded heading keeps its caret visible and the fold hides the same blocks", async () => {
+  await withMarksEditor(
+    "Moved\n\n# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n",
+    ({ view }) => {
+      expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+      caretIn(view, "Moved", 2);
+      expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Heading",
+        "First hidden",
+        "Second hidden",
+        "Moved",
+        "Next",
+      ]);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Heading").pos]);
+      const caret = caretBlock(view);
+      expect(caret.textContent).toBe("Moved");
+      expect(caret.closest("[hidden]")).toBeNull();
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a paragraph moved up from below a folded heading's hidden blocks lands above the heading", async () => {
+  await withMarksEditor(
+    "Before\n\n# Heading\n\nHidden\n\n# Next\n",
+    ({ view }) => {
+      expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+      // A block that enters the section after the fold is not one the fold hides.
+      const { schema } = view.state;
+      view.dispatch(
+        view.state.tr.insert(
+          paragraph(view.state.doc, "Next").pos,
+          schema.nodes.paragraph.create(null, schema.text("Later"))
+        )
+      );
+      expect(hiddenTexts(view)).toEqual(["Hidden"]);
+      caretIn(view, "Later", 2);
+      expect(press(view, "ArrowUp", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual(["Before", "Later", "Heading", "Hidden", "Next"]);
+      expect(hiddenTexts(view)).toEqual(["Hidden"]);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Heading").pos]);
+      const caret = caretBlock(view);
+      expect(caret.textContent).toBe("Later");
+      expect(caret.closest("[hidden]")).toBeNull();
+    },
+    { undo: "shared" }
+  );
+});
+
+test("the fold restore after a move applies the caret rule and never hides the caret", async () => {
+  await withMarksEditor(
+    "- Parent\n  - Child\n  - Moved\n- Next\n",
+    ({ view }) => {
+      caretIn(view, "Moved", 2);
+      const moved = listItem(view.state.doc, "Moved");
+      const next = listItem(view.state.doc, "Next");
+      const tr = view.state.tr;
+      expect(
+        moveOutlineRange(
+          tr,
+          moved.pos,
+          moved.pos + moved.node.nodeSize,
+          next.pos + next.node.nodeSize
+        )
+      ).toBe(true);
+      dispatchAsOwnUndoStep(view, tr);
+      expect(toggleFold(view, listItem(view.state.doc, "Parent").pos)).toBe(true);
+      expect(hiddenTexts(view)).toEqual(["Child"]);
+      // Undo puts the caret's item back into the folded item's list. Its paste opens that fold,
+      // and the restore after the paste must not close it again over the caret.
+      expect(press(view, "z", { ctrlKey: true })).toBe(true);
+      expect(listItem(view.state.doc, "Parent").node.textContent).toBe("ParentChildMoved");
+      const caret = caretBlock(view);
+      expect(caret.textContent).toBe("Moved");
+      expect(caret.closest("[hidden]")).toBeNull();
+      expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("on a touch screen a mouse shows the control of the block under it and touch keeps the caret's", async () => {
+  await withMarksEditor("Caret\n\nPointed\n", ({ view }) => {
+    // A laptop with a touch screen: any-pointer: coarse matches while its mouse is in use.
+    (window as unknown as HappyDomWindow).happyDOM.settings.navigator.maxTouchPoints = 1;
+    expect(window.matchMedia("(any-pointer: coarse)").matches).toBe(true);
+    const caret = paragraph(view.state.doc, "Caret").node.attrs.blockId;
+    const pointed = paragraph(view.state.doc, "Pointed");
+    expect(caret).not.toBe(pointed.node.attrs.blockId);
+    caretIn(view, "Caret", 2);
+    const controls = document.querySelector<HTMLElement>(".proof-outline-controls");
+    expect(controls?.dataset.outlineBlockId).toBe(caret);
+    const under = view.nodeDOM(pointed.pos);
+    if (!(under instanceof window.Element)) throw new Error("Missing pointed block");
+    // happy-dom lays nothing out: its hit test names the block the pointer is over.
+    document.elementFromPoint = () => under;
+    const move = (pointerType: string) =>
+      view.dom.dispatchEvent(
+        new window.PointerEvent("pointermove", { bubbles: true, pointerType })
+      );
+    move("touch");
+    expect(controls?.dataset.outlineBlockId).toBe(caret);
+    move("mouse");
+    expect(controls?.dataset.outlineBlockId).toBe(pointed.node.attrs.blockId);
+    // Touch is the input in use again: the control serves the caret's block alone.
+    move("touch");
+    expect(controls?.dataset.outlineBlockId).toBe(caret);
+  });
+});
+
+test("a drop after a folded heading lands after the blocks its fold hides and above a later block", async () => {
+  await withMarksEditor(
+    "# Heading\n\nHidden\n\n## Child\n\nChild body\n\n# Next\n\nMoved\n",
+    ({ view }) => {
+      // "Child body" is hidden by both folds.
+      expect(toggleFold(view, paragraph(view.state.doc, "Child").pos)).toBe(true);
+      expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+      // A block that enters the section after the fold is drawn, and no fold hides it.
+      const { schema } = view.state;
+      view.dispatch(
+        view.state.tr.insert(
+          paragraph(view.state.doc, "Next").pos,
+          schema.nodes.paragraph.create(null, schema.text("Later"))
+        )
+      );
+      expect(hiddenTexts(view)).toEqual(["Hidden", "Child", "Child body"]);
+      const landing = dropAfter(view.state, paragraph(view.state.doc, "Heading"));
+      expect(landing).toEqual({
+        pos: paragraph(view.state.doc, "Later").pos,
+        last: paragraph(view.state.doc, "Child body").pos,
+      });
+      const moved = paragraph(view.state.doc, "Moved");
+      const tr = view.state.tr;
+      expect(moveOutlineRange(tr, moved.pos, moved.pos + moved.node.nodeSize, landing.pos)).toBe(
+        true
+      );
+      dispatchAsOwnUndoStep(view, tr);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Heading",
+        "Hidden",
+        "Child",
+        "Child body",
+        "Moved",
+        "Later",
+        "Next",
+      ]);
+      expect(hiddenTexts(view)).toEqual(["Hidden", "Child", "Child body"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+/** Fold the heading reading "Heading", then press Enter at the end of its line and type
+ *  "Inserted": the new block stands between the heading and the blocks its fold hides, and the
+ *  fold, which holds only the blocks it had, does not hide it. */
+function insertBelowFoldedHeading(view: EditorView): void {
+  expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+  caretIn(view, "Heading", "Heading".length);
+  expect(press(view, "Enter", {})).toBe(true);
+  view.dispatch(view.state.tr.insertText("Inserted"));
+  expect(blockTexts(view.state.doc).slice(0, 4)).toEqual([
+    "Heading",
+    "Inserted",
+    "First hidden",
+    "Second hidden",
+  ]);
+  expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+}
+
+test("a block moved down from between a folded heading and its hidden blocks lands after the next visible block", async () => {
+  await withMarksEditor(
+    "# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n\n# Last\n",
+    ({ view }) => {
+      insertBelowFoldedHeading(view);
+      caretIn(view, "Inserted", 2);
+      expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Heading",
+        "First hidden",
+        "Second hidden",
+        "Next",
+        "Inserted",
+        "Last",
+      ]);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Heading").pos]);
+      const caret = caretBlock(view);
+      expect(caret.textContent).toBe("Inserted");
+      expect(caret.closest("[hidden]")).toBeNull();
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a block with only a fold's hidden blocks below it stays put on a move down and records nothing", async () => {
+  await withMarksEditor(
+    "# Heading\n\nFirst hidden\n\nSecond hidden\n",
+    ({ view, ydoc, depths }) => {
+      insertBelowFoldedHeading(view);
+      caretIn(view, "Inserted", 2);
+      const before = view.state.doc;
+      const shared = Y.encodeStateAsUpdate(ydoc);
+      const history = depths();
+      expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+      expect(view.state.doc.toJSON()).toEqual(before.toJSON());
+      expect(Y.encodeStateAsUpdate(ydoc)).toEqual(shared);
+      expect(depths()).toEqual(history);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a drop after a folded heading lands above a block between the heading and its hidden blocks", async () => {
+  await withMarksEditor(
+    "# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n",
+    ({ view }) => {
+      insertBelowFoldedHeading(view);
+      const heading = paragraph(view.state.doc, "Heading");
+      expect(dropAfter(view.state, heading)).toEqual({
+        pos: paragraph(view.state.doc, "Inserted").pos,
+        last: heading.pos,
+      });
+    },
+    { undo: "shared" }
+  );
+});
+
+/** The text of each top-level block, in order. */
+function blockTexts(doc: Node): string[] {
+  return doc.children.map((node) => node.textContent);
+}
+
+/** A peer's paragraph text at `index` of the shared fragment. */
+function peerText(peer: Y.Doc, index: number): Y.XmlText {
+  const element = peer.getXmlFragment("prosemirror").get(index);
+  if (!(element instanceof Y.XmlElement)) throw new Error(`Missing peer block ${index}`);
+  const text = element.get(0);
+  if (!(text instanceof Y.XmlText)) throw new Error(`Missing peer text ${index}`);
+  return text;
+}
+
+test("a peer's concurrent edit to the block a move passes stays in that block", async () => {
+  await withMarksEditor(
+    "First\n\nMove me\n\nLast\n",
+    ({ view, ydoc }) => {
+      const peer = new Y.Doc();
+      try {
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+        // The peer types in "Last" before it has seen the move: the two edits are concurrent.
+        const last = peerText(peer, 2);
+        expect(last.toString()).toBe("Last");
+        last.insert(last.length, " typed by peer");
+        select(view, "Move me");
+        expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Last", "Move me"]);
+        Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Last typed by peer", "Move me"]);
+      } finally {
+        peer.destroy();
+      }
+    },
+    { undo: "shared" }
+  );
+});
+
+test("Undo of a move keeps a peer's later edit in the block the peer typed it in", async () => {
+  await withMarksEditor(
+    "First\n\nMove me\n\nLast\n",
+    ({ view, ydoc }) => {
+      const peer = new Y.Doc();
+      try {
+        select(view, "Move me");
+        expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+        const moved = peerText(peer, 2);
+        expect(moved.toString()).toBe("Move me");
+        moved.insert(moved.length, " plus peer");
+        Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Last", "Move me plus peer"]);
+        expect(press(view, "z", { ctrlKey: true })).toBe(true);
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Move me plus peer", "Last"]);
+      } finally {
+        peer.destroy();
+      }
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a folded heading moved by key carries the section it hides and stays folded", async () => {
+  await withMarksEditor(
+    "# Alpha\n\nAlpha body\n\n# Beta\n\nBeta body\n\n# Gamma\n\nGamma body\n",
+    ({ view }) => {
+      expect(toggleFold(view, paragraph(view.state.doc, "Beta").pos)).toBe(true);
+      select(view, "Beta");
+      expect(press(view, "ArrowUp", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Beta",
+        "Beta body",
+        "Alpha",
+        "Alpha body",
+        "Gamma",
+        "Gamma body",
+      ]);
+      const hidden = [...view.dom.querySelectorAll("[data-outline-hidden]")].map(
+        (element) => element.textContent
+      );
+      expect(hidden).toEqual(["Beta body"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("Mod-K over an existing link shows its address in the box", async () => {
+  await withMarksEditor(
+    "Read [the docs](https://example.com/old) now.\n",
+    ({ view }) => {
+      const block = paragraph(view.state.doc, "Read the docs now.");
+      const from = block.pos + 1 + "Read ".length;
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, from, from + "the docs".length)
+        )
+      );
+      view.focus();
+      expect(press(view, "k", { ctrlKey: true })).toBe(true);
+      const input = document.querySelector<HTMLInputElement>(".proof-link-box input");
+      expect(input?.value).toBe("https://example.com/old");
+    },
+    { undo: "shared" }
+  );
+});

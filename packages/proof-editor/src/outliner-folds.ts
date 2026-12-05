@@ -1,0 +1,301 @@
+import type { Node } from "@milkdown/kit/prose/model";
+import { type EditorState, Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
+import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
+import { $prose } from "@milkdown/kit/utils";
+import { ySyncPluginKey } from "y-prosemirror";
+import { blockIdOf } from "./editor/schema/block-ids";
+import { hasSection, itemAt, type OutlineNode, sectionEnd } from "./outliner-structure";
+
+interface FoldRange {
+  from: number;
+  to: number;
+}
+
+interface FoldState {
+  /** Each of the reader's folds, by the position of its heading or list item. A heading's fold
+   *  holds the blocks it hides, by ID: those its section held when it was folded that still stand
+   *  in its section. A block that enters the section later is never one of them. A list item's
+   *  fold holds no IDs: it hides the item's blocks after its first paragraph. */
+  folds: ReadonlyMap<number, ReadonlySet<string> | undefined>;
+  decorations: DecorationSet;
+}
+
+/** The reader's folds as `captureFolds` takes them: by the block ID of each folded heading or
+ *  list item, with the block IDs a heading's fold holds. */
+export type CapturedFolds = ReadonlyMap<string, ReadonlySet<string> | undefined>;
+
+/** A restore names each fold by position, with the block IDs a heading's fold holds. */
+type FoldChange = { toggle: number } | { reveal: number } | { restore: FoldState["folds"] };
+export const outlineFoldsKey = new PluginKey<FoldState>("outline-folds");
+const guardedSyncViews = new WeakSet<Plugin>();
+
+export function foldRange(doc: Node, pos: number): FoldRange | undefined {
+  const node = doc.nodeAt(pos);
+  if (!node || !hasSection(doc, pos)) return undefined;
+  if (node.type.name === "list_item")
+    return { from: pos + 1 + node.child(0).nodeSize, to: pos + node.nodeSize - 1 };
+  return { from: pos + node.nodeSize, to: sectionEnd(doc, pos) };
+}
+
+/** The siblings in the section of the heading at `pos`, with their positions. */
+function sectionBlocks(doc: Node, pos: number): OutlineNode[] {
+  const $pos = doc.resolve(pos);
+  const end = sectionEnd(doc, pos);
+  const blocks: OutlineNode[] = [];
+  let at = pos + ($pos.nodeAfter?.nodeSize ?? 0);
+  for (let index = $pos.index() + 1; at < end; index++) {
+    const node = $pos.parent.child(index);
+    blocks.push({ node, pos: at });
+    at += node.nodeSize;
+  }
+  return blocks;
+}
+
+/** The blocks the fold at `pos` hides in `doc`: a list item's blocks after its first paragraph,
+ *  and the siblings in a heading's section that `held` names. */
+function hiddenBlocks(
+  doc: Node,
+  pos: number,
+  held: ReadonlySet<string> | undefined
+): OutlineNode[] {
+  const node = doc.nodeAt(pos);
+  if (node?.type.name === "heading") {
+    if (!held) return [];
+    return sectionBlocks(doc, pos).filter((block) => {
+      const id = blockIdOf(block.node);
+      return id !== null && held.has(id);
+    });
+  }
+  const blocks: OutlineNode[] = [];
+  if (node?.type.name === "list_item") {
+    node.forEach((child, offset) => {
+      if (offset > 0) blocks.push({ node: child, pos: pos + 1 + offset });
+    });
+  }
+  return blocks;
+}
+
+function decorations(
+  doc: Node,
+  hidden: readonly [number, readonly OutlineNode[]][]
+): DecorationSet {
+  const result: Decoration[] = [];
+  for (const [fold, blocks] of hidden) {
+    for (const { node, pos } of blocks) {
+      result.push(
+        Decoration.node(pos, pos + node.nodeSize, {
+          hidden: "until-found",
+          "data-outline-hidden": String(fold),
+        })
+      );
+    }
+  }
+  return DecorationSet.create(doc, result);
+}
+
+/** Which of the reader's folds in `state` hides the block that starts at a position: the
+ *  position of the folded heading or list item, or undefined where no fold hides a block that
+ *  starts there. The keys are the starts of the blocks each fold hides. A position inside such a
+ *  block is no key; it is never a sibling of a block the reader sees, the only place callers ask.
+ *  The call builds the lookup once, and each answer is one map read. */
+export function foldHiding(state: EditorState): (pos: number) => number | undefined {
+  const hiding = new Map<number, number>();
+  for (const [fold, holds] of outlineFoldsKey.getState(state)?.folds ?? []) {
+    for (const block of hiddenBlocks(state.doc, fold, holds)) {
+      if (!hiding.has(block.pos)) hiding.set(block.pos, fold);
+    }
+  }
+  return (pos) => hiding.get(pos);
+}
+
+/** The reader's folds in `state`, each by the block ID of its heading or list item, for
+ *  `restoreFolds` to put back after a move. */
+export function captureFolds(state: EditorState): CapturedFolds {
+  const captured = new Map<string, ReadonlySet<string> | undefined>();
+  for (const [pos, holds] of outlineFoldsKey.getState(state)?.folds ?? []) {
+    const node = state.doc.nodeAt(pos);
+    const id = node && blockIdOf(node);
+    if (id) captured.set(id, holds);
+  }
+  return captured;
+}
+
+/** Puts back the folds `captureFolds` took, each at the position its heading or list item has now
+ *  and with the blocks it held: a move's cut removes the fold anchors it carries. The restore adds
+ *  no document content and no undo step, and the caret rule applies to it, so no restored fold
+ *  hides the caret. */
+export function restoreFolds(view: EditorView, captured: CapturedFolds): void {
+  if (captured.size === 0) return;
+  const restore = new Map<number, ReadonlySet<string> | undefined>();
+  view.state.doc.descendants((node, pos) => {
+    const id = blockIdOf(node);
+    if (id && captured.has(id)) restore.set(pos, captured.get(id));
+  });
+  view.dispatch(
+    view.state.tr
+      .setMeta(outlineFoldsKey, { restore } satisfies FoldChange)
+      .setMeta("addToHistory", false)
+  );
+}
+
+export function toggleFold(view: EditorView, pos: number): boolean {
+  if (view.isDestroyed) return false;
+  const range = foldRange(view.state.doc, pos);
+  if (!range) return false;
+  const tr = view.state.tr;
+  // A fold never leaves an editable caret inside the text it hides.
+  if (
+    !outlineFoldsKey.getState(view.state)?.folds.has(pos) &&
+    view.state.selection.from >= range.from &&
+    view.state.selection.from < range.to
+  ) {
+    const node = view.state.doc.nodeAt(pos);
+    if (node) tr.setSelection(TextSelection.near(tr.doc.resolve(pos + 1)));
+  }
+  view.dispatch(
+    tr.setMeta(outlineFoldsKey, { toggle: pos } satisfies FoldChange).setMeta("addToHistory", false)
+  );
+  return true;
+}
+
+export function foldAtSelection(state: EditorState): number | undefined {
+  const { $from } = state.selection;
+  if (foldRange(state.doc, state.selection.from)) return state.selection.from;
+  if ($from.parent.type.name === "heading") return $from.before();
+  const item = itemAt($from);
+  if (item && foldRange(state.doc, item.pos)) return item.pos;
+  return undefined;
+}
+
+export const outlinerFoldsPlugin = $prose(
+  () =>
+    new Plugin<FoldState>({
+      key: outlineFoldsKey,
+      state: {
+        init: () => ({ folds: new Map(), decorations: DecorationSet.empty }),
+        apply(tr, previous, oldState) {
+          const change = tr.getMeta(outlineFoldsKey) as FoldChange | undefined;
+          if (!tr.docChanged && !tr.selectionSet && !change) return previous;
+          if (previous.folds.size === 0 && !change) return previous;
+          const restoring = change && "restore" in change ? change.restore : undefined;
+          // Each fold by position, with the block IDs a heading's fold holds.
+          const folds = new Map<number, ReadonlySet<string> | undefined>(restoring);
+          const missing = new Map<string, ReadonlySet<string> | undefined>();
+          for (const [pos, holds] of previous.folds) {
+            if (restoring) break;
+            const mapped = tr.mapping.mapResult(pos, 1);
+            const at = mapped.pos;
+            const id = oldState.doc.nodeAt(pos)?.attrs.blockId as string | null | undefined;
+            if (id && tr.doc.nodeAt(at)?.attrs.blockId !== id) missing.set(id, holds);
+            else if (!mapped.deletedAcross) folds.set(at, holds);
+            else if (id) missing.set(id, holds);
+          }
+          // Yjs can replace a whole parent for a remote edit. Stable block IDs, not that replace
+          // step's deleted positions, identify the reader's folds across such transactions.
+          if (missing.size > 0) {
+            tr.doc.descendants((node, pos) => {
+              const id = node.attrs.blockId;
+              if (missing.has(id)) {
+                folds.set(pos, missing.get(id));
+                missing.delete(id);
+              }
+              return missing.size > 0;
+            });
+          }
+          if (change && "toggle" in change) {
+            if (folds.has(change.toggle)) folds.delete(change.toggle);
+            else if (tr.doc.nodeAt(change.toggle)?.type.name === "heading") {
+              // A heading's fold holds the blocks its section holds now, by ID.
+              const holds = new Set<string>();
+              for (const { node } of sectionBlocks(tr.doc, change.toggle)) {
+                const id = blockIdOf(node);
+                if (id) holds.add(id);
+              }
+              folds.set(change.toggle, holds);
+            } else folds.set(change.toggle, undefined);
+          }
+          const reveal = change && "reveal" in change ? change.reveal : undefined;
+          // Every fold change applies the caret rule, a restore that moves no caret included.
+          const caret =
+            tr.selection.empty && (tr.selectionSet || tr.docChanged || change)
+              ? tr.selection.from
+              : undefined;
+          const kept = new Map<number, ReadonlySet<string> | undefined>();
+          const hidden: [number, OutlineNode[]][] = [];
+          for (const [pos, holds] of folds) {
+            const blocks = hiddenBlocks(tr.doc, pos, holds);
+            // A fold that hides no block any more is gone, as is one that would hide the caret
+            // or a find match.
+            if (
+              blocks.length === 0 ||
+              blocks.some(
+                ({ node, pos: at }) =>
+                  (reveal !== undefined && reveal >= at && reveal < at + node.nodeSize) ||
+                  (caret !== undefined && caret >= at && caret < at + node.nodeSize)
+              )
+            )
+              continue;
+            hidden.push([pos, blocks]);
+            if (holds) {
+              // A held block that leaves the section is held no more: when it comes back, it
+              // has entered the section later.
+              const still = new Set(blocks.flatMap(({ node }) => blockIdOf(node) ?? []));
+              kept.set(pos, still.size === holds.size ? holds : still);
+            } else kept.set(pos, undefined);
+          }
+          if (
+            !tr.docChanged &&
+            kept.size === previous.folds.size &&
+            [...kept].every(
+              ([pos, holds]) => previous.folds.has(pos) && previous.folds.get(pos) === holds
+            )
+          )
+            return previous;
+          return { folds: kept, decorations: decorations(tr.doc, hidden) };
+        },
+      },
+      view(view) {
+        // Collab appends its sync plugin after this plugin. Wrap its public view hook before
+        // ProseMirror creates it, including when collab adopts a progressive build.
+        const sync = ySyncPluginKey.get(view.state);
+        const createSyncView = sync?.spec.view;
+        if (sync && createSyncView && !guardedSyncViews.has(sync)) {
+          guardedSyncViews.add(sync);
+          sync.spec.view = (editor) => {
+            const synced = createSyncView(editor);
+            return {
+              ...synced,
+              update(updated, previous) {
+                // Milkdown can leave derived heading IDs pending after a build or remote edit.
+                // ySync writes them on any view update, even a fold with no document change.
+                if (
+                  updated.state.doc === previous.doc &&
+                  outlineFoldsKey.getState(updated.state) !== outlineFoldsKey.getState(previous)
+                )
+                  return;
+                synced.update?.(updated, previous);
+              },
+            };
+          };
+        }
+        return {};
+      },
+      props: {
+        decorations: (state) => outlineFoldsKey.getState(state)?.decorations,
+        handleDOMEvents: {
+          beforematch(view, event) {
+            const target = event.target as HTMLElement | null;
+            const hidden = target?.closest?.("[data-outline-hidden]");
+            if (!hidden) return false;
+            const pos = view.posAtDOM(hidden, 0);
+            view.dispatch(
+              view.state.tr
+                .setMeta(outlineFoldsKey, { reveal: pos } satisfies FoldChange)
+                .setMeta("addToHistory", false)
+            );
+            return false;
+          },
+        },
+      },
+    })
+);

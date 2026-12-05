@@ -382,11 +382,13 @@ export async function buildTheDocumentInBatches({
   /** Converts `blocks`, adds what it learned to the mapping, and answers the nodes it built.
    *  The batches' blocks are disjoint; a block converted again on purpose - one another person
    *  changed - replaces the stale entries with its own. */
-  const convert = (blocks: readonly Block[]): Fragment => {
-    const made = initProseMirrorDoc(windowOnto(fragment, blocks), schema);
-    for (const [type, node] of made.mapping) meta.mapping.set(type, node);
-    return made.doc.content;
-  };
+  const convert = (blocks: readonly Block[]): Fragment =>
+    ydoc.transact(() => {
+      // Match native repairs: ySyncPluginKey origin without addToHistory metadata.
+      const made = initProseMirrorDoc(windowOnto(fragment, blocks), schema);
+      for (const [type, node] of made.mapping) meta.mapping.set(type, node);
+      return made.doc.content;
+    }, ySyncPluginKey);
 
   /**
    * Puts a change of the document's own in the editor: never undoable, marked as
@@ -469,10 +471,15 @@ export async function buildTheDocumentInBatches({
    *  the binding. */
   const installTheWritePath = (): void => {
     view.dispatch = (tr) => {
-      dispatch(tr);
-      if (writing || !tr.docChanged || isTheDocumentsOwn(tr)) return;
+      if (writing || !tr.docChanged || isTheDocumentsOwn(tr)) {
+        dispatch(tr);
+        return;
+      }
       writing = true;
       try {
+        // Include appended marks and nested derived writes in the initiating edit's diff.
+        // A heading-ID view update must not write the typed text first as non-history.
+        dispatch(tr);
         writeTheReadersEdits(tr);
       } finally {
         writing = false;

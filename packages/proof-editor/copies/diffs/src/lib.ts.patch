@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,160 @@
+@@ -21,83 +21,172 @@
   * any app-shell singleton.
   */
  
@@ -55,7 +55,7 @@
 +  remarkMarker,
 +  remarkPreserveEmptyLinePlugin,
 +} from "@milkdown/preset-commonmark";
-+import { gfm, remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
++import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
  import { nord } from "@milkdown/theme-nord";
 -import { yCursorPlugin, yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 -import type { Awareness } from "y-protocols/awareness";
@@ -178,6 +178,9 @@
 +import { configureListTab, listTabPlugin } from "./list-tab";
 +import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 +import type { MermaidDrawer } from "./mermaid-svg";
++import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
++import { outlinerControlsPlugin } from "./outliner-controls";
++import { outlinerFoldsPlugin } from "./outliner-folds";
 +import {
 +  afterTheComposition,
 +  buildTheDocumentInBatches,
@@ -204,6 +207,15 @@
 +  referencePickerPlugin,
 +} from "./reference-picker";
 +import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
++import {
++  connectWithLocalUndo,
++  connectWithSharedUndo,
++  releaseSharedUndo,
++  sharedUndoBatchPlugin,
++  startSharedUndo,
++  withLocalUndoKeys,
++  withSharedUndoKeys,
++} from "./shared-undo";
 +import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 +import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 +import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
@@ -223,7 +235,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +182,74 @@ export type {
+@@ -105,22 +194,74 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -302,7 +314,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +266,16 @@ export interface CreateProofEditorOptions {
+@@ -137,11 +278,19 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -313,6 +325,9 @@
 +   *  and reports a `quote-comment` action, for a host whose server anchors the comment by its
 +   *  quote - or only `'read'` it. Defaults to `'edit'`. */
 +  access?: ProofEditorAccess;
++  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes only this reader's
++   *  changes through Yjs from the first editable batch, including while more batches load. */
++  undo?: "shared" | "local";
    /** Fired for every mark-affecting user action: Comment/Suggest/Ask on the
     *  selection bar (the editor has already applied the mark locally with a
 -   *  fresh markId over [from,to]; a rejected promise removes it), and
@@ -322,7 +337,7 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +291,89 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +306,89 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -415,7 +430,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +382,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +397,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -503,7 +518,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +474,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +489,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -517,7 +532,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +505,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +520,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -534,7 +549,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,40 +519,260 @@ function installCollabCursorsWhenReady(
+@@ -244,40 +534,261 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -732,7 +747,7 @@
 +
 +/** The gfm preset the same way, whose `tableEditing` waits for a table's first edit to repair it
 + *  (./table-editing.ts). */
-+const gfmPreset = gfm
++const gfmPreset = outlinerGfm
 +  .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
 +  .map((plugin) => (plugin === tableEditingPlugin ? proofTableEditingPlugin : plugin));
 +
@@ -747,6 +762,7 @@
    let alive = true;
    const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
 +  const proofMarks = opts.proofMarks ?? true;
++  const sharedUndo = opts.undo === "shared";
  
    const builder = Editor.make()
      .config((ctx) => {
@@ -808,7 +824,7 @@
      .use(blockIdPlugins)
      .use(history)
      .use(listener)
-@@ -285,16 +780,13 @@ export async function createProofEditor(
+@@ -285,16 +796,13 @@ export async function createProofEditor(
      .use(cursor)
      .use(clipboard)
      // Register proof mark schemas, plus this library's own dispatchAsk mark
@@ -828,7 +844,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +796,37 @@ export async function createProofEditor(
+@@ -304,24 +812,41 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -867,12 +883,16 @@
 +    .use(referenceDecorationsPlugin)
 +    .use(referencePickerPlugin)
 +    .use(listTabPlugin)
++    .use(outlinerFoldsPlugin)
++    .use(outlinerActionsPlugin(opts.blockSchema))
++    .use(outlinerControlsPlugin)
      .use(placeholderPlugin)
 +    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
++    .use(sharedUndo ? sharedUndoBatchPlugin : [])
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -336,17 +841,26 @@ export async function createProofEditor(
+@@ -336,17 +861,26 @@ export async function createProofEditor(
      .create();
  
    editor.action((ctx) => {
@@ -889,7 +909,7 @@
 -  const setReadOnly = (readOnly: boolean) => {
 -    currentReadOnly = readOnly;
 -    view.setProps({ editable: () => !currentReadOnly });
-+  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content-plugin.ts)
++  view.setProps((sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)(brokenAskInputGuards)); // no input throws in an off-rule ask (./ask-content-plugin.ts), and an Undo or Redo key, shared or local, goes first (./shared-undo.ts)
 +  let currentAccess: ProofEditorAccess = opts.access ?? "edit";
 +  const applyAccess = (access: ProofEditorAccess) => {
 +    currentAccess = access;
@@ -904,7 +924,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +868,99 @@ export async function createProofEditor(
+@@ -354,53 +888,99 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1031,7 +1051,7 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +971,86 @@ export async function createProofEditor(
+@@ -411,34 +991,86 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1129,7 +1149,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1060,143 @@ export async function createProofEditor(
+@@ -448,16 +1080,147 @@ export async function createProofEditor(
        }
        return null;
      },
@@ -1157,6 +1177,7 @@
          collabService.disconnect();
        });
 -      void editor.destroy();
++      if (sharedUndo) releaseSharedUndo(view);
 +      // The view goes before the ctx. `editor.destroy()` runs every plugin's cleanup first -
 +      // which removes each `$ctx` slice, the commonmark presets' node and mark attributes among
 +      // them - and only then destroys the ProseMirror view, so between the two the view is live
@@ -1183,6 +1204,7 @@
 +    // document - through the window onto the blocks already built until the last batch, through
 +    // the binding after it - so a test or a measurement can tell from the root when the editor's
 +    // first block is usable.
++    const fragment = opts.ydoc.getXmlFragment("prosemirror");
 +    try {
 +      await buildTheDocumentInBatches({
 +        adopt: (mapping) => {
@@ -1198,11 +1220,13 @@
 +          // CollabService passes the whole object through to the plugin (`#createPlugins`).
 +          const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
 +          collabService.mergeOptions({ ySyncOpts });
-+          collabService.connect();
++          if (sharedUndo) connectWithSharedUndo(view, editor.ctx, collabService, fragment);
++          else connectWithLocalUndo(collabService, fragment);
 +        },
 +        betweenBatches: opts.betweenBatches,
-+        fragment: opts.ydoc.getXmlFragment("prosemirror"),
++        fragment,
 +        live: () => {
++          if (sharedUndo) startSharedUndo(view, fragment);
 +          // Only the root's own editor shows it or marks its write path (`rootsEditors`).
 +          if (holdsRoot(root, claim)) {
 +            show(root);

@@ -33,6 +33,62 @@ Every attempt of one press sends that one token, because the idempotency key cov
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
 
+## Document editing
+
+Move a paragraph, heading or list item with Cmd+Shift+Up/Down on macOS.
+Use Alt+Shift+Up/Down on other systems.
+Ctrl+Shift+Up/Down still selects text.
+A text selection moves every block or item it touches, with each item's descendants.
+A heading moves with its whole section, whether folded or unfolded.
+You can also drag the left-gutter handle to the destination line.
+Each move is one undo step.
+Mod+Z undoes your own document edits without undoing another reader's changes.
+Mod+Shift+Z redoes them.
+Undo and Redo also work while the document's remaining blocks load.
+In an issue-page row editor, a move or a drop that would change anything outside the row's block does nothing, and Undo stays inside that block.
+Undo and Redo there follow that editor's own history alone, and do nothing once it has nothing left to undo or redo.
+So an Undo of a move in a row editor can lose words another reader typed in the moved item after the move.
+
+One 24 px-wide control sits inside the page column's left margin without moving or narrowing text.
+Click its arrow to fold or unfold a block.
+Drag the same control to move it.
+Blocks that cannot fold show a Move block handle instead.
+A mouse or trackpad shows the control for the block under it, also on a device with a touch screen.
+Touch input shows the control only for the caret's block.
+On a device with a coarse pointer the control is 44 px tall.
+Its center aligns with the block's first rendered line, even when the text wraps.
+An empty text block shows no control.
+Read-only documents allow local folding, but the control cannot be dragged.
+
+A move cuts and pastes the moved unit in the shared document.
+Passed blocks retain their identity and peer edits.
+Later peer edits in the moved unit survive Undo and Redo.
+An edit made inside the moved unit before that peer receives the move can be lost.
+The mover's earlier Undo steps inside that unit need not reach past the move.
+
+Use the gutter arrow or Mod+Alt+F to fold or unfold a heading or list item.
+`Mod` means Cmd on macOS and Ctrl elsewhere.
+A heading folds its section up to, but not including, the next heading of equal or higher level.
+Its fold moves with it.
+A fold hides only the blocks its section held when you folded it, so a block moved or dropped there later stays visible.
+A drop lands where its line shows, never among a fold's hidden blocks.
+Moving a block up past a folded heading puts it above that heading.
+Moving a block down past a fold's hidden blocks puts it after the next visible block and its section.
+With no visible block below them, the block stays where it is.
+A list item folds the blocks after its first paragraph.
+Folds affect only your view, not the shared document or undo history.
+Browser Find can reveal folded text.
+
+Select editable text and press Mod+K to enter a link address.
+The address box shows the existing link's address.
+Apply writes the link, and Escape or Cancel returns to the selected text without a change.
+Pasting a URL over selected text links those words instead of replacing them.
+With no editable selection, Mod+K still opens Dispatch search.
+
+Type `[ ] ` at the start of an existing list item to make a task.
+Press Mod+Enter in a task's text to toggle its checkbox.
+Read-only and comment-only access permit local folds but no content changes through these actions.
+
 ## Development
 
 Run commands from this package:

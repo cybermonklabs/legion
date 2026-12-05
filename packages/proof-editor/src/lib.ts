@@ -56,7 +56,7 @@ import {
   remarkMarker,
   remarkPreserveEmptyLinePlugin,
 } from "@milkdown/preset-commonmark";
-import { gfm, remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
+import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
 import { nord } from "@milkdown/theme-nord";
 import { ParserState } from "@milkdown/transformer";
 import { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
@@ -134,6 +134,9 @@ import {
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
+import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
+import { outlinerControlsPlugin } from "./outliner-controls";
+import { outlinerFoldsPlugin } from "./outliner-folds";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
@@ -160,6 +163,15 @@ import {
   referencePickerPlugin,
 } from "./reference-picker";
 import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
+import {
+  connectWithLocalUndo,
+  connectWithSharedUndo,
+  releaseSharedUndo,
+  sharedUndoBatchPlugin,
+  startSharedUndo,
+  withLocalUndoKeys,
+  withSharedUndoKeys,
+} from "./shared-undo";
 import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
@@ -271,6 +283,9 @@ export interface CreateProofEditorOptions {
    *  and reports a `quote-comment` action, for a host whose server anchors the comment by its
    *  quote - or only `'read'` it. Defaults to `'edit'`. */
   access?: ProofEditorAccess;
+  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes only this reader's
+   *  changes through Yjs from the first editable batch, including while more batches load. */
+  undo?: "shared" | "local";
   /** Fired for every mark-affecting user action: Comment/Suggest/Ask on the
    *  selection bar (the editor has already applied the mark locally with a
    *  fresh markId over [from,to]; a rejected promise removes it), Comment on
@@ -708,7 +723,7 @@ const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.ha
 
 /** The gfm preset the same way, whose `tableEditing` waits for a table's first edit to repair it
  *  (./table-editing.ts). */
-const gfmPreset = gfm
+const gfmPreset = outlinerGfm
   .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
   .map((plugin) => (plugin === tableEditingPlugin ? proofTableEditingPlugin : plugin));
 
@@ -723,6 +738,7 @@ async function theConstruction(
   let alive = true;
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
   const proofMarks = opts.proofMarks ?? true;
+  const sharedUndo = opts.undo === "shared";
 
   const builder = Editor.make()
     .config((ctx) => {
@@ -825,8 +841,12 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
+    .use(outlinerFoldsPlugin)
+    .use(outlinerActionsPlugin(opts.blockSchema))
+    .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
+    .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
         ...prev,
@@ -849,7 +869,7 @@ async function theConstruction(
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
-  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content-plugin.ts)
+  view.setProps((sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)(brokenAskInputGuards)); // no input throws in an off-rule ask (./ask-content-plugin.ts), and an Undo or Redo key, shared or local, goes first (./shared-undo.ts)
   let currentAccess: ProofEditorAccess = opts.access ?? "edit";
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
@@ -1082,6 +1102,7 @@ async function theConstruction(
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();
       });
+      if (sharedUndo) releaseSharedUndo(view);
       // The view goes before the ctx. `editor.destroy()` runs every plugin's cleanup first -
       // which removes each `$ctx` slice, the commonmark presets' node and mark attributes among
       // them - and only then destroys the ProseMirror view, so between the two the view is live
@@ -1108,6 +1129,7 @@ async function theConstruction(
     // document - through the window onto the blocks already built until the last batch, through
     // the binding after it - so a test or a measurement can tell from the root when the editor's
     // first block is usable.
+    const fragment = opts.ydoc.getXmlFragment("prosemirror");
     try {
       await buildTheDocumentInBatches({
         adopt: (mapping) => {
@@ -1123,11 +1145,13 @@ async function theConstruction(
           // CollabService passes the whole object through to the plugin (`#createPlugins`).
           const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
           collabService.mergeOptions({ ySyncOpts });
-          collabService.connect();
+          if (sharedUndo) connectWithSharedUndo(view, editor.ctx, collabService, fragment);
+          else connectWithLocalUndo(collabService, fragment);
         },
         betweenBatches: opts.betweenBatches,
-        fragment: opts.ydoc.getXmlFragment("prosemirror"),
+        fragment,
         live: () => {
+          if (sharedUndo) startSharedUndo(view, fragment);
           // Only the root's own editor shows it or marks its write path (`rootsEditors`).
           if (holdsRoot(root, claim)) {
             show(root);

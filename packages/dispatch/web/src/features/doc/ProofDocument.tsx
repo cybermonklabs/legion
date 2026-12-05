@@ -267,6 +267,10 @@ export interface ProofDocumentProps {
    *  (the Inbox's), which claims none of them, publishes no presence and takes no edits; its
    *  decision blocks still host their answer form. Fixed for the life of a mount. */
   surface?: "page" | "pane";
+  /** Which history the editor's Undo and Redo take the reader's edits back from
+   *  (`@legion/proof-editor`'s `undo`): `shared` (default), this reader's changes to the room's
+   *  document, or `local`, the editor's own history. Fixed for the life of a mount. */
+  undo?: EditorOptions["undo"];
   user: AuthenticatedUser;
   version?: number;
 }
@@ -320,6 +324,7 @@ export function ProofDocument({
   requirementCoverage,
   showDiff,
   surface = "page",
+  undo = "shared",
   user,
   version,
 }: ProofDocumentProps): ReactNode {
@@ -1157,6 +1162,7 @@ export function ProofDocument({
                     editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
                   );
                 },
+                undo,
                 ydoc: connection.doc,
               })
                 .then((handle) => {
@@ -1204,6 +1210,7 @@ export function ProofDocument({
     page,
     pendingWaiter,
     queryClient,
+    undo,
     whenSent,
   ]);
 
