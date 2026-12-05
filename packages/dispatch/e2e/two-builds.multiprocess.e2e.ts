@@ -1,6 +1,7 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import type { PmdocFixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -17,6 +18,7 @@ import {
   patchIssue,
   publishAgentStreamFrame,
   putArchitectureSource,
+  quiesceDocuments,
   syncArchitectureSource,
   uploadAgentPicture,
 } from "./api";
@@ -265,6 +267,26 @@ async function seedEveryRoute(): Promise<Seeded> {
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliveryFixture();
+  // Seed what a later writer already stored, not a Markdown write this release may create.
+  // Keep the notes' own Yjs history and prose; both services must release their cached rooms
+  // before the fixture update is appended, so either process loads the native nodes from storage.
+  const math = (
+    JSON.parse(
+      readFileSync(
+        new URL("../../envoy/internal/dispatch/pmdoc/testdata/math-fixtures.json", import.meta.url),
+        "utf8"
+      )
+    ) as Pick<PmdocFixture, "name" | "yjs_update_v1_b64">[]
+  ).find((fixture) => fixture.name === "math-marks");
+  if (!math) throw new Error("the shared math-marks reader fixture is missing");
+  await quiesceDocuments({ process: "a" });
+  await quiesceDocuments({ process: "b" });
+  await sql(`
+    insert into doc_updates (artifact_id, version, update)
+    select '${issueArtifact.artifact.id}'::uuid, coalesce(max(version), 0) + 1,
+           decode('${math.yjs_update_v1_b64}', 'base64')
+    from doc_updates where artifact_id = '${issueArtifact.artifact.id}'::uuid
+  `);
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -444,7 +466,11 @@ function visits(seed: Seeded): readonly Visit[] {
     {
       loads: ["editor"],
       route: "/issues/:key/*",
-      shows: (page) => openDocument(page, shown.issueArtifact),
+      // Rendering stored native math must finish before navigation can cancel its lazy assets.
+      shows: (page) => [
+        ...openDocument(page, shown.issueArtifact),
+        documentEditor(page).locator('[data-math-state="ready"]:has(math) .katex-html').last(),
+      ],
       url: `${issue}/artifacts/${seed.issueArtifact}`,
     },
     {
