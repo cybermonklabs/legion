@@ -57,7 +57,7 @@ func TestRigDaemon(t *testing.T) {
 	// retro failed.
 	t.Run("the route", func(t *testing.T) {
 		t.Parallel()
-		r := newRigDaemon(t, rigDaemonSteps, "main")
+		r := newRigDaemon(t, rigDaemonSteps)
 		r.passSteps(0, len(rigDaemonSteps))
 		implementer := r.worker(claim.RoleImplementer)
 		r.taskOf(implementer)
@@ -90,7 +90,7 @@ func TestRigDaemon(t *testing.T) {
 	// then registers and reports ready, and the claim names it.
 	t.Run("the transfer", func(t *testing.T) {
 		t.Parallel()
-		r := newRigDaemon(t, rigDaemonSteps, "main")
+		r := newRigDaemon(t, rigDaemonSteps)
 		r.passSteps(0, 1)
 		token := r.token(claim.RoleImplementer)
 		first := r.worker(claim.RoleImplementer)
@@ -128,9 +128,14 @@ func TestRigDaemon(t *testing.T) {
 			token, first.session, taken.session, spawned.Spec.Generation)
 	})
 
+	// The stacked merge: in merging, ACME-1's pull request merges into the branch of its parent
+	// ACME-0's open pull request (newStackedRigDaemon), which is no merge of ACME-1. The store
+	// records the pull request merged with that decision and holds no merge snapshot of ACME-1,
+	// which stays in merging with no Dispatch status written. An architect is told once, through a
+	// redelivery of the merge and a restart.
 	t.Run("the stacked merge", func(t *testing.T) {
 		t.Parallel()
-		r := newRigDaemon(t, rigDaemonSteps, rigStackedBase)
+		r := newStackedRigDaemon(t)
 		r.passSteps(0, len(rigDaemonSteps))
 		r.retro()
 		recordOutboxWrites(t, r.st.Pool())
@@ -140,9 +145,7 @@ func TestRigDaemon(t *testing.T) {
 		if got := outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus); got != 0 {
 			t.Fatalf("the stacked merge wrote %d Dispatch status rows for %s, want none", got, r.key)
 		}
-		if got := r.issueRow(r.key).Merge; got.Number != r.number || got.SHA != commit || got.Base != rigStackedBase {
-			t.Fatalf("%s's merge snapshot = %+v, want #%d at %s into %s", r.key, got, r.number, commit, rigStackedBase)
-		}
+		r.wantStackedMerge(commit)
 		r.wantStackedMergeNotice()
 
 		// A distinct envelope reaches the workflow rather than stopping at intake's deduplication.
@@ -151,12 +154,17 @@ func TestRigDaemon(t *testing.T) {
 
 		r.restart()
 		r.wantPhaseAfter("the boot sweep", phase.Merging)
+		r.wantStackedMerge(commit)
 		r.wantStackedMergeNotice()
 	})
 
+	// The stacked merge before merging: the same merge while ACME-1 stands in reviewing moves no
+	// phase. ACME-1 then walks its remaining steps and its retro into merging, its pull request
+	// still recorded as merged into another issue's branch and no merge snapshot of its own, and an
+	// architect is told once.
 	t.Run("the stacked merge before merging", func(t *testing.T) {
 		t.Parallel()
-		r := newRigDaemon(t, rigDaemonSteps, rigStackedBase)
+		r := newStackedRigDaemon(t)
 		r.passSteps(0, 1)
 		recordOutboxWrites(t, r.st.Pool())
 
@@ -165,6 +173,7 @@ func TestRigDaemon(t *testing.T) {
 		r.wantPhaseAfter("the stacked merge", phase.Reviewing)
 		r.passSteps(1, len(rigDaemonSteps))
 		r.retro()
+		r.wantStackedMerge(doneByChecksMergeCommit)
 		r.wantStackedMergeNotice()
 	})
 
@@ -176,7 +185,15 @@ func TestRigDaemon(t *testing.T) {
 // rigDaemonSteps is the Steps line of the task in TestRigDaemon.
 var rigDaemonSteps = []string{"implementer", "reviewer", "acceptance:owner"}
 
-const rigStackedBase = "legion/ACME-0"
+// The stacked cases' issue is a child of rigStackedIssue, and the base of its pull request is
+// rigStackedBase: the branch of rigStackedIssue's open pull request #rigStackedPull into main at
+// rigStackedHead (newStackedRigDaemon).
+const (
+	rigStackedIssue = "ACME-0"
+	rigStackedBase  = "legion/ACME-0"
+	rigStackedPull  = 40
+	rigStackedHead  = "5ac4ed0000000000000000000000000000000000"
+)
 
 // rigDefectRoute is the daemon's route of the `legion` tool's report_defect.
 const rigDefectRoute = "/legion/v1/defects/report"
@@ -191,6 +208,10 @@ type rigDaemonWorld struct {
 	number       int
 	head, base   string
 	steps        []string
+	// basePull is the open pull request of another issue of the world whose head branch is base,
+	// which the store records (seedAt) and GitHub holds (rigDaemonOver) before the boot, nil
+	// where the world records no pull request on base.
+	basePull *record.PullRequest
 }
 
 // rigDaemon is the label's whole daemon on the doneByChecksRig for one world.
@@ -216,11 +237,25 @@ type rigDaemon struct {
 // person files the issue with its spec, approves the spec and adds the Verification document before
 // writing the issue's status. The daemon starts over the fake runtime with its gate on that spec
 // (start).
-func newRigDaemon(t *testing.T, steps []string, base string) *rigDaemon {
+func newRigDaemon(t *testing.T, steps []string) *rigDaemon {
 	t.Helper()
 	return newFakeRigDaemon(t, rigDaemonWorld{
-		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: base, steps: steps,
+		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: "main", steps: steps,
 	}, rigWorldFile{})
+}
+
+// newStackedRigDaemon is newRigDaemon on rigDaemonSteps with ACME-1 filed as a child of
+// rigStackedIssue and its pull request based on rigStackedBase, the branch of its parent's open
+// pull request, which the store records and GitHub holds before the boot. So a merge of ACME-1's
+// pull request goes into another issue's branch (workflow's Engine.OtherIssueBase).
+func newStackedRigDaemon(t *testing.T) *rigDaemon {
+	t.Helper()
+	base := stepRecordsPullRequest(rigStackedIssue, rigStackedPull)
+	base.Branch, base.Base, base.HeadSHA = rigStackedBase, "main", rigStackedHead
+	return newFakeRigDaemon(t, rigDaemonWorld{
+		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: rigStackedBase,
+		steps: rigDaemonSteps, basePull: &base,
+	}, rigWorldFile{Parent: rigStackedIssue})
 }
 
 func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *rigDaemon {
@@ -261,7 +296,8 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 // rigDaemonOver readies the daemon of world over proof, dispatch and standIn before anything is
 // written: the project is the issue's, whose default_steps are the world's steps, and the
 // runtime of the fake claimants is a fake of the rig's own, which every launch reaches unless the
-// caller boots the daemon over another runtime that holds it (start).
+// caller boots the daemon over another runtime that holds it (start). GitHub's stand-in opens the
+// world's base pull request (basePull) before the issue's, so the issue's head follows the base's.
 func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, standIn *doneByChecksGitHub, world rigDaemonWorld) *rigDaemon {
 	t.Helper()
 	project, _, ok := strings.Cut(world.issue, "-")
@@ -292,6 +328,9 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 		r.world.base = "main"
 	}
 	r.stepRecordsRig.githubRepository = standIn.options.repository
+	if base := r.world.basePull; base != nil {
+		r.standIn.openOn(base.Number, base.Branch, base.HeadSHA, base.Base)
+	}
 	// Dispatch checks that a result's commit exists before it records the world's passes.
 	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
 	return r
@@ -334,7 +373,8 @@ func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 	return lease, nil
 }
 
-// bootRig starts the label's daemon and installs the API call recorder.
+// bootRig starts the label's daemon and installs the API call recorder. It also captures JSON
+// logs across boots so stepClaimant.turnAlone can confirm its own turn's start.
 func (r *rigDaemon) bootRig(o overrides) {
 	t := r.t
 	t.Helper()
@@ -345,7 +385,11 @@ func (r *rigDaemon) bootRig(o overrides) {
 	if log == nil {
 		log = r.log()
 	}
-	r.d = startDaemonLogging(t, r.cfg, o, log)
+	if r.logs == nil {
+		r.logs = &syncBuffer{}
+	}
+	logger := slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(r.logs, nil)))
+	r.d = startDaemonLogging(t, r.cfg, o, logger)
 	if r.calls == nil {
 		r.calls = newRigCalls(t, r.d.base)
 	}
@@ -383,10 +427,27 @@ func (r *rigDaemon) wantStackedMergeNotice() {
 	}
 }
 
+// wantStackedMerge fails unless the store records the issue's pull request merged at commit into
+// the world's base with the merge's decision that this base is another issue's branch
+// (record.PullRequest.MergedIntoIssueBase), and the issue holds no merge snapshot: a merge into
+// another issue's branch is no merge of the issue (workflow's Engine.merged).
+func (r *rigDaemon) wantStackedMerge(commit string) {
+	r.t.Helper()
+	pr := recordedPull(r.t, r.st.Pool(), r.key)
+	if pr.Number != r.number || pr.State != record.PullRequestMerged || pr.MergeSHA != commit || pr.Base != r.world.base || !pr.MergedIntoIssueBase {
+		r.t.Fatalf("%s's pull request is #%d %s at %q into %q, merged into another issue's branch %t; want #%d merged at %s into %s, merged into another issue's branch",
+			r.key, pr.Number, pr.State, pr.MergeSHA, pr.Base, pr.MergedIntoIssueBase, r.number, commit, r.world.base)
+	}
+	if got := r.issueRow(r.key).Merge; got.Merged() {
+		r.t.Fatalf("%s's merge snapshot = %+v, want none: a merge into another issue's branch is no merge of the issue", r.key, got)
+	}
+}
+
 // seedAt records the issue as stepRecordsRig.seed does: a root handed to Legion at admitted,
 // its gate open on spec, which the person approved at version 1 in the rig's Dispatch, and its
 // lifecycle under the workflow. Its pull request is open and clean at the world's head, in the
-// same repository as the issue. Its architect's claim is a launch a previous daemon began and
+// same repository as the issue. The world's base pull request (basePull), another issue's, is
+// recorded as the world gives it. Its architect's claim is a launch a previous daemon began and
 // never recorded, which the boot relaunches. It writes no role prompt of its own (writePrompt),
 // so each launch carries the label's own prompt.
 func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
@@ -431,6 +492,11 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			Issue: r.key, ArtifactID: spec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
 		}); err != nil {
 			return err
+		}
+		if base := r.world.basePull; base != nil {
+			if err := r.records.PutPullRequest(ctx, tx, *base); err != nil {
+				return err
+			}
 		}
 		pull := stepRecordsPullRequest(r.key, r.number)
 		pull.Repo = issue.Repo
