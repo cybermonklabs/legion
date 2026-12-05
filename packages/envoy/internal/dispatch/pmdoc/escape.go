@@ -718,14 +718,14 @@ const paragraphEscapedBracket = '\x00'
 func linkLabel(nodes []*Node, index int, link Mark) string {
 	var label strings.Builder
 	for _, node := range nodes[index:] {
-		if node.Type != "text" {
+		if node.Type != "text" && node.Type != "math_inline" {
 			break
 		}
 		marks := visibleMarks(node.Marks)
 		if len(marks) == 0 || marks[0].Type != "link" || !attrsEqual(marks[0].Attrs, link.Attrs) {
 			break
 		}
-		if HasMark(node, "inlineCode") {
+		if node.Type == "math_inline" || HasMark(node, "inlineCode") {
 			continue
 		}
 		scan := newForwardScan(node.Text)

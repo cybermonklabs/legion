@@ -2,7 +2,12 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
+import {
+  initProseMirrorDoc,
+  prosemirrorToYXmlFragment,
+  updateYFragment,
+  yXmlFragmentToProsemirrorJSON,
+} from "y-prosemirror";
 import * as Y from "yjs";
 import { createHeadlessProof } from "../src/lib-headless";
 import { drawFormula, drawMath } from "../src/math-dom";
@@ -330,4 +335,123 @@ test("failed inline math lookahead grows linearly and leaves later formulas read
   );
   expect(parsed.firstChild?.textContent).toBe("$a ".repeat(full).trimEnd());
   expect(formulas(parsed)).toEqual(["x_1"]);
+});
+
+test("surrounding math marks survive parse, rendering, Yjs updates and mark removal", async () => {
+  const engine = await createHeadlessProof({
+    blockSchema: stagedSchema,
+    blockId: () => "math-mark",
+  });
+  for (const markdown of [
+    "Link [$x$](https://example.com/a) end.\n",
+    "Link [see $x$ now](https://example.com/a) end.\n",
+    "**strong $y$**\n",
+    "*emphasis $z$*\n",
+    "~~strike $w$~~\n",
+  ]) {
+    const parsed = engine.parseMarkdown(markdown);
+    expect(engine.serializeMarkdown(parsed)).toBe(markdown);
+    expect(engine.parseMarkdown(engine.serializeMarkdown(parsed)).toJSON()).toEqual(
+      parsed.toJSON()
+    );
+  }
+  const formula = engine.schema.nodes.math_inline.create(null, engine.schema.text("x_1"));
+  const documentWith = (node: ProseMirrorNode) =>
+    engine.schema.node("doc", null, [
+      engine.schema.node("paragraph", { blockId: "math-mark" }, [node]),
+    ]);
+  for (const type of Object.values(engine.schema.marks)) {
+    if (type.name === "inlineCode") continue;
+    const doc = new Y.Doc();
+    try {
+      const marked = formula.mark([
+        type.create(type.name === "link" ? { href: "https://example.com/a" } : undefined),
+      ]);
+      const tree = documentWith(marked);
+      const fragment = doc.getXmlFragment("prosemirror");
+      prosemirrorToYXmlFragment(tree, fragment);
+      const { doc: stored, meta } = initProseMirrorDoc(fragment, engine.schema);
+      expect(stored.toJSON()).toEqual(tree.toJSON());
+      const changed = documentWith(
+        formula.mark([engine.schema.marks.link.create({ href: "https://example.com/updated" })])
+      );
+      doc.transact(() => updateYFragment(doc, fragment, changed, meta));
+      expect(engine.schema.nodeFromJSON(yXmlFragmentToProsemirrorJSON(fragment)).toJSON()).toEqual(
+        changed.toJSON()
+      );
+      const unmarked = documentWith(formula);
+      doc.transact(() => updateYFragment(doc, fragment, unmarked, meta));
+      expect(engine.schema.nodeFromJSON(yXmlFragmentToProsemirrorJSON(fragment)).toJSON()).toEqual(
+        unmarked.toJSON()
+      );
+    } finally {
+      doc.destroy();
+    }
+  }
+  await withMarksEditor(
+    "[see $x$ now](https://example.com/a) and **strong $y$**.\n",
+    ({ view, handle }) => {
+      expect(view.dom.querySelectorAll('a[href="https://example.com/a"]')).toHaveLength(1);
+      expect(view.dom.querySelector("a [data-math]")).not.toBeNull();
+      expect(view.dom.querySelector("strong [data-math]")).not.toBeNull();
+      view.dispatch(view.state.tr.insertText("+1", 7));
+      expect(handle.getMarkdown()).toContain("[see $x+1$ now](https://example.com/a)");
+    },
+    { blockSchema: stagedSchema }
+  );
+});
+
+test("the real math typing path handles repeated failing escapes with linear CPU growth", async () => {
+  await withMarksEditor(
+    "",
+    ({ view }) => {
+      const result = parsedWithinCostBounds(
+        "math input failed escape suffix",
+        {
+          name: "escaped backslashes before a nonmatching dollar suffix",
+          grow: (size) => `$${"\\\\#".repeat(size)}$ trailing`,
+          full: 4_000,
+        },
+        (text) => {
+          view.dispatch(
+            view.state.tr.replaceWith(
+              0,
+              view.state.doc.content.size,
+              view.state.schema.node("paragraph", null, view.state.schema.text(text))
+            )
+          );
+          const end = view.state.doc.content.size - 1;
+          expect(
+            view.someProp("handleTextInput", (input) =>
+              input(view, end, end, "$", () => view.state.tr.insertText("$", end))
+            )
+          ).toBeFalsy();
+          return view.state.doc;
+        }
+      );
+      expect(formulas(result)).toEqual([]);
+      expect(result.textContent).toBe(`$${"\\\\#".repeat(4_000)}$ trailing`);
+      for (const [before, expected] of [
+        ["$x\\", []],
+        ["\\$x", []],
+        ["\\\\$x", []],
+        ["$a\\$b", ["a\\$b"]],
+        ["$x\u0085", []],
+      ] as const) {
+        view.dispatch(
+          view.state.tr.replaceWith(
+            0,
+            view.state.doc.content.size,
+            view.state.schema.node("paragraph", null, view.state.schema.text(before))
+          )
+        );
+        const end = view.state.doc.content.size - 1;
+        view.someProp("handleTextInput", (input) =>
+          input(view, end, end, "$", () => view.state.tr.insertText("$", end))
+        );
+        expect(formulas(view.state.doc)).toEqual([...expected]);
+      }
+    },
+    { blockSchema: stagedSchema }
+  );
 });

@@ -175,6 +175,9 @@ Native display math serializes with dollar fences longer than any dollar run in 
 Stored `code_block(language=math)` keeps its code-fence spelling, so mixed documents retain both node kinds through saves.
 Reference decoration leaves formula source untouched, and streamed prose retains unchanged formula previews.
 CLI replacements inside a display formula write literal source, not Markdown.
+Links, strong, emphasis and other text marks remain around inline formulas through saves; raw formula text itself stays unmarked.
+The collaborative binding stores surrounding marks only on `math_inline` elements, leaving existing inline leaves unchanged.
+Indented display fences and tight list items follow the browser parser's fenced-block rules.
 
 `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_CREATE_STAGED=1` enables the server's staged writers.
 The same pair at **build time** produces a test-only dashboard that enables math imports and typing, and draws legacy stored `code_block(language=math)` nodes as formulas.
@@ -222,6 +225,7 @@ The original document upload's disposition and `/markdown/round-trip` response m
 The check also uploads the accepted canonical spelling, compares the stored text and all four surfaces' drawn paragraphs/code, and proves that neither dashboard fetches KaTeX.
 The source check uses the ordinary dashboard against a staged server, edits existing math, checks a second browser and reads the saved document through `dispatch doc-read`.
 The staged check reads document, version, comment, ask, message and live-turn formulas, then opens a no-math page in a fresh context.
+The source check also edits a linked formula, reopens it in the peer browser, and verifies updated and removed link/strong marks through real CLI saves.
 CLI output and browser request lists are Playwright attachments under the driver's printed `$TMPDIR/math-evidence-*` directory.
 The shared inputs are `pmdoc/testdata/corpus/math-*.md`; `bun run --cwd packages/envoy/internal/dispatch/pmdoc/gen gen` regenerates both the ordinary fixtures and the staged `math-fixtures.json`.
 The optional `math-speed.e2e.ts` driver runs only in an isolated clock project such as `--project=chromium-alone`, with an explicit `DISPATCH_MATH_TIMING_VARIANT=base` or `math`.
@@ -1491,6 +1495,9 @@ a change to the stress layer. The rows draw the app's font stacks in faces commi
 in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
 `JetBrains Mono` in DejaVu Sans Mono. A reading fails if any of them does not load. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
+KaTeX's lazy stylesheet supplies its own bundled faces instead of a host fallback.
+The font-stack invariant verifies each emitted KaTeX font against the locked package's bytes and decodes every face before accepting its family.
+This check loads those faces only in its isolated instrument page; no-math application pages still request none.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
 case, and holds the instrument to reporting the one and not the other.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at

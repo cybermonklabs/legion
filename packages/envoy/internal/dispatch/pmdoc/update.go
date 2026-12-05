@@ -258,6 +258,17 @@ var liveNulls = map[string]map[string]any{
 
 func liveAttrs(node *Node) Attrs {
 	var attrs Attrs
+	if node.Type == "math_inline" && len(node.Marks) != 0 {
+		attrs = make(Attrs, len(node.Attrs))
+		for key, value := range node.Attrs {
+			attrs[key] = value
+		}
+		encoded := marksToAttributes(node.Marks)
+		for key, value := range encoded {
+			encoded[key] = map[string]any(value.(crdt.Attributes))
+		}
+		attrs[mathMarksAttr] = map[string]any(encoded)
+	}
 	for name, value := range liveNulls[node.Type] {
 		if node.Attrs[name] != nil {
 			continue
@@ -373,7 +384,17 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 // as it walks them, rather than building that slice at each level of the tree, and allocates
 // nothing of its own.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
-	if element.NodeName != node.Type || !attrsEqual(treeAttrs(element.NodeName, element.GetAttributeValues()), node.Attrs) {
+	if element.NodeName != node.Type {
+		return false
+	}
+	attrs := element.GetAttributeValues()
+	if node.Type == "math_inline" {
+		encoded, err := attrsFromY(attrs[mathMarksAttr])
+		if err != nil || !equalYMarks(crdt.Attributes(encoded), node.Marks) {
+			return false
+		}
+	}
+	if !attrsEqual(treeAttrs(element.NodeName, attrs), node.Attrs) {
 		return false
 	}
 	ychildren := element.Children()

@@ -279,7 +279,8 @@
           ]
         }
       ]
-    }
+    },
+    "yjs_update_v1_b64": "AVwBAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwABAAYEAAEBCEhlYWRpbmcghwEBAwttYXRoX2lubGluZQcAAQoGBAABCwN4XzEoAAEAAmlkAXcAKAABAAVsZXZlbAF9ASgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwpibG9ja3F1b3RlBwABEgMJcGFyYWdyYXBoBwABEwYEAAEUCEZvcm11bGEghwEUAwttYXRoX2lubGluZQcAAR0GBAABHgNhK2KHAR0GBAABIgEuKAABEwdibG9ja0lkAXcIYi0wMDAwMDOHARMDCm1hdGhfYmxvY2sHAAElBgQAASYLeF97cmF3fSAqIHkoAAElB2Jsb2NrSWQBdwhiLTAwMDAwNCgAARIHYmxvY2tJZAF3CGItMDAwMDAyhwESAwtidWxsZXRfbGlzdAcAATQDCWxpc3RfaXRlbQcAATUDCXBhcmFncmFwaAcAATYGBAABNwhGb3JtdWxhIIcBNwMLbWF0aF9pbmxpbmUHAAFABgQAAUEDYytkhwFABgQAAUUBLigAATYHYmxvY2tJZAF3CGItMDAwMDA3hwE2AwptYXRoX2Jsb2NrBwABSAYEAAFJC1xmcmFje3h9e3l9KAABSAdibG9ja0lkAXcIYi0wMDAwMDgoAAE1BWxhYmVsAXcD4oCiKAABNQhsaXN0VHlwZQF3BmJ1bGxldCgAATUGc3ByZWFkAXgoAAE1B2Jsb2NrSWQBdwhiLTAwMDAwNigAATQGc3ByZWFkAXkoAAE0B2Jsb2NrSWQBdwhiLTAwMDAwNYcBNAMFdGFibGUHAAFcAxB0YWJsZV9oZWFkZXJfcm93BwABXQMMdGFibGVfaGVhZGVyBwABXgMJcGFyYWdyYXBoBwABXwYEAAFgB0Zvcm11bGEoAAFfB2Jsb2NrSWQBdwhiLTAwMDAxMigAAV4HY29sc3BhbgF9ASgAAV4Hcm93c3BhbgF9ASgAAV4HYmxvY2tJZAF3CGItMDAwMDExhwFeAwx0YWJsZV9oZWFkZXIHAAFsAwlwYXJhZ3JhcGgHAAFtBgQAAW4EVGV4dCgAAW0HYmxvY2tJZAF3CGItMDAwMDE0KAABbAdjb2xzcGFuAX0BKAABbAdyb3dzcGFuAX0BKAABbAdibG9ja0lkAXcIYi0wMDAwMTMoAAFdB2Jsb2NrSWQBdwhiLTAwMDAxMIcBXQMJdGFibGVfcm93BwABeAMKdGFibGVfY2VsbAcAAXkDCXBhcmFncmFwaAcAAXoDC21hdGhfaW5saW5lBwABewYEAAF8A2FfYigAAXoHYmxvY2tJZAF3CGItMDAwMDE3KAABeQdjb2xzcGFuAX0BKAABeQdyb3dzcGFuAX0BKAABeQdibG9ja0lkAXcIYi0wMDAwMTaHAXkDCnRhYmxlX2NlbGwHAAGEAQMJcGFyYWdyYXBoBwABhQEGBAABhgEEa2VwdCgAAYUBB2Jsb2NrSWQBdwhiLTAwMDAxOSgAAYQBB2NvbHNwYW4BfQEoAAGEAQdyb3dzcGFuAX0BKAABhAEHYmxvY2tJZAF3CGItMDAwMDE4KAABeAdibG9ja0lkAXcIYi0wMDAwMTUoAAFcB2Jsb2NrSWQBdwhiLTAwMDAwOYcBXAMHY2FsbG91dAcAAZEBAwptYXRoX2Jsb2NrBwABkgEGBAABkwEDeF4yKAABkgEHYmxvY2tJZAF3CGItMDAwMDIxKAABkQEEa2luZAF3BG5vdGUoAAGRAQV0aXRsZQF3ACgAAZEBB2Jsb2NrSWQBdwhiLTAwMDAyMAA="
   },
   {
     "name": "math-dollars",
@@ -580,7 +581,8 @@
           ]
         }
       ]
-    }
+    },
+    "yjs_update_v1_b64": "AWQBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEjSXQgY29zdHMgJDExMCBhIG1vbnRoIGFuZCAkMjAgbW9yZS4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABJgYEAAEnIk5vIG9wZW5lciAkIHgkIGFuZCBubyBjbG9zZXIgJHggJC4oAAEmB2Jsb2NrSWQBdwhiLTAwMDAwMocBJgMJcGFyYWdyYXBoBwABSwYEAAFMG05vIGNsb3NlIGJlZm9yZSBkaWdpdCAkeCQyLigAAUsHYmxvY2tJZAF3CGItMDAwMDAzhwFLAwlwYXJhZ3JhcGgHAAFpBgQAAWocRXNjYXBlZCAkeCQgYW5kIGxpdGVyYWwgJDIwLigAAWkHYmxvY2tJZAF3CGItMDAwMDA0hwFpAwlwYXJhZ3JhcGgHAAGIAQYEAAGJAQ1Ud28gZm9ybXVsYXMghwGJAQMLbWF0aF9pbmxpbmUHAAGXAQYEAAGYAQNhXzGHAZcBBgQAAZwBBiB0aGVuIIcBnAEDC21hdGhfaW5saW5lBwABowEGBAABpAEFYl57Mn2HAaMBBgQAAaoBAS4oAAGIAQdibG9ja0lkAXcIYi0wMDAwMDWHAYgBAwlwYXJhZ3JhcGgHAAGtAQYEAAGuAQ1QdW5jdHVhdGlvbiAohwGuAQMLbWF0aF9pbmxpbmUHAAG8AQYEAAG9AQF4hwG8AQYEAAG/AQcpLCBhbmQghwG/AQMLbWF0aF9pbmxpbmUHAAHHAQYEAAHIAQE1hwHHAQYEAAHKAQkgZG9sbGFycy4oAAGtAQdibG9ja0lkAXcIYi0wMDAwMDaHAa0BAwlwYXJhZ3JhcGgHAAHVAQYEAAHWAQxCYWNrc2xhc2hlcyCHAdYBAwttYXRoX2lubGluZQcAAeMBBgQAAeQBFFxhbHBoYStce2FfYipjXH0rXCQ1hwHjAQYEAAH5AQogc3RheSByYXcuKAAB1QEHYmxvY2tJZAF3CGItMDAwMDA3hwHVAQMJcGFyYWdyYXBoBwABhQIGBAABhgImSW5saW5lIGRvdWJsZSBkb2xsYXJzICQkeCQkIHN0YXkgdGV4dC4oAAGFAgdibG9ja0lkAXcIYi0wMDAwMDiHAYUCAwlwYXJhZ3JhcGgHAAGuAgYEAAGvAgVDb2RlIIYBtAIKaW5saW5lQ29kZQJ7fYQBtQIFJGFfYiSGAboCCmlubGluZUNvZGUEbnVsbIQBuwIFIGFuZCCGAcACCmlubGluZUNvZGUCe32EAcECBSRhYGIkhgHGAgppbmxpbmVDb2RlBG51bGyEAccCCyBzdGF5IGNvZGUuKAABrgIHYmxvY2tJZAF3CGItMDAwMDA5hwGuAgMKbWF0aF9ibG9jawcAAdQCBgQAAdUCCHhfMQoKeF8yKAAB1AIHYmxvY2tJZAF3CGItMDAwMDEwhwHUAgMKbWF0aF9ibG9jawcAAd8CBgQAAeACElxzdW1fe2k9MX1ee259IGFfaSgAAd8CB2Jsb2NrSWQBdwhiLTAwMDAxMYcB3wIDCXBhcmFncmFwaAcAAfQCBgQAAfUCJkxvbmcgY2xvc2VyIGxlYXZlcyB0aGlzIHByb3NlIG91dHNpZGUuKAAB9AIHYmxvY2tJZAF3CGItMDAwMDEyhwH0AgMKYmxvY2txdW90ZQcAAZ0DAwptYXRoX2Jsb2NrBwABngMGBAABnwMFeF57Mn0oAAGeAwdibG9ja0lkAXcIYi0wMDAwMTSHAZ4DAwlwYXJhZ3JhcGgHAAGmAwYEAAGnAxhRdW90ZWQgcHJvc2UgYWZ0ZXIgbWF0aC4oAAGmAwdibG9ja0lkAXcIYi0wMDAwMTUoAAGdAwdibG9ja0lkAXcIYi0wMDAwMTOHAZ0DAwlwYXJhZ3JhcGgHAAHCAwYEAAHDAxxBbiBlc2NhcGVkIGJhY2tzbGFzaCBiZWZvcmUghwHDAwMLbWF0aF9pbmxpbmUHAAHgAwYEAAHhAwF4hwHgAwYEAAHjAywgYW5kIFVuaWNvZGUgd2hpdGVzcGFjZSAkwqB4JCBzdGF5IGRpc3RpbmN0LigAAcIDB2Jsb2NrSWQBdwhiLTAwMDAxNgA="
   },
   {
     "name": "math-fences",
@@ -625,7 +627,8 @@
           ]
         }
       ]
-    }
+    },
+    "yjs_update_v1_b64": "AQwBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEcTmF0aXZlIGRlbGltaXRlciBib3VuZGFyaWVzLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwptYXRoX2Jsb2NrBwABHwYEAAEgK1x0ZXh0e2Nvc3QgXCQ1fSthJCRiCiQkJApce3hfeSp6XH0KJCQkJAplbmQoAAEfB2Jsb2NrSWQBdwhiLTAwMDAwMocBHwMJcGFyYWdyYXBoBwABTQYEAAFOG0FmdGVyIGRlbGltaXRlciBib3VuZGFyaWVzLigAAU0HYmxvY2tJZAF3CGItMDAwMDAzAA=="
   },
   {
     "name": "math-forms",
@@ -782,7 +785,8 @@
           ]
         }
       ]
-    }
+    },
+    "yjs_update_v1_b64": "ATMBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQERTWF0aCBmb3JtcyBiZWdpbi4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFAYEAAEVB0lubGluZSCHARUDC21hdGhfaW5saW5lBwABHQYEAAEeHFxmcmFje2FfMX17Yl57Mn19K1x0ZXh0e2EqYn2HAR0GBAABOxcgcmVtYWlucyBiZXR3ZWVuIHByb3NlLigAARQHYmxvY2tJZAF3CGItMDAwMDAyhwEUAwptYXRoX2Jsb2NrBwABVAYEAAFVI1xzdW1fe2k9MX1ee259IGkgPSBcZnJhY3tuKG4rMSl9ezJ9KAABVAdibG9ja0lkAXcIYi0wMDAwMDOHAVQDCm1hdGhfYmxvY2sHAAF6BgQAAXs8XGJlZ2lue2FsaWduZWR9CnhfMSAmPSBhXnsyfSBcXAp4XzIgJj0gXHtiKmNcfQpcZW5ke2FsaWduZWR9KAABegdibG9ja0lkAXcIYi0wMDAwMDSHAXoDCXBhcmFncmFwaAcAAbkBBgQAAboBCEludmFsaWQghwG6AQMLbWF0aF9pbmxpbmUHAAHDAQYEAAHEAQ5cZnJhY3ticm9rZW59e4cBwwEGBAAB0wENIHN0YXlzIGxvY2FsLigAAbkBB2Jsb2NrSWQBdwhiLTAwMDAwNYcBuQEDCXBhcmFncmFwaAcAAeIBBgQAAeMBI0l0IGNvc3RzICQxMTAgYSBtb250aCBhbmQgJDIwIG1vcmUuKAAB4gEHYmxvY2tJZAF3CGItMDAwMDA2hwHiAQMJcGFyYWdyYXBoBwABiAIGBAABiQIcRXNjYXBlZCAkIGlzIGEgZG9sbGFyLiBDb2RlIIYBpQIKaW5saW5lQ29kZQJ7fYQBpgIFJHhfeSSGAasCCmlubGluZUNvZGUEbnVsbIQBrAIMIHN0YXlzIGNvZGUuKAABiAIHYmxvY2tJZAF3CGItMDAwMDA3hwGIAgMKY29kZV9ibG9jawcAAboCBgQAAbsCJyRvcmRpbmFyeSQgYW5kIFxiYWNrc2xhc2hfe3Jhd30gKnN0YXJzKigAAboCCGxhbmd1YWdlAXcEdGV4dCgAAboCB2Jsb2NrSWQBdwhiLTAwMDAwOIcBugIDCXBhcmFncmFwaAcAAeUCBgQAAeYCD01hdGggZm9ybXMgZW5kLigAAeUCB2Jsb2NrSWQBdwhiLTAwMDAwOQA="
   },
   {
     "name": "math-lookahead",
@@ -976,7 +980,530 @@
           ]
         }
       ]
-    }
+    },
+    "yjs_update_v1_b64": "AT0BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEfRmFpbGVkIGxvb2thaGVhZCAkYSAkYSAkYSB0aGVuIIcBAQMLbWF0aF9pbmxpbmUHAAEhBgQAASIDeF8yhwEhBgQAASYSIG9uIHRoZSBuZXh0IGxpbmUuKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAAToGBAABOxxGYWlsZWQgZXNjYXBlZCBsb29rYWhlYWQgJGEghwE7AwloYXJkYnJlYWsoAAFYCGlzSW5saW5lAXmHAVgGBAABWgV0aGVuIIcBWgMLbWF0aF9pbmxpbmUHAAFgBgQAAWEDeV8zhwFgBgQAAWUSIG9uIHRoZSBuZXh0IGxpbmUuKAABOgdibG9ja0lkAXcIYi0wMDAwMDKHAToDBXRhYmxlBwABeQMQdGFibGVfaGVhZGVyX3JvdwcAAXoDDHRhYmxlX2hlYWRlcgcAAXsDCXBhcmFncmFwaAcAAXwGBAABfRBGYWlsZWQgbG9va2FoZWFkKAABfAdibG9ja0lkAXcIYi0wMDAwMDYoAAF7B2NvbHNwYW4BfQEoAAF7B3Jvd3NwYW4BfQEoAAF7B2Jsb2NrSWQBdwhiLTAwMDAwNYcBewMMdGFibGVfaGVhZGVyBwABkgEDCXBhcmFncmFwaAcAAZMBBgQAAZQBDVZhbGlkIGZvcm11bGEoAAGTAQdibG9ja0lkAXcIYi0wMDAwMDgoAAGSAQdjb2xzcGFuAX0BKAABkgEHcm93c3BhbgF9ASgAAZIBB2Jsb2NrSWQBdwhiLTAwMDAwNygAAXoHYmxvY2tJZAF3CGItMDAwMDA0hwF6Awl0YWJsZV9yb3cHAAGnAQMKdGFibGVfY2VsbAcAAagBAwlwYXJhZ3JhcGgHAAGpAQYEAAGqAQUkYSAkYSgAAakBB2Jsb2NrSWQBdwhiLTAwMDAxMSgAAagBB2NvbHNwYW4BfQEoAAGoAQdyb3dzcGFuAX0BKAABqAEHYmxvY2tJZAF3CGItMDAwMDEwhwGoAQMKdGFibGVfY2VsbAcAAbQBAwlwYXJhZ3JhcGgHAAG1AQMLbWF0aF9pbmxpbmUHAAG2AQYEAAG3AQN6XzQoAAG1AQdibG9ja0lkAXcIYi0wMDAwMTMoAAG0AQdjb2xzcGFuAX0BKAABtAEHcm93c3BhbgF9ASgAAbQBB2Jsb2NrSWQBdwhiLTAwMDAxMigAAacBB2Jsb2NrSWQBdwhiLTAwMDAwOSgAAXkHYmxvY2tJZAF3CGItMDAwMDAzAA=="
+  },
+  {
+    "name": "math-marks",
+    "markdown": "Link [$x$](https://example.com/a) end.\n\nLink [see $x$ now](https://example.com/a) end.\n\n**strong $y$** and *emphasis $z$* and ~~strike $w$~~.\n\n[**strong $a_b$** and $c+d$](https://example.com/marked).\n\nInline code `$not_math$` stays code.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Link "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ],
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " end."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Link "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/a",
+                    "title": null
+                  }
+                }
+              ],
+              "text": "see "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ],
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/a",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/a",
+                    "title": null
+                  }
+                }
+              ],
+              "text": " now"
+            },
+            {
+              "type": "text",
+              "text": " end."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "strong "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "y"
+                }
+              ],
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "emphasis "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "z"
+                }
+              ],
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ],
+              "text": "strike "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "w"
+                }
+              ],
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/marked",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "strong "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a_b"
+                }
+              ],
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/marked",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/marked",
+                    "title": null
+                  }
+                }
+              ],
+              "text": " and "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "c+d"
+                }
+              ],
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/marked",
+                    "title": null
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Inline code "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ],
+              "text": "$not_math$"
+            },
+            {
+              "type": "text",
+              "text": " stays code."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AVYBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFTGluayCHAQEDC21hdGhfaW5saW5lBwABBwYEAAEIAXgoAAEHDF9fbWF0aF9tYXJrcwF2AQRsaW5rdgIEaHJlZncVaHR0cHM6Ly9leGFtcGxlLmNvbS9hBXRpdGxlfocBBwYEAAELBSBlbmQuKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAARIGBAABEwVMaW5rIIYBGARsaW5rLXsiaHJlZiI6Imh0dHBzOi8vZXhhbXBsZS5jb20vYSIsInRpdGxlIjpudWxsfYQBGQRzZWUghgEdBGxpbmsEbnVsbIcBEwMLbWF0aF9pbmxpbmUHAAEfBgQAASABeCgAAR8MX19tYXRoX21hcmtzAXYBBGxpbmt2AgRocmVmdxVodHRwczovL2V4YW1wbGUuY29tL2EFdGl0bGV+hwEfBgYAASMEbGluay17ImhyZWYiOiJodHRwczovL2V4YW1wbGUuY29tL2EiLCJ0aXRsZSI6bnVsbH2EASQEIG5vd4YBKARsaW5rBG51bGyEASkFIGVuZC4oAAESB2Jsb2NrSWQBdwhiLTAwMDAwMocBEgMJcGFyYWdyYXBoBwABMAYGAAExBnN0cm9uZw57Im1hcmtlciI6IioifYQBMgdzdHJvbmcghgE5BnN0cm9uZwRudWxshwExAwttYXRoX2lubGluZQcAATsGBAABPAF5KAABOwxfX21hdGhfbWFya3MBdgEGc3Ryb25ndgEGbWFya2VydwEqhwE7BgQAAT8FIGFuZCCGAUQIZW1waGFzaXMOeyJtYXJrZXIiOiIqIn2EAUUJZW1waGFzaXMghgFOCGVtcGhhc2lzBG51bGyHAT8DC21hdGhfaW5saW5lBwABUAYEAAFRAXooAAFQDF9fbWF0aF9tYXJrcwF2AQhlbXBoYXNpc3YBBm1hcmtlcncBKocBUAYEAAFUBSBhbmQghgFZDnN0cmlrZV90aHJvdWdoAnt9hAFaB3N0cmlrZSCGAWEOc3RyaWtlX3Rocm91Z2gEbnVsbIcBVAMLbWF0aF9pbmxpbmUHAAFjBgQAAWQBdygAAWMMX19tYXRoX21hcmtzAXYBDnN0cmlrZV90aHJvdWdodgCHAWMGBAABZwEuKAABMAdibG9ja0lkAXcIYi0wMDAwMDOHATADCXBhcmFncmFwaAcAAWoGBgABawRsaW5rMnsiaHJlZiI6Imh0dHBzOi8vZXhhbXBsZS5jb20vbWFya2VkIiwidGl0bGUiOm51bGx9hgFsBnN0cm9uZw57Im1hcmtlciI6IioifYQBbQdzdHJvbmcghgF0BGxpbmsEbnVsbIYBdQZzdHJvbmcEbnVsbIcBawMLbWF0aF9pbmxpbmUHAAF3BgQAAXgDYV9iKAABdwxfX21hdGhfbWFya3MBdgIEbGlua3YCBGhyZWZ3Gmh0dHBzOi8vZXhhbXBsZS5jb20vbWFya2VkBXRpdGxlfgZzdHJvbmd2AQZtYXJrZXJ3ASqHAXcGBgABfQRsaW5rMnsiaHJlZiI6Imh0dHBzOi8vZXhhbXBsZS5jb20vbWFya2VkIiwidGl0bGUiOm51bGx9hAF+BSBhbmQghgGDAQRsaW5rBG51bGyHAX0DC21hdGhfaW5saW5lBwABhQEGBAABhgEDYytkKAABhQEMX19tYXRoX21hcmtzAXYBBGxpbmt2AgRocmVmdxpodHRwczovL2V4YW1wbGUuY29tL21hcmtlZAV0aXRsZX6HAYUBBgQAAYsBAS4oAAFqB2Jsb2NrSWQBdwhiLTAwMDAwNIcBagMJcGFyYWdyYXBoBwABjgEGBAABjwEMSW5saW5lIGNvZGUghgGbAQppbmxpbmVDb2RlAnt9hAGcAQokbm90X21hdGgkhgGmAQppbmxpbmVDb2RlBG51bGyEAacBDCBzdGF5cyBjb2RlLigAAY4BB2Jsb2NrSWQBdwhiLTAwMDAwNQA="
+  },
+  {
+    "name": "math-parity",
+    "markdown": "- Item\n  $$\n  a\n  $$\n- Next $b$\n\n1. Ordered\n   ```math\n   c\n   ```\n\n  $$\n  x + y\n  $$\n\n   $$\n z_1\n    w_2\n   $$\n\n  $$\n\tz_2\n  $$\n\nAlt ![$y$](https://example.com/i.png) and ![a $y$ b](https://example.com/j.png).\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Item"
+                    }
+                  ]
+                },
+                {
+                  "type": "math_block",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000005"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Next "
+                    },
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "b"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000008"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000009"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Ordered"
+                    }
+                  ]
+                },
+                {
+                  "type": "math_block",
+                  "attrs": {
+                    "blockId": "b-000010"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "c"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x + y"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000012"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "z_1\n w_2"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000013"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "  z_2"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000014"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Alt "
+            },
+            {
+              "type": "image",
+              "attrs": {
+                "src": "https://example.com/i.png",
+                "alt": "y",
+                "title": null
+              }
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "image",
+              "attrs": {
+                "src": "https://example.com/j.png",
+                "alt": "a y b",
+                "title": null
+              }
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AUcBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwRJdGVtKAABAgdibG9ja0lkAXcIYi0wMDAwMDOHAQIDCm1hdGhfYmxvY2sHAAEJBgQAAQoBYSgAAQkHYmxvY2tJZAF3CGItMDAwMDA0KAABAQVsYWJlbAF3A+KAoigAAQEIbGlzdFR5cGUBdwZidWxsZXQoAAEBBnNwcmVhZAF5KAABAQdibG9ja0lkAXcIYi0wMDAwMDKHAQEDCWxpc3RfaXRlbQcAAREDCXBhcmFncmFwaAcAARIGBAABEwVOZXh0IIcBEwMLbWF0aF9pbmxpbmUHAAEZBgQAARoBYigAARIHYmxvY2tJZAF3CGItMDAwMDA2KAABEQVsYWJlbAF3A+KAoigAAREIbGlzdFR5cGUBdwZidWxsZXQoAAERBnNwcmVhZAF5KAABEQdibG9ja0lkAXcIYi0wMDAwMDUoAAEABnNwcmVhZAF5KAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADDG9yZGVyZWRfbGlzdAcAASMDCWxpc3RfaXRlbQcAASQDCXBhcmFncmFwaAcAASUGBAABJgdPcmRlcmVkKAABJQdibG9ja0lkAXcIYi0wMDAwMDmHASUDCm1hdGhfYmxvY2sHAAEvBgQAATABYygAAS8HYmxvY2tJZAF3CGItMDAwMDEwKAABJAVsYWJlbAF3A+KAoigAASQIbGlzdFR5cGUBdwZidWxsZXQoAAEkBnNwcmVhZAF5KAABJAdibG9ja0lkAXcIYi0wMDAwMDgoAAEjBW9yZGVyAX0BKAABIwZzcHJlYWQBeSgAASMHYmxvY2tJZAF3CGItMDAwMDA3hwEjAwptYXRoX2Jsb2NrBwABOgYEAAE7BXggKyB5KAABOgdibG9ja0lkAXcIYi0wMDAwMTGHAToDCm1hdGhfYmxvY2sHAAFCBgQAAUMIel8xCiB3XzIoAAFCB2Jsb2NrSWQBdwhiLTAwMDAxMocBQgMKbWF0aF9ibG9jawcAAU0GBAABTgUgIHpfMigAAU0HYmxvY2tJZAF3CGItMDAwMDEzhwFNAwlwYXJhZ3JhcGgHAAFVBgQAAVYEQWx0IIcBVgMFaW1hZ2UoAAFbA3NyYwF3GWh0dHBzOi8vZXhhbXBsZS5jb20vaS5wbmcoAAFbA2FsdAF3AXmHAVsGBAABXgUgYW5kIIcBXgMFaW1hZ2UoAAFkA3NyYwF3GWh0dHBzOi8vZXhhbXBsZS5jb20vai5wbmcoAAFkA2FsdAF3BWEgeSBihwFkBgQAAWcBLigAAVUHYmxvY2tJZAF3CGItMDAwMDE0AA=="
   },
   {
     "name": "math-release",
@@ -1120,6 +1647,7 @@
           ]
         }
       ]
-    }
+    },
+    "yjs_update_v1_b64": "AS4BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQERTWF0aCBmb3JtcyBiZWdpbi4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFAYEAAEVB0lubGluZSCHARUDC21hdGhfaW5saW5lBwABHQYEAAEeEGVee2lccGl9ICsgMSA9IDCHAR0GBAABLxcgcmVtYWlucyBiZXR3ZWVuIHByb3NlLigAARQHYmxvY2tJZAF3CGItMDAwMDAyhwEUAwptYXRoX2Jsb2NrBwABSAYEAAFJElxzdW1fe2k9MX1ee259IGFfaSgAAUgHYmxvY2tJZAF3CGItMDAwMDAzhwFIAwptYXRoX2Jsb2NrBwABXQYEAAFeElxpbnRfMF4xIHheMiBcLCBkeCgAAV0HYmxvY2tJZAF3CGItMDAwMDA0hwFdAwlwYXJhZ3JhcGgHAAFyBgQAAXMISW52YWxpZCCHAXMDC21hdGhfaW5saW5lBwABfAYEAAF9ClxmcmFjezF9ezKHAXwGBAABiAENIHN0YXlzIGxvY2FsLigAAXIHYmxvY2tJZAF3CGItMDAwMDA1hwFyAwlwYXJhZ3JhcGgHAAGXAQYEAAGYASNJdCBjb3N0cyAkMTEwIGEgbW9udGggYW5kICQyMCBtb3JlLigAAZcBB2Jsb2NrSWQBdwhiLTAwMDAwNocBlwEDCXBhcmFncmFwaAcAAb0BBgQAAb4BHEVzY2FwZWQgJDUgaXMgYSBwcmljZS4gQ29kZSCGAdoBCmlubGluZUNvZGUCe32EAdsBBSR4X3kkhgHgAQppbmxpbmVDb2RlBG51bGyEAeEBDCBzdGF5cyBjb2RlLigAAb0BB2Jsb2NrSWQBdwhiLTAwMDAwN4cBvQEDCXBhcmFncmFwaAcAAe8BBgQAAfABD01hdGggZm9ybXMgZW5kLigAAe8BB2Jsb2NrSWQBdwhiLTAwMDAwOAA="
   }
 ]

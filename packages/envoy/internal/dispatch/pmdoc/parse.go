@@ -1281,6 +1281,8 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 		switch child.Type {
 		case "text":
 			text.WriteString(child.Text)
+		case "math_inline":
+			text.WriteString(mathSource(child))
 		case "image":
 			nested, _ := child.Attrs["alt"].(string)
 			text.WriteString(nested)
@@ -1338,7 +1340,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
 		switch current := child.(type) {
 		case *mathInline:
-			children = append(children, &Node{Type: "math_inline", Children: mathText(current.value)})
+			children = append(children, &Node{Type: "math_inline", Marks: slices.Clone(active), Children: mathText(current.value)})
 		case *ast.Text:
 			// Goldmark's text stops before its line's ending, so only what the break trims is taken
 			// off, and off the text as written: a reference to a line feed or a space before the

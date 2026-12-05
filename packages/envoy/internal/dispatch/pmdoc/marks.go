@@ -71,9 +71,9 @@ var renderedMarkTypes = map[string]bool{
 // writtenMarks is the marks a node's text is written under: its visible marks, less a bare URL's
 // link, which the parser links again on its own, or an autolink's, which its angle brackets write
 // (isAngleURLLink), and less a www link's where the spelling writes it bare (wwwBare,
-// isBareWWWLink). A node that is not text is written under none.
+// isBareWWWLink). Inline math carries its surrounding marks too; other nontext nodes carry none.
 func writtenMarks(node *Node, escapePipes, wwwBare bool) []Mark {
-	if node.Type != "text" {
+	if node.Type != "text" && node.Type != "math_inline" {
 		return nil
 	}
 	marks := visibleMarks(node.Marks)

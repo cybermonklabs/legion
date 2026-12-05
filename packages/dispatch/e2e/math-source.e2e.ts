@@ -1,3 +1,5 @@
+/** Two real browser clients edit the same stored document and the actual CLI reads its bytes.
+ *  A recording cannot apply or persist either browser's source edits. */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +12,7 @@ import { asUser } from "./users";
 
 const forms = fixture("math-release");
 const source = "e^{i\\pi} + 1 = 0";
+const marked = "[see $x_{linked}$ now](https://example.com/a) and **strong $y_{bold}$**.";
 
 test.skip(process.env.DISPATCH_TEST_CREATE_STAGED !== "1", "requires the staged math server");
 
@@ -21,7 +24,7 @@ test("prose edits keep formula bytes and math source edits reach a second browse
   const issue = await createIssue({
     project: "CORE",
     title: "Math collaboration",
-    spec: forms.markdown,
+    spec: `${forms.markdown}\n${marked}\n`,
   });
   const home = mkdtempSync(join(tmpdir(), "math-source-cli-"));
   const alice = await asUser(browser, "alice");
@@ -96,6 +99,62 @@ test("prose edits keep formula bytes and math source edits reach a second browse
     expect(read.stdout.startsWith(expected)).toBe(true);
     await testInfo.attach("stored-math-cli.txt", {
       body: edit.stdout + edit.stderr + read.stdout + read.stderr,
+      contentType: "text/plain",
+    });
+    const linked = documentEditor(first).locator('a[href="https://example.com/a"]');
+    await expect(linked).toHaveCount(1);
+    await expect(linked.locator("annotation")).toHaveText("x_{linked}");
+    await expect(documentEditor(second).locator("strong annotation")).toHaveText("y_{bold}");
+    await linked.locator("[data-math-preview]").click();
+    await placeCaret(first, "after", "x_{linked}", linked.locator("[data-math-source]"));
+    await first.keyboard.type("+1");
+    const editedMarked = marked.replace("$x_{linked}$", "$x_{linked}+1$");
+    let saved = expected.replace(marked, editedMarked);
+    await expect
+      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+      .toBe(saved);
+    await second.reload();
+    await expect(documentEditor(second).locator('a[href="https://example.com/a"]')).toHaveCount(1);
+    await expect(
+      documentEditor(second).locator('a[href="https://example.com/a"] annotation')
+    ).toHaveText("x_{linked}+1");
+    await expect(documentEditor(second).locator("strong annotation")).toHaveText("y_{bold}");
+    let previous = editedMarked;
+    for (const replacement of [
+      editedMarked.replace("https://example.com/a", "https://example.com/updated"),
+      "see $x_{linked}+1$ now and strong $y_{bold}$.",
+    ]) {
+      const update = await runDispatch(
+        [
+          "doc-edit",
+          "--issue",
+          issue.key,
+          "--artifact",
+          "spec",
+          "--ops-json",
+          JSON.stringify([{ op: "replace", find: previous, with: replacement }]),
+        ],
+        home
+      );
+      expect(update.code, update.stdout + update.stderr).toBe(0);
+      saved = saved.replace(previous, replacement);
+      await expect
+        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+        .toBe(saved);
+      previous = replacement;
+    }
+    await second.reload();
+    await expect(documentEditor(second)).toContainText("see ");
+    await expect(documentEditor(second).locator('a[href^="https://example.com/"]')).toHaveCount(0);
+    await expect(documentEditor(second).locator("strong [data-math]")).toHaveCount(0);
+    await expect(
+      documentEditor(second).locator("annotation").filter({ hasText: "x_{linked}+1" })
+    ).toHaveText("x_{linked}+1");
+    const finalRead = await runDispatch(["doc-read", "--issue", issue.key], home);
+    expect(finalRead.code, finalRead.stdout + finalRead.stderr).toBe(0);
+    expect(finalRead.stdout.startsWith(saved)).toBe(true);
+    await testInfo.attach("stored-math-marks-cli.txt", {
+      body: finalRead.stdout,
       contentType: "text/plain",
     });
   } finally {

@@ -169,10 +169,13 @@ func validateNode(n *Node, depth int) error {
 			return unknownElement(fmt.Errorf("%w: node %q", ErrSchema, n.Type), n.Type)
 		}
 	}
-	if n.Type != "text" && len(n.Marks) != 0 {
+	if n.Type != "text" && n.Type != "math_inline" && len(n.Marks) != 0 {
 		return fmt.Errorf("%w: node %q cannot have marks", ErrSchema, n.Type)
 	}
 	for _, m := range n.Marks {
+		if n.Type == "math_inline" && m.Type == "inlineCode" {
+			return fmt.Errorf("%w: inline math cannot carry inline code", ErrSchema)
+		}
 		if !manifest.marks[m.Type] {
 			return unknownElement(fmt.Errorf("%w: mark %q", ErrSchema, m.Type), m.Type)
 		}
@@ -242,6 +245,11 @@ func validateNode(n *Node, depth int) error {
 	case "math_inline", "math_block":
 		if !childrenAre(n.Children, "text") {
 			return fmt.Errorf("%w: math requires text children", ErrSchema)
+		}
+		for _, child := range n.Children {
+			if len(child.Marks) != 0 {
+				return fmt.Errorf("%w: math source cannot carry marks", ErrSchema)
+			}
 		}
 	case "frontmatter":
 		if !childrenAre(n.Children, "text") {

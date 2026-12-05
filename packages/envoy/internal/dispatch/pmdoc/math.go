@@ -25,7 +25,7 @@ func (n *mathInline) Dump(source []byte, level int) { ast.DumpHelper(n, source, 
 
 type mathBlock struct {
 	ast.BaseBlock
-	fence int
+	fence, indent int
 }
 
 func (n *mathBlock) Kind() ast.NodeKind            { return kindMathBlock }
@@ -44,6 +44,10 @@ type unclosedMathInline struct {
 }
 
 var mathFenceAttr = []byte("pmdoc-math-fence")
+
+// mathMarksAttr is the math_inline element's surrounding marks in Yjs. Inline leaves keep
+// their existing unmarked encoding; raw formula children are always unmarked text.
+const mathMarksAttr = "__math_marks"
 
 // New Markdown keeps the base grammar until both nodes are creatable. A read-back
 // or replacement of a tree already holding math opts in for that operation only.
@@ -141,7 +145,7 @@ func (mathBlockParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.Context)
 		return nil, parser.NoChildren
 	}
 	reader.AdvanceToEOL()
-	return &mathBlock{fence: len(fence)}, parser.NoChildren
+	return &mathBlock{fence: len(fence), indent: indent}, parser.NoChildren
 }
 func (mathBlockParser) Continue(node ast.Node, reader gmtext.Reader, _ parser.Context) parser.State {
 	line, segment := reader.PeekLine()
@@ -150,6 +154,24 @@ func (mathBlockParser) Continue(node ast.Node, reader gmtext.Reader, _ parser.Co
 	if indent < 4 && len(fence) >= node.(*mathBlock).fence && bytes.Count(fence, []byte("$")) == len(fence) {
 		reader.AdvanceToEOL()
 		return parser.Close
+	}
+	// As with a code fence, remove up to the opening fence's indentation.
+	block := node.(*mathBlock)
+	pos, padding := util.IndentPositionPadding(line, reader.LineOffset(), segment.Padding, block.indent)
+	if pos < 0 {
+		pos = max(0, util.FirstNonSpacePosition(line)) - segment.Padding
+		padding = 0
+	}
+	segment = gmtext.NewSegmentPadding(segment.Start+pos, segment.Stop, padding)
+	if padding != 0 {
+		line, position := reader.Position()
+		offset := reader.LineOffset() + block.indent
+		reader.SetPosition(line, gmtext.NewSegment(position.Start-1, position.Stop))
+		if offset == reader.LineOffset() {
+			segment.Padding = 0
+			segment.Start--
+		}
+		reader.SetPosition(line, position)
 	}
 	node.Lines().Append(segment)
 	reader.AdvanceToEOL()

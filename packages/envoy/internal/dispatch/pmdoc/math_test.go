@@ -1,6 +1,8 @@
 package pmdoc
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -19,6 +21,12 @@ func mathFixtures(t *testing.T) []fixture {
 	var rows []fixture
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		t.Fatal(err)
+	}
+	for index := range rows {
+		rows[index].YjsUpdateV1, err = base64.StdEncoding.DecodeString(rows[index].YjsUpdateV1B64)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	return rows
 }
@@ -322,4 +330,81 @@ func TestMathFailedInlineLookaheadGrowsLinearly(t *testing.T) {
 			return func() (string, error) { return parsed(Parse(markdown)) }
 		},
 	})
+}
+
+func TestMathMarksSurviveBothCRDTWriters(t *testing.T) {
+	for _, fx := range mathFixtures(t) {
+		if fx.Name != "math-marks" {
+			continue
+		}
+		want, err := FromJSON(fx.PMJSON)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := crdt.New(crdt.WithClientID(17))
+		if err := crdt.ApplyUpdateV1(doc, fx.YjsUpdateV1, nil); err != nil {
+			t.Fatal(err)
+		}
+		fragment := doc.GetXmlFragment("prosemirror")
+		for step := range 3 {
+			if step > 0 {
+				Walk(want, func(node *Node) bool {
+					if node.Type == "math_inline" {
+						node.Marks = nil
+						if step == 1 {
+							node.Marks = []Mark{{Type: "link", Attrs: Attrs{"href": "https://example.com/changed", "title": nil}}}
+						}
+					}
+					return true
+				})
+				doc.Transact(func(txn *crdt.Transaction) { err = Update(txn, fragment, want) })
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := Read(fragment)
+			if err != nil || !got.Equal(want) {
+				t.Fatalf("step %d: stored math marks differ: %v", step, err)
+			}
+			back, err := ReadBack(got)
+			if err != nil || !back.Equal(want) {
+				t.Fatalf("step %d: marked math does not read back: %v", step, err)
+			}
+			if decoded := decodeWithYProsemirror(t, crdt.EncodeStateAsUpdateV1(doc, nil)); !decoded.Equal(want) {
+				t.Fatalf("step %d: browser lost updated or removed math marks", step)
+			}
+			before := crdt.EncodeStateAsUpdateV1(doc, nil)
+			doc.Transact(func(txn *crdt.Transaction) { err = Update(txn, fragment, want) })
+			if err != nil || !bytes.Equal(before, crdt.EncodeStateAsUpdateV1(doc, nil)) {
+				t.Fatalf("step %d: unchanged math rewrote storage: %v", step, err)
+			}
+		}
+		return
+	}
+	t.Fatal("shared marked math fixture missing")
+}
+
+func TestMathMarksKeepRequiredLinkSpellingAndRejectCode(t *testing.T) {
+	restore := CreateStagedForTest()
+	defer restore()
+	for _, markdown := range []string{
+		"Link [$x$](https://example.com/a) end.\n",
+		"Link [see $x$ now](https://example.com/a) end.\n",
+		"**strong $y$**\n",
+		"*emphasis $z$*\n",
+		"~~strike $w$~~\n",
+	} {
+		doc, err := ParseForWrite(markdown, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rendered, err := Render(doc)
+		if err != nil || rendered != markdown {
+			t.Fatalf("marked math %q rendered %q: %v", markdown, rendered, err)
+		}
+	}
+	node := &Node{Type: "math_inline", Marks: []Mark{{Type: "inlineCode"}}, Children: mathText("x")}
+	if err := node.Validate(); !errors.Is(err, ErrSchema) {
+		t.Fatalf("inline code around math is not refused: %v", err)
+	}
 }

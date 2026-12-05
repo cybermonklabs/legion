@@ -34,3 +34,10 @@ Each patch changes both `lib/` and `dev/lib/`, because Vite resolves the `develo
 `tests/heavy-bodies.test.ts` and `tests/nested-directive.test.ts` hold two of the patches, reading CPU time through `tests/cpu-time.ts`.
 The `micromark` patch holds the lazy shapes (`a quote then lines carrying no marker`, `a list item then lines carrying no marker`), and the `micromark-core-commonmark` patch the bracket shapes (`a run of 15,000 brackets and as many closers`, `a typed fence whose label opens a run of brackets`).
 No test holds the other two patches, and a quadratic parse of a shape no row holds is caught by nothing.
+
+## Inline math collaboration
+
+The root `y-prosemirror@1.3.7` patch stores surrounding marks on `math_inline` elements as `__math_marks`, using the binding's existing mark-attribute encoding.
+Its ESM and CommonJS readers, writers and JSON decoder agree with `pmdoc`'s element encoding.
+Unmarked math writes no extra key, and every other element keeps its earlier encoding.
+Raw formula text remains unmarked; links and other text marks wrap the formula node instead.

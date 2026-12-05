@@ -62312,6 +62312,474 @@
     }
   },
   {
+    "name": "math-marks",
+    "markdown": "Link [$x$](https://example.com/a) end.\n\nLink [see $x$ now](https://example.com/a) end.\n\n**strong $y$** and *emphasis $z$* and ~~strike $w$~~.\n\n[**strong $a_b$** and $c+d$](https://example.com/marked).\n\nInline code `$not_math$` stays code.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Link "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/a",
+                    "title": null
+                  }
+                }
+              ],
+              "text": "$x$"
+            },
+            {
+              "type": "text",
+              "text": " end."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Link "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/a",
+                    "title": null
+                  }
+                }
+              ],
+              "text": "see $x$ now"
+            },
+            {
+              "type": "text",
+              "text": " end."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "strong $y$"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "emphasis $z$"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ],
+              "text": "strike $w$"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/marked",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "strong $a_b$"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/marked",
+                    "title": null
+                  }
+                }
+              ],
+              "text": " and $c+d$"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Inline code "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ],
+              "text": "$not_math$"
+            },
+            {
+              "type": "text",
+              "text": " stays code."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ATMBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFTGluayCGAQYEbGluay17ImhyZWYiOiJodHRwczovL2V4YW1wbGUuY29tL2EiLCJ0aXRsZSI6bnVsbH2EAQcDJHgkhgEKBGxpbmsEbnVsbIQBCwUgZW5kLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAESBgQAARMFTGluayCGARgEbGluay17ImhyZWYiOiJodHRwczovL2V4YW1wbGUuY29tL2EiLCJ0aXRsZSI6bnVsbH2EARkLc2VlICR4JCBub3eGASQEbGluawRudWxshAElBSBlbmQuKAABEgdibG9ja0lkAXcIYi0wMDAwMDKHARIDCXBhcmFncmFwaAcAASwGBgABLQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAS4Kc3Ryb25nICR5JIYBOAZzdHJvbmcEbnVsbIQBOQUgYW5kIIYBPghlbXBoYXNpcw57Im1hcmtlciI6IioifYQBPwxlbXBoYXNpcyAkeiSGAUsIZW1waGFzaXMEbnVsbIQBTAUgYW5kIIYBUQ5zdHJpa2VfdGhyb3VnaAJ7fYQBUgpzdHJpa2UgJHckhgFcDnN0cmlrZV90aHJvdWdoBG51bGyEAV0BLigAASwHYmxvY2tJZAF3CGItMDAwMDAzhwEsAwlwYXJhZ3JhcGgHAAFgBgYAAWEEbGluazJ7ImhyZWYiOiJodHRwczovL2V4YW1wbGUuY29tL21hcmtlZCIsInRpdGxlIjpudWxsfYYBYgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAWMMc3Ryb25nICRhX2IkhgFvBGxpbmsEbnVsbIYBcAZzdHJvbmcEbnVsbIYBcQRsaW5rMnsiaHJlZiI6Imh0dHBzOi8vZXhhbXBsZS5jb20vbWFya2VkIiwidGl0bGUiOm51bGx9hAFyCiBhbmQgJGMrZCSGAXwEbGluawRudWxshAF9AS4oAAFgB2Jsb2NrSWQBdwhiLTAwMDAwNIcBYAMJcGFyYWdyYXBoBwABgAEGBAABgQEMSW5saW5lIGNvZGUghgGNAQppbmxpbmVDb2RlAnt9hAGOAQokbm90X21hdGgkhgGYAQppbmxpbmVDb2RlBG51bGyEAZkBDCBzdGF5cyBjb2RlLigAAYABB2Jsb2NrSWQBdwhiLTAwMDAwNQA=",
+    "rendered_by_milkdown": "Link [$x$](https://example.com/a) end.\n\nLink [see $x$ now](https://example.com/a) end.\n\n**strong $y$** and *emphasis $z$* and ~~strike $w$~~.\n\n[**strong $a\\_b$** and $c+d$](https://example.com/marked).\n\nInline code `$not_math$` stays code.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Link $x$ end."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Link see $x$ now end."
+        },
+        {
+          "emphasized": [
+            "emphasis $z$"
+          ],
+          "strong": [
+            "strong $y$"
+          ],
+          "struck": [
+            "strike $w$"
+          ],
+          "text": "strong $y$ and emphasis $z$ and strike $w$."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "strong $a_b$"
+          ],
+          "struck": [],
+          "text": "strong $a_b$ and $c+d$."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Inline code $not_math$ stays code."
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-parity",
+    "markdown": "- Item\n  $$\n  a\n  $$\n- Next $b$\n\n1. Ordered\n   ```math\n   c\n   ```\n\n  $$\n  x + y\n  $$\n\n   $$\n z_1\n    w_2\n   $$\n\n  $$\n\tz_2\n  $$\n\nAlt ![$y$](https://example.com/i.png) and ![a $y$ b](https://example.com/j.png).\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Item $$ a $$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Next $b$"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000007"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000008"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Ordered"
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": "math",
+                    "blockId": "b-000009"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "c"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000010"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ x + y $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ z_1 w_2 $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000012"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ z_2 $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000013"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Alt "
+            },
+            {
+              "type": "image",
+              "attrs": {
+                "src": "https://example.com/i.png",
+                "alt": "$y$",
+                "title": null
+              }
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "image",
+              "attrs": {
+                "src": "https://example.com/j.png",
+                "alt": "a $y$ b",
+                "title": null
+              }
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AUEBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwxJdGVtICQkIGEgJCQoAAECB2Jsb2NrSWQBdwhiLTAwMDAwMygAAQEFbGFiZWwBdwPigKIoAAEBCGxpc3RUeXBlAXcGYnVsbGV0KAABAQZzcHJlYWQBeSgAAQEHYmxvY2tJZAF3CGItMDAwMDAyhwEBAwlsaXN0X2l0ZW0HAAEVAwlwYXJhZ3JhcGgHAAEWBgQAARcITmV4dCAkYiQoAAEWB2Jsb2NrSWQBdwhiLTAwMDAwNSgAARUFbGFiZWwBdwPigKIoAAEVCGxpc3RUeXBlAXcGYnVsbGV0KAABFQZzcHJlYWQBeSgAARUHYmxvY2tJZAF3CGItMDAwMDA0KAABAAZzcHJlYWQBeSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwxvcmRlcmVkX2xpc3QHAAEnAwlsaXN0X2l0ZW0HAAEoAwlwYXJhZ3JhcGgHAAEpBgQAASoHT3JkZXJlZCgAASkHYmxvY2tJZAF3CGItMDAwMDA4hwEpAwpjb2RlX2Jsb2NrBwABMwYEAAE0AWMoAAEzCGxhbmd1YWdlAXcEbWF0aCgAATMHYmxvY2tJZAF3CGItMDAwMDA5KAABKAVsYWJlbAF3A+KAoigAASgIbGlzdFR5cGUBdwZidWxsZXQoAAEoBnNwcmVhZAF5KAABKAdibG9ja0lkAXcIYi0wMDAwMDcoAAEnBW9yZGVyAX0BKAABJwZzcHJlYWQBeSgAAScHYmxvY2tJZAF3CGItMDAwMDA2hwEnAwlwYXJhZ3JhcGgHAAE/BgQAAUALJCQgeCArIHkgJCQoAAE/B2Jsb2NrSWQBdwhiLTAwMDAxMIcBPwMJcGFyYWdyYXBoBwABTQYEAAFODSQkIHpfMSB3XzIgJCQoAAFNB2Jsb2NrSWQBdwhiLTAwMDAxMYcBTQMJcGFyYWdyYXBoBwABXQYEAAFeCSQkIHpfMiAkJCgAAV0HYmxvY2tJZAF3CGItMDAwMDEyhwFdAwlwYXJhZ3JhcGgHAAFpBgQAAWoEQWx0IIcBagMFaW1hZ2UoAAFvA3NyYwF3GWh0dHBzOi8vZXhhbXBsZS5jb20vaS5wbmcoAAFvA2FsdAF3AyR5JIcBbwYEAAFyBSBhbmQghwFyAwVpbWFnZSgAAXgDc3JjAXcZaHR0cHM6Ly9leGFtcGxlLmNvbS9qLnBuZygAAXgDYWx0AXcHYSAkeSQgYocBeAYEAAF7AS4oAAFpB2Jsb2NrSWQBdwhiLTAwMDAxMwA=",
+    "rendered_by_milkdown": "* Item $$ a $$\n* Next $b$\n\n1. Ordered\n   ```math\n   c\n   ```\n\n$$ x + y $$\n\n$$ z\\_1 w\\_2 $$\n\n$$ z\\_2 $$\n\nAlt ![$y$](https://example.com/i.png) and ![a $y$ b](https://example.com/j.png).\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Item $$ a $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Next $b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Ordered"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ x + y $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ z_1 w_2 $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ z_2 $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Alt and ."
+        }
+      ]
+    }
+  },
+  {
     "name": "math-release",
     "markdown": "Math forms begin.\n\nInline $e^{i\\pi} + 1 = 0$ remains between prose.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\n```math\n\\int_0^1 x^2 \\, dx\n```\n\nInvalid $\\frac{1}{2$ stays local.\n\nIt costs $110 a month and $20 more.\n\nEscaped \\$5 is a price. Code `$x_y$` stays code.\n\nMath forms end.\n",
     "pm_json": {

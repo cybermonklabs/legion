@@ -73,7 +73,16 @@ for (const file of readdirSync(corpus)
       true
     );
     const math = staged.parseMarkdown(markdown);
-    mathFixtures.push({ name: file.replace(/\.md$/, ""), markdown, pm_json: math.toJSON() });
+    const ymath = new Y.Doc();
+    ymath.clientID = 1;
+    prosemirrorToYXmlFragment(math, ymath.getXmlFragment("prosemirror"));
+    mathFixtures.push({
+      name: file.replace(/\.md$/, ""),
+      markdown,
+      pm_json: math.toJSON(),
+      yjs_update_v1_b64: Buffer.from(Y.encodeStateAsUpdate(ymath)).toString("base64"),
+    });
+    ymath.destroy();
   }
 }
 

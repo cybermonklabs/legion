@@ -1,3 +1,5 @@
+/** A cold browser loads the real build and server without math, so the request log detects an
+ *  eager renderer, stylesheet or font that recorded responses would never request. */
 import { createComment, createIssue, createProject } from "./api";
 import { openSpec } from "./editor";
 import { expect, test } from "./test";

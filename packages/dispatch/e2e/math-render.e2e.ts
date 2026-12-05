@@ -1,3 +1,5 @@
+/** The staged server parses and stores math on every real host; recordings cannot prove that
+ *  the editor, immutable version and streamed turn read the same source or retain previews. */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { setLiveSessions } from "./agents";
 import {
@@ -32,6 +34,7 @@ async function expectMath(scope: Locator): Promise<void> {
   await expect(scope).toContainText("It costs $110 a month and $20 more.");
   await expect(scope).toContainText("Escaped $5 is a price.");
   await expect(scope).toContainText("Math forms end.");
+  // The exact three ready formulas above have settled before this snapshot enumerates their sources.
   for (const source of await scope.locator('[data-math-state="ready"] [data-math-source]').all()) {
     await expect(source).toBeHidden();
   }
@@ -43,9 +46,7 @@ test.skip(process.env.DISPATCH_TEST_CREATE_STAGED !== "1", "requires the staged 
 
 // One row covers the editor, its immutable version and the common body renderer's real hosts.
 // The shared corpus supplies the good forms, invalid source, code and prose dollars.
-test("math draws in documents, comments, asks, messages and live turns @pr", async ({
-  browser,
-}) => {
+test("math draws in documents, comments, asks, messages and live turns", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   await setLiveSessions([referenceSession]);
   const issue = await createIssue({ project: "CORE", title: "Math reading", spec: forms.markdown });
@@ -105,6 +106,7 @@ test("math draws in documents, comments, asks, messages and live turns @pr", asy
     await page.goto(`/agents/${SESSION_ID}/live`);
     await expectMath(frontLiveView(page).getByTestId("agent-message-assistant"));
     const live = frontLiveView(page).getByTestId("agent-message-assistant");
+    // expectMath above awaited these previews; retain this exact DOM node to detect a redraw.
     const drawn = await live.locator("[data-math-preview] math").first().elementHandle();
     expect(drawn).not.toBeNull();
     await publishAgentStreamFrame(SESSION_ID, {

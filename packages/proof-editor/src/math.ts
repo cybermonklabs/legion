@@ -204,6 +204,7 @@ function mathSchema(name: "math_inline" | "math_block") {
       group: inline ? "inline" : "block",
       inline,
       content: "text*",
+      // Raw formula text takes no marks; surrounding marks belong to the inline node itself.
       marks: "",
       code: true,
       defining: true,
@@ -255,11 +256,14 @@ export const mathInputPlugin = (schema: BlockSchema | undefined) =>
             return false;
           const before = parent.textBetween(0, $from.parentOffset, "\ufffc", "\ufffc");
           // A single closing dollar can finish an inline formula, never a display fence.
-          const match = /(?:^|[^\\$])(\$(?:\\.|[^$\n])+)$/.exec(before);
+          // Backslash belongs only to the escape arm, so a failed suffix has no ambiguous
+          // partitions. Each attempt stops at the next unescaped dollar or line ending.
+          const match = /(?:^|[^\\$])(\$(?:\\.|[^\\$\n])+)$/.exec(before);
           if (!match) return false;
           const raw = match[1].slice(1);
           if (
-            /^\s|\s$/u.test(raw) ||
+            whitespace(raw.charCodeAt(0)) ||
+            whitespace(raw.charCodeAt(raw.length - 1)) ||
             /^\d/.test(
               parent.textBetween(
                 $from.parentOffset,
@@ -281,7 +285,8 @@ export const mathInputPlugin = (schema: BlockSchema | undefined) =>
           if (code) return false;
           const node = view.state.schema.nodes.math_inline.create(
             null,
-            view.state.schema.text(raw)
+            view.state.schema.text(raw),
+            view.state.storedMarks ?? $from.marks()
           );
           const tr = view.state.tr.replaceWith(start, to, node);
           tr.setSelection(TextSelection.create(tr.doc, start + node.nodeSize));
