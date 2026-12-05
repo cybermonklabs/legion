@@ -5,7 +5,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"reflect"
 	"slices"
 	"strconv"
@@ -24,9 +23,11 @@ import (
 
 const (
 	// statePodUID is the pod populatedState's LEGION-208 workers run in, and statePodAddr its
-	// address, from which that pod's plugin asks for the state.
-	statePodUID  = "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11"
-	statePodAddr = "10.1.24.6"
+	// address, from which that pod's plugin asks for the state. statePodIssue is the issue whose
+	// claims can name that pod, the key its workspace-init provisions.
+	statePodUID   = "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11"
+	statePodAddr  = "10.1.24.6"
+	statePodIssue = "LEGION-208"
 )
 
 // contract45ClaimView is every key the claim view of contract 45's strict reader knows
@@ -47,12 +48,7 @@ func stateOptions(state State, claims []supervise.Claim) Options {
 	return Options{
 		Steps: config.DesignGateRootIssues.Steps(),
 		State: fakeSource{state: state, claims: claims}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-		CallerPod: func(addr netip.Addr) (string, bool) {
-			if addr == netip.MustParseAddr(statePodAddr) {
-				return statePodUID, true
-			}
-			return "", false
-		},
+		CallerPod: fixturePodOf,
 	}
 }
 

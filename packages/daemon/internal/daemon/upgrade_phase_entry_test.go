@@ -656,7 +656,11 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 // (store.Store.Claims, claimSelect).
 func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Claim {
 	t.Helper()
-	claims, err := st.Claims(context.Background())
+	project, err := claim.ProjectToken(upgradeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := st.EveryClaimOfProject(context.Background(), project)
 	if err != nil {
 		t.Fatalf("read the claims the upgrade left: %v", err)
 	}

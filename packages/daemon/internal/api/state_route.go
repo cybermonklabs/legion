@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -66,6 +67,25 @@ func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, [
 		return State{}, nil, false
 	}
 	return observed, claims, true
+}
+
+// recordState is the state key's record is read out of (StateSource.Record), read as projectState
+// reads the whole state: in one snapshot of its own (readSnapshot), under the same bound,
+// statement timeout and rollback. The claims are the ones that place caller, read in that
+// snapshot.
+func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, caller *runtime.CallerPod) (State, []supervise.Claim, bool) {
+	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
+	defer cancel()
+	var state State
+	var claims []supervise.Claim
+	read := func(ctx context.Context, tx pgx.Tx) (err error) {
+		state, claims, err = s.state.Record(ctx, tx, key, caller)
+		return err
+	}
+	if !s.readSnapshot(w, r, reading, "api: record source failed", read) {
+		return State{}, nil, false
+	}
+	return state, claims, true
 }
 
 // readSnapshot runs read in one repeatable-read read-only transaction (store.TransactWith) and

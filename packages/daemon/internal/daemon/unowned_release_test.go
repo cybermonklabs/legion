@@ -82,7 +82,7 @@ func (r *idleRig) releaseMark(t *testing.T) (kind, role string) {
 // and the task a claim still holds are read back.
 func (r *idleRig) storedClaim(t *testing.T, token claim.Token) supervise.Claim {
 	t.Helper()
-	claims, err := r.st.Claims(context.Background())
+	claims, err := r.st.EveryClaimOfProject(context.Background(), "legion")
 	if err != nil {
 		t.Fatalf("read the stored claims: %v", err)
 	}

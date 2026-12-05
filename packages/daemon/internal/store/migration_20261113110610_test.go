@@ -56,7 +56,7 @@ func TestTheClaimsUpdateAnswerMarksAreGoneAfter20261113110610(t *testing.T) {
 	if n := marks(); n != 0 {
 		t.Fatalf("claims holds %d of the two marks after the migration, want none", n)
 	}
-	claims, err := store.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims with this release's claim read after the migration: %v", err)
 	}

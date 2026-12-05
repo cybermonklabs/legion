@@ -56,6 +56,62 @@ func claimsCommand(sub, short string, declare func(c *claimsCall) action, stdout
 // claimsRoute is the root of the daemon's operator claim routes.
 const claimsRoute = "/legion/v1/operator/claims"
 
+// claimsPageLimit is the claims each page the tools ask the list route for holds: the daemon's
+// bound on a page (store.ClaimsPageLimit).
+const claimsPageLimit = 1000
+
+// claimsPagePath is the list route asking for the page of claims whose tokens sort after after,
+// the first page with "".
+func claimsPagePath(after legionclaim.Token) string {
+	query := url.Values{"limit": {strconv.Itoa(claimsPageLimit)}}
+	if after != "" {
+		query.Set("after", string(after))
+	}
+	return claimsRoute + "?" + query.Encode()
+}
+
+// everyClaimPaged reads every claim of the operator's list, page after page (claimsPagePath), each
+// through get, and answers the whole list as one answer: every page's claims in order and the first
+// page's pod-update sweep record, with no next, the answer a request with no parameter gets. It
+// stops at the first answer that names no next, which a daemon before pages serves the first
+// request, every claim at once. get reports its own failure and answers false; an answer decode
+// does not read answers its error.
+func everyClaimPaged(get func(path string) ([]byte, bool), decode func([]byte, any) error) (api.OperatorClaims, bool, error) {
+	var whole api.OperatorClaims
+	for page, after := 0, legionclaim.Token(""); ; page++ {
+		answer, ok := get(claimsPagePath(after))
+		if !ok {
+			return api.OperatorClaims{}, false, nil
+		}
+		var list api.OperatorClaims
+		if err := decode(answer, &list); err != nil {
+			return api.OperatorClaims{}, true, err
+		}
+		whole.Claims = append(whole.Claims, list.Claims...)
+		if page == 0 {
+			whole.PodUpdateRounds = list.PodUpdateRounds
+		}
+		if list.Next == "" {
+			return whole, true, nil
+		}
+		after = legionclaim.Token(list.Next)
+	}
+}
+
+// everyClaim is everyClaimPaged over this call's requests, reporting a failure as the call
+// reports its own.
+func (c *claimsCall) everyClaim(ctx context.Context, op operator) (api.OperatorClaims, bool) {
+	whole, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
+		_, answer, ok := c.request(ctx, op, http.MethodGet, path, nil)
+		return answer, ok
+	}, decodeAnswer)
+	if err != nil {
+		fmt.Fprintf(c.stderr, "%s: read the answer %s served: %v\n", c.name(), redact.URL(op.base+claimsRoute), err)
+		return api.OperatorClaims{}, false
+	}
+	return whole, ok
+}
+
 // claimsCall is one `legion claims` subcommand: an operator command whose bearer is required, and
 // which can print the daemon's answer as it came.
 type claimsCall struct {
@@ -506,13 +562,10 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	if !failed {
 		return c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(token)+"/retry", retry, printClaim)
 	}
-	_, answer, ok := c.request(ctx, op, http.MethodGet, claimsRoute, nil)
+	// Every failed claim of every page is retried: the tool reads the list to its end
+	// (everyClaim), as a daemon that pages its list serves it.
+	list, ok := c.everyClaim(ctx, op)
 	if !ok {
-		return 1
-	}
-	var list api.OperatorClaims
-	if err := decodeAnswer(answer, &list); err != nil {
-		fmt.Fprintf(c.stderr, "%s: read the answer %s served: %v\n", c.name(), redact.URL(op.base+claimsRoute), err)
 		return 1
 	}
 	code := 0
@@ -573,7 +626,10 @@ func (c *claimsCall) suspend(ctx context.Context, token string) int {
 // no longer than the operator asked for.
 func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legionclaim.Token) ([]byte, bool) {
 	for {
-		_, answer, ok := c.request(ctx, op, http.MethodGet, claimsRoute, nil)
+		// The claim's own answer (`token=`), and only it is kept from what comes back, so a daemon
+		// before the parameter, which answers every claim, is read the same.
+		path := claimsRoute + "?" + url.Values{"token": {string(token)}}.Encode()
+		_, answer, ok := c.request(ctx, op, http.MethodGet, path, nil)
 		if !ok {
 			return nil, false
 		}
@@ -620,7 +676,10 @@ func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legi
 	}
 }
 
-// claimsList prints every claim the daemon supervises, one line each, in token order.
+// claimsList prints every claim the daemon supervises, one line each, in token order. It reads
+// the list page by page to its end (everyClaim) and prints, or under --json writes, the whole list
+// as the one answer a request with no parameter gets, so `legion sessions import --claims` reads
+// that file as before.
 func claimsList(c *claimsCall) action {
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check(); !ok {
@@ -630,6 +689,15 @@ func claimsList(c *claimsCall) action {
 		if !ok {
 			return 1
 		}
-		return c.send(ctx, op, http.MethodGet, "", nil, printClaims)
+		list, ok := c.everyClaim(ctx, op)
+		if !ok {
+			return 1
+		}
+		answer, err := json.Marshal(list)
+		if err != nil {
+			fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), err)
+			return 1
+		}
+		return c.printAnswer(op, claimsRoute, append(answer, '\n'), c.printer(printClaims))
 	}
 }

@@ -239,7 +239,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 // boot builds the machines of every claim the store holds under sup, as a daemon's boot does.
 func (r *olderLauncherRig) boot(sup *supervisor) {
 	r.t.Helper()
-	stored, err := sup.Claims(r.ctx)
+	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}
@@ -319,7 +319,7 @@ func (r *olderLauncherRig) must(ev supervise.Event) {
 // stored is the claim as the store holds it.
 func (r *olderLauncherRig) stored() supervise.Claim {
 	r.t.Helper()
-	claims, err := r.st.Claims(r.ctx)
+	claims, err := r.st.EveryClaimOfProject(r.ctx, "legion")
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

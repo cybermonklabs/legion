@@ -110,7 +110,11 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 		t.Fatalf("open the record store: %v", err)
 	}
 	defer st.Close()
-	claims, err := st.Claims(ctx)
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := st.EveryClaimOfProject(ctx, project)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

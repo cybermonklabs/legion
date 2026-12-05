@@ -52,7 +52,7 @@ func newCreditRig(t *testing.T) *creditRig {
 // claim is the implementer's claim as the store holds it.
 func (r *creditRig) claim() supervise.Claim {
 	r.t.Helper()
-	claims, err := r.store.Claims(r.ctx)
+	claims, err := r.store.EveryClaimOfProject(r.ctx, "legion")
 	if err != nil {
 		r.t.Fatalf("read the claims: %v", err)
 	}

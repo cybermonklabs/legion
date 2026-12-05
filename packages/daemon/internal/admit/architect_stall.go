@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -228,7 +229,7 @@ func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts)
+	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, "")
 	if err != nil {
 		return nil, err
 	}
@@ -239,6 +240,41 @@ func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[stri
 	arms := make(map[string][]record.ArchitectStallArm, len(stalls))
 	for _, stall := range stalls {
 		arms[stall.root.Key] = append(arms[stall.root.Key], stall.arm)
+	}
+	return arms, nil
+}
+
+// ArchitectStallArmsOf is ArchitectStallArms of the one root key, in its order, and none for an
+// issue that is no root or holds no arm: what one issue's record serves as its `architectStalls`
+// (internal/daemon's source.Record). Its reading is cut to that root's own architect
+// (readSlotHolders' architectOf): its phase entries and the run of its architect's token alone,
+// so the record reads no claim of another slot holder. A root's arms come from its own architect
+// alone (architectStalls), so the arms equal the root's entry in ArchitectStallArms.
+func (a *Admission) ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key string) ([]record.ArchitectStallArm, error) {
+	floor, paused, err := a.readStallFloor(ctx, tx)
+	if err != nil || paused {
+		return nil, err
+	}
+	issues, slots, facts, err := a.reread(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if root := slices.IndexFunc(issues, func(issue record.Issue) bool { return issue.Key == key }); root < 0 || !claim.IsTreeRoot(key, issues[root].Tree) {
+		return nil, nil
+	}
+	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, key)
+	if err != nil {
+		return nil, err
+	}
+	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
+	if err != nil {
+		return nil, err
+	}
+	var arms []record.ArchitectStallArm
+	for _, stall := range stalls {
+		if stall.root.Key == key {
+			arms = append(arms, stall.arm)
+		}
 	}
 	return arms, nil
 }

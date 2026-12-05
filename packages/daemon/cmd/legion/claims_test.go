@@ -108,14 +108,64 @@ func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) 
 	return m, true, nil
 }
 
-func (s *memoryClaims) Claims(context.Context) ([]supervise.Claim, error) {
+// supervised is every claim the machines hold, in token order: the daemon's whole list, which each
+// keyed read below filters as the store's own read would.
+func (s *memoryClaims) supervised() []supervise.Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	claims := make([]supervise.Claim, 0, len(s.machines))
 	for _, m := range s.machines {
 		claims = append(claims, m.Claim())
 	}
-	return claims, nil
+	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
+	return claims
+}
+
+// supervisedWhere is the claims of supervised that keep answers true for.
+func (s *memoryClaims) supervisedWhere(keep func(supervise.Claim) bool) []supervise.Claim {
+	var kept []supervise.Claim
+	for _, c := range s.supervised() {
+		if keep(c) {
+			kept = append(kept, c)
+		}
+	}
+	return kept
+}
+
+func (s *memoryClaims) EveryClaimOfProject(context.Context) ([]supervise.Claim, error) {
+	return s.supervised(), nil
+}
+
+func (s *memoryClaims) ClaimsPage(_ context.Context, after legionclaim.Token, limit int) ([]supervise.Claim, bool, error) {
+	page := s.supervisedWhere(func(c supervise.Claim) bool { return c.Token > after })
+	if len(page) > limit {
+		return page[:limit], true, nil
+	}
+	return page, false, nil
+}
+
+func (s *memoryClaims) ClaimOfProject(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
+	found := s.supervisedWhere(func(c supervise.Claim) bool { return c.Token == token })
+	if len(found) == 0 {
+		return supervise.Claim{}, false, nil
+	}
+	return found[0], true, nil
+}
+
+func (s *memoryClaims) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
+	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Issue == issue }), nil
+}
+
+func (s *memoryClaims) TreeLiveClaims(_ context.Context, tree string) ([]supervise.Claim, error) {
+	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Tree == tree && c.State != supervise.StateRetired }), nil
+}
+
+func (s *memoryClaims) GrantClaim(_ context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	found := s.supervisedWhere(func(c supervise.Claim) bool { return c.Issue == issue && c.Tree == tree && c.HoldsSession(session) })
+	if len(found) == 0 {
+		return supervise.Claim{}, false, nil
+	}
+	return found[0], true, nil
 }
 
 // Step is the step record the rows hold, as the store's own narrow read answers it

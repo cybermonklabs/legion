@@ -232,7 +232,7 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing
 	wantCatchUpOpensWith(t, rig.pool, supervise.RelaunchSentence(ended))
 
 	rig.handle(supervise.StreamTurnStart{Claim: rig.token})
-	if stored, err := rig.st.Claims(context.Background()); err != nil || !storedOf(t, stored, rig.token).EndedWork.Told {
+	if stored, err := rig.st.EveryClaimOfProject(context.Background(), "legion"); err != nil || !storedOf(t, stored, rig.token).EndedWork.Told {
 		t.Fatalf("after the task's turn began the store holds the record untold (%v), want it told", err)
 	}
 }
@@ -294,7 +294,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T
 	if c.EndedWork.Cause == "" || !c.EndedWork.Told || c.EndedWork.ToldBy != "" || !c.Abandoned.Tells() {
 		t.Fatalf("the relaunch left the record %+v and the abandoned session %+v, want the record ended by the forget, told by no delivery, and the abandoned session still to tell", c.EndedWork, c.Abandoned)
 	}
-	stored, err := rig.st.Claims(context.Background())
+	stored, err := rig.st.EveryClaimOfProject(context.Background(), "legion")
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
@@ -558,7 +558,7 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	if recorder := operator("stop"); recorder.Code != http.StatusOK {
 		t.Fatalf("the operator's stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	stored, err := rig.st.Claims(ctx)
+	stored, err := rig.st.EveryClaimOfProject(ctx, "legion")
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

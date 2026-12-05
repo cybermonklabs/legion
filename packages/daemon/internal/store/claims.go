@@ -877,6 +877,16 @@ func (s *Store) ClaimOfProject(ctx context.Context, project string, token claim.
 	return claims[0], true, nil
 }
 
+// ClaimOfProjectTx is ClaimOfProject through tx's snapshot: the record route's read of the
+// controller's claim, which places a caller in the controller's pod.
+func (s *Store) ClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string, token claim.Token) (supervise.Claim, bool, error) {
+	claims, err := readClaims(ctx, tx, " where c.token = $1 and c.project = $2", string(token), project)
+	if err != nil || len(claims) == 0 {
+		return supervise.Claim{}, false, err
+	}
+	return claims[0], true, nil
+}
+
 // GrantClaim is the first claim, in token order, of issue in project that stands in tree and holds
 // session, and false with no error where none does: the claim a grant's session proves itself
 // against (internal/api's claimForGrant). It reads the whole row, so a refused locator on the

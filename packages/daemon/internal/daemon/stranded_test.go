@@ -447,7 +447,7 @@ func TestStateSnapshotKeepsStrandedClaimsConsistentWithWorkerStates(t *testing.T
 		t.Fatalf("establish the state snapshot: %v", err)
 	}
 
-	stored, err := st.Claims(ctx)
+	stored, err := st.EveryClaimOfProject(ctx, "legion")
 	if err != nil {
 		t.Fatalf("read the stored claim: %v", err)
 	}

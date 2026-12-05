@@ -546,7 +546,7 @@ func storedClaim(t *testing.T, cfg config.Config, token claim.Token) supervise.C
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	claims, err := st.Claims(ctx)
+	claims, err := st.EveryClaimOfProject(ctx, "legion")
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

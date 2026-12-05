@@ -740,17 +740,6 @@ func claimOf(ev supervise.Event) claim.Token {
 	return ""
 }
 
-// ofProject is the claims of this daemon's project: a database two legions share holds both.
-func ofProject(claims []supervise.Claim, project string) []supervise.Claim {
-	var own []supervise.Claim
-	for _, c := range claims {
-		if c.Project == project {
-			own = append(own, c)
-		}
-	}
-	return own
-}
-
 // knownClaims is what the orphan sweep is told of: every claim that is not retired, with its
 // process when one runs. A suspended or failed claim is known with no locator, so a runtime that
 // deletes what belongs to no known claim leaves what such a claim still holds.

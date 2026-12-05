@@ -69,7 +69,7 @@ func TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox(t
 	if !strings.Contains(logs.String(), "wait for its new pod") {
 		t.Fatalf("the implementer's resume did not reach its wait for a new pod:\n%s", logs.String())
 	}
-	stored, err := st.Claims(ctx)
+	stored, err := st.EveryClaimOfProject(ctx, "legion")
 	if err != nil {
 		t.Fatal(err)
 	}

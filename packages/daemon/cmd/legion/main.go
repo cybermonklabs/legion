@@ -1577,12 +1577,13 @@ func strandedSuspenders(ctx context.Context, op operator, stranded []api.Strande
 	}
 	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
 	defer cancel()
-	status, answer, err := op.do(timed, http.MethodGet, claimsRoute, nil)
-	if err != nil || status/100 != 2 {
-		return nil
-	}
-	var list api.OperatorClaims
-	if json.Unmarshal(answer, &list) != nil {
+	// The list is read page by page to its end (everyClaimPaged), as a daemon that pages it serves
+	// it; a daemon before pages answers every claim to the first request.
+	list, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
+		status, answer, err := op.do(timed, http.MethodGet, path, nil)
+		return answer, err == nil && status/100 == 2
+	}, json.Unmarshal)
+	if !ok || err != nil {
 		return nil
 	}
 	return api.SuspendersOfOperatorClaims(list.Claims)

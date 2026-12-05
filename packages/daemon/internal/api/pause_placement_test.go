@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -60,9 +61,9 @@ func (h *pauseHarness) placePodCallers() {
 	options := h.pauseOptions(h.svc)
 	options.Supervisor = podSupervisor{testSupervisor: h.supervisor, claims: pausePodClaims()}
 	options.ReleaseRecords = h.store
-	options.CallerPod = func(addr netip.Addr) (string, bool) {
+	options.CallerPod = func(addr netip.Addr) (runtime.CallerPod, bool) {
 		pod, inPod := pods[addr]
-		return pod, inPod
+		return runtime.CallerPod{UID: pod, Issue: statePodIssue}, inPod
 	}
 	h.handler = NewServer("127.0.0.1", 8437, options).Handler
 }
