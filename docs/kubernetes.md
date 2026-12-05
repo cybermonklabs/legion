@@ -3052,30 +3052,38 @@ An ask of the merger that has landed stays: the earlier release reads it as a la
 
 #### Rollback order above outbox kinds
 
-Stop every project daemon that shares the database before undoing these migrations. Run the
-linked blocks in the order below, only for versions the database records and the target release
-does not include. Then continue with the older rollback blocks for the target release.
+Stop every project daemon that shares the database before undoing these migrations.
+Run the linked blocks in the order below, only for versions the database records and the target release does not include.
+Then continue with the older rollback blocks for the target release.
 
 1. [`20261204060000_production_check_of_each_merge`](rollbacks/20261204060000_production_check_of_each_merge.md)
-   restores one check per issue and removes the opening key from bound rows. Save the list of
-   issues with multiple checks and follow the linked instructions before the earlier release starts.
+   restores one check per issue and removes the opening key from bound rows.
+   Save the list of issues with multiple checks and follow the linked instructions before the earlier release starts.
+
 2. [`20261204000300_delivery_branch`](rollbacks/20261204000300_delivery_branch.md)
    removes `branch` from queued starts and drops the pending-delivery branch column.
+
 3. [`20261204000201_waited_starts`](rollbacks/20261204000201_waited_starts.md)
    drops the saved start report, task, source phase and move-back mark.
+
 4. [`20261204000200_step_wait`](rollbacks/20261204000200_step_wait.md)
    drops the step wait, its date and its reason.
+
 5. [`20261204000100_task_held`](rollbacks/20261204000100_task_held.md)
    removes `planTask` from queued starts and drops the pending-delivery task and task hold fields.
    It returns held tasks to `running` and restores the earlier task state check.
+
 6. [`20261203212249_stacked_merge_snapshots`](rollbacks/20261203212249_stacked_merge_snapshots.md)
    removes the version row without restoring stacked merge snapshots.
+
 7. [`20261203194037_tree_run`](rollbacks/20261203194037_tree_run.md)
-   restores the functions that read the root's issue generation and rewrites queued pod rows to
-   use it. Run it before a rollback drops `issues.tree_generation`.
+   restores the functions that read the root's issue generation and rewrites queued pod rows to use it.
+   Run it before a rollback drops `issues.tree_generation`.
+
 8. [`20261203110224_claim_session_agent`](rollbacks/20261203110224_claim_session_agent.md)
    removes `agent` from queued `supervise` rows and drops `claims.session_agent`, `claim_agent_from_steps` and the version row.
    Earlier releases reject the `agent` key when they decode a queued start.
+
 9. [`20261203085337_phase_step_key`](rollbacks/20261203085337_phase_step_key.md)
    keeps the highest entry for each role and restores the phases key `(issue, role)`.
    Earlier releases need that key to write a phases row; with the newer key the write fails with SQLSTATE 42P10.

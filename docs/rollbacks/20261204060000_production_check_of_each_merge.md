@@ -1,4 +1,6 @@
-20261204060000_production_check_of_each_merge, of dispatch://INFRA-4116, fills `openedAt` into each queued `check_bound` row, keys `production_checks` by `(issue, opened_at)` and adds `production_checks.task`. The phase-entry block touches none of these. Run [Rolling back the release that keeps a production check for each merge](#rolling-back-the-release-that-keeps-a-production-check-for-each-merge) before the way back of every older migration.
+20261204060000_production_check_of_each_merge, of dispatch://INFRA-4116, fills `openedAt` into each queued `check_bound` row, keys `production_checks` by `(issue, opened_at)` and adds `production_checks.task`.
+The phase-entry block touches none of these.
+Run [Rolling back the release that keeps a production check for each merge](#rolling-back-the-release-that-keeps-a-production-check-for-each-merge) before the way back of every older migration.
 
 ## Rolling back the release that keeps a production check for each merge
 
@@ -6,7 +8,8 @@ Stop every daemon on the database before running this block.
 Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 Save the list of issues and generations from the first query before the block deletes older checks.
 After rollback, set each listed issue whose checks did not all pass to `todo` in Dispatch.
-The earlier daemon keeps one production check per issue. It can otherwise close an issue without all of the passes this release requires.
+The earlier daemon keeps one production check per issue.
+It can otherwise close an issue without all of the passes this release requires.
 
 ```sql
 begin;
