@@ -259,7 +259,8 @@ export function expectedClaudeAttachment(
     .sort((a, b) => b.length - a.length);
   const command =
     check.kind === "hook_blocking_error" ? text(fields(attachment.blockingError).command) : "";
-  // A hook command is not a path and can carry a token, so it is hidden wherever it appears.
+  // A hook command is not a path and can carry a token, so it is hidden wherever it appears; an
+  // empty or root-only command such as "/" is kept, as a root alone is never redacted or guarded.
   const hookCommand = pathReach(command) === "none" ? "" : command;
   if (!mention) {
     for (const value of privateValues) {

@@ -321,7 +321,9 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
     case "hook_blocking_error": {
       const stripped = stripHookPrefix(text, attachment["hookName"])
       const command = fields(attachment["blockingError"])?.["command"]
-      // A command is not a path, and it can carry a token.
+      // A command is not a path and can carry a token, so it is hidden wherever it appears.
+      // An empty or root-only command such as "/" is kept: it would match separators in
+      // unrelated words.
       return typeof command === "string" && pathReach(command) !== "none"
         ? stripped.replaceAll(command, "[hook metadata]")
         : stripped

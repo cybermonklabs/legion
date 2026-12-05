@@ -829,8 +829,8 @@ test("Claude projects public attachment text once in live and replay order", asy
   const rootExtra = "/private/root-extra"
   const dataDir = "/data/"
   const longDir = "/home/agent"
-  const user = "~bob"
-  const host = "\\\\server"
+  const userDir = "~bob"
+  const hostDir = "\\\\server"
   const hookName = "PostToolUse:Bash"
   const hookCommand = "/private/blocking-hook-command --quiet"
   const bareCommand = "npm test"
@@ -925,9 +925,9 @@ test("Claude projects public attachment text once in live and replay order", asy
         native(
           "env-account",
           "environment",
-          { snapshot: { additionalWorkingDirectories: [host], workingDirectory: user } },
+          { snapshot: { additionalWorkingDirectories: [hostDir], workingDirectory: userDir } },
           rendered(
-            `Working directory: ${user}\nAdditional: ${host}\nOld ${user}-old, share x${host}2.`,
+            `Working directory: ${userDir}\nAdditional: ${hostDir}\nOld ${userDir}-old, share x${hostDir}2.`,
           ),
         ),
         native(
@@ -1225,8 +1225,8 @@ test("Claude projects public attachment text once in live and replay order", asy
       oldDir,
       rootExtra,
       longDir,
-      user,
-      host,
+      userDir,
+      hostDir,
       ...localMentions,
       hookName,
       hookCommand,
