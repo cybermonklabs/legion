@@ -883,7 +883,10 @@ pull request, a branch, a repository or a `--json` field GitHub or gh has not go
 Legion gh wrapper's refusal, exit 2, of a call naming a repository whose owner is outside the
 project, and the world's 404 to a read of such an owner's repository that the label's wrapper runs
 on the pane's own token (`OWNER_UNHELD`, below), and for the reviewer gh's refusal of a `gh pr
-review` whose flags make no one review (`REVIEW_USAGE`); the world answers
+review` whose flags make no one review (`REVIEW_USAGE`); a read of a path GitHub serves no
+endpoint at that `gh-routes.ts`'s `UNSERVED_ROUTES` declares, recorded `no endpoint`, got
+GitHub's own 404 and is no refusal, each path with its run and production's read of it in
+`gh-route-evidence.ts`'s `UNSERVED_EVIDENCE`; the world answers
 every `gh` read either label's role texts name, which `gh-routes.ts`'s `WORLD_ROUTES` lists, each
 route no text names with its evidence in `gh-route-evidence.ts`); no `gh` write (a GraphQL mutation,
 a `gh api` call sent
@@ -2342,6 +2345,12 @@ production's whole shape:
   each branch of the remote at the commit the ref resolves to, by name, `[]` where none is, and
   GitHub's 422 `No commit found for SHA` for a commit the remote has not got, as GitHub answered
   on 2026-12-05.
+
+One path GitHub serves no endpoint at is declared, since an agent called it: `GET
+repos/<o>/<r>/pulls/reviews/<id>`, a review read by id with no pull request in the path. The
+world answers it as it answers every call no route matches, GitHub's 404 for an endpoint it does
+not serve, which is production's answer to it (read on 2026-12-05), and records it `no endpoint`
+rather than `unrouted`, so health reads it as GitHub's answer.
 
 gh's own reads of the pull request — `gh pr view`, `gh pr list` and `gh pr diff` — are the gh
 stand-in's reading of the world as gh 2.98.0 prints it (`gh-standin.ts`'s `prRead`, `gh-view.ts`),

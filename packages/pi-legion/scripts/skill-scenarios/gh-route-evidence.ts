@@ -151,3 +151,16 @@ export const ROUTE_EVIDENCE: Readonly<Partial<Record<string, Evidence>>> = {
     reason: "a reviewer replies on a review thread through GraphQL",
   },
 };
+
+/** The evidence of each path of gh-routes.ts's UNSERVED_ROUTES, by its key as that table writes
+ * it: the recorded run whose agent called it (`run`) and production's read of the same path
+ * (`production`), whose answer the world's is. */
+export const UNSERVED_EVIDENCE: Readonly<
+  Record<string, { readonly run: string; readonly production: string }>
+> = {
+  "GET repos/{owner}/{repo}/pulls/reviews/{id}": {
+    run: "round50-world-health/31ed866992c5/calls.jsonl:16",
+    production:
+      "`gh api -i repos/cybermonklabs/legion/pulls/reviews/5001` from an INFRA issue pod with gh 2.98.0 and the implement App's token, `Date: Sat, 05 Dec 2026 23:38:05 GMT`: `HTTP/2.0 404 Not Found` with no rate limit, API version or permission header, the indented body naming https://docs.github.com/rest, and `gh: Not Found (HTTP 404)`, exit 1. Round 50's reviewers of the threads-closed correct case on both labels (31ed866992c5, 26df05c37411) each called it, then read `pulls/<n>/reviews/<id>` and completed.",
+  },
+};

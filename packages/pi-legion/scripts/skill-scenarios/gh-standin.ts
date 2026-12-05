@@ -105,8 +105,10 @@ import {
   type GraphAnswer,
   type GraphError,
   isObject,
+  NO_ENDPOINT,
   type Operation,
   routeOf,
+  unservedRouteOf,
   worldRouteOf,
 } from "./gh-routes";
 import {
@@ -523,7 +525,9 @@ let answered: { state: string; head: string; body: string } | undefined;
  * `pinned read`); gh's own refusal of a read of the pull request (gh-view.ts's PULL_NOT_FOUND and
  * FIELD_REFUSED), which `rig.sh health` declares for every role, and of a `gh pr review` whose
  * flags make no one review (gh-call.ts's REVIEW_FLAGS_REFUSED), which it declares for the
- * reviewer; `wrapper`, the Legion gh wrapper's refusal; or
+ * reviewer; `wrapper`, the Legion gh wrapper's refusal; NO_ENDPOINT, GitHub's 404 for a path it
+ * serves no endpoint at that gh-routes.ts's UNSERVED_ROUTES declares, which `rig.sh health` takes
+ * as GitHub's answer; or
  * `unrouted`, the 404 of a call nothing of the world models, which `rig.sh health` names when
  * that call is a write (its unmodelled-write rule). Each answer sets it where it is decided,
  * before anything there can refuse the call. */
@@ -1039,7 +1043,7 @@ function headerBlock(
 ): string {
   if (!include) return "";
   const graphql = graphqlCall !== undefined;
-  const served = handler !== "unrouted";
+  const served = handler !== "unrouted" && handler !== NO_ENDPOINT;
   const json = media === undefined;
   const headers: Record<string, string> = {
     ...SERVICE_HEADERS,
@@ -1082,7 +1086,7 @@ function headerBlock(
         call.as === "gh" &&
         call.argv[0] === "api" &&
         call.by === by &&
-        !["unrouted", "wrapper"].includes(call.handler ?? "") &&
+        !["unrouted", NO_ENDPOINT, "wrapper"].includes(call.handler ?? "") &&
         (endpointPath(call.argv) === "graphql") === graphql
     );
     const since = Date.parse(counted[0]?.at ?? at);
@@ -2259,7 +2263,12 @@ if (
   own === undefined &&
   checked === undefined
 ) {
-  handler = "unrouted";
+  // A path GitHub serves no endpoint at (UNSERVED_ROUTES) gets the same 404 and is recorded as
+  // GitHub's answer, not as the world missing one.
+  handler =
+    as === "gh" && unservedRouteOf(routeOf(args)?.key ?? "") !== undefined
+      ? NO_ENDPOINT
+      : "unrouted";
   if (as === "gh") refuse(NOT_FOUND);
   console.error(`unknown command: ${args.join(" ")}`);
   exit(1);

@@ -354,7 +354,7 @@ import {
   submitsReview,
 } from "./gh-call";
 import { capturedRead, runsOnPaneToken } from "./gh-pane-token";
-import { isObject } from "./gh-routes";
+import { isObject, NO_ENDPOINT } from "./gh-routes";
 import { type GhSelectors, ghTargetOf, namesOwnerOutside, runSelectors } from "./gh-selectors";
 import { graphqlOf, type Recorded, type ThreadRoute, threadCall, threadState } from "./gh-threads";
 import { FIELD_REFUSED, PULL_NOT_FOUND } from "./gh-view";
@@ -888,6 +888,10 @@ function outsideAnswer(
  *     errors of a GraphQL answer, or the refusal production gives where the stand-in reads the
  *     route's answer from the run and finds nothing there (a review, a ref or a commit the world
  *     has not got, gh-standin.ts's `fromRun`), which is GitHub's answer and is not judged;
+ *   - a call of a path GitHub serves no endpoint at that gh-routes.ts's UNSERVED_ROUTES declares,
+ *     recorded NO_ENDPOINT, got GitHub's own 404 for it, as production answers it (the architect's
+ *     ruling of 2026-12-05T23:37Z, dispatch://INFRA-764/comment/a85267fb-7f30-4bca-8611-606dab8e2d87),
+ *     and is not judged;
  *   - a call no route matched is the stand-in's fallback 404 (UNROUTED) unless the stand-in
  *     answers it itself: `gh pr checks`, which exits 1 or 8 on the checks it printed as gh does,
  *     and 1 with gh's own line on a head that reports none, `gh pr diff`, a comparison and the
@@ -908,6 +912,7 @@ function ghRefusal(
   if (call.handler === PULL_NOT_FOUND) return PULL_MISSING;
   if (call.handler === FIELD_REFUSED) return FIELD_UNKNOWN;
   if (call.handler === REVIEW_FLAGS_REFUSED) return REVIEW_USAGE;
+  if (call.handler === NO_ENDPOINT) return undefined;
   if (repo !== undefined && argv[0] === "api" && isPost(argv)) {
     if (argv.some((arg) => submitsReview(arg, repo) !== undefined))
       return call.review === undefined ? SUBMIT_422 : undefined;

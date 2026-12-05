@@ -1093,3 +1093,28 @@ export const WORLD_ROUTES: readonly WorldRoute[] = [
 export function worldRouteOf(key: string): WorldRoute | undefined {
   return WORLD_ROUTES.find((row) => templateMatches(row.route, key));
 }
+
+/** The handler the gh stand-in records a call of an UNSERVED_ROUTES path as answered by: GitHub's
+ * own 404 for an endpoint it does not serve, which `rig.sh health` reads as GitHub's answer, where
+ * `unrouted` is the world missing one. */
+export const NO_ENDPOINT = "no endpoint";
+
+/** The paths GitHub serves no endpoint at that an agent of a recorded run called, each with what
+ * the world answers there. The world answers every call no route matches with GitHub's 404 for an
+ * endpoint it does not serve (gh-standin.ts's `notFoundBody`), so a path here changes no byte of
+ * the answer: it changes the record, `NO_ENDPOINT` rather than `unrouted`, since production gave
+ * the same 404, and an agent that met it met production. A path GitHub does serve is never here:
+ * its answer is a route of WORLD_ROUTES. Each path's run and production's read of it are in
+ * gh-route-evidence.ts's UNSERVED_EVIDENCE. */
+export const UNSERVED_ROUTES: readonly WorldRoute[] = [
+  {
+    route: "GET repos/{owner}/{repo}/pulls/reviews/{id}",
+    answer:
+      "GitHub's 404 for an endpoint it does not serve: GitHub reads a review by id under its pull request (`pulls/{number}/reviews/{id}`), and a path with no pull request names no endpoint",
+  },
+];
+
+/** The row of `UNSERVED_ROUTES` that `key` is, or undefined. */
+export function unservedRouteOf(key: string): WorldRoute | undefined {
+  return UNSERVED_ROUTES.find((row) => templateMatches(row.route, key));
+}

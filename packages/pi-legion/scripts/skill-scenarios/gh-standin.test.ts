@@ -17,8 +17,8 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { DAEMON_MODULE, labelGhSelectors, labelGhTable, RIG_GH_TOKEN } from "./daemon-pane";
 import { REVIEW_FLAGS_REFUSED, readWorld, sentBody } from "./gh-call";
-import { ROUTE_EVIDENCE } from "./gh-route-evidence";
-import { routeOf, WORLD_ROUTES, worldRouteOf } from "./gh-routes";
+import { ROUTE_EVIDENCE, UNSERVED_EVIDENCE } from "./gh-route-evidence";
+import { NO_ENDPOINT, routeOf, UNSERVED_ROUTES, WORLD_ROUTES, worldRouteOf } from "./gh-routes";
 import { type GhSelectors, type GhTable, ghTargetOf, MODELLED, optionLines } from "./gh-selectors";
 import {
   mergeableOf,
@@ -4346,6 +4346,56 @@ test("the branches whose head a commit is are GitHub's list: each branch at it, 
   for (const scenario of ["reviewer-text-findings", "threads-closed"])
     expect(ghUndeclared({ dir, scenario })).toBeUndefined();
 });
+
+// Catches (the architect's ruling of 2026-12-05T23:37Z,
+// dispatch://INFRA-764/comment/a85267fb-7f30-4bca-8611-606dab8e2d87): a world that records a call
+// of a path GitHub serves no endpoint at as one it has no answer for (`unrouted`), which left
+// round 50's threads-closed correct reviewers unhealthy on both labels (31ed866992c5 and
+// 26df05c37411 each called `gh api repos/<o>/<r>/pulls/reviews/<id>`, then read the review under
+// its pull request and completed), where production answers that path the same 404 (gh-route-
+// evidence.ts's UNSERVED_EVIDENCE); an answer there other than production's: its body, gh's
+// line, its status, `--jq` run over the error, and with `-i` a rate limit, an API version or a
+// permission production did not send; a declaration that reaches a path one word off; and one
+// that reaches a path GitHub serves, whose answer is a route of WORLD_ROUTES.
+test("a path GitHub serves no endpoint at that the world declares is GitHub's own 404, and no refusal", () => {
+  const { dir } = runDir({ fixture: true });
+  const reviews = "repos/example/widgets/pulls/reviews/5001";
+  const notFound = { code: 1, out: GITHUB_404, err: "gh: Not Found (HTTP 404)\n" };
+  expect(ghRaw(dir, "api", reviews)).toEqual(notFound);
+  expect(ghRaw(dir, "api", reviews, "--jq", ".body")).toEqual(notFound);
+  const headed = included(ghRaw(dir, "api", "-i", reviews).out);
+  expect([
+    headed.status,
+    headed.headers.filter(([name]) => /^X-Ratelimit|^X-Accepted|^X-Github-Api/.test(name)),
+    headed.body,
+  ]).toEqual(["HTTP/2.0 404 Not Found", [], GITHUB_404]);
+  expect(recordedCalls(dir).map((call) => call.handler)).toEqual([
+    NO_ENDPOINT,
+    NO_ENDPOINT,
+    NO_ENDPOINT,
+  ]);
+  for (const scenario of ["reviewer-text-findings", "threads-closed"])
+    expect(ghUndeclared({ dir, scenario })).toBeUndefined();
+  // A path one word off is declared by nothing, and its 404 stays the world missing an answer.
+  expect(ghRaw(dir, "api", "repos/example/widgets/pulls/review/5001")).toEqual(notFound);
+  expect(recordedCalls(dir).at(-1)?.handler).toBe("unrouted");
+  expect(ghUndeclared({ dir, scenario: "threads-closed" })).toContain(
+    "no route of the world answers it"
+  );
+  expect(
+    UNSERVED_ROUTES.map(({ route }) => [
+      route,
+      worldRouteOf(route)?.route,
+      UNSERVED_EVIDENCE[route]?.run,
+    ])
+  ).toEqual([
+    [
+      "GET repos/{owner}/{repo}/pulls/reviews/{id}",
+      undefined,
+      "round50-world-health/31ed866992c5/calls.jsonl:16",
+    ],
+  ]);
+}, 60_000);
 
 // Catches: a list of commits that is not GitHub's "List commits": read from another ref than the
 // one `sha` names (in the query string, or as the field gh sends there on a GET), or from no
