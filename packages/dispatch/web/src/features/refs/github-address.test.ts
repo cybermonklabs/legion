@@ -5,7 +5,8 @@ import {
   parseGitHubAddress,
 } from "@legion/contracts/github-addresses";
 
-// Every place the web app reads a GitHub issue or pull-request address reads it by the one parser
+// The issue page's links (GitHubLink), the unfurl cards (Unfurl) and the labels editor
+// (IssueLabels) read a GitHub issue or pull-request address by the parser
 // of `@legion/contracts`, held here to the shared table, which the server's own test holds its
 // citation reader to, so a row added there is checked here too. A row's `cited` is the server's
 // answer alone, so the parser is held to each row's value and address. The issue page's links,
@@ -17,7 +18,7 @@ test("the parser the web imports reads each row as the table says", () => {
   ).toEqual(GITHUB_ADDRESSES.map(({ value, address }) => ({ value, address })));
 });
 
-test("each address of the table reads back from the form an import records", () => {
+test("each address of the table reads back from the URL githubAddressURL writes for it", () => {
   const addresses = GITHUB_ADDRESSES.flatMap(({ address }) => (address === null ? [] : [address]));
   expect(addresses.map((address) => parseGitHubAddress(githubAddressURL(address)))).toEqual(
     addresses

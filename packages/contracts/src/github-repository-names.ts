@@ -16,19 +16,19 @@
  * looser than its sign-up form. The name is held in the form the server stores it, in lower case
  * with one trailing `.git`, of any letter case, trimmed: that form is 1 to 100 letters, digits,
  * `.`, `-` and `_`, is not `.` or `..`, and is neither empty, `.` nor `..` once one more trailing
- * `.git` is trimmed, since every later read of a stored name trims one more.
+ * `.git` is trimmed, as the server's `SplitGitHubRepo` holds that form.
  *
- * The server reads two kinds of value more loosely than this rule, both of which no person types
- * by intent: a half with a space at either end that its pattern does not refuse, such as a vertical
- * tab or U+00A0, which `ExternalRepo` trims away, and a non-ASCII letter that Go lower-cases to an
- * ASCII one, such as the Kelvin sign. A box refuses both before they are sent.
+ * The server reads two kinds of value more loosely than this rule: a half with a space at either
+ * end that its pattern does not refuse, such as a vertical tab or U+00A0, which `ExternalRepo`
+ * trims away, and a non-ASCII letter that Go lower-cases to an ASCII one, such as the Kelvin sign.
+ * A box refuses both before they are sent.
  *
  * `GITHUB_REPOSITORY_NAMES` holds the rule to the server's: its JSON copy,
  * `packages/envoy/internal/dispatch/refs/testdata/github-repository-names.json`, is generated from
  * the table and never edited by hand, and the Go test `TestSharedRepositoryNameTable`
- * (`github_repository_names_test.go` there) puts every row through `ParseGitHubRepo`, while
- * `github-repository-names.test.ts` holds the copy equal to the table. Regenerate the copy from
- * `packages/contracts` after a change to a row:
+ * (`packages/envoy/internal/dispatch/refs/github_repository_names_test.go`) puts every row
+ * through `ParseGitHubRepo`, while `github-repository-names.test.ts` holds the copy equal to the
+ * table. Regenerate the copy from `packages/contracts` after a change to a row:
  *
  *     bun -e 'import {GITHUB_REPOSITORY_NAMES as t} from "@legion/contracts";
  *             console.log(JSON.stringify(t, null, 2))' \

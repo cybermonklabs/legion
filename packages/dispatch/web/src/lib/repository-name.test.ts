@@ -19,13 +19,14 @@ import { ArchitectureSourcesSection } from "../features/settings/ArchitectureSou
 import { NOT_OWNER_NAME } from "../features/settings/classes";
 import { ProjectsSection } from "../features/settings/ProjectsSection";
 
-// Every place the web app reads a repository a person writes is held here to the shared table of
-// `@legion/contracts`, which the server's own test holds `refs.ParseGitHubRepo` to, so a row added
-// there is checked at each of them. RepoControl's box and the delivery settings' deploy
-// repository are held to it in their own test files.
+// Each place the web app reads a repository by the rule of `@legion/contracts` is held to its
+// shared table, which the server's own test holds `refs.ParseGitHubRepo` to, so a row added there
+// is checked at each of them: `repoParams`, the default-repository cell and the architecture
+// source form here, and RepoControl's list and box and the delivery settings' deploy repository
+// in their own test files.
 
-// The sections draw through the shared renderer, whose Markdown engine loads lazily, and the rows
-// run in random order, so the file loads the engine before its first row, whichever row that is.
+// The file loads the shared renderer's Markdown engine, which loads lazily, before its first row,
+// whichever row that is, since the rows run in random order.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });

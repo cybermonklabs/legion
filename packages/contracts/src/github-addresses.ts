@@ -1,5 +1,5 @@
 /**
- * How Dispatch's web app reads a GitHub issue or pull-request address: its one reading of
+ * How Dispatch's web app reads a GitHub issue or pull-request address: its reading of
  * `https://github.com/<owner>/<name>/issues/<n>` and `…/pull/<n>`, written once here for the
  * issue page's links, the unfurl cards and the labels editor, and held to the server's citation
  * reader, `citedIssues` through `githubIssuePath`, `citesGitHubIssue` and `githubBareReference`
@@ -85,7 +85,8 @@ export interface GitHubAddress {
  *  `https://github.com/acme/widgets/issues/<n>` for a bare `#N` reference, because
  *  `TestSharedGitHubAddressTable` passes `acme/widgets` as the pull request's own repository; a
  *  refused row the server credits nothing for has no `cited`. A value can cite more than one, as
- *  one with another github.com issue address or a bare `#N` reference in its query does. */
+ *  an issue address with another github.com issue address or a bare `#N` reference in its query or
+ *  fragment does. */
 export type GitHubAddressRow =
   | { readonly value: string; readonly address: GitHubAddress }
   | {
@@ -206,7 +207,7 @@ export function githubAddressURL(address: GitHubAddress): string {
  * address and the server reads otherwise, the spellings the module's comment names.
  */
 export const GITHUB_ADDRESSES: readonly GitHubAddressRow[] = [
-  // The forms an import records.
+  // The form an import records an issue in, and a pull request in GitHub's form.
   {
     value: "https://github.com/o/r/issues/7",
     address: { kind: "issue", owner: "o", name: "r", number: 7 },

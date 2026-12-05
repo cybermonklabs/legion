@@ -14,14 +14,14 @@ import (
 
 // TestSharedGitHubAddressTable holds citedIssues, through githubIssuePath, citesGitHubIssue and
 // githubBareReference, to the table Dispatch's web app reads a GitHub issue or pull-request
-// address by. The web app reads every such address by the parser `@legion/contracts` exports
-// (packages/contracts/src/github-addresses.ts), so a link, a card and the labels editor read an
-// address as this reader does. testdata/github-addresses.json is the JSON copy of that module's
-// GITHUB_ADDRESSES, generated from it as the module says, and each row is a whole address with
-// what the parser reads it as: an issue, which citedIssues must credit as exactly that issue's
-// canonical URL; a pull request, which it must credit nothing for: this reader credits only
-// github.com issue paths and bare #N references, and the parser refuses a value that holds a bare
-// #N reference, or a github.com in its query or fragment, such as
+// address by. The web app's issue links, cards and labels editor read such an address by the parser
+// `@legion/contracts` exports (packages/contracts/src/github-addresses.ts), so each reads the
+// table's issue and pull-request rows as this reader does. testdata/github-addresses.json is the
+// JSON copy of that module's GITHUB_ADDRESSES, generated from it as the module says, and each row
+// is a whole address with what the parser reads it as: an issue, which citedIssues must credit as
+// exactly that issue's canonical URL; a pull request, which it must credit nothing for: this
+// reader credits only github.com issue paths and bare #N references, and the parser refuses a
+// value that holds a bare #N reference, or a github.com in its query or fragment, such as
 // `https://github.com/o/r/pull/7#github.com/o/r/issues/8`, whose fragment holds an issue path;
 // or null, a value the parser refuses. This reader reads a refused value as written, and credits
 // some, such as `https://github.com/o/r/issues/7/../8`, for the issue paths and bare #N
@@ -30,10 +30,12 @@ import (
 // `https://github.com/o/r/issues/7?u=https://github.com/o/r/issues/8` and
 // `https://github.com/o/r/issues/7?x=#12`, while for a refused row with no `cited` it must
 // credit nothing. So a change to this reader that the parser does not follow fails here, naming
-// the row. A table read with no issue, no pull-request or no refused row proves nothing about
-// that kind, and fails as UNKNOWN.
+// the row, where the table holds a row of the kind of value the change reads otherwise; no row
+// holds one of the three spellings that module's comment names alone, and the one port number a
+// row holds is 443. A table read with no issue, no pull-request or no refused row proves nothing
+// about that kind, and fails as UNKNOWN.
 //
-// This test needs no database: citedIssues is a pure function of the body.
+// This test needs no database: citedIssues is a pure function of its arguments.
 func TestSharedGitHubAddressTable(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/github-addresses.json")

@@ -13,8 +13,7 @@ test("the Go reader's GitHub address table is the same table", async () => {
   expect(JSON.parse(await Bun.file(path).text())).toEqual([...GITHUB_ADDRESSES]);
 });
 
-// A table with no row of one kind proves nothing about that kind: every check below would pass
-// over it, so it is reported as unknown rather than as a pass.
+// A table with no row of one kind proves nothing about that kind: it fails as UNKNOWN.
 test("the table holds an issue, a pull request and a value the parser refuses", () => {
   const issues = GITHUB_ADDRESSES.filter(({ address }) => address?.kind === "issue").length;
   const pulls = GITHUB_ADDRESSES.filter(({ address }) => address?.kind === "pull").length;
@@ -68,7 +67,7 @@ test("parseGitHubAddress answers each row's address, and refuses each refused ro
   ).toEqual(GITHUB_ADDRESSES.map(({ value, address }) => ({ value, address })));
 });
 
-test("each address the table holds reads back from the form an import records", () => {
+test("each address the table holds reads back from the URL githubAddressURL writes for it", () => {
   const addresses = GITHUB_ADDRESSES.flatMap(({ address }) => (address === null ? [] : [address]));
   expect(addresses.map((address) => parseGitHubAddress(githubAddressURL(address)))).toEqual(
     addresses

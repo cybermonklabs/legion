@@ -14,7 +14,9 @@ import (
 // JSON copy of that module's GITHUB_REPOSITORY_NAMES, generated from it as the module says, and
 // each row is a value as the routes read it, trimmed, with the repository ParseGitHubRepo must
 // answer, or null where it must refuse the value. So a change to this rule that the web's rule
-// does not follow fails here, naming the row. A table read with no accepted or no refused row
+// does not follow fails here, naming the row, where the table holds a row of the kind of value
+// the change reads otherwise; no row holds a value the server reads more loosely than the web's
+// rule (that module's comment names those). A table read with no accepted or no refused row
 // proves nothing about one side of the rule, and fails as UNKNOWN.
 func TestSharedRepositoryNameTable(t *testing.T) {
 	t.Parallel()

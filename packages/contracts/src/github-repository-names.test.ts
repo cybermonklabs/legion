@@ -17,8 +17,7 @@ test("the Go reader's repository name table is the same table", async () => {
   expect(JSON.parse(await Bun.file(path).text())).toEqual([...GITHUB_REPOSITORY_NAMES]);
 });
 
-// A table with no row on one side proves nothing about that side of the rule: every check below
-// would pass over it, so it is reported as unknown rather than as a pass.
+// A table with no row on one side proves nothing about that side of the rule: it fails as UNKNOWN.
 test("the table holds a value the rule takes and a value it refuses", () => {
   const accepted = GITHUB_REPOSITORY_NAMES.filter((row) => row.repository !== null).length;
   const refused = GITHUB_REPOSITORY_NAMES.length - accepted;
