@@ -28,7 +28,6 @@ import type { RetrievalRoute } from "./retrieval";
  * arguments: importing this module runs no model call, no Dispatch read and no command.
  */
 
-/** Which endpoint an arm's model is called on. */
 export type Endpoint = "claude" | "jev";
 
 /** One judgement, as one line of `rows.jsonl`. It holds no Dispatch text of any kind. */
@@ -36,10 +35,6 @@ export interface JudgementRow {
   arm: string;
   recipe: RecipeName;
   model: string;
-  /**
-   * The model the answer says served it (`ModelAnswer.servedModel`), and null where the answer
-   * named none. A row a round wrote before this was recorded has no such field.
-   */
   servedModel?: string | null;
   endpoint: Endpoint;
   caseId: string;
@@ -47,9 +42,7 @@ export interface JudgementRow {
   kind: CaseKind;
   /** Which of the `--k` judgements of this case and arm this is, counting from 0. */
   judgement: number;
-  /** The seed that decided this judgement's evidence order. */
   seed: number;
-  /** The option labels the model chose, and empty where no answer could be read. */
   verdict: string[];
   probabilities: Record<string, number> | null;
   confidence: number | null;
@@ -58,7 +51,6 @@ export interface JudgementRow {
   latencyMs: number;
   attempts: number;
   stateCut: boolean;
-  /** Which index found the examples, and null for a recipe that carries none. */
   retrievalRoute: RetrievalRoute | null;
   examples: number;
   excluded: number | null;
@@ -69,7 +61,6 @@ export interface JudgementRow {
   at: string;
 }
 
-/** Where a round's rows sit, which is the file every reader of a round opens first. */
 export function rowsPath(round: string): string {
   return join(round, "rows.jsonl");
 }
@@ -100,7 +91,6 @@ export function rowOf(line: string): JudgementRow | null {
   if (record === null) return null;
   if (typeof record.arm !== "string" || typeof record.caseId !== "string") return null;
   if (typeof record.judgement !== "number" || !Array.isArray(record.verdict)) return null;
-  // The rest of the line is what the runner wrote, whose shape is `JudgementRow`.
   const row = record as unknown as JudgementRow;
   const unserved = row.fault === null ? servedModelFaultOf(row) : null;
   return unserved === null ? row : { ...row, fault: "model", faultDetail: unserved };
@@ -119,7 +109,6 @@ export function servedModelFaultOf(
   return servedModelFault(row.model, row.servedModel, row.endpoint === "claude");
 }
 
-/** What one reading of `rows.jsonl` found: the rows, and how much of the file they were. */
 export interface RoundRows {
   rows: JudgementRow[];
   /** How many lines held something, which is what the rows are counted against. */
@@ -163,18 +152,15 @@ export async function readRows(round: string): Promise<RoundRows> {
 /** The shape of the evidence cache, raised when what a cache holds is no longer what is read. */
 export const CACHE_VERSION = 1;
 
-/** Where a round keeps its evidence cache, which holds one file per case. */
 export function evidenceDirectory(round: string): string {
   return join(round, "evidence");
 }
 
-/** Where one case's evidence is cached, keyed by the digest of its case id. */
 export function cachePath(round: string, caseId: string): string {
   const digest = createHash("sha256").update(caseId, "utf8").digest("hex").slice(0, 16);
   return join(evidenceDirectory(round), `${digest}.json`);
 }
 
-/** What the retrieval answered for one case, as the cache holds it. */
 export interface CachedNearest {
   route: RetrievalRoute;
   excluded: number;
@@ -203,15 +189,10 @@ export type EvidenceMiss =
   /** A file is there, and it is no cache of that case at this version. */
   | "another case or version";
 
-/** One case's evidence read back, or why it was not. */
 export type EvidenceRead =
   | { cache: CachedEvidence; miss: null }
   | { cache: null; miss: EvidenceMiss };
 
-/**
- * What the retrieval recorded, null where it recorded none, and undefined where what the entry
- * holds is no reading of it, which makes the whole entry no cache.
- */
 function nearestOf(value: unknown): CachedNearest | null | undefined {
   if (value === null || value === undefined) return null;
   const record = recordOf(value);
@@ -288,28 +269,19 @@ export async function readEvidenceCache(round: string, caseId: string): Promise<
   return { cache, miss: null };
 }
 
-/** One case's neighbours as the round's evidence cache recorded them. */
 export interface CaseNeighbours {
   caseId: string;
-  /** The case ids `nearest.neighbours` named, in the order the cache holds them. */
   neighbours: string[];
   /** How many neighbours the retrieval dropped for sitting on this case's own document. */
   excluded: number;
 }
 
-/** What one walk of a round's evidence cache read, and what it could not read. */
 export interface EvidenceNeighbours {
   /** One entry per cache file read, in the order the directory names them. */
   cases: CaseNeighbours[];
-  /**
-   * The cache files the walk could not read as an entry of this version: a file of an older
-   * version, a truncated one, one holding no JSON, and one that could not be opened. Each is
-   * left out of `cases`, and this is what says how many were.
-   */
   unreadable: number;
 }
 
-/** How many cache files are read at once, the cache holding one file per case. */
 const EVIDENCE_CONCURRENCY = 16;
 
 /**
@@ -327,7 +299,6 @@ export async function readEvidenceNeighbours(round: string): Promise<EvidenceNei
     return { cases: [], unreadable: 0 };
   }
   const files = names.filter((name) => name.endsWith(".json")).sort();
-  // Keyed by file, read in whatever order the reads come back, and taken in the order above.
   const held = new Map<string, CaseNeighbours>();
   await pool(files, EVIDENCE_CONCURRENCY, async (name) => {
     let text: string;
