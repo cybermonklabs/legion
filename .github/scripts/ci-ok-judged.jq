@@ -19,10 +19,28 @@
 #
 # Refuses (exits with an error naming the job) any judged matrix whose legs cannot be counted from
 # a mapping of non-empty static lists of plain values, or any judged caller whose called file is
-# missing from `.files`.
+# missing from `.files`. It also refuses, naming the job, four shapes GitHub lists under a name the
+# set cannot read, which the rule would keep unfinished until the run's bound:
+# - a judged job whose `name:` holds an expression other than `${{ matrix.<key> }}` (any `${{` at
+#   all, for a job with no matrix), since GitHub evaluates `github`, `inputs` and `vars` in a
+#   `name:` and lists the job under the result (only a skipped job keeps the text);
+# - a judged caller whose `name:` holds any `${{`, for the same reason;
+# - a judged matrix job, with a `name:` or none, whose matrix holds `${{` in a value, which GitHub
+#   evaluates too, naming each leg by the result;
+# - a job of a called file that has `uses:`, a call from a called file, whose jobs GitHub lists as
+#   `<caller> / <inner caller> / <job>`.
+# The set reads no expression but `${{ matrix.<key> }}` in a name, none in a matrix value, and one
+# level of call. So such a job fails I1 on the pull request that adds it, rather than every merge
+# group at the bound.
 #
 # Read by `.github/scripts/ci-ok-merge-group.sh#cmd_judged` and tested by
 # `.github/scripts/ci-ok-merge-group.test.sh` (I1, I2, R4c).
+
+# What each refusal of a name, a matrix value or a call ends with.
+def reads_only: "the declared set reads no expression but ${{ matrix.<key> }} in a name, none in a matrix value, and one level of call";
+
+# The expression in a `name:` the set reads, a leg's value of the job's own matrix.
+def matrix_ref: "\\$\\{\\{ *matrix\\.(?<k>[A-Za-z0-9_-]+) *\\}\\}";
 
 def exempt_ids:
   (.ci.env.CI_OK_EXEMPT // "[]") as $raw
@@ -39,7 +57,7 @@ def matrix_names($p; $id; $n; $m):
         | $p + (if $n == null then
                   "\($id) (\([$c[] | tostring] | join(", ")))"
                 else
-                  $n | gsub("\\$\\{\\{ *matrix\\.(?<k>[A-Za-z0-9_-]+) *\\}\\}";
+                  $n | gsub(matrix_ref;
                     .k as $k
                     | if ($c | has($k)) then ($c[$k] | tostring)
                       else error("\($p)\($id): matrix name references unknown key \($k)") end)
@@ -47,11 +65,19 @@ def matrix_names($p; $id; $n; $m):
 
 def legs($p; $id; $job):
   ($job.strategy.matrix // null) as $m | ($job.name // null) as $n
-  | if $m == null then
+  | if $n != null and (if $m == null then $n else $n | gsub(matrix_ref; "") end | test("\\$\\{\\{")) then
+      error("\($p)\($id): its name \($n | tojson) holds \(if $m == null then "an expression, and the job has no matrix"
+        else "an expression other than ${{ matrix.<key> }}" end); GitHub evaluates it and lists the job under the result,"
+        + " never under this text, so the rule would keep the job unfinished until the run's bound; \(reads_only)")
+    elif $m == null then
       [$p + ($n // $id)]
+    elif ($m | type) == "object" and any($m[] | arrays | .[]; type == "string" and test("\\$\\{\\{")) then
+      error("\($p)\($id): its matrix \($m | tojson) holds an expression in a value; GitHub evaluates it and lists each"
+        + " leg under a name made of the result, never of this text, so the rule would keep the job unfinished until"
+        + " the run's bound; \(reads_only)")
     elif ($m | type) == "object" and ($m | length) > 0
       and all($m[]; type == "array" and length > 0 and all(.[]; type == "string" or type == "number" or type == "boolean"))
-      and ($n == null or ($n | test("\\$\\{\\{ *matrix\\.[A-Za-z0-9_-]+ *\\}\\}")))
+      and ($n == null or ($n | test(matrix_ref)))
     then
       matrix_names($p; $id; $n; $m)
     else
@@ -65,6 +91,17 @@ def whole_names($p; $id; $job):
 def leaf_entry($p; $id; $job):
   {id: $id, legs: legs($p; $id; $job), whole: whole_names($p; $id; $job)};
 
+# called_entry($cname; $f): the entry of one job of the file $f, which a caller named $cname calls,
+# from its {key: <job id>, value: <job>}.
+def called_entry($cname; $f):
+  if (.value.uses // null) != null then
+    error("\($cname) / \(.key): it calls \(.value.uses | tojson) from the called file \($f); GitHub lists each job"
+      + " of that file as \("\($cname) / \(.key) / <job>" | tojson), never as \("\($cname) / \(.key)" | tojson),"
+      + " so the rule would keep the job unfinished until the run's bound; \(reads_only)")
+  else
+    leaf_entry($cname + " / "; .key; .value)
+  end;
+
 if (.ci.jobs | type) != "object" then
   error("ci.yaml has no jobs mapping")
 else
@@ -77,14 +114,20 @@ else
          if ($job.uses | type) == "string" and ($job.uses | startswith("./.github/workflows/")) then
            ($job.uses | ltrimstr("./.github/workflows/")) as $f
            | ($job.name // $id) as $cname
-           | ($files[$f] // error("\($id): called workflow \($f) not provided")) as $called
-           | if ($called.jobs | type) != "object" then
-               error("\($id): called workflow \($f) has no jobs mapping")
+           | if ($cname | test("\\$\\{\\{")) then
+               error("\($id): its name \($cname | tojson) holds an expression; GitHub evaluates it and lists the caller"
+                 + " and each job it calls under the result, never under this text, so the rule would keep them unfinished"
+                 + " until the run's bound; \(reads_only)")
              else
-               {id: $id,
-                whole: [$cname],
-                calls: $f,
-                jobs: [$called.jobs | to_entries[] | leaf_entry($cname + " / "; .key; .value)]}
+               ($files[$f] // error("\($id): called workflow \($f) not provided")) as $called
+               | if ($called.jobs | type) != "object" then
+                   error("\($id): called workflow \($f) has no jobs mapping")
+                 else
+                   {id: $id,
+                    whole: [$cname],
+                    calls: $f,
+                    jobs: [$called.jobs | to_entries[] | called_entry($cname; $f)]}
+                 end
              end
          else
            error("\($id): unsupported reusable workflow reference: \($job.uses | tojson)")

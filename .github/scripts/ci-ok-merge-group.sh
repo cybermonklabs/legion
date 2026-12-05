@@ -60,8 +60,9 @@
 #        next time on the grid and the run's bound, so the time a read takes moves no time of the
 #        grid. A full read still running when the next falls due delays that one: it starts at
 #        once when the running one ends, the log names how late, and the grid holds after it. A
-#        poll that fell due during a full read runs when that read ends, unless the next full
-#        read is due by then.
+#        sleep that ends a few milliseconds past its time, as a runner's does, is no such delay,
+#        and the log names none. A poll that fell due during a full read runs when that read ends,
+#        unless the next full read is due by then.
 #     3. A full read: every jobs page of the run (actions/runs/<id>/jobs?filter=latest, 30 a
 #        page) through gh_read, joined into one JSON array (`jobs.json`), then one call of
 #        replace_states over it, then the rule. A read that is not whole calls neither. The
@@ -1064,9 +1065,11 @@ sleep_until() {
 
 # wait_loop <why>: the cadence of the header's step 2, from a first full read that starts at once.
 # A poll due by the time that read starts is left to it; one that falls due while it runs comes
-# when it ends.
+# when it ends. A full read is late only where the read before it ended past its due time; a
+# sleep that ends a few milliseconds past its time, as a runner's does, is no delay, and the log
+# names none.
 wait_loop() {
-  local k poll_k now late start
+  local k poll_k now late start read_end
   start=$(mg_now_ms)
   judge "$1"
   k=$(((start - t0_ms) / full_ms))
@@ -1084,11 +1087,12 @@ wait_loop() {
       esac
       continue
     fi
+    read_end=$(mg_now_ms)
     sleep_until "$due_full_ms"
     now=$(mg_now_ms)
     late=$((now - due_full_ms))
     k=$(((now - t0_ms) / full_ms))
-    if [ "$late" -gt 0 ]; then
+    if [ "$read_end" -gt "$due_full_ms" ]; then
       mg_log "the full read due at t0+$(mg_secs $((due_full_ms - t0_ms))) s starts $(mg_secs "$late") s late, when the read before it has ended"
     fi
     judge "due at t0+$(mg_secs $((due_full_ms - t0_ms))) s"

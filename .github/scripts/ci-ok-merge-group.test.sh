@@ -31,20 +31,28 @@
 #
 #   {"id": "<job id>", "legs": ["<name>", ...], "whole": ["<name>", ...]}
 #
-# legs: the names GitHub lists the job under, one per leg: its `name:`, or its id when it has none;
-# for a matrix job (a mapping of lists of plain values), one name per combination of the values,
-# `<id> (<value>, ...)` when it has no `name:`, else its `name:` with each `${{ matrix.<key> }}`
-# read as that leg's value. whole: for a matrix job, the names GitHub lists the job under once when
-# it ended before its legs were made, its id and its `name:` text with the `${{ … }}` unevaluated;
-# [] for a job with no matrix. A job that calls a file is
+# legs: the names GitHub lists the job under, one per leg: its `name:`, which holds no `${{` (the
+# refusals below), or its id when it has none; for a matrix job (a mapping of lists of plain
+# values), one name per combination of the values, `<id> (<value>, ...)` when it has no `name:`,
+# else its `name:` with each `${{ matrix.<key> }}` read as that leg's value. whole: for a matrix
+# job, the names GitHub lists the job under once when it ended before its legs were made, its id
+# and its `name:` text with the `${{ … }}` unevaluated; [] for a job with no matrix. A job that
+# calls a file is
 #
 #   {"id": "<job id>", "whole": ["<name>"], "calls": "<f>", "jobs": [<object of the first shape>, ...]}
 #
 # whole: the name GitHub lists the caller under once when it skipped the whole call, its `name:` or
 # its id; calls: the file it calls; jobs: one object for each job of that file, in the file's order,
-# each name in it prefixed with `<the caller's name> / `. A caller has no legs of its own. A job is
-# listed when every name of its legs is listed or any name of its whole is; a caller when its whole
-# is or each of its jobs is. So dispatch-browser's jobs hold {"id": "shard", "legs":
+# each name in it prefixed with `<the caller's name> / `. A caller has no legs of its own. `judged`
+# reads no expression in a name but a matrix job's `${{ matrix.<key> }}`, none in a matrix value,
+# and one level of call, so it exits non-zero, naming the job on stderr
+# (`<the caller's name> / <id>` for a job of a called file), on a job whose `name:` holds any other
+# `${{ … }}` (any at all, for a job with no matrix), on a caller whose `name:` holds any, and on a
+# matrix job, with a `name:` or none, whose matrix holds one in a value, each of which GitHub lists
+# under the names the expressions evaluate to, and on a job of a called file that calls a file
+# itself, whose jobs GitHub lists as `<caller> / <inner caller> / <job>`. A job is listed when every
+# name of its legs is listed or any name of its whole is; a caller when its whole is or each of its
+# jobs is. So dispatch-browser's jobs hold {"id": "shard", "legs":
 # ["dispatch-browser / shard (1)", ..., "dispatch-browser / shard (6)"], "whole":
 # ["dispatch-browser / shard"]}, and at the head of run 47369406079 envoy-e2e-local's jobs hold
 # envoy-refill-legs with the whole names "envoy-e2e-local / envoy-refill-legs" and
@@ -559,7 +567,7 @@ python3 -m zipfile -e "$data/changes-outputs.zip" "$work/changes-outputs"
 changes_outputs_47066=$work/changes-outputs/changes-outputs.json
 
 if case_; then
-echo "case: judged refuses a judged matrix whose legs it cannot count"
+echo "case: judged refuses a judged matrix whose legs it cannot count, or whose values hold an expression"
 mkdir -p "$work/bad-matrix"
 cat > "$work/bad-matrix/ci.yaml" <<'YAML'
 env:
@@ -577,6 +585,23 @@ bad_rc=0
 bad_err=$("$script_dir/ci-ok-merge-group.sh" judged "$work/bad-matrix" 2>&1 >/dev/null) || bad_rc=$?
 check "uncountable matrix exits non-zero and names the job" \
   "$([ "$bad_rc" -ne 0 ] && contains "$bad_err" 'dynamic')"
+mkdir -p "$work/expr-matrix"
+cat > "$work/expr-matrix/ci.yaml" <<'YAML'
+env:
+  CI_OK_EXEMPT: '["ci-ok"]'
+jobs:
+  changes:
+    runs-on: ubuntu-24.04-arm
+  platforms:
+    strategy: {matrix: {os: ["${{ inputs.os }}", "ubuntu"]}}
+    runs-on: ubuntu-24.04-arm
+  ci-ok:
+    runs-on: ubuntu-24.04-arm
+YAML
+expr_rc=0
+expr_err=$("$script_dir/ci-ok-merge-group.sh" judged "$work/expr-matrix" 2>&1 >/dev/null) || expr_rc=$?
+check "a matrix with \${{ inputs.os }} among its values, and no name:, exits non-zero and names the job" \
+  "$([ "$expr_rc" -ne 0 ] && contains "$expr_err" 'platforms')"
 fi
 
 if case_; then
@@ -1126,8 +1151,12 @@ if ! [[ $# -eq 1 && $1 =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
   echo "the fake clock's sleep takes one number of seconds, not '$*'" >&2
   exit 2
 fi
+# A row's sleep-overshoot, where it writes one, holds the seconds each sleep runs past its time,
+# as a runner's sleep does by some milliseconds; with none, each sleep ends on its time.
+over=0
+[ ! -s "$logs/sleep-overshoot" ] || over=$(secs_ns "$(<"$logs/sleep-overshoot")")
 start=$(clock_ns)
-clock_move "+$(secs_ns "$1")"
+clock_move "+$(($(secs_ns "$1") + over))"
 printf '%s\t%s\n' "$(ns_text "$start")" "$(ns_text "$(clock_ns)")" >> "$logs/sleeps"
 SH
 } > "$fake/sleep"
@@ -1803,6 +1832,35 @@ check "R13, S14c: the read due at 120 starts at 125, 5 s late, which the log nam
     && [ "$(lines "$(first_pages)")" = "0.000 60.000 115.000 125.000 180.000 210.000" ] \
     && [ "$(lines "$(polls queued)")" = "30.000 150.000 210.000" ] && echo true || echo false)"
 check "R13: and the wait concludes" "$([ "$wait_status" = 0 ] && [ -s "$mg/needs" ] && no_refused)"
+fi
+
+# R13c's run: every judged job has ended but envoy-go / envoy-go, which runs from 24 to 31, and
+# each sleep runs 0.020 s past its time, as a runner's sleep does by some milliseconds.
+r13c_data() {
+  gh_row "$1" "$T0"
+  serve_run
+  echo 0.020 > "$srv/sleep-overshoot"
+}
+# r13c_held: the poll due at 30 runs at 30.020 and the full read due at 60 starts at 60.020, each
+# after a sleep that ran past its time, and no line of the log names a full read as late.
+r13c_held() {
+  [ "$(lines "$(polls queued) | $(first_pages)")" = "30.020 | 0.000 60.020" ] \
+    && ! grep -q ' starts [0-9.]* s late' <<<"$wait_out" && echo true || echo false
+}
+# The full read's lateness read off the clock after the sleep, as the wait read it before: any
+# sleep past its time is a late start.
+late_after_sleep=(ci-ok-merge-group.sh '    if [ "$read_end" -gt "$due_full_ms" ]; then' '    if [ "$late" -gt 0 ]; then')
+if case_; then
+echo "case R13c (+NC): a sleep that runs 0.020 s past its time makes no full read late, and the log names none"
+r13c_data r13c
+run_wait r13c
+check "R13c: each sleep runs 0.020 s past its time, the poll ends before 60, the full read due at 60 starts at 60.020, and the log names no late start" \
+  "$(r13c_held)"
+r13c_data r13c-nc
+run_wait --dir "$(mutant_copy "${late_after_sleep[@]}")" r13c-nc
+check "R13c NC: a wait that reads the lateness after the sleep logs the full read due at 60 as starting 0.020 s late" \
+  "$([ "$(fails_there "$(r13c_held)")" = true ] \
+    && grep -q 'the full read due at t0+60.000 s starts 0.020 s late' <<<"$wait_out" && echo true || echo false)"
 fi
 
 if case_; then

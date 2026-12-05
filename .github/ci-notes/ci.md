@@ -4781,6 +4781,15 @@ So a new job joins this verdict with no line to add, where the `ci-ok` job still
 (#the-router-every-check-a-pull-request-or-the-merge-queue-runs).
 CI_OK_EXEMPT names both verdict jobs, and a job it names is outside both verdicts' accounting
 (#the-jobs-outside-ci-oks-accounting).
+ci-ok-judged.jq refuses, naming the job, a judged job whose `name:` holds an expression other than `${{ matrix.<key> }}` (any expression, for a job with no matrix),
+a judged caller whose `name:` holds any expression, a judged matrix job whose matrix holds an expression in a value, with a `name:` or none,
+and a job of a called file that calls another file.
+GitHub lists each such job under a name the set cannot read:
+it evaluates `github`, `inputs` and `vars` in a `name:` and in a matrix value, and lists a job of a file that a called file calls as `<caller> / <inner caller> / <job>`,
+so the rule would keep the job unfinished until the run's bound.
+Case I1 of .github/scripts/ci-ok-merge-group.test.sh runs `judged` over the repository's workflows in `test / test`,
+so a pull request that adds such a job fails there.
+At run time the wait writes no `needs` on a refusal, so the verdict fails.
 .github/scripts/ci-ok-ended.jq is the one rule that says whether each judged job has ended,
 over one full read of the run's jobs and the replacement script's answers on that read:
 
