@@ -87,7 +87,6 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (".github/workflows/ci-job-dispatch-two-builds.yaml", f"{SCRIPTS_GROUP}, which run build:web and e2e:multiprocess:run in packages/dispatch, places that {CENSUS} prints"),
     (BROWSER_NIGHTLY, f"{SCRIPTS_GROUP}, which run build:web and e2e/tools/compare-recordings.ts in packages/dispatch, places that {CENSUS} prints"),
     (DOCS_SITE, f"{SCRIPTS_GROUP}, one of which runs build:web in packages/dispatch, a place that {CENSUS} prints"),
-    (".github/scripts/dispatch-browser-reading-rows.sh", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#CI_SCRIPTS` holds it: dispatch-browser.yaml's step runs it, and it runs e2e/tools/leg-rows.ts, a place that {CENSUS} prints"),
     ("docs/site/src/content/docs/dispatch/running-dispatch.md", f"{CITING} cites a section of the package README, which {CENSUS} holds to that README's headings"),
     (f"{ENVOY}/cmd/dispatch/README.md", f"{CITING} cites a section of the package README, which {CENSUS} holds to that README's headings"),
     (f"{ENVOY}/deploy/compose/dispatch.acceptance.compose.yml", f"{CITING} names the package README, and {CENSUS} reads what follows the name"),
