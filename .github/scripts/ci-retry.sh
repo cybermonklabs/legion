@@ -177,7 +177,8 @@ fi
 # THE DEFAULT PATTERN matches only a tool's own line for such an answer, anchored on that tool's
 # own prefix, so that no text a 5xx's body or a gateway's page carries by accident ends a ladder.
 # Each alternative, and the stderr it rests on (captured on this issue's pod on 2026-12-05 unless
-# it names another source; .github/scripts/ci-retry.test.sh drives every one):
+# it names another source, each command in .github/scripts/testdata/permanent-answers/README.md;
+# .github/scripts/ci-retry.test.sh drives every one):
 #   curl -f        `curl: (22) The requested URL returned error: 404`, and 401, 403, 410 (curl
 #                  8.14.1). curl writes no body under -f. 403 is in it: no caller here curls a
 #                  GitHub API that answers a rate limit with a 403 but
@@ -208,6 +209,20 @@ fi
 #                  403 (Forbidden)`; buildx's `ERROR: <reference>: not found` and `ERROR: …
 #                  unexpected status from GET request to <url>: 403 Forbidden` (#7157's
 #                  .github/scripts/testdata/setup-fetch/, captured on a GitHub runner).
+#   apk            `WARNING: fetching <url>: HTTP 404: Not Found` (the index) and
+#                  `ERROR: <package>-<version>: HTTP 404: Not Found` (a package file), and 401
+#                  and 403 (apk-tools 3.0.11, Alpine's apk-tools-static). 410 is not in it: apk
+#                  has no name for that status and prints `HTTP: unrecognized server error`, as
+#                  for any status it has no name for.
+#   uv             `  cause: HTTP status client error (404 Not Found) for url (<url>)`, and 401,
+#                  403, 410, for a CPython archive of `uv python install` and a wheel of
+#                  `uv pip install`; and where the index answers a package's page 404, 401 or
+#                  403, the line `uv pip install` writes instead (uv 0.13.5):
+#                  `  cause: Because <package> was not found in the package registry …`.
+#   corepack       `Error: Server answered with HTTP 404 when performing the request to <url>`,
+#                  and 401, 403, 410 (corepack 0.36.0, Node 24.22.1).
+#   Playwright     `Error: Download failed: server returned code 404 body '<body>`, and 401, 403,
+#                  410 (Playwright 1.64.1; `bunx playwright install` runs the same installer).
 # gh is not in it: gh writes a server's message in front of its own `(HTTP 404)`, and a message
 # holding a newline puts a whole `gh: Not Found (HTTP 404)` line in a 504's error, which
 # .github/scripts/check-private-names-keys.test.sh drives and requires five reads of. gh's answer
@@ -294,6 +309,14 @@ retry_fetch() {
   permanent_default=$permanent_default'|^sha256sum: WARNING: .*computed checksum.* did NOT match$'
   # crane, docker, skopeo and buildx
   permanent_default=$permanent_default'|^Error: .*: (MANIFEST_UNKNOWN|NAME_UNKNOWN|BLOB_UNKNOWN|DENIED|UNAUTHORIZED): |^Error: .* does not match requested digest|^Error response from daemon: (manifest unknown|pull access denied|manifest for [^ ]+ not found|.*: (denied|unauthorized)(:|$))|^(manifest|filesystem layer) verification failed for digest |level=fatal msg=".*(: manifest unknown|: name unknown|invalid status code from registry 40[134] )|^ERROR: [^ ]+: not found$|^ERROR: .*unexpected status from [A-Z]+ request to [^ ]+: 40[134] '
+  # apk
+  permanent_default=$permanent_default'|^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '
+  # uv
+  permanent_default=$permanent_default'|^  cause: (HTTP status client error \((401|403|404|410) [^)]*\) for url \(|Because [^ ]+ was not found in the package registry)'
+  # corepack
+  permanent_default=$permanent_default'|^Error: Server answered with HTTP (401|403|404|410) when performing the request to '
+  # Playwright
+  permanent_default=$permanent_default'|^Error: Download failed: server returned code (401|403|404|410) body '
 
   if [ "$#" -lt 3 ]; then
     echo "::error::retry_fetch takes <what> <per-attempt bound in seconds> -- <command...>, and got $# argument(s)" >&2

@@ -32,9 +32,9 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # `apk add`: under `--no-cache` each attempt reads Alpine's index from its CDN again and then
 # fetches git's packages, so a retry also retries the index read. Both network RUNs of this file
 # open with the inline retry() packages/daemon/docker/worker.Dockerfile describes above its first
-# copy (THE INLINE retry()): none for apk's answers here, go's for the module download below.
+# copy (THE INLINE retry()): apk's pattern here, go's for the module download below.
 # hadolint ignore=DL3018
-RUN permanent=''; \
+RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \

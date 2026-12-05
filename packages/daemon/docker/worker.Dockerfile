@@ -365,10 +365,11 @@ WORKDIR /repo
 # in the default pattern of .github/scripts/ci-retry.sh's retry_fetch, whose header names the
 # stderr each rests on: apt-get's `E: Failed to fetch <url>  404  Not Found`, Bun's `error: GET
 # <url> - 404` and its integrity and frozen-lockfile lines, curl -f's `curl: (22) The requested
-# URL returned error: 404`, go's `404 Not Found`, `410 Gone` and checksum mismatch, and npm's
-# `code E404` and `code EINTEGRITY`. A RUN whose commands are apk, uv, playwright's or corepack's
-# own downloads carries an empty pattern: no captured answer of those tools is read, so every
-# failure of theirs is retried.
+# URL returned error: 404`, go's `404 Not Found`, `410 Gone` and checksum mismatch, npm's
+# `code E404` and `code EINTEGRITY`, apk's `HTTP 404: Not Found` after `WARNING: fetching <url>`
+# or `ERROR: <package>-<version>`, uv's `HTTP status client error (404 Not Found)` and its
+# `Because <package> was not found in the package registry`, Playwright's
+# `Download failed: server returned code 404` and corepack's `Server answered with HTTP 404`.
 # hadolint ignore=DL3008
 RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
@@ -720,7 +721,7 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # set, because under `--no-cache` this one call is both: each attempt reads Alpine's index from
 # its CDN again and then fetches git's packages, so a retry also retries the index read.
 # hadolint ignore=DL3018
-RUN permanent=''; \
+RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
@@ -1124,7 +1125,7 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
 # link and the two copies are local and stay bare.
 ARG AZURE_CLI_PYTHON_VERSION
 RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
-    permanent=''; \
+    permanent='^  cause: (HTTP status client error \((401|403|404|410) [^)]*\) for url \(|Because [^ ]+ was not found in the package registry)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
@@ -1205,7 +1206,7 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
 # hadolint ignore=DL3018
-RUN permanent=''; \
+RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
@@ -1821,7 +1822,7 @@ USER 1000:1000
 RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/playwright-core \
     --mount=type=bind,from=toolchain,source=/opt/node,target=/opt/node \
     --mount=type=bind,source=packages/daemon/docker/webkit-launch.mjs,target=/tmp/webkit-launch.mjs \
-    permanent=''; \
+    permanent='^Error: Download failed: server returned code (401|403|404|410) body '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
@@ -2225,7 +2226,7 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # azure/cli/core/util.py; through that proxy it exited 0 in 2.4 s), so a retry around it would wait
 # for a failure that never comes, which is why .github/scripts/check-download-retry.sh's rule 7
 # refuses one around `mise x`. Every other command here reads the image.
-RUN permanent=''; \
+RUN permanent='^Error: Server answered with HTTP (401|403|404|410) when performing the request to '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \

@@ -1000,9 +1000,9 @@ done
 # its RUN's own pattern before it, under dash and under BusyBox's sh with BusyBox's grep, cat,
 # rm, mktemp and timeout, the shells and tools of the images' bases, against the stand-in command
 # above: for each tool the RUN's retried commands run (curl, apt-get, bun, go and its notices
-# script, npm), each of that tool's permanent answers is one attempt and each transient one five.
-# A RUN whose commands run no such tool (apk, uv, playwright, corepack) carries an empty pattern,
-# and retries curl's 404 five times.
+# script, npm, apk, uv, Playwright's installer and corepack's shims), each of that tool's
+# permanent answers is one attempt and each transient one five. A RUN whose retried commands run
+# no tool with captured answers fails a check that names it: nothing here could drive its pattern.
 #
 # The copy's sleeps are stubbed by a shell function, `sleep() { :; }`, written ahead of the RUN's
 # text, and not by a `sleep` on PATH as the cases above stub them: the BusyBox of GitHub's
@@ -1021,8 +1021,12 @@ repository, out = sys.argv[1:3]
 os.makedirs(out)
 files = ["packages/daemon/docker/worker.Dockerfile", "packages/envoy/docker/Dockerfile",
          "packages/envoy/infra/host/heldportwrapper/Dockerfile", ".github/docker/browser.Dockerfile"]
+# The tool of each retried command: its command word, the first that is no `env` and no
+# assignment, by its base name (corepack's shims, the loop's "$shim" among them, are corepack's),
+# or Playwright where any word of the command ends playwright-core/cli.js, the installer node runs.
 tools = {"curl": "curl", "apt-get": "apt", "bun": "bun", "go": "go", "go-third-party-notices.sh": "go",
-         "npm": "npm"}
+         "npm": "npm", "apk": "apk", "uv": "uv", '"$shim"': "corepack", "pnpm": "corepack",
+         "pnpx": "corepack", "yarn": "corepack", "yarnpkg": "corepack"}
 copy = 0
 for name in files:
     with open(os.path.join(repository, name)) as handle:
@@ -1043,8 +1047,12 @@ for name in files:
             end = text.index("done; }", begin) + len("done; }")
             pattern = re.search(r"permanent='([^']*)'", text[:begin])
             ran = set()
-            for words in re.findall(r"retry [0-9]+ \"[^\"]*\" ([^;&|)]*)", text):
-                for word in words.split():
+            for command in re.findall(r"retry [0-9]+ \"[^\"]*\" ([^;&|)]*)", text):
+                words = command.split()
+                if any(word.endswith("playwright-core/cli.js") for word in words):
+                    ran.add("playwright")
+                    continue
+                for word in words:
                     if word == "env" or re.match(r"^[A-Z_]+=", word):
                         continue
                     ran.add(tools.get(os.path.basename(word), "none"))
@@ -1083,11 +1091,9 @@ for (( n = 1; n <= copies; n++ )); do
   for tool in ${ran[@]+"${ran[@]}"}; do
     for sample in "$answers/$tool"-*.stderr; do samples+=("$sample"); done
   done
-  if [ "${#samples[@]}" -eq 0 ]; then
-    check "$where: a RUN whose commands run no tool with read answers carries an empty pattern" \
-      "$(is "$pattern" '')"
-    samples=("$answers/curl-404.permanent.stderr")
-  fi
+  check "$where: its retried commands run a tool with captured answers (${ran[*]:-none})" \
+    "$([ "${#samples[@]}" -gt 0 ] && echo true || echo false)"
+  [ "${#samples[@]}" -gt 0 ] || continue
   # The stub sleep, then the RUN's own start, its pattern and the function, then one call of it,
   # as the RUN calls it.
   {
@@ -1110,8 +1116,8 @@ for (( n = 1; n <= copies; n++ )); do
       copy_status=$?
       set -e
       made=$(grep -c . "$work/answering.count" || true)
-      case ${sample##*/}:${#ran[@]} in
-        *.permanent.stderr:0 | *.transient.stderr:*)
+      case ${sample##*/} in
+        *.transient.stderr)
           [ "$made|$copy_status" = "5|1" ] && grep -qx 'the stand-in failed after 5 attempts (last exit 1)' "$work/copy.err" ||
             wrong="$wrong ${sample##*/}"
           ;;
@@ -1123,7 +1129,7 @@ for (( n = 1; n <= copies; n++ )); do
       esac
     done
     took=$(($(date +%s) - began))
-    check "$where under $shell: ${ran[*]:-no tool}'s permanent answers one attempt each, its transient faults five (${#samples[@]} answers)" \
+    check "$where under $shell: ${ran[*]}'s permanent answers one attempt each, its transient faults five (${#samples[@]} answers)" \
       "$(is "${wrong:-none}" none)"
     check "$where under $shell: its sleeps are stubbed, so its ${#samples[@]} answers took ${took}s, under 10 s" \
       "$([ "$took" -lt 10 ] && echo true || echo false)"

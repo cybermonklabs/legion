@@ -1,0 +1,6 @@
+Using Python 3.13.5 environment at: env
+Resolved 1 package in 5ms
+error: Failed to download `six==1.16.0`
+  cause: Request failed after 3 retries in 10.8s
+  cause: Failed to fetch: http://127.0.0.1:20978/files/six-1.16.0-py2.py3-none-any.whl
+  cause: HTTP status server error (504 Gateway Timeout) for url (http://127.0.0.1:20978/files/six-1.16.0-py2.py3-none-any.whl)

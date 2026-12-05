@@ -42,8 +42,14 @@ Each run below was against a local Python stand-in on `127.0.0.1` that answered 
 | `sha256sum-busybox.permanent.stderr` | BusyBox | `busybox sha256sum -c` of a file against another digest |
 | `apk-404.permanent.stderr` | apk-tools 3.0.11 (Alpine's `apk-tools-static`) | `apk.static --usermode --root <dir> --initdb --no-cache --allow-untrusted --arch x86_64 --repository http://127.0.0.1:<port>/alpine/v3.24/main --no-scripts add git`, the index answered 404: one request |
 | `apk-504.transient.stderr` | apk-tools 3.0.11 | the same, the index answered 504 |
+| `apk-package-404.permanent.stderr` | apk-tools 3.0.11 | the same command, the stand-in serving Alpine v3.24 main's own `APKINDEX.tar.gz` (downloaded once from dl-cdn.alpinelinux.org) and answering 404 for every package file: 18 requests, the index and one for each of the 17 packages |
+| `apk-package-504.transient.stderr` | apk-tools 3.0.11 | the same, every package file answered 504: 18 requests |
 | `uv-404.permanent.stderr` | uv 0.13.5 | `UV_PYTHON_INSTALL_MIRROR=http://127.0.0.1:<port>/py uv python install 3.13.1 --install-dir <dir>`, the archive answered 404: one request |
 | `uv-504.transient.stderr` | uv 0.13.5 | the same, the archive answered 504: uv made four requests |
+| `uv-pip-404.permanent.stderr` | uv 0.13.5 | `uv pip install --python env/bin/python --index-url http://127.0.0.1:<port>/simple --require-hashes --only-binary :all: --no-deps --compile-bytecode --no-cache -r <requirements>`, the azure-cli RUN's options, run from the directory holding `env`, an environment `uv venv --python /usr/bin/python3` made of the pod's Python 3.13.5; the requirements file pins `six==1.16.0` with its wheel's sha256, and the index answered 404: one request |
+| `uv-pip-504.transient.stderr` | uv 0.13.5 | the same, the index answered 504: uv made four requests |
+| `uv-pip-wheel-404.permanent.stderr` | uv 0.13.5 | the same, the stand-in serving the index page of `six`, which names the wheel and its sha256, and answering 404 for the wheel: two requests |
+| `uv-pip-wheel-504.transient.stderr` | uv 0.13.5 | the same, the wheel answered 504: uv made five requests, the page and four of the wheel |
 | `corepack-404.permanent.stderr` | corepack 0.36.0 (Node 24.22.1) | `COREPACK_NPM_REGISTRY=http://127.0.0.1:<port> COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm@11.24.0 --version`, the registry answered 404: one request |
 | `corepack-504.transient.stderr` | corepack 0.36.0 | the same, the registry answered 504 |
 | `playwright-404.permanent.stderr` | Playwright 1.64.1 | `PLAYWRIGHT_DOWNLOAD_HOST=http://127.0.0.1:<port> node /tmp/playwright-core/cli.js install webkit`, the archive answered 404: Playwright made five requests; the stack lines name the module at `/tmp/playwright-core/`, where the worker image's webkit-check stage puts it, in place of the pod's own path |

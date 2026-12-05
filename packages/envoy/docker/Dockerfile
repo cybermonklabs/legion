@@ -76,8 +76,8 @@ COPY docs/site/package.json docs/site/package.json
 # dependency the root lockfile pins for the four workspaces the filters below name, tens of
 # megabytes of tarballs, so an attempt gets 600 s. Each network RUN of this file opens with the
 # inline retry() packages/daemon/docker/worker.Dockerfile describes above its first copy (THE
-# INLINE retry()), with its own `permanent` pattern for the tools it runs: Bun's here, none for
-# apk, go's for the module downloads, apt-get's for the runtime's packages.
+# INLINE retry()), with its own `permanent` pattern for the tools it runs: Bun's here, apk's for
+# git, go's for the module downloads, apt-get's for the runtime's packages.
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
@@ -126,7 +126,7 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # `apk add`: under `--no-cache` each attempt reads Alpine's index from its CDN again and then
 # fetches git's packages, so a retry also retries the index read.
 # hadolint ignore=DL3018
-RUN permanent=''; \
+RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
