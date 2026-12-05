@@ -23,15 +23,13 @@ is what the harness tests. It runs the `changes` job's steps in order the way th
 a step's `if:`, `env:` and `with:` are evaluated when it starts, over the outputs of the steps
 before it alone, a step whose `if:` is false is skipped and its outputs read as null, a `run:`
 step that carries an `id` runs in bash with its `env:` and GITHUB_EVENT_NAME, GITHUB_REF,
-GITHUB_SHA and GITHUB_OUTPUT set, and its outputs are what it wrote there. It models these steps
-instead of running them: the `filter` step's outputs are the verdicts given and the list below; the
+GITHUB_SHA and GITHUB_OUTPUT set, and its outputs are what it wrote there. Three steps it models
+instead of running: the `filter` step's outputs are the verdicts given and the list below; the
 `base` step's `sha` is, on a dispatch whose `env:` hands edited-migrations-base.sh a non-empty
 MIGRATION_BASE, that commit, which the script fetches and prints as it is, and else the --base
-given, since the step fetches main's history to find it;
+given, since the step fetches main's history to find it; and
 the `generate` step writes nothing, as ci-filters-generate.sh writes to its outputs only when it
-falls open (--step-outputs gives what it wrote then); and an actions/cache/restore step writes
-nothing, as a restore that finds no entry: whether one was there decides only whether the install
-or the postinstall after it runs, which no output reads. One reader, runs(), decides whether each
+falls open (--step-outputs gives what it wrote then). One reader, runs(), decides whether each
 job and step runs, here and under --steps. It evaluates the subset of GitHub's expression
 language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
@@ -381,8 +379,8 @@ def evaluated_env(step, evaluator):
 def run_steps(job, context, filter_outputs, base, given):
     """Each step of the job in order, as the runner takes them, its outputs into
     context["steps"] under its `id`: a step given with --step-outputs has those outputs, the
-    filter, base and generate steps and each actions/cache/restore are modelled as the docstring
-    above says, and any other `run:` step runs. GitHub evaluates a step's `if:` and `env:` (and `with:`) when that step starts, over
+    filter, base and generate steps are modelled as the docstring above says, and any other `run:`
+    step runs. GitHub evaluates a step's `if:` and `env:` (and `with:`) when that step starts, over
     the outputs of the steps before it alone: a step that has not run yet reads as one that wrote
     nothing. So each step is read in the context as it stood when it started, and that context is
     returned for each step, in order, as (step, the context it started in, whether it ran), so a
@@ -410,11 +408,6 @@ def run_steps(job, context, filter_outputs, base, given):
             named = evaluated_env(step, evaluator).get("MIGRATION_BASE", "") if dispatch else ""
             outputs = {"sha": named or base}
         elif step_id == "generate":
-            outputs = {}
-        elif str(step.get("uses", "")).split("@")[0] == "actions/cache/restore":
-            # Whether the entry was there decides only which step after the restore does the work
-            # the entry saves (the install, or the postinstall a restored node_modules runs in its
-            # place), and no output of the job reads that: each restore reads as a miss.
             outputs = {}
         elif "run" in step:
             outputs = run_step(step, evaluated_env(step, evaluator), context)

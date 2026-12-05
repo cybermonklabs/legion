@@ -176,7 +176,7 @@
 #      ref step, whose shell test reads case where `==` does not, is what an `if:` reads to tell
 #      whether the run is of main. A cache that must be filled on a push to main belongs in
 #      .github/workflows/ci-caches.yaml, and ci-caches-changes.yaml holds only the changes job's
-#      three entries, which must land once per commit; a job that must run at main's tip runs in
+#      two entries, which must land once per commit; a job that must run at main's tip runs in
 #      the workflow_dispatch the bypass check (.github/workflows/main-bypass-check.yaml) sends and
 #      in the daily scheduled run, which both select every job. It reads ci.yaml, and with it every
 #      workflow ci.yaml calls that is ci.yaml's alone: no other workflow of .github/workflows

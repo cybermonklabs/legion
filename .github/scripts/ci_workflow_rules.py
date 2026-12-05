@@ -99,7 +99,7 @@ PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
 PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
 # Where the work such a condition would gate belongs.
 PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}, and ci-caches-changes.yaml "
-                f"holds only the changes job's three entries, which must land once per commit; a job that must "
+                f"holds only the changes job's two entries, which must land once per commit; a job that must "
                 f"run at main's tip runs in the workflow_dispatch .github/workflows/main-bypass-check.yaml sends "
                 f"and in the daily scheduled run, which both select every job")
 # The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the

@@ -55,10 +55,10 @@ failed computation does (below). A
 change that touches none of those files is not compared, and costs no second computation. When
 the base is a commit a push to main left, the job restores the filters that push's own generation
 computed (`CI_FILTERS_BASE_COMPUTED`), and the script reads them in place of generating the base
-tree again (.github/ci-notes/ci-caches.md#the-three-entries-the-changes-job-restores).
+tree again (.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores).
 
-When the computation fails for any reason - a step before it that failed (the Go install, Bun's setup,
-and the install or the postinstall a restored node_modules runs in its place, each run with `continue-on-error`), a go command that cannot run, a gate file or a `//ci:` line that cannot be
+When the computation fails for any reason - a step before it that failed (the Go install, Bun's setup
+and the install each run with `continue-on-error`), a go command that cannot run, a gate file or a `//ci:` line that cannot be
 read, a run past five minutes - the script writes instead a file in which every filter the changes
 job hands on is `'**'`, its first line `# FAIL-OPEN:` with the reason, and exits 0: every job
 runs, as on a dispatch of main, and the paths filter's verdicts and the outputs stay one shape. The file's
@@ -78,11 +78,8 @@ group missed it, and each miss saved 895 MB. It installs Go from go.dev's archiv
 .github/scripts/go-install-archive.sh rather than actions/setup-go, which spent 4.1 s of its 7 s
 copying the unpacked toolchain into the runner's tool cache, which no later job on that runner
 reads (the script's header). Its checkout starts from main's objects, which a push to main leaves
-in the cache (.github/ci-notes/ci-caches.md#the-three-entries-the-changes-job-restores), and fetches
-only what the run's commit adds to them. Its node_modules come from the entry a push to main
-installed from the same lockfile, manifests, patches and Bun, followed by the root package.json's
-postinstall, and from `bun install --frozen-lockfile` where there is no such entry (the same
-section). The generation starts its TypeScript listings
+in the cache (.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores), and fetches
+only what the run's commit adds to them. The generation starts its TypeScript listings
 (`.github/scripts/ci_ts_listing.py#start`) before it loads the read table, and each run's
 `go list -deps` as the table declares the run (`.github/scripts/ci_filter_coverage.py#start_early`),
 both on threads at nice 10 (`.github/scripts/ci_filter_coverage.py#background_priority`), so they
@@ -2116,7 +2113,7 @@ nothing else.
 
 What a job or an output of ci.yaml holds that its own lines do not say. These notes are here so that the router stays within check-workflow-files.sh's 64,000-byte bound.
 
-The `changes` job's `timeout-minutes: 44`: Above the sum of its steps' own timeouts, 43 minutes: the filter generation's 9 (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3 each for the three cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the upload and the paths filter, and 1 each for the ref, the scope, the postinstall a restored node_modules runs in place of the install, and the statement of what decided each slow suite.
+The `changes` job's `timeout-minutes: 40`: Above the sum of its steps' own timeouts, 39 minutes: the filter generation's 9 (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3 each for the two cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the upload and the paths filter, and 1 each for the ref, the scope and the statement of what decided each slow suite.
 
 The output `dispatch_ui`: The dashboard's and the proof editor's fast checks: no label term, only the every-job one above, so they come back on every push.
 

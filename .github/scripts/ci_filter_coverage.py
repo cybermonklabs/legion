@@ -67,9 +67,9 @@ WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go cache families WORKFLOW's jobs restore.
 CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
 # The fill workflows rule 11 (ci_workflow_rules.check_cache_round_trip) holds to WORKFLOW's
-# restores: CACHE_WORKFLOW, one run at a time, and the changes job's three entries, one run per commit,
+# restores: CACHE_WORKFLOW, one run at a time, and the changes job's two entries, one run per commit,
 # so that no commit's entry waits for the Go fills or is lost to a newer push that replaced its run
-# (.github/ci-notes/ci-caches.md#the-three-entries-the-changes-job-restores). Not every workflow that
+# (.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores). Not every workflow that
 # fills a cache on a push: docs-pages.yaml saves go-docs from the build job it shares with the docs
 # job.
 CACHE_WORKFLOWS = (CACHE_WORKFLOW, ".github/workflows/ci-caches-changes.yaml")
