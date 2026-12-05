@@ -11,11 +11,16 @@ import { useLocation } from "react-router-dom";
 
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
-import { dsGhostControlStart } from "../../../components/design-controls";
+import {
+  BackIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  dsGhostControl,
+} from "../../../components/design-controls";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { useAddressNavigate } from "../../../lib/page-address";
 import { pagePaperBg } from "../../../theme/classes";
-import { pageMutedText } from "../../../theme/shell-classes";
+import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import {
   clampListWidth,
   columnTemplate,
@@ -24,7 +29,7 @@ import {
 } from "../../inbox/PaneDivider";
 import { buildIssuePath, type ThreadChoice, type ThreadsRoute } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { useKeymap } from "../../shell/keymap";
+import { PANEL_ATTRIBUTE, takesText, useKeymap } from "../../shell/keymap";
 import { useUserPreference } from "../../shell/userPreference";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
@@ -32,7 +37,7 @@ import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { NewThread } from "./NewThread";
 import { FIRST_CHOICE, type ListChange } from "./ThreadChoices";
-import { ThreadList, useThreadLists } from "./ThreadList";
+import { PAGE_PINNED_TOP, ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, listViewOf, recordChoice } from "./thread-address";
 import { useThreadLookup } from "./thread-lookup";
@@ -71,13 +76,40 @@ interface DrawnRecord {
   readonly thread: readonly ThreadRecord[];
 }
 
-/** The strip over a record in one column, and the list's head, stay at the top of the page's
- *  scroll, under the page's band and its view row while they stay (content PH-4). */
-const PINNED_STRIP = `sticky top-[calc(var(--issue-identity-height,0px)+var(--issue-view-row-height,0px))] z-[5] ${pagePaperBg}`;
+/** The strip over a record or New thread in one column, which stays at the top of the page's
+ *  scroll under what stays of the page (`PAGE_PINNED_TOP`), with its rule under it, above the
+ *  card's head (content PH-4). Its 12 px over and under the controls take the page's 10 px inset,
+ *  16 px on a phone, as the layouts' strip does. */
+const PINNED_STRIP = `${PAGE_PINNED_TOP} z-[5] -mt-2.5 border-b py-3 max-md:py-4 ${pageLineBorder} ${pagePaperBg}`;
 
-/** A control of the strip: a ghost control that starts its line, never an outlined button
- *  standing alone over the record (the design's Part 5, 21.2 rules 1 and 3). */
-const STRIP_CONTROL = `${dsGhostControlStart} ${pageMutedText} aria-disabled:opacity-40`;
+/** The strip's line: its controls on the card's content edges, inside a 1 px side border and the
+ *  card's 16 px (12 px on a phone), so "Back to the list" lines up with the record's words. */
+const STRIP_LINE =
+  "flex min-w-0 items-center gap-1 border-x border-transparent px-4 max-md:gap-2 max-md:px-3";
+
+/** A control of the strip: a ghost control, never an outlined button standing alone over the
+ *  record (the design's Part 5, 21.2 rules 1 and 3), held at the list's ends. */
+const STRIP_CONTROL = `${dsGhostControl} ${pageMutedText} aria-disabled:opacity-40`;
+
+/** A step of the strip, Previous or Next thread: its mark and words from 768 px, its mark alone in
+ *  a 36 px square on a phone, its words its name (the layouts' fault 18). */
+const STRIP_STEP = `${STRIP_CONTROL} max-md:w-9 max-md:justify-center max-md:px-0`;
+
+/**
+ * Whether an Escape pressed while `active` holds the focus stays with that control, rather than
+ * leaving the record or New thread: a box that takes typed text keeps its words, a `<select>` its
+ * own keys, and an open panel or an open list closes itself. A closed list's trigger and every
+ * other control leave the press to the view.
+ */
+function keepsEscape(active: Element | null): boolean {
+  if (active === null) return false;
+  return (
+    takesText(active) ||
+    active.tagName === "SELECT" ||
+    active.getAttribute("aria-expanded") === "true" ||
+    active.closest(`[${PANEL_ATTRIBUTE}]`) !== null
+  );
+}
 
 /**
  * The width of `ref`'s box, read again whenever it or the window resizes; 0 while the box is laid
@@ -336,14 +368,18 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
     {
       // R12: Escape with no caret in a box closes the record, or New thread, and returns to the
       // list. With the caret in a box the record takes the caret out first (`OpenedRecord`), and
-      // a menu, a dialog or Details takes the press before the page does.
+      // a menu, a dialog or Details takes the press before the page does. The registry reads a
+      // list's trigger as a field (`isEditableTarget`), so the binding takes the press there too,
+      // and its `when` says where: on a closed trigger it leaves, as New thread's chooser asks
+      // (content NEW-20).
       effect: "moves the reader",
       id: "threads-close-record",
+      inEditable: true,
       keys: "Escape",
       label: THREADS_WORDS.close_record,
       palette: false,
       run: backToList,
-      when: () => record !== undefined || newThread,
+      when: () => (record !== undefined || newThread) && !keepsEscape(document.activeElement),
     },
   ]);
   const change = (next: ListChange) => go(buildIssuePath({ ...threads, ...next }));
@@ -406,32 +442,45 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   // Each column keeps its place in the tree whichever layout stands, so a record, its boxes and
   // the list's own state stay mounted as the column crosses 1,304 px.
   const strip = (
-    <div className={`${PINNED_STRIP} flex min-w-0 flex-wrap items-center gap-x-3 py-1`}>
-      <button className={STRIP_CONTROL} onClick={backToList} type="button" {...pageChrome}>
-        {THREADS_WORDS.back_to_list}
-      </button>
-      {record === undefined ? null : (
-        <>
-          <button
-            aria-disabled={previous === undefined}
-            className={STRIP_CONTROL}
-            onClick={() => stepTo(previous, "last")}
-            type="button"
-            {...pageChrome}
-          >
-            {THREADS_WORDS.previous_thread}
-          </button>
-          <button
-            aria-disabled={next === undefined}
-            className={STRIP_CONTROL}
-            onClick={() => stepTo(next, "first")}
-            type="button"
-            {...pageChrome}
-          >
-            {THREADS_WORDS.next_thread}
-          </button>
-        </>
-      )}
+    <div className={PINNED_STRIP} data-thread-strip="">
+      <div className={STRIP_LINE}>
+        {/* The back mark takes the kind mark's 20 px slot, so the words stand where the card's
+            kind word does. */}
+        <button
+          className={`${STRIP_CONTROL} -ml-2 gap-2`}
+          onClick={backToList}
+          type="button"
+          {...pageChrome}
+        >
+          <BackIcon className="mx-0.5" />
+          {THREADS_WORDS.back_to_list}
+        </button>
+        <span className="flex-1" />
+        {record === undefined ? null : (
+          <>
+            <button
+              aria-disabled={previous === undefined}
+              className={STRIP_STEP}
+              onClick={() => stepTo(previous, "last")}
+              type="button"
+              {...pageChrome}
+            >
+              <ChevronUpIcon />
+              <span className="max-md:sr-only">{THREADS_WORDS.previous_thread}</span>
+            </button>
+            <button
+              aria-disabled={next === undefined}
+              className={`${STRIP_STEP} -mr-2 max-md:mr-0`}
+              onClick={() => stepTo(next, "first")}
+              type="button"
+              {...pageChrome}
+            >
+              <ChevronDownIcon />
+              <span className="max-md:sr-only">{THREADS_WORDS.next_thread}</span>
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
   return (

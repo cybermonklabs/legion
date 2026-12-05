@@ -632,6 +632,62 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
       at.done();
     }
   });
+
+  test("Escape in the open list closes the list alone; one more Escape on the closed trigger leaves New thread; Escape in the box keeps its words", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      await user.type(messageField(), WORDS);
+      // In the box: the box keeps its words, and New thread stays.
+      await user.keyboard("{Escape}");
+      expect(panel(), "Escape in the box left New thread").toBeDefined();
+      expect(messageField().value).toBe(WORDS);
+      // In the open list: the list closes, the caret goes to its trigger, New thread stays.
+      await openList(user);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(chooser(), "Escape left the list open").toBeNull());
+      expect(panel(), "Escape in the open list left New thread").toBeDefined();
+      expect(trigger()).toHaveFocus();
+      expect(trigger()).toHaveAttribute("aria-expanded", "false");
+      // On the closed trigger: New thread goes, and the list stands at its address.
+      await user.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(panel(), "Escape on the trigger left New thread open").toBeUndefined()
+      );
+      expect(at.drawn.address()).toBe(threadsAt());
+    } finally {
+      at.done();
+    }
+  });
+
+  test("New thread stands in the card's frame under its head band, its box labelled Message, and once an agent is chosen To and the agent stand at the left of the send's line", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      const frame = panel() as HTMLElement;
+      expect(frame).toHaveClass("rounded-lg", "border");
+      const head = within(frame).getByRole("heading", { name: THREADS_WORDS.new_thread });
+      expect(head.closest("header")).toBe(frame.firstElementChild);
+      expect(frame).toHaveAccessibleName(THREADS_WORDS.new_thread);
+      // The box's visible label, over its field.
+      const label = within(box()).getByText(THREADS_WORDS.message_box, { selector: "label" });
+      expect(label).toHaveClass("text-xs");
+      expect(label.compareDocumentPosition(messageField())).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      await choose(user, ROLE_TARGET);
+      const send = sendButton();
+      const line = send.parentElement as HTMLElement;
+      const to = within(line).getByText(new RegExp(`^${THREADS_WORDS.box.to}`));
+      // "To ‹agent›" is the line's first part, at its left, and the send ends the line.
+      expect(line.firstElementChild?.contains(to)).toBe(true);
+      expect(line.firstElementChild?.textContent).toContain(ROLE_HOLDER.title);
+      expect(line.lastElementChild).toBe(send);
+      expect(send).toHaveClass("ml-auto");
+    } finally {
+      at.done();
+    }
+  });
 });
 
 describe("New thread's post on the issue (content NEW-3, NEW-17, NEW-18)", () => {

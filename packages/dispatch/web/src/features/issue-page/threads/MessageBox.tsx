@@ -120,46 +120,52 @@ export function MessageBox({
         send();
       }}
     >
-      {reply ? null : (
-        <label
-          className={`text-sm font-medium ${pageInkText}`}
-          htmlFor={`${reasonId}-field`}
-          {...pageChrome}
-        >
-          {label}
-        </label>
-      )}
-      <div className="relative">
-        <textarea
-          aria-label={label}
-          className={`block h-24 min-h-24 w-full min-w-0 resize-none rounded-lg border px-3 py-2 text-sm leading-5 outline-none ${focusBorder} ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
-          disabled={sending}
-          id={`${reasonId}-field`}
-          onChange={(event) => {
-            const next = event.target.value;
-            setPressed(false);
-            unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
-          }}
-          onKeyDown={(event) => {
-            if (submitOnModifiedEnter(event)) return;
-            if (event.key === "Escape" && onLeave !== undefined && !inputMethodKey(event)) {
-              event.preventDefault();
-              event.stopPropagation();
-              onLeave();
-            }
-          }}
-          ref={field}
-          rows={2}
-          value={body}
-        />
-        {body === "" ? (
-          <span
-            className={`pointer-events-none block text-end text-xs max-md:mt-1 md:absolute md:right-3 md:bottom-2 ${pageQuietText}`}
+      {/* New thread's field takes its visible label, "Message", over it in the layouts' look: 12 px
+          and quiet, 4 px above the field, as the chooser's "Agent" (content NEW-17, BOX-3). A
+          reply box answers the entry above it and keeps the name unseen. */}
+      <div className="flex min-w-0 flex-col gap-1">
+        {reply ? null : (
+          <label
+            className={`text-xs font-medium ${pageMutedText}`}
+            data-thread-box-label=""
+            htmlFor={`${reasonId}-field`}
             {...pageChrome}
           >
-            {THREADS_WORDS.box.key_sends}
-          </span>
-        ) : null}
+            {label}
+          </label>
+        )}
+        <div className="relative">
+          <textarea
+            aria-label={label}
+            className={`block h-24 min-h-24 w-full min-w-0 resize-none rounded-lg border px-3 py-2 text-sm leading-5 outline-none ${focusBorder} ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            disabled={sending}
+            id={`${reasonId}-field`}
+            onChange={(event) => {
+              const next = event.target.value;
+              setPressed(false);
+              unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
+            }}
+            onKeyDown={(event) => {
+              if (submitOnModifiedEnter(event)) return;
+              if (event.key === "Escape" && onLeave !== undefined && !inputMethodKey(event)) {
+                event.preventDefault();
+                event.stopPropagation();
+                onLeave();
+              }
+            }}
+            ref={field}
+            rows={2}
+            value={body}
+          />
+          {body === "" ? (
+            <span
+              className={`pointer-events-none block text-end text-xs max-md:mt-1 md:absolute md:right-3 md:bottom-2 ${pageQuietText}`}
+              {...pageChrome}
+            >
+              {THREADS_WORDS.box.key_sends}
+            </span>
+          ) : null}
+        </div>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {target !== undefined ? (

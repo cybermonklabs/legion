@@ -1,7 +1,7 @@
 import { type CSSProperties, type ReactNode, type Ref, useCallback } from "react";
 
 import type { Actor, CommentWithTrees, MessageWithTrees } from "../../../api/types";
-import { dsGhostControl } from "../../../components/design-controls";
+import { dsGhostControl, ReplyIcon } from "../../../components/design-controls";
 import { unreadDotBg } from "../../../theme/classes";
 import { focusVisibleRing, pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { AskAvatar } from "../../ask-body/ask-agent";
@@ -104,13 +104,16 @@ export function RecordEntry({
             <EditedMark at={post.edited_at} deleted={deleted} />
             {deleted !== null || edit !== undefined ? null : (
               <>
+                {/* Reply's mark beside its word, and on a phone the mark alone in a 36 px
+                    square, the word still its name (content REC-9, the layouts' fault 23). */}
                 <button
-                  className={`${dsGhostControl} -my-1 px-1 text-xs! max-md:-my-2`}
+                  className={`${dsGhostControl} -my-1 px-1 text-xs! max-md:-my-2 max-md:w-9 max-md:justify-center max-md:px-0`}
                   onClick={onReply}
                   type="button"
                   {...pageChrome}
                 >
-                  {CONTROL_LABELS.reply}
+                  <ReplyIcon />
+                  <span className="max-md:sr-only">{CONTROL_LABELS.reply}</span>
                 </button>
                 {onEdit === undefined ? null : (
                   <button

@@ -23,6 +23,7 @@ import { pagePaperBg } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
+import { moveTheBox } from "../../doc/readers-place";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath, type ThreadChoice, type ThreadsRoute } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
@@ -792,10 +793,15 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
 /** A control of a line of the list, as small as the line: Retry, Clear search, Clear filters. */
 const LINE_CONTROL = `${dsGhostControlStart} ${pageMutedText}`;
 
-/** The list's head, which stays at the top of the page's scroll in one column, under the page's
- *  band and its view row while they stay. */
-const PINNED_HEAD =
-  "sticky top-[calc(var(--issue-identity-height,0px)+var(--issue-view-row-height,0px))] z-[5]";
+/** Where a part of Threads stays at the top of the page's scroll: under what stays of the page,
+ *  its band and its view row. At 760 px and below both heights name the same row (`styles.css`'s
+ *  `scroll-padding-top`), so the top is the larger of the two, never their sum, which put a
+ *  row's height of the page between the band and the part. */
+export const PAGE_PINNED_TOP =
+  "sticky top-[max(var(--issue-identity-height,0px),var(--issue-view-row-height,0px))]";
+
+/** The list's head, which stays at the top of the page's scroll in one column. */
+const PINNED_HEAD = `${PAGE_PINNED_TOP} z-[5]`;
 
 /**
  * The band the `Pager` stands in, at the foot of the list's view: pinned at the window's foot in
@@ -850,21 +856,31 @@ export function ThreadList({
   const scroller = useRef<HTMLDivElement>(null);
   const rowBox = useOneLineBox(column);
 
-  // A new page starts at the list's top (content PG-6): in the split its own column scrolls to it,
-  // and alone the page scrolls back to the list's head where the reader stands below it.
+  // A new page starts at the list's top (content PG-6): in the split its own column scrolls to it.
+  // Alone, the page's scroll brings the page's first row to the line under the list's head, which
+  // stays at the top of the page's scroll, wherever the row stood as the page came: above that
+  // head, under the Pager's band at the foot, or below the window. It is measured on the row and
+  // on what stays over and under the rows, not on the list's own top against the window's, which
+  // can stand anywhere while the row is out of view. It waits for the page's rows, and the move is
+  // the page's own (`moveTheBox`).
+  const head = useRef<HTMLDivElement>(null);
+  const foot = useRef<HTMLDivElement>(null);
   const pageDrawn = useRef(shown.page);
   useLayoutEffect(() => {
-    if (pageDrawn.current === shown.page) return;
+    if (pageDrawn.current === shown.page || shown.rows === undefined) return;
     pageDrawn.current = shown.page;
     if (split) {
       if (scroller.current !== null) scroller.current.scrollTop = 0;
       return;
     }
-    const head = column.current;
-    if (head !== null && head.getBoundingClientRect().top < 0) {
-      head.scrollIntoView({ block: "start" });
-    }
-  }, [shown.page, split]);
+    const first = scroller.current?.querySelector<HTMLElement>("[data-thread-row]");
+    if (first === null || first === undefined || head.current === null) return;
+    const under = head.current.getBoundingClientRect().bottom;
+    const above = foot.current?.getBoundingClientRect().top ?? window.innerHeight;
+    const row = first.getBoundingClientRect();
+    if (row.top >= under - 0.5 && row.bottom <= above + 0.5) return;
+    moveTheBox(null, row.top - under);
+  }, [shown.page, shown.rows, split]);
 
   // Beside the record, the list's own column shows the record's row where its page holds it
   // (content ROW-13), once for each record.
@@ -973,6 +989,7 @@ export function ThreadList({
       <div
         className={`${split ? "flex-none" : PINNED_HEAD} px-4 py-2 ${pagePaperBg}`}
         data-thread-choices=""
+        ref={head}
       >
         <ThreadsBar
           choice={choice}
@@ -1015,7 +1032,7 @@ export function ThreadList({
         {body}
       </div>
       {rows === undefined || rows.length === 0 ? null : (
-        <div className={PAGER_BAND}>
+        <div className={PAGER_BAND} ref={foot}>
           <Pager
             counted={{
               busy: shown.busy,

@@ -5169,9 +5169,11 @@ test("in the card's reply look the box sends by the host's Reply at the right en
     // The send alone on its line, at the line's right end.
     expect(send).toHaveClass("ml-auto");
     expect(send.parentElement).toHaveClass("flex");
-    // The card's field: two rows, 96 px, and no fit to its words.
+    // The card's field: two rows, 96 px, and no fit to its words. Its height is held as well as
+    // its floor, so a coarse pointer's 44 px floor leaves it 96 px on a phone.
     const field = screen.getByLabelText<HTMLTextAreaElement>("Reply");
     expect(field).toHaveClass("min-h-24");
+    expect(field).toHaveClass("h-24");
     expect(field).not.toHaveClass("min-h-11");
     expect(field).toHaveAttribute("rows", "2");
     // The key that sends stands in the field while it is empty, and no line under the box says it.
@@ -5202,6 +5204,19 @@ test("in the card's reply look the box sends by the host's Reply at the right en
   } finally {
     view.unmount();
     createComment.mockRestore();
+  }
+});
+
+test("without the card's reply look the composer's field keeps its own height: no fixed 96 px", () => {
+  for (const inline of [true, false]) {
+    const view = render(<CardReplyBox card={false} inline={inline} />);
+    try {
+      const field = within(view.container).getByRole("textbox");
+      expect(field).not.toHaveClass("h-24");
+      expect(field).not.toHaveAttribute("rows", "2");
+    } finally {
+      view.unmount();
+    }
   }
 });
 

@@ -2188,10 +2188,13 @@ export function MentionComposer({
   ) : null;
   // The body's field: the composer's own, or in the card's reply look the card's reply field, two
   // rows and 96 px tall with no fit to its words, `MentionField` with no look and not inline, as
-  // the card draws it (`inbox/AskThread.tsx`'s `AskReplyComposer`).
+  // the card draws it (`inbox/AskThread.tsx`'s `AskReplyComposer`). Its height is held to 96 px
+  // as well as its floor: below 1280 px a coarse pointer's 44 px floor (`styles.css`) takes the
+  // place of `min-h-24`, which left the two rows 64 px tall on a phone (content BOX-3).
   const bodyField = (
     <MentionField
       body={body}
+      className={cardReply === undefined ? undefined : "h-24"}
       fieldClassName={tones.field}
       fieldRef={field}
       held={sending}

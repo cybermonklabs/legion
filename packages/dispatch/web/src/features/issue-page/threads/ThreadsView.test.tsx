@@ -138,6 +138,55 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
     }
   });
 
+  test("under a 1,304 px column the strip stays under what stays of the page with its rule: Back to the list with its mark at its left, then each step's mark with its words, named by them", async () => {
+    const drawn = drawIn(ONE_COLUMN, recordPath);
+    try {
+      await waitFor(() => expect(record()).not.toBeNull());
+      const band = document.querySelector<HTMLElement>("[data-thread-strip]");
+      if (band === null) throw new Error("An opened record draws no strip.");
+      // Pinned at the larger of the band's and the view row's heights, never their sum, which
+      // let the card's head show above the strip on a phone; over the card, with its rule.
+      expect(band).toHaveClass(
+        "sticky",
+        "top-[max(var(--issue-identity-height,0px),var(--issue-view-row-height,0px))]",
+        "z-[5]",
+        "border-b"
+      );
+      expect(band.compareDocumentPosition(record() as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      const controls = within(band).getAllByRole("button");
+      expect(
+        controls.map((control) => control.getAttribute("aria-label") ?? control.textContent)
+      ).toEqual([
+        THREADS_WORDS.back_to_list,
+        THREADS_WORDS.previous_thread,
+        THREADS_WORDS.next_thread,
+      ]);
+      for (const control of controls) {
+        expect(
+          control.firstElementChild?.tagName.toLowerCase(),
+          "a strip control draws no mark"
+        ).toBe("svg");
+      }
+      // A spacer stands between Back to the list and the steps, so the steps end the line.
+      expect(controls[0]?.nextElementSibling).toHaveClass("flex-1");
+      for (const step of controls.slice(1)) {
+        // The words beside the mark from 768 px; the mark alone on a phone, the words its name.
+        expect(step.querySelector("span")).toHaveClass("max-md:sr-only");
+        expect(step).toHaveClass("max-md:w-9");
+      }
+      expect(strip(THREADS_WORDS.previous_thread)).toBe(controls[1] ?? null);
+      expect(strip(THREADS_WORDS.next_thread)).toBe(controls[2] ?? null);
+      // An entry's Reply carries its mark beside its word, the mark alone on a phone.
+      const reply = within(record() as HTMLElement).getAllByRole("button", {
+        name: CONTROL_LABELS.reply,
+      })[0];
+      expect(reply?.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+      expect(reply?.querySelector("span")).toHaveClass("max-md:sr-only");
+    } finally {
+      drawn.done();
+    }
+  });
+
   test("from a 1,304 px column the record stands beside the list, split by Threads' divider at its default: 904 px, or a third of a wider column", async () => {
     const drawn = drawIn(SPLIT, recordPath);
     try {

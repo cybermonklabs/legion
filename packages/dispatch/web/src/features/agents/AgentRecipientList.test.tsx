@@ -199,6 +199,10 @@ test("the single choice is a trigger reading its words under its label, whose li
   try {
     await waitFor(() => expect(targets()).toEqual(ORDER));
     expect(trigger()).toHaveAccessibleName("Agent Choose an agent");
+    // Its words start at its left, its chevron (the last mark) at its right end.
+    const words = within(trigger()).getByText(WORDS.choose);
+    expect(words).toHaveClass("text-start", "grow");
+    expect(words.nextElementSibling?.tagName.toLowerCase()).toBe("svg");
     expect(trigger()).toHaveAttribute("aria-expanded", "true");
     expect(filter()).toHaveAttribute("data-control", "search-box");
     expect(filter()).toHaveAttribute("type", "search");
@@ -269,5 +273,114 @@ test("one Tab from the filter reaches what follows the single choice", async () 
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
   } finally {
     drawn.done();
+  }
+});
+
+/** The single choice on ACME-1 with an empty registry, and the issue's agents as the server
+ *  answers them where the Legion registry did not answer (`legion_registry: "unavailable"`): each
+ *  session with no role recorded. The session `claim` holds its claim, titled in the claim. */
+function drawUnlisted(collaborators: readonly IssueCollaboratorAgent[]) {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const read = spyOn(api, "getIssueCollaborators").mockResolvedValue({
+    ...issueCollaborators({ agents: [...collaborators], issue_key: "ACME-1" }),
+    legion_registry: "unavailable",
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <AgentRecipientList
+        choice={{
+          chosen: undefined,
+          opened: true,
+          issue: {
+            claim: {
+              actor: {
+                id: "claim",
+                kind: "session",
+                origin: { session_title: "Legion architect · ACME-1" },
+              },
+              at: "2026-11-26T10:00:00Z",
+            },
+            key: "ACME-1",
+            route_holder: null,
+          },
+          onChoose: () => {},
+          words: WORDS,
+        }}
+      />
+    </QueryClientProvider>
+  );
+  return {
+    done(): void {
+      view.unmount();
+      listAgents.mockRestore();
+      read.mockRestore();
+    },
+  };
+}
+
+test("with no agent in the registry the issue still offers its own agents, not running: its claim's holder, then each session that wrote in it, each by its session", async () => {
+  const drawn = drawUnlisted([
+    {
+      kind: "session",
+      last_at: "2026-11-26T10:00:00Z",
+      legion: null,
+      reasons: ["claimed"],
+      session_id: "claim",
+      title: "Legion architect · ACME-1",
+    },
+    {
+      kind: "session",
+      last_at: "2026-11-26T11:30:00Z",
+      legion: null,
+      reasons: ["posted"],
+      session_id: "writer",
+      title: "Writer",
+    },
+  ]);
+  try {
+    await waitFor(() => expect(targets()).toEqual(["session:claim", "session:writer"]));
+    expect(options()[0]).toHaveAccessibleName("Legion architect · ACME-1, Not running");
+    expect(options()[1]).toHaveAccessibleName("Writer, Not running");
+    expect(screen.queryByText(WORDS.none)).toBeNull();
+  } finally {
+    drawn.done();
+  }
+});
+
+test("the list says no agent is connected only where the issue offers none of its own either", async () => {
+  const drawn = drawUnlisted([]);
+  try {
+    // The claim's holder is named by its claim alone, so it is the one row left.
+    await waitFor(() => expect(targets()).toEqual(["session:claim"]));
+  } finally {
+    drawn.done();
+  }
+  const none = spyOn(api, "listAgents").mockResolvedValue([]);
+  const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(
+    issueCollaborators({ agents: [], issue_key: "ACME-2" })
+  );
+  const view = render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <AgentRecipientList
+        choice={{
+          chosen: undefined,
+          opened: true,
+          issue: { claim: null, key: "ACME-2", route_holder: null },
+          onChoose: () => {},
+          words: WORDS,
+        }}
+      />
+    </QueryClientProvider>
+  );
+  try {
+    expect(await screen.findByText(WORDS.none)).toBeInTheDocument();
+    expect(targets()).toEqual([]);
+  } finally {
+    view.unmount();
+    none.mockRestore();
+    read.mockRestore();
   }
 });

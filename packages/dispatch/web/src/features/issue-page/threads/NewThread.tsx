@@ -1,8 +1,9 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import type { IssueDetails, Message } from "../../../api/types";
 import { Chip } from "../../../components/Chip";
-import { pageMutedText } from "../../../theme/shell-classes";
+import { dsCardFrame, dsCardHead } from "../../../theme/classes";
+import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import {
   type AgentChoiceWords,
   AgentRecipientList,
@@ -44,8 +45,8 @@ const CHOOSER_WORDS: AgentChoiceWords = {
 
 /**
  * New thread (dispatch://INFRA-6935, spec R4 and content section 11;
- * dispatch://INFRA-5704/spec#b-r-new-thread, R10), in the record's column. Its groups, in their
- * order:
+ * dispatch://INFRA-5704/spec#b-r-new-thread, R10), in the record's column, in the card's frame
+ * under its head band "New thread", as a record's frame is drawn. Its groups, in their order:
  *
  * 1. The two-way choice of what it writes (content NEW-3): "Message to the agent", on as it opens,
  *    or "Post on the issue", the page's ghost switch (`Chip`'s `ghost` shape). In post mode a line
@@ -79,6 +80,7 @@ export function NewThread({
   readonly onSent: (sent: NewThreadSent) => void;
 }): ReactNode {
   const [writes, setWrites] = useState<Writes>("message");
+  const headId = useId();
   const [chosen, setChosen] = useState<ChosenAgent>();
   // The registry the chooser reads, from the cache: who receives the chosen address now.
   const { agents } = useAgents(false);
@@ -87,72 +89,90 @@ export function NewThread({
   const receiver = chosen === undefined ? undefined : listedRecipient(agents, chosen.target);
 
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-new-thread="">
-      <fieldset aria-label={THREADS_WORDS.writes} className="m-0 flex flex-wrap gap-1 border-0 p-0">
-        <Chip onClick={() => setWrites("message")} pageShape="ghost" selected={!post}>
-          {THREADS_WORDS.write_message}
-        </Chip>
-        <Chip onClick={() => setWrites("post")} pageShape="ghost" selected={post}>
-          {THREADS_WORDS.write_post}
-        </Chip>
-      </fieldset>
-      {post ? (
-        <p className={`text-sm ${pageMutedText}`}>
-          {chosen === undefined ? (
-            <span {...pageChrome}>{THREADS_WORDS.on_issue}</span>
-          ) : (
-            <>
-              <span {...pageChrome}>{THREADS_WORDS.on_issue_naming} </span>
-              <MessageRecipient target={chosen.target} />
-            </>
-          )}
-        </p>
-      ) : null}
-      <AgentRecipientList
-        choice={{
-          chosen,
-          opened: true,
-          issue,
-          label: post ? THREADS_WORDS.chooser_optional : undefined,
-          onChoose: (next) => {
-            setChosen(next);
-            box.current?.querySelector("textarea")?.focus();
-          },
-          words: CHOOSER_WORDS,
-        }}
-      />
-      <div data-thread-box="new" ref={box}>
+    <section
+      aria-labelledby={headId}
+      className={`min-w-0 w-full rounded-lg border ${dsCardFrame}`}
+      data-new-thread=""
+    >
+      {/* The card's frame and its head band, as a record's frame is drawn, the head its words
+          alone (the layouts' `new-open` and `new-chosen`). */}
+      <header
+        className={`flex min-h-11 min-w-0 items-center rounded-t-lg px-4 py-2 max-md:px-3 ${dsCardHead}`}
+      >
+        <h2 className={`text-sm font-semibold ${pageInkText}`} id={headId} {...pageChrome}>
+          {THREADS_WORDS.new_thread}
+        </h2>
+      </header>
+      <div className="flex min-w-0 flex-col gap-3 px-4 pt-3 pb-4 max-md:px-3">
+        <fieldset
+          aria-label={THREADS_WORDS.writes}
+          className="m-0 flex flex-wrap gap-1 border-0 p-0"
+        >
+          <Chip onClick={() => setWrites("message")} pageShape="ghost" selected={!post}>
+            {THREADS_WORDS.write_message}
+          </Chip>
+          <Chip onClick={() => setWrites("post")} pageShape="ghost" selected={post}>
+            {THREADS_WORDS.write_post}
+          </Chip>
+        </fieldset>
         {post ? (
-          <PostBox
-            issueKey={issue.key}
-            mention={
-              chosen === undefined ? undefined : { target: chosen.target, title: chosen.name }
-            }
-            onSent={(id) => onSent({ id, kind: "post" })}
-            sendKey={["threads-new-post", issue.key]}
-          />
-        ) : (
-          <MessageBox
-            address={
-              chosen === undefined
-                ? undefined
-                : {
-                    thread: {
-                      delivery:
-                        receiver === undefined
-                          ? "aside"
-                          : plainDelivery([receiver.capabilities ?? []]),
-                      target: chosen.target,
-                    },
-                  }
-            }
-            issueKey={issue.key}
-            label={THREADS_WORDS.message_box}
-            onSent={(message) => onSent({ kind: "message", message })}
-            sendKey={["threads-new-thread", issue.key]}
-          />
-        )}
+          <p className={`text-sm ${pageMutedText}`}>
+            {chosen === undefined ? (
+              <span {...pageChrome}>{THREADS_WORDS.on_issue}</span>
+            ) : (
+              <>
+                <span {...pageChrome}>{THREADS_WORDS.on_issue_naming} </span>
+                <MessageRecipient target={chosen.target} />
+              </>
+            )}
+          </p>
+        ) : null}
+        <AgentRecipientList
+          choice={{
+            chosen,
+            opened: true,
+            issue,
+            label: post ? THREADS_WORDS.chooser_optional : undefined,
+            onChoose: (next) => {
+              setChosen(next);
+              box.current?.querySelector("textarea")?.focus();
+            },
+            words: CHOOSER_WORDS,
+          }}
+        />
+        <div data-thread-box="new" ref={box}>
+          {post ? (
+            <PostBox
+              issueKey={issue.key}
+              mention={
+                chosen === undefined ? undefined : { target: chosen.target, title: chosen.name }
+              }
+              onSent={(id) => onSent({ id, kind: "post" })}
+              sendKey={["threads-new-post", issue.key]}
+            />
+          ) : (
+            <MessageBox
+              address={
+                chosen === undefined
+                  ? undefined
+                  : {
+                      thread: {
+                        delivery:
+                          receiver === undefined
+                            ? "aside"
+                            : plainDelivery([receiver.capabilities ?? []]),
+                        target: chosen.target,
+                      },
+                    }
+              }
+              issueKey={issue.key}
+              label={THREADS_WORDS.message_box}
+              onSent={(message) => onSent({ kind: "message", message })}
+              sendKey={["threads-new-thread", issue.key]}
+            />
+          )}
+        </div>
       </div>
-    </div>
+    </section>
   );
 }

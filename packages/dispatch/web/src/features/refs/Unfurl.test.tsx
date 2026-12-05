@@ -18,6 +18,7 @@ import type {
   ReferenceQuestions,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { ReferenceStyleContext } from "./reference-style";
 import { Unfurl } from "./Unfurl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -612,6 +613,42 @@ test("Unfurl links a GitHub pull request's card to the URL the body wrote", asyn
     });
     expect(within(view.container).getByRole("link").getAttribute("href")).toBe(
       "https://github.com/owner/repository/pull/2"
+    );
+  } finally {
+    githubRest.mockRestore();
+    view.unmount();
+  }
+});
+
+test("where references are drawn in full, a pull request's card reads the pull request under its inline unit's cache entry and draws its title and body", async () => {
+  const githubRest = spyOn(api, "githubRest").mockImplementation(
+    async () =>
+      new Response(
+        JSON.stringify({ body: "The **checks** pass.", merged: true, title: "Pull title" }),
+        {
+          headers: { "Content-Type": "application/json" },
+        }
+      )
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <ReferenceStyleContext.Provider value="full">
+        <Unfurl body="https://github.com/owner/repository/pull/2" />
+      </ReferenceStyleContext.Provider>
+    </QueryClientProvider>
+  );
+  try {
+    const card = await within(view.container).findByRole("link", { name: /^Pull title/ });
+    expect(card.getAttribute("href")).toBe("https://github.com/owner/repository/pull/2");
+    expect(card.textContent).toContain("The checks pass.");
+    expect(githubRest.mock.calls).toEqual([["repos/owner/repository/pulls/2"]]);
+    expect(
+      queryClient.getQueryState(["github-link", "https://github.com/owner/repository/pull/2"])
+        ?.status
+    ).toBe("success");
+    expect(queryClient.getQueryState(["github", "/repos/owner/repository/issues/2"])).toBe(
+      undefined
     );
   } finally {
     githubRest.mockRestore();

@@ -68,6 +68,7 @@ import {
   footSend,
   gateRequests,
   gotoThreads,
+  HEAD_KIND_LINE,
   headKind,
   headState,
   installFaults,
@@ -967,7 +968,11 @@ test("c-built: the reply-order control reverses the open thread, and the choice 
     const menu = await openDisplayMenu(on);
     await expectChosen(menu, THREAD_ORDER_SECTION, SORT_ORDER.newest);
 
-    // Three other records, with no press on their controls.
+    // Three other records, with no press on their order controls. None of their replies is
+    // unread: `seedLargestIssue` writes them before at least 232 more events (the later list's
+    // 23 + 5 + 4 + 5 + 5 replies, 165 + 2 answers, 8 hand-ons, 6 declines, 5 retractions and 4
+    // resolutions), so they stand outside the newest 200 events the marks read (LS-2). U3 then
+    // folds all but the two newest, and the row opens the fold before it reads the order.
     for (const [what, id] of [
       ["a comment thread", seed.order.comment],
       ["a message thread", seed.order.message],
@@ -975,6 +980,10 @@ test("c-built: the reply-order control reverses the open thread, and the choice 
     ] as const) {
       await gotoThreads(on, threadsPath(seed.key, id, { choice: "all" }));
       await expect(openedRecord(on), `${what} opens`).toBeVisible();
+      await expect(foldControl(on), `${what} folds its oldest reply`).toHaveAccessibleName(
+        "Show 1 earlier reply"
+      );
+      await foldControl(on).click();
       expect(
         await verticalOrder(
           Object.fromEntries(
@@ -1455,7 +1464,7 @@ async function expectOpenedRecord(
     await expect.soft(recordHead(on), `${at}: ${what}'s frame head`).toBeVisible();
     await expect
       .soft(headKind(recordHead(on)), `${at}: ${what}'s head names its kind`)
-      .toHaveText(KIND_LINE);
+      .toHaveText(HEAD_KIND_LINE);
     if (what !== "an ask") {
       expect
         .soft(

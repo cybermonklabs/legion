@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { CommentThreadRow } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
@@ -11,7 +11,13 @@ import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import asksBody from "./fixtures/asks-thread.json";
 import commentsBody from "./fixtures/comments-in.json";
 import messagesBody from "./fixtures/messages-in.json";
-import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
+import {
+  answerThreads,
+  drawThreads,
+  stubColumn,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
 
 /** The ids of the records the reader sees, rather than records merely held in the query cache. */
 function rowIds(): string[] {
@@ -156,5 +162,79 @@ test("Mine with With counts every match beyond the first route pages and pages o
     lastPage.resolve();
     drawn.done();
     window.restore();
+  }
+});
+
+// PG-6: a new page starts at the list's top, whatever the page's scroll was as it came.
+test("alone in the column, a new page brings its first row to the line under the list's head, from above it or from below the window, by the page's own move", async () => {
+  const widths = stubWindow(1440);
+  const column = stubColumn(968);
+  const none = { before: null, remaining: 0, threads: [] };
+  answerThreads({ asks: () => none, messages: () => none });
+  const root = commentsBody.threads[0];
+  if (root === undefined) throw new Error("The comments fixture holds no thread.");
+  const threads = Array.from({ length: 45 }, (_, index): CommentThreadRow => {
+    const at = new Date(Date.UTC(2026, 0, 1, 0, 45 - index)).toISOString();
+    return {
+      comment: {
+        ...root.comment,
+        body: `Thread ${index + 1}.`,
+        created_at: at,
+        id: `30000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      },
+      last_activity_at: at,
+      replies: [],
+    };
+  });
+  answerRequests(
+    http.get("/api/v1/issues/:key/comments", ({ request }) => {
+      const start = Number(new URL(request.url).searchParams.get("before") ?? "0");
+      return Response.json({
+        before: start + 20 < threads.length ? String(start + 20) : null,
+        remaining: Math.max(0, threads.length - start - 20),
+        threads: threads.slice(start, start + 20),
+      });
+    })
+  );
+  // The list's head ends 100 px down the window, the Pager's band starts at 800 px, and the first
+  // row stands where each case puts it.
+  let firstTop = 0;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.matches("[data-thread-choices]")) return new DOMRect(0, 60, 900, 40);
+    if (this.firstElementChild?.getAttribute("data-testid") === "threads-pager") {
+      return new DOMRect(0, 800, 900, 50);
+    }
+    if (this === document.querySelector("[data-thread-row]"))
+      return new DOMRect(0, firstTop, 900, 72);
+    return new DOMRect(0, 0, 0, 0);
+  });
+  const scroll = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const drawn = drawThreads(`${threadsAt()}?choice=all`);
+  const user = userEvent.setup();
+  try {
+    await screen.findByText("Threads 1–20 of 45");
+    // Above the head: the page moves up until the row stands under it.
+    firstTop = -300;
+    await user.click(screen.getByRole("button", { name: THREADS_WORDS.pager.next }));
+    await screen.findByText("Threads 21–40 of 45");
+    expect(scroll.mock.calls).toEqual([[0, -400]]);
+    // Below the window: the page moves down until the row stands under the head.
+    firstTop = 2000;
+    await user.click(screen.getByRole("button", { name: THREADS_WORDS.pager.next }));
+    await screen.findByText("Threads 41–45 of 45");
+    expect(scroll.mock.calls.at(-1)).toEqual([0, 1900]);
+    // Already whole under the head and over the Pager: the page stays where it is.
+    firstTop = 100;
+    await user.click(screen.getByRole("button", { name: THREADS_WORDS.pager.previous }));
+    await screen.findByText("Threads 21–40 of 45");
+    expect(scroll).toHaveBeenCalledTimes(2);
+  } finally {
+    drawn.done();
+    scroll.mockRestore();
+    rect.mockRestore();
+    column.restore();
+    widths.restore();
   }
 });

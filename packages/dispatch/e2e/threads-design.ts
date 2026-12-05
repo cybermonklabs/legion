@@ -1855,8 +1855,9 @@ export interface KindSeed {
   readonly record: string;
   /** The choice whose address opens it: Agents for a thread between agents, else All. */
   readonly choice: Choice;
-  /** What the frame's head's kind reads: the kind's word (`KIND_WORDS`) whole, and for a message
-   *  to an agent "Message to" and then the agent (`MSG-1`). */
+  /** What the frame's head's kind reads (`headKindLine`): the kind's word (`KIND_WORDS`) whole,
+   *  after the card's mark of an ask's kind, and for a message to an agent "Message to" and then
+   *  the agent (`MSG-1`). */
   readonly kindWord: RegExp;
   /** The head's state word, or null where the head names none (`REC-1`, `CR-1`). */
   readonly stateWord: string | null;
@@ -1917,10 +1918,7 @@ export async function seedKind(kind: KindCase): Promise<KindSeed> {
     choice: more.choice ?? "all",
     closedIssue: more.closedIssue ?? false,
     key,
-    kindWord:
-      kindWord === KIND_WORDS.message
-        ? new RegExp(`^${literal(kindWord)} \\S`)
-        : new RegExp(`^${literal(kindWord)}$`),
+    kindWord: headKindLine(kindWord),
     record,
     requests: requests.count,
     stateWord,
@@ -4092,12 +4090,36 @@ export function viewWords(page: Page): Promise<string[]> {
   });
 }
 
-/** A row's or a head's kind (`ROW-1`): one of the kind words whole, "Message" for a person's
- *  untargeted root, or "Message to" and then the agent. */
+/** A row's kind (`ROW-1`): one of the kind words whole, "Message" for a person's untargeted
+ *  root, or "Message to" and then the agent. */
 export const KIND_LINE = new RegExp(
   `^(${[...Object.values(KIND_WORDS).filter((word) => word !== KIND_WORDS.message), "Message"]
     .map(literal)
     .join("|")})$|^${literal(KIND_WORDS.message)} \\S`
+);
+
+/** The mark the ask card draws inside its head's kind, before the word (`KindMark` in
+ *  `inbox/AskFrameHead.tsx`; `REC-1`: "the kind mark and word"). Threads' own head draws no mark
+ *  of text, so its kind reads its word alone. */
+const ASK_KIND_MARKS: Readonly<Record<string, string>> = {
+  [KIND_WORDS.question]: "?",
+  [KIND_WORDS.approval]: "✓",
+  [KIND_WORDS.decision]: "◆",
+};
+
+/** What a frame head's kind (`headKind`) reads for the kind word `word`: the word whole, after
+ *  the kind's own mark where the card draws one; for a message to an agent, "Message to" and then
+ *  the agent (`MSG-1`). Another word, no word, or another kind's mark fails it. */
+export function headKindLine(word: string): RegExp {
+  if (word === KIND_WORDS.message) return new RegExp(`^${literal(word)} \\S`);
+  const mark = ASK_KIND_MARKS[word];
+  return new RegExp(`^${mark === undefined ? "" : `(?:${literal(mark)})?`}${literal(word)}$`);
+}
+
+/** A head's kind (`REC-1`), whichever kind it is: `headKindLine` of each kind word, or
+ *  "Message" for a person's untargeted root. */
+export const HEAD_KIND_LINE = new RegExp(
+  [...Object.values(KIND_WORDS), "Message"].map((word) => headKindLine(word).source).join("|")
 );
 
 /** An issue with no thread, in a project of its own (`ST-3` to `ST-5`). */

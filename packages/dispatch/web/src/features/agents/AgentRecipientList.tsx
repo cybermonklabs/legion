@@ -4,7 +4,7 @@ import { type ReactNode, useMemo, useRef, useState } from "react";
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type { Actor, Agent, IssueCollaboratorAgent, IssueDetails } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
-import { pageInkText } from "../../theme/shell-classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import { AskAvatar } from "../ask-body/ask-agent";
 import { useAgents } from "../conversation/useAgents";
 import { type AgentText, useAgentText } from "../refs/AgentName";
@@ -89,11 +89,19 @@ function sessionActor(sessionId: string, title: string): Actor {
  * The issue's own agents come first: the route's holder, the claim's holder, then the issue's
  * agents in the order the server gives them (its Legion roles in workflow order, then the agents
  * who wrote in its threads). Every other agent follows by name. No `last_seen` decides a place.
+ * An own agent the registry does not list is a row all the same, not running: a role as above,
+ * else its session, by the title the issue's agents or its claim record. So where the registry
+ * lists no agent, or the Legion registry did not answer and the issue's agents carry no role
+ * (`legion_registry: "unavailable"`), the issue still offers its own agents.
  */
 function agentChoices(
   agents: readonly Agent[],
   collaborators: readonly IssueCollaboratorAgent[],
-  holders: { readonly claim: string | undefined; readonly route: string | undefined },
+  holders: {
+    readonly claim: string | undefined;
+    readonly claimTitle: string | undefined;
+    readonly route: string | undefined;
+  },
   text: Pick<AgentText, "sessionShown">
 ): readonly Choice[] {
   const held = roleHolders(agents);
@@ -118,17 +126,12 @@ function agentChoices(
   const placeLive = (sessionId: string | undefined) => {
     if (sessionId !== undefined) place(sessionId, live.get(sessionId));
   };
-  placeLive(holders.route);
-  placeLive(holders.claim);
   const recorded = recordedRoles(collaborators);
   const roles = new Set<string>();
-  for (const agent of collaborators) {
-    if (agent.legion === null) {
-      placeLive(agent.session_id);
-      continue;
-    }
-    const token = agent.legion.role_token;
-    if (roles.has(token)) continue;
+  // A role the issue's agents record: its live holder's row, else its newest session's, not
+  // running, addressed by the role.
+  const placeRoleOf = (token: string, agent: IssueCollaboratorAgent) => {
+    if (roles.has(token)) return;
     roles.add(token);
     const holder = held.get(token);
     const shown = recorded.get(token) ?? agent;
@@ -143,6 +146,35 @@ function agentChoices(
         target: `role:${token}`,
       });
     }
+  };
+  // An own session: live, else the role the issue's agents record of it, else its session, not
+  // running, by the title recorded of it. A session no record names has no name to draw.
+  const byId = new Map(collaborators.map((agent) => [agent.session_id, agent]));
+  const placeOwn = (sessionId: string | undefined, fallbackTitle?: string) => {
+    if (sessionId === undefined || placed.has(sessionId)) return;
+    if (live.has(sessionId)) {
+      placeLive(sessionId);
+      return;
+    }
+    const agent = byId.get(sessionId);
+    if (agent !== undefined && agent.legion !== null) {
+      placeRoleOf(agent.legion.role_token, agent);
+      return;
+    }
+    const title = agent === undefined ? fallbackTitle : (agent.title ?? fallbackTitle ?? "");
+    if (title === undefined) return;
+    place(sessionId, {
+      actor: sessionActor(sessionId, title),
+      name: text.sessionShown(sessionId, title),
+      state: "not-running",
+      target: `session:${sessionId}`,
+    });
+  };
+  placeOwn(holders.route);
+  placeOwn(holders.claim, holders.claimTitle);
+  for (const agent of collaborators) {
+    if (agent.legion === null) placeOwn(agent.session_id);
+    else placeRoleOf(agent.legion.role_token, agent);
   }
   const rest = [...live.entries()]
     .filter(([sessionId]) => !placed.has(sessionId))
@@ -204,13 +236,20 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
   const [query, setQuery] = useState("");
   const settled = !live.isPending && !collaborators.isPending;
   const route = issue.route_holder ?? undefined;
-  const claim = issue.claim?.actor.kind === "session" ? issue.claim.actor.id : undefined;
+  const claimed = issue.claim?.actor.kind === "session" ? issue.claim.actor : undefined;
+  const claim = claimed?.id;
+  const claimTitle = claimed?.origin?.session_title;
   const fresh = useMemo(
     () =>
       settled
-        ? agentChoices(live.agents, collaborators.data?.agents ?? [], { claim, route }, text)
+        ? agentChoices(
+            live.agents,
+            collaborators.data?.agents ?? [],
+            { claim, claimTitle, route },
+            text
+          )
         : undefined,
-    [claim, collaborators.data, live.agents, route, settled, text]
+    [claim, claimTitle, collaborators.data, live.agents, route, settled, text]
   );
   // The options in their places, kept from the first read on (`keptInPlace`).
   const kept = useRef<{
@@ -225,7 +264,8 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
   const searched = query.trim();
   return (
     <div className="flex w-full max-w-[35rem] min-w-0 flex-col gap-1">
-      <span className={`text-sm font-medium ${pageInkText}`}>{choice.label ?? words.label}</span>
+      {/* The field's label in the layouts' look, 12 px and quiet, as the box's label under it. */}
+      <span className={`text-xs font-medium ${pageMutedText}`}>{choice.label ?? words.label}</span>
       <MultiSelect
         emptyMessage={
           rows === undefined
@@ -268,6 +308,9 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
         searchLabel={words.search}
         size="page"
         triggerAriaLabel={choice.label}
+        // The trigger's words start at its left, its chevron at its right end, as the layouts draw
+        // the chooser (`new-open`, `new-chosen`): a button centres its words by default.
+        triggerTextClassName="text-start"
         value={chosen?.target}
       >
         {chosen === undefined ? words.choose : undefined}
