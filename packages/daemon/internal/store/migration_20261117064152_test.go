@@ -144,13 +144,13 @@ func (s rollBackStore) recordID(place string) string {
 // (docs/rollbacks/20261203085337_phase_step_key.md), and after the way back of each migration
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
 // the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
-// unique index of the newer key answers it. The six migrations above it,
-// 20261205042302_task_held_words, 20261204000300_delivery_branch, 20261204000201_waited_starts,
-// 20261204000200_step_wait, 20261204000100_task_held and 20261203110224_claim_session_agent, are
-// recorded here too, and wayBack leaves their ways back out: they touch only plan_tasks,
-// pending_task_deliveries, claims, the queued supervise starts and the function
-// claim_agent_from_steps, which 20261203110224_claim_session_agent creates over step_starts and
-// plan_steps and whose way back
+// unique index of the newer key answers it. The seven migrations above it,
+// 20261205050029_plan_document, 20261205042302_task_held_words, 20261204000300_delivery_branch,
+// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held and
+// 20261203110224_claim_session_agent, are recorded here too, and wayBack leaves their ways back
+// out: they touch only issue_plans, plan_tasks, pending_task_deliveries, claims, the queued
+// supervise starts and the function claim_agent_from_steps, which
+// 20261203110224_claim_session_agent creates over step_starts and plan_steps and whose way back
 // drops it. None of rollBackStore's tests seeds a supervise row or a pending delivery, or calls the
 // function, and the two ways back here, the roll forward and each test of them read only issues,
 // phases, step_starts, step_starts_rollback and the outbox's step records; and the roll forward

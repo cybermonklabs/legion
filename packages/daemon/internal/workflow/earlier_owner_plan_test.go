@@ -47,11 +47,11 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 			t.Fatalf("the log =\n%s\nwant the one line %s", logged, line)
 		}
 		want := record.Notice{Kind: texts.PlanNotTaken, Issue: "LEGION-209", Why: texts.PlanNotTakenEarlierOwner,
-			NotTaken: []texts.PlanVersionFacts{{Version: 1, Document: "dispatch://LEGION-209/artifact/" + planArtifact, Artifact: planArtifact, GivenBy: string(earlier)}},
+			NotTaken: []texts.PlanVersionFacts{{Version: 1, Document: planRef("LEGION-209"), Artifact: planArtifact, GivenBy: string(earlier)}},
 			Runs:     texts.PlanRunsDefault}
 		if runsBy != "" {
 			want.Runs, want.RunsVersion, want.RunsArtifact, want.RunsGivenBy = texts.PlanRunsOwner, runsVersion, planArtifact, string(runsBy)
-			want.RunsDocument = "dispatch://LEGION-209/artifact/" + planArtifact
+			want.RunsDocument = planRef("LEGION-209")
 		}
 		if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, []record.Notice{want}) {
 			t.Fatalf("the plan-not-taken notices = %+v, want %+v", got, want)
@@ -202,7 +202,7 @@ func TestAnEarlierOwnersPlanCarriedToSeveralGenerationsIsNamedOnce(t *testing.T)
 	firstStep(t, pool, engine, "LEGION-209")
 
 	want := []record.Notice{{Kind: texts.PlanNotTaken, Issue: "LEGION-209", Why: texts.PlanNotTakenEarlierOwner,
-		NotTaken: []texts.PlanVersionFacts{{Version: 1, Document: "dispatch://LEGION-209/artifact/" + planArtifact, Artifact: planArtifact, GivenBy: string(earlier)}},
+		NotTaken: []texts.PlanVersionFacts{{Version: 1, Document: planRef("LEGION-209"), Artifact: planArtifact, GivenBy: string(earlier)}},
 		Runs:     texts.PlanRunsDefault}}
 	if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan-not-taken notices = %+v, want %+v, the version named once", got, want)
@@ -247,7 +247,7 @@ func TestAVersionWhoseCopiesNameDifferentGiversIsNamedOnceWithEveryGiver(t *test
 	firstStep(t, pool, engine, "LEGION-209")
 
 	want := []record.Notice{{Kind: texts.PlanNotTaken, Issue: "LEGION-209", Why: texts.PlanNotTakenEarlierOwner,
-		NotTaken: []texts.PlanVersionFacts{{Version: 1, Document: "dispatch://LEGION-209/artifact/" + planArtifact, Artifact: planArtifact, GivenBy: string(root),
+		NotTaken: []texts.PlanVersionFacts{{Version: 1, Document: planRef("LEGION-209"), Artifact: planArtifact, GivenBy: string(root),
 			EarlierGivers: []string{string(sub)}}},
 		Runs: texts.PlanRunsDefault}}
 	if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
@@ -283,8 +283,8 @@ func TestTwoVersionsOfAnEarlierOwnerAreBothNamed(t *testing.T) {
 
 	want := []record.Notice{{Kind: texts.PlanNotTaken, Issue: "LEGION-209", Why: texts.PlanNotTakenEarlierOwner,
 		NotTaken: []texts.PlanVersionFacts{
-			{Version: 1, Document: "dispatch://LEGION-209/artifact/" + planArtifact, Artifact: planArtifact, GivenBy: string(earlier)},
-			{Version: 2, Document: "dispatch://LEGION-209/artifact/" + planArtifact, Artifact: planArtifact, GivenBy: string(earlier)}},
+			{Version: 1, Document: planRef("LEGION-209"), Artifact: planArtifact, GivenBy: string(earlier)},
+			{Version: 2, Document: planRef("LEGION-209"), Artifact: planArtifact, GivenBy: string(earlier)}},
 		Runs: texts.PlanRunsDefault}}
 	if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan-not-taken notices = %+v, want %+v, both versions named in the order given", got, want)

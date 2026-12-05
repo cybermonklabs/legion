@@ -4503,11 +4503,11 @@ Its migration `20261118092930_person_words` adds four columns, three `jsonb` col
   The resume of a root that waited on the person names that person beside the reason of the request.
 
 **The order with the release that merges a conflicting head forward.**
-This release's first two migrations, `20261118092930_person_words` and `20261118101218_update_drift_items`, come before `20261119003157_conflict_reads_and_merge_forward` of cybermonklabs/legion#4464, and its third, fourth, fifth and sixth, `20261122011615_production_check_reported_at`, `20261122040952_design_gate_document_issue`, `20261130180000_children_wait_words` and `20261205042302_task_held_words`, come after it.
+This release's first two migrations, `20261118092930_person_words` and `20261118101218_update_drift_items`, come before `20261119003157_conflict_reads_and_merge_forward` of cybermonklabs/legion#4464, and its third, fourth, fifth, sixth and seventh, `20261122011615_production_check_reported_at`, `20261122040952_design_gate_document_issue`, `20261130180000_children_wait_words`, `20261205042302_task_held_words` and `20261205050029_plan_document`, come after it.
 `Migrate` applies every migration that a database has not recorded, in version order.
-So an upgrade of a database that neither release migrated applies the first two of this release, then that one, then the third, the fourth, the fifth and the sixth of this release.
-An upgrade of a database that release migrated finds that one recorded and applies the six of this release, although the versions of the first two are lower.
-None of the seven touches what another adds: the six of this release add columns, and the fourth fills its column on some rows, and they touch no `outbox_kind_check`, and that one writes the kind check, which holds every kind this release queues.
+So an upgrade of a database that neither release migrated applies the first two of this release, then that one, then the third, the fourth, the fifth, the sixth and the seventh of this release.
+An upgrade of a database that release migrated finds that one recorded and applies the seven of this release, although the versions of the first two are lower.
+None of the eight touches what another adds: the seven of this release add columns, and the fourth fills its column on some rows, and they touch no `outbox_kind_check`, and that one writes the kind check, which holds every kind this release queues.
 A rollback past this release is a roll forward (below).
 A rollback past that release alone, to a daemon that sends a conflicting head back, takes the steps of [its own section](#rolling-back-the-release-that-merges-a-conflicting-head-forward-in-its-phase), which touch none of this release's columns.
 
@@ -4651,6 +4651,18 @@ A task whose words are cleared costs one thing: the task that its return builds 
 A way back that drops `plan_tasks`, that of `20261117034837_issue_plans`, needs the way back in the header of `20261205042302_task_held_words.up.sql` ([`docs/rollbacks/20261205042302_task_held_words.md`](rollbacks/20261205042302_task_held_words.md)) run first, the last paragraph of that header, in the same `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with every daemon of the database stopped.
 It drops the column and deletes that migration's version row, so the roll-forward's `Migrate` adds the column again to the `plan_tasks` it creates, with no words on any task.
 Left out, that version row stays, the roll-forward creates `plan_tasks` without the column, and every read of the plan tasks fails (`column plan_tasks.children_wait_words does not exist`).
+Each of its statements runs again with no error too, where the column or the table is gone, so it runs in each project's session as well.
+This migration adds no key to an outbox payload.
+
+**The reference of a plan version's document needs no statement, and a way back where `issue_plans` is dropped.**
+The migration `20261205050029_plan_document` adds one `text` column, `issue_plans.document`.
+It holds the `dispatch://` reference that `register_plan` read a plan version against, `dispatch://<issue>/artifact/<slug>` or `dispatch://<issue>/spec` for the issue's primary document, which a `plan-not-taken` notice links the version by (`not_taken[].document` and `runs_document`).
+A default plan that no owner gave, and every version stored before the migration, holds null; a notice that names such a version gives its artifact id and no link.
+An earlier image names the column in none of its reads or writes, so it reads, writes and carries every version and ignores the reference, leaving it null on any version it writes or carries.
+A version row is never overwritten in place for another document (`PutPlan` refuses a version already stored, and `AddPlanGiver` changes only the givers), so an earlier daemon's writes cannot leave an earlier document's reference on a different plan, and a roll forward needs no statement for the column.
+A way back that drops `issue_plans`, that of `20261117034837_issue_plans`, needs the way back in the header of `20261205050029_plan_document.up.sql` ([`docs/rollbacks/20261205050029_plan_document.md`](rollbacks/20261205050029_plan_document.md)) run first, the last paragraph of that header, in the same `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with every daemon of the database stopped.
+It drops the column and deletes that migration's version row, so the roll-forward's `Migrate` adds the column again to the `issue_plans` it creates, with no reference on any version.
+Left out, that version row stays, the roll-forward creates `issue_plans` without the column, and every read of a plan fails (`column issue_plans.document does not exist`).
 Each of its statements runs again with no error too, where the column or the table is gone, so it runs in each project's session as well.
 This migration adds no key to an outbox payload.
 

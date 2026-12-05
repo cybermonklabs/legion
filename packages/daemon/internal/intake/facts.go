@@ -1728,6 +1728,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step takes the newest plan its owner gave, or, where the issue's experiment's
 // group runs the project's default steps, passes it over. GivenBy is the claim of the architect
 // whose grant gave it, which is how the first step tells its owner's plan from an earlier owner's.
+// Document is the reference the route read the plan against (dispatch.DocumentRef, api's
+// registerPlan), which the version keeps (record.PlanVersion.Document).
 //
 // The workflow judges the giver and the generation again in the fact's own transaction, since
 // the route read them before the fact lock: a giver that owns the issue no longer is refused
@@ -1754,6 +1756,7 @@ type PlanGiven struct {
 	Generation uint64
 	Plan       plan.Plan
 	GivenBy    claim.Token
+	Document   string
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }

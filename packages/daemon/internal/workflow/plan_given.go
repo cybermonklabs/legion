@@ -599,15 +599,16 @@ func heldPlan(stored *record.StoredPlan) plan.Plan {
 }
 
 // givenRows is the rows of fact's version, given at now, as versionRefusal read it (given): stored
-// with given.source, over given.stored, the plan in force (nil for none), of which given.changed
-// are the tasks it changes, adds or removes. Each task takes the version's block, and a task new
-// to the generation waits at no act (PutPlan keeps where a task the generation holds stands). A
-// task the version leaves as it was keeps its stored steps; any other task takes the steps its
-// block names (StepsOf), or, for a block that names none, defaults, the project's default steps
+// with given.source and the reference the route read the version's document by (fact.Document),
+// over given.stored, the plan in force (nil for none), of which given.changed are the tasks it
+// changes, adds or removes. Each task takes the version's block, and a task new to the generation
+// waits at no act (PutPlan keeps where a task the generation holds stands). A task the version
+// leaves as it was keeps its stored steps; any other task takes the steps its block names
+// (StepsOf), or, for a block that names none, defaults, the project's default steps
 // (Config.DefaultSteps), each with the type of its role (planSteps).
 func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
-		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now}
+		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now, Document: fact.Document}
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {

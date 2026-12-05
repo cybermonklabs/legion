@@ -1,0 +1,42 @@
+-- 20261205050029_plan_document.up.sql — the reference of a plan version's document, kept on the
+-- version's own row (INFRA-3686).
+--
+-- A plan-not-taken notice names each version of a plan that the first step of an issue did not
+-- take by the dispatch:// link to its document (texts.PlanVersionFacts.Document, and RunsDocument
+-- for the version it runs), beside the artifact id that register_plan takes. Dispatch's server
+-- reads a document by its issue and its slug, or by its file name, and never by its artifact id, so
+-- the link is the reference register_plan read the plan against: dispatch://<issue>/artifact/<slug>,
+-- or dispatch://<issue>/spec for the issue's primary document (dispatch.DocumentRef, api's
+-- registerPlan). Only register_plan reads the document's slug, from Dispatch's approval of it, so
+-- the version keeps the reference that it read.
+--
+-- issue_plans.document is record.PlanVersion.Document: that reference, written with the version at
+-- its registration (record's PutPlan, workflow's givenRows) and copied with it by every carry
+-- (record's CarryPlan), null for a version of the project's default steps that no owner gave
+-- (workflow's defaultRows). A give of the version in force by another owner changes no reference
+-- (record's AddPlanGiver).
+--
+-- The column is null on every row it finds, which is what a version stored before it says: no
+-- release before this one kept the reference, and a notice that names such a version gives its
+-- artifact id and no link (workflow's namedOnce). It adds no check and changes no outbox kind.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon of the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1:
+-- issue_plans holds the rows of every project that shares the database. It drops the column and
+-- deletes this migration's row. A rollback past this release is a roll forward in any case
+-- (docs/kubernetes.md, "Rolling back the release that carries a person's words in the daemon's
+-- texts"), but a store whose issue_plans a way back of a migration below this one drops (that of
+-- 20261117034837_issue_plans) runs this way back first: left recorded, this version would keep the
+-- roll forward from adding the column to the issue_plans it creates, and every read of a plan would
+-- fail. The release before this one names each column of issue_plans in every statement it runs and
+-- names no such column, so it boots and writes and carries its versions with the column in place,
+-- each such version with no reference, and after the transaction too. Each statement runs again
+-- with no error, where the column is gone and where issue_plans itself is gone, so it runs in each
+-- project's session of a rollback too.
+--
+-- begin;
+-- alter table if exists issue_plans drop column if exists document;
+-- delete from schema_version where version = 20261205050029;
+-- commit;
+alter table issue_plans add column document text;

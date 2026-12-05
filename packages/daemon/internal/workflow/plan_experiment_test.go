@@ -77,7 +77,7 @@ func TestAPlanGivenBeforeTheDrawIsPassedOver(t *testing.T) {
 		if got := planRowsOf(t, pool, child); got != [3]int{1, 1, len(todaysDefaultSteps)} {
 			t.Fatalf("the plan rows of %s = %v, want the default plan alone: the plan of generation 0 deleted", child, got)
 		}
-		told := []record.Notice{notTakenInPlanningB(child, texts.PlanVersionFacts{Version: 1, Document: "dispatch://" + child + "/artifact/" + planArtifact,
+		told := []record.Notice{notTakenInPlanningB(child, texts.PlanVersionFacts{Version: 1, Document: planRef(child),
 			Artifact: planArtifact, GivenBy: treeRoleToken(t, "LEGION-208", claim.RoleArchitect)})}
 		if got := noticesOf(t, pool, child, "plan-not-taken"); !reflect.DeepEqual(got, told) {
 			t.Fatalf("the plan-not-taken notices = %+v, want %+v", got, told)
@@ -139,7 +139,7 @@ func TestAnEarlierOwnersPlanIsToldWithTheGroup(t *testing.T) {
 
 	assertDefaultPlan(t, planStandingOf(t, pool, engine, issue, 1).plan, issue, 1, todaysStoredSteps)
 	told := noticesOf(t, pool, issue, "plan-not-taken")
-	want := []record.Notice{notTakenInPlanningB(issue, texts.PlanVersionFacts{Version: 1, Document: "dispatch://" + issue + "/artifact/" + planArtifact,
+	want := []record.Notice{notTakenInPlanningB(issue, texts.PlanVersionFacts{Version: 1, Document: planRef(issue),
 		Artifact: planArtifact, GivenBy: treeRoleToken(t, "LEGION-208", claim.RoleArchitect)})}
 	if !reflect.DeepEqual(told, want) {
 		t.Fatalf("the plan-not-taken notices = %+v, want %+v", told, want)
@@ -170,7 +170,7 @@ func TestTheGroupDefaultPassesOverOnlyAnOwnersPlanOfTheRunsGeneration(t *testing
 		if got := planRowsOf(t, pool, root.Key); got != [3]int{1, 1, len(todaysDefaultSteps)} {
 			t.Fatalf("the plan rows of %s = %v, want the default plan alone: the owner's plan deleted", root.Key, got)
 		}
-		want := []record.Notice{notTakenInPlanningB(root.Key, texts.PlanVersionFacts{Version: 1, Document: "dispatch://" + root.Key + "/artifact/" + planArtifact,
+		want := []record.Notice{notTakenInPlanningB(root.Key, texts.PlanVersionFacts{Version: 1, Document: planRef(root.Key),
 			Artifact: planArtifact, GivenBy: treeRoleToken(t, "LEGION-208", claim.RoleArchitect)})}
 		if got := noticesOf(t, pool, root.Key, "plan-not-taken"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan-not-taken notices = %+v, want %+v", got, want)
@@ -221,7 +221,7 @@ func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 	execSQL(t, pool, `update issues set generation = generation + 1, phase = 'admitted' where key = $1`, root.Key)
 	firstStep(t, pool, engine, root.Key)
 
-	want := []record.Notice{notTakenInPlanningB(root.Key, texts.PlanVersionFacts{Version: 2, Document: "dispatch://" + root.Key + "/artifact/plan-artifact",
+	want := []record.Notice{notTakenInPlanningB(root.Key, texts.PlanVersionFacts{Version: 2, Document: planRef(root.Key),
 		Artifact: "plan-artifact", GivenBy: treeRoleToken(t, root.Key, claim.RoleArchitect)})}
 	if got := noticesOf(t, pool, root.Key, "plan-not-taken"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan-not-taken notices of two runs = %+v, want the one notice of the first run, naming the version once", got)

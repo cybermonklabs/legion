@@ -927,11 +927,12 @@ const (
 // version for each generation that version ran. Each such version is named with the dispatch://
 // link to its document, that document's artifact and its giver (NotTaken), and the plan the first
 // step runs instead is named too (Runs, a PlanRuns word), with its version, its link, its artifact
-// and its giver where it is an owner's. A plan is a document of the issue it is given for, since
-// register_plan refuses a document of another issue (ARTIFACT_NOT_ON_ISSUE), so each link names
-// the notice's issue, dispatch://<issue>/artifact/<artifact id> (workflow's planDocument), and the
-// artifact id stays beside it, since register_plan takes that id. A notice an earlier release
-// queued names no link: it decodes and is delivered with Document empty and no RunsDocument.
+// and its giver where it is an owner's. The link is the reference register_plan read the version
+// against, which the store keeps with it (record.PlanVersion.Document; api's registerPlan says why
+// that reference), and the artifact id stays beside it, since register_plan takes that id. A
+// version an earlier release stored kept no reference, so its Document, or RunsDocument, is empty
+// and the version is named by its artifact alone; a notice an earlier release queued names no link
+// either, and decodes and is delivered with Document empty and no RunsDocument.
 //
 // PlanNotTakenEarlierOwner is a plan an earlier owner gave (workflow's passOverEarlierOwners,
 // tellPassedOver, PlanNotTakenNotice): its giver is no architect of the issue's tree now
@@ -961,11 +962,11 @@ type PlanNotTakenRecord struct {
 }
 
 // PlanVersionFacts is one version of an owner's plan as a notice names it: its version, the
-// dispatch:// link to its document (Document), the Dispatch artifact of that document, which
-// register_plan takes (Artifact), the architect claim that gave it last (GivenBy) and every
-// architect claim that gave it before that one (EarlierGivers), in the order the store holds
-// them (record.PlanVersion). A notice names the version that runs the same way (RunsDocument,
-// RunsArtifact, RunsGivenBy, RunsEarlierGivers).
+// dispatch:// link to its document (Document, empty for a version an earlier release stored), the
+// Dispatch artifact of that document, which register_plan takes (Artifact), the architect claim
+// that gave it last (GivenBy) and every architect claim that gave it before that one
+// (EarlierGivers), in the order the store holds them (record.PlanVersion). A notice names the
+// version that runs the same way (RunsDocument, RunsArtifact, RunsGivenBy, RunsEarlierGivers).
 type PlanVersionFacts struct {
 	Version       int      `json:"version"`
 	Document      string   `json:"document,omitempty"`

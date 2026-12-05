@@ -213,8 +213,8 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 			t.Fatalf("the log =\n%s\nwant the one line %s", logged.String(), line)
 		}
 		want := []record.Notice{{Kind: texts.PlanNotTaken, Issue: "LEGION-209", Why: texts.PlanNotTakenEarlierOwner,
-			NotTaken: []texts.PlanVersionFacts{{Version: 1, Document: "dispatch://LEGION-209/artifact/" + planArtifact, Artifact: planArtifact, GivenBy: string(earlier)}},
-			Runs:     texts.PlanRunsOwner, RunsVersion: 2, RunsDocument: "dispatch://LEGION-209/artifact/" + planArtifact, RunsArtifact: planArtifact,
+			NotTaken: []texts.PlanVersionFacts{{Version: 1, Document: planRef("LEGION-209"), Artifact: planArtifact, GivenBy: string(earlier)}},
+			Runs:     texts.PlanRunsOwner, RunsVersion: 2, RunsDocument: planRef("LEGION-209"), RunsArtifact: planArtifact,
 			RunsGivenBy: string(owner)}}
 		if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan-not-taken notices = %+v, want %+v", got, want)

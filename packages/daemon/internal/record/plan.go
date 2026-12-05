@@ -33,7 +33,9 @@ import (
 // start its issue's open children hold of it (that migration, and the words behind its cause, store
 // migration 20261205042302_task_held_words), the wait of the step at its place and the reason a
 // start of that step that waits for its agent kept (store migration 20261204000200_step_wait), and
-// what else that start kept for after the wait (store migration 20261204000201_waited_starts).
+// what else that start kept for after the wait (store migration 20261204000201_waited_starts). The
+// reference of a version's document is a column of the version's row (store migration
+// 20261205050029_plan_document).
 
 const (
 	// PlanSourceOwner is a version the issue's owner gave (register_plan), at the version of its
@@ -106,7 +108,10 @@ const (
 // generation before GivenBy (store migration 20261124033010_plan_earlier_givers), nil for none: a
 // version's givers are a set, and an owner's give of a version in force that names another giver
 // adds that owner (AddPlanGiver). A version is its owners' while one of its givers is an architect
-// of the issue's tree (GivenByOwner).
+// of the issue's tree (GivenByOwner). Document is the reference register_plan read the version's
+// plan against (api's registerPlan), which a plan-not-taken notice links the version by (workflow's
+// namedOnce): "" for a default plan no owner gave and for a version a release before store
+// migration 20261205050029_plan_document stored, which kept none.
 type PlanVersion struct {
 	Issue         string
 	Generation    uint64
@@ -116,6 +121,7 @@ type PlanVersion struct {
 	GivenBy       claim.Token
 	GivenAt       time.Time
 	EarlierGivers []claim.Token
+	Document      string
 }
 
 // Givers is every owner that gave v, the giver the store added last (GivenBy) first, and none for a
@@ -666,9 +672,9 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			return fmt.Errorf("%s: step %d names task %s, which the version does not give", describe, step.Position, step.Task)
 		}
 	}
-	tag, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ($1, $2, $3, $4, $5, $6, $7) on conflict (issue, generation, version) do nothing`,
-		v.Issue, int64(v.Generation), v.Version, v.Source, v.ArtifactID, string(v.GivenBy), v.GivenAt)
+	tag, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, document)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8::text, '')) on conflict (issue, generation, version) do nothing`,
+		v.Issue, int64(v.Generation), v.Version, v.Source, v.ArtifactID, string(v.GivenBy), v.GivenAt, v.Document)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -711,7 +717,7 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 	return nil
 }
 
-const planVersionColumns = `issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers`
+const planVersionColumns = `issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, document`
 
 // AddPlanGiver adds giver to the givers of version of the plan of issue at generation
 // (PlanVersion.EarlierGivers): the giver it named moves to the end of the earlier givers, and
@@ -962,17 +968,18 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 }
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
-// givers, every task and every step. carried is a hand-over that carries its run, whose tasks go
-// on where they stood, so each task keeps its state, its hold's reason, its place, its counts, its
-// branch, the needs whose join conflicted, the start a wait on children holds of it with the words
-// behind its cause (HeldStart), since the carried run keeps its phase and its wait
-// (Issue.ChildrenWait), whose return sends each task's held start, and the wait of its step for its
-// agent since when (StepWait, StepWaitSince) with what the start that found it waiting kept for the
-// start after the wait (WaitedStart), since a step that waits goes on waiting for an agent that
-// still runs another task's step; and to keeps every name from gave a task (AssignTaskBranch), since
-// the run goes on in those branches. Without carried, the plan starts from its start: each task
-// waits at no act with no hold, no held start, no step wait and no kept start, every count 0 and no
-// branch, and to has given no name yet, so the first of its tasks to start takes the issue's branch.
+// givers and the reference of its document, every task and every step. carried is a hand-over that
+// carries its run, whose tasks go on where they stood, so each task keeps its state, its hold's
+// reason, its place, its counts, its branch, the needs whose join conflicted, the start a wait on
+// children holds of it with the words behind its cause (HeldStart), since the carried run keeps its
+// phase and its wait (Issue.ChildrenWait), whose return sends each task's held start, and the wait
+// of its step for its agent since when (StepWait, StepWaitSince) with what the start that found it
+// waiting kept for the start after the wait (WaitedStart), since a step that waits goes on waiting
+// for an agent that still runs another task's step; and to keeps every name from gave a task
+// (AssignTaskBranch), since the run goes on in those branches. Without carried, the plan starts
+// from its start: each task waits at no act with no hold, no held start, no step wait and no kept
+// start, every count 0 and no branch, and to has given no name yet, so the first of its tasks to
+// start takes the issue's branch.
 // Neither copies a count of starts, which step_starts keeps by place alone. Where from has no plan
 // rows it writes nothing, so an issue that ran before plans goes on as it did; a generation to that
 // holds a plan already is refused.
@@ -1011,8 +1018,8 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
 	}
 	for _, statement := range append([]string{
-		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers)
-			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers from issue_plans where issue = $1 and generation = $2`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, document)
+			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers, document from issue_plans where issue = $1 and generation = $2`,
 		tasks,
 		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 			select issue, $3, task, position, role, type, agent_key, agent
@@ -1281,18 +1288,22 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 	return nil
 }
 
-// scanPlanVersion reads one issue_plans row of planVersionColumns.
+// scanPlanVersion reads one issue_plans row of planVersionColumns: a null document is "".
 func scanPlanVersion(row scanner) (PlanVersion, error) {
 	var version PlanVersion
 	var generation int64
 	var givenBy string
 	var earlier []string
-	if err := row.Scan(&version.Issue, &generation, &version.Version, &version.Source, &version.ArtifactID, &givenBy, &version.GivenAt, &earlier); err != nil {
+	var document *string
+	if err := row.Scan(&version.Issue, &generation, &version.Version, &version.Source, &version.ArtifactID, &givenBy, &version.GivenAt, &earlier, &document); err != nil {
 		return PlanVersion{}, err
 	}
 	version.Generation, version.GivenBy, version.GivenAt = uint64(generation), claim.Token(givenBy), version.GivenAt.UTC()
 	for _, giver := range earlier {
 		version.EarlierGivers = append(version.EarlierGivers, claim.Token(giver))
+	}
+	if document != nil {
+		version.Document = *document
 	}
 	return version, nil
 }

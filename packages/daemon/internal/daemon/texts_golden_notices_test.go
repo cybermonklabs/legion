@@ -440,26 +440,29 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	// plan-not-taken: the first step passed over the plans of earlier owners (workflow's
 	// tellPassedOver), and runs an owner's version of its own or the project's default steps; and
 	// the first step of an issue whose experiment's group runs the default steps passed over every
-	// plan given for it (tellNotTaken), a version carried to a second generation named once.
+	// plan given for it (tellNotTaken), a version carried to a second generation named once. Each
+	// version is linked by the reference register_plan read it against, which the store keeps
+	// (record.PlanVersion.Document): its document on the issue, under its slug.
 	{
 		earlier := make([]record.PlanVersion, r.n)
 		for i := range earlier {
 			earlier[i] = record.PlanVersion{Issue: issue.Key, Generation: uint64(r.n), Version: 2 + i + r.n, ArtifactID: "plan-" + r.id(fmt.Sprintf("plan/earlier/%d", i)),
-				Source: record.PlanSourceOwner, GivenBy: r.token(t, r.key(120+i), arch)}
+				Source: record.PlanSourceOwner, GivenBy: r.token(t, r.key(120+i), arch),
+				Document: fmt.Sprintf("dispatch://%s/artifact/earlier-plan-%d-md", issue.Key, i+1)}
 		}
 		want := goldenWant("issue", issue.Key, "why", texts.PlanNotTakenEarlierOwner, "not_taken#", len(earlier))
 		for i, version := range earlier {
 			want[fmt.Sprintf("not_taken[%d].version", i)] = strconv.Itoa(version.Version)
-			want[fmt.Sprintf("not_taken[%d].document", i)] = "dispatch://" + issue.Key + "/artifact/" + version.ArtifactID
+			want[fmt.Sprintf("not_taken[%d].document", i)] = fmt.Sprintf("dispatch://%s/artifact/earlier-plan-%d-md", issue.Key, i+1)
 			want[fmt.Sprintf("not_taken[%d].artifact", i)] = version.ArtifactID
 			want[fmt.Sprintf("not_taken[%d].given_by", i)] = string(version.GivenBy)
 		}
 		runs := record.PlanVersion{Issue: issue.Key, Generation: uint64(1 + r.n), Version: 5 + r.n, ArtifactID: "plan-" + r.id("plan/runs"),
-			Source: record.PlanSourceOwner, GivenBy: r.token(t, r.key(99), arch)}
+			Source: record.PlanSourceOwner, GivenBy: r.token(t, r.key(99), arch), Document: "dispatch://" + issue.Key + "/artifact/plan-md"}
 		owner := maps.Clone(want)
 		owner["runs"], owner["runs_version"], owner["runs_artifact"], owner["runs_given_by"] = texts.PlanRunsOwner, strconv.Itoa(runs.Version),
 			runs.ArtifactID, string(runs.GivenBy)
-		owner["runs_document"] = "dispatch://" + issue.Key + "/artifact/" + runs.ArtifactID
+		owner["runs_document"] = "dispatch://" + issue.Key + "/artifact/plan-md"
 		b.notice(r, "owner", arch, workflow.PlanNotTakenNotice(issue.Key, earlier, runs), owner)
 		want["runs"] = texts.PlanRunsDefault
 		b.notice(r, "default", arch, workflow.PlanNotTakenNotice(issue.Key, earlier, record.PlanVersion{Issue: issue.Key, Source: record.PlanSourceDefault}), want)
@@ -474,7 +477,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 			"experiment", group.Experiment, "variant", group.Variant)
 		for i, version := range append(slices.Clone(earlier), own) {
 			grouped[fmt.Sprintf("not_taken[%d].version", i)] = strconv.Itoa(version.Version)
-			grouped[fmt.Sprintf("not_taken[%d].document", i)] = "dispatch://" + issue.Key + "/artifact/" + version.ArtifactID
+			grouped[fmt.Sprintf("not_taken[%d].document", i)] = version.Document
 			grouped[fmt.Sprintf("not_taken[%d].artifact", i)] = version.ArtifactID
 			grouped[fmt.Sprintf("not_taken[%d].given_by", i)] = string(version.GivenBy)
 		}
