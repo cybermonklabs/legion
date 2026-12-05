@@ -20,6 +20,7 @@ on:
         type: string
         required: true
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   pi-envoy:
     runs-on: ubuntu-24.04
@@ -64,6 +65,7 @@ jobs:
         timeout-minutes: 5
         uses: ./.github/actions/install-tmux
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       - name: Build contracts for pi-envoy
         run: bun run build

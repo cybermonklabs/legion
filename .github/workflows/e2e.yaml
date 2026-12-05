@@ -65,6 +65,7 @@ permissions:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # Which proofs this run makes, read from .github/e2e-scripts.json: the one the dispatch input
   # names, or every hosted proof for a label and for the nightly. A pull request run whose added
@@ -168,6 +169,7 @@ jobs:
         uses: ./.github/actions/setup-bun
       - name: Run bun install --frozen-lockfile
         if: matrix.bun
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
 
       # Each proof that starts the Go daemon: it refuses to boot without jj, and names it

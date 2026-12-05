@@ -57,6 +57,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   dispatch-two-builds:
     runs-on: ubuntu-24.04
@@ -219,6 +220,7 @@ jobs:
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       # A named commit is held to the script's refusals as a release is: in the history of HEAD,
       # and no older than its floor release. The line after it names the release tags that commit
@@ -545,6 +547,7 @@ jobs:
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       # No cache: the head is a new commit in every run.
       - name: Build this tree as the previous build

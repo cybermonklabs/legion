@@ -67,6 +67,7 @@ env:
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
   ref:
@@ -130,6 +131,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -214,6 +216,7 @@ jobs:
           cache: ${{ matrix.arch == 'amd64' }}
       - uses: ./.github/actions/setup-bun
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       - name: Generate Go contracts
         run: bun run gen:go

@@ -76,6 +76,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   plugin-pack:
     if: inputs.job == 'plugin-pack'
@@ -100,6 +101,7 @@ jobs:
         uses: ./.github/actions/setup-bun
 
       - name: Install dependencies
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
 
       - id: setup-go
@@ -224,6 +226,7 @@ jobs:
         uses: ./.github/actions/setup-bun
 
       - name: Install dependencies
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
 
       - id: setup-go

@@ -44,6 +44,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   envoy-go-build:
     # ubuntu-24.04, the runner release-envoy-listener.yaml builds the release's listener archives
@@ -121,6 +122,7 @@ jobs:
           echo "The spec-check action read $COUNT statements."
       - uses: ./.github/actions/setup-bun
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0

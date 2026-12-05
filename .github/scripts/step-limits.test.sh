@@ -1716,6 +1716,78 @@ check "the wrapper's row in a 4-minute job is clamped to 3, its job's limit 4" \
 check "and named for the architect" \
   "$(contains "$out" '^# named bounded: \.github/workflows/ci-job-claude-envoy\.yaml#claude-envoy step 4 .*keeps no second attempt: it goes to the architect')"
 
+echo "case: a frozen install's B is the larger of 90 s and 1.5 times its site's 99th percentile, rounded up to 5 s"
+check "the 99th percentile of installs of 1 to 100 s is 99 s" "$(is "$(calc 'sl.percentile_99(list(range(1, 101)))')" 99)"
+check "of 99 installs of 10 s and one of 200 s, 10 s" "$(is "$(calc 'sl.percentile_99([10] * 99 + [200])')" 10)"
+check "of one install of 5 s and one of 200 s, 200 s" "$(is "$(calc 'sl.percentile_99([5, 200])')" 200)"
+check "a 99-s percentile gives 1.5 x 99 = 148.5 s, rounded up to 150" "$(is "$(calc 'sl.frozen_bun_b(99)')" 150)"
+check "an 80-s one gives 120, a multiple of 5 already" "$(is "$(calc 'sl.frozen_bun_b(80)')" 120)"
+check "a 10-s one gives 90, the least" "$(is "$(calc 'sl.frozen_bun_b(10)')" 90)"
+check "and so does a site with no install" "$(is "$(calc 'sl.frozen_bun_b(None)')" 90)"
+check "the one install of 200 s among 99 of 10 s is counted as one to be cut once" \
+  "$(contains "$(calc 'sl.FrozenB(90, 90, 10, [10] * 99 + [200], None).said(90)')" '; 1 of its installs took longer than 90 s, each to be cut once and tried again$')"
+
+echo "case: a continue-on-error install whose log shows a failure is no install its B is read over"
+installs=$(with_sl <<'PY'
+from datetime import datetime, timezone
+
+t = datetime(2026, 12, 4, tzinfo=timezone.utc)
+
+
+class Logs:
+    """Each job's log by its id: jobs 1 and 2 hold an error in the step's time, every other job's none."""
+    read = []
+
+    def verdict(self, s):
+        self.read.append(s.job)
+        return ("dropped", "its log holds ##[error]") if s.job in (1, 2) else ("kept", "")
+
+
+def coe(job, seconds):
+    return sl.Sample("k", "leaf", seconds, "SUCCESS", True, 1, job, 8, "", t, t, "run:x", "")
+
+
+samples = [coe(1, 300), coe(2, 250), coe(3, 40)] + [coe(job, 5) for job in range(4, 10)]
+# The longest one's drop, as limits' longest run already wrote it.
+logs, events = Logs(), [("dropped", samples[0], "its log holds ##[error]")]
+installs = sl.successful_installs([10] * 50, samples, logs, events)
+print(len(installs), sl.percentile_99(installs), len(events), *logs.read)
+PY
+)
+check "the 300-s and 250-s installs its logs drop are left out, and the 40-s one it keeps is the 99th percentile" \
+  "$(is "$(cut -d' ' -f1,2 <<<"$installs")" "57 40")"
+check "each drop is told once" "$(is "$(cut -d' ' -f3 <<<"$installs")" 2)"
+check "and no log below the 99th percentile is read" "$(is "$(cut -d' ' -f4- <<<"$installs")" "1 2 3")"
+
+echo "case: limits gives each frozen install its B from its site's installs, whatever B the head runs"
+out=$renamed_out
+check "claude-envoy's install keeps #6900's B, 90" "$(is "$(cell ci-job-claude-envoy.yaml claude-envoy 4 frozen_bun_b)" 90)"
+check "and its line gives the B its one 86-s install would give, 130" \
+  "$(contains "$out" "^# frozen-bun B: \.github/workflows/ci-job-claude-envoy\.yaml#claude-envoy step 4 (.*): B 90 s, #6900's, which stays; the reading gives the larger of 90 s and 1\.5 × 86 s, the 99th percentile of its 1 successful installs, rounded up to 5 s: 130 s; 0 of its installs took longer than 90 s, each to be cut once and tried again$")"
+frozen_root=$(tree_copy frozen-root "$fixtures/heads/$h_rerun")/$h_rerun
+mkdir -p "$frozen_root/.github/scripts"
+cp "$fixtures/head-60502d9f/.github/scripts/install-frozen-bun.sh" "$frozen_root/.github/scripts/"
+sed -i 's|^        run: bun install --frozen-lockfile$|        run: .github/scripts/install-frozen-bun.sh 95|' "$frozen_root/.github/workflows/ci.yaml"
+make_cache frozen 7 47083137095 47269265955
+limits_of "$frozen_root" frozen
+check "the changes job's install, which runs B 95, takes its bare installs through the alias table" \
+  "$(is "$(cell ci.yaml changes 7 longest_job)/$(cell ci.yaml changes 7 longest_seconds)" 144833580061/4)"
+check "its B is 90, from the 4-s install its log keeps, the 192-s one its log drops left out" \
+  "$(contains "$out" "^# frozen-bun B: \.github/workflows/ci\.yaml#changes step 7 (Install dependencies): B 90 s, the larger of 90 s and 1\.5 × 4 s, the 99th percentile of its 1 successful installs, rounded up to 5 s: 90 s; 0 of its installs took longer than 90 s, ")"
+check "its row holds that B, its limit 2 x (90 + 5) + 10 s, and the B it runs" \
+  "$(is "$(cell ci.yaml changes 7 frozen_bun_b)/$(cell ci.yaml changes 7 limit_minutes)/$(cell ci.yaml changes 7 arithmetic)/$(cell ci.yaml changes 7 note | sed 's/.*; //')" "90/4/2 × (90 + 5) + 10 s/it runs install-frozen-bun.sh 95, and its B is 90")"
+check "the 192-s drop is told once" "$(is "$(grep -c '^# log dropped: .* job 144172037457 step 8 (192 s): ' <<<"$out" || true)" 1)"
+
+echo "case: a frozen install whose runs are unmatched is unmatched, not one with no install"
+unmatched_heads=$(tree_copy frozen-unmatched "$fixtures/heads/$h_rerun")
+sed -i 's/^      - name: Install dependencies$/      - name: Install the dependencies/' \
+  "$unmatched_heads/$h_rerun/.github/workflows/ci.yaml"
+make_cache frozen-unmatched 7 --heads "$unmatched_heads" 47269265955
+limits_of "$frozen_root" frozen-unmatched
+check "its row is unmatched" "$(is "$(cell ci.yaml changes 7 limit_minutes)/$(cell ci.yaml changes 7 frozen_bun_b)" unmatched/-)"
+check "limits names no B for it" "$(is "$(grep -c '^# frozen-bun B: \.github/workflows/ci\.yaml#changes ' <<<"$out" || true)" 0)"
+check "limits exits 1 while its runs are unknown" "$(is "$status" 1)"
+
 echo "case: audit names the step that ran past its limit"
 make_cache audit 0.5 --end 2026-12-04T12:00:00Z --files ci.yaml 47255381305 47269265955
 reading_tool "$fixtures/head-60502d9f" audit --start 2026-12-04T00:00:00Z --end 2026-12-04T12:00:00Z --cache "$work/audit"

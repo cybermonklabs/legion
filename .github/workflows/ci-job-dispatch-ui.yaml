@@ -40,6 +40,7 @@ env:
   DISPATCH_TEST_SIGN_OUT: test:web --timeout 410000 web/src/app-sign-out.test.tsx
   DISPATCH_TEST_HARNESS: test:harness e2e/__tests__
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   dispatch-ui:
     runs-on: ubuntu-24.04-arm
@@ -52,6 +53,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       - name: Typecheck proof editor
         run: bun run typecheck
@@ -142,6 +144,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       # The suites below read some of contracts' values through plain Node resolution rather than
       # through the workspace's "bun" export condition: e2e/__tests__/row-configurations.test.ts

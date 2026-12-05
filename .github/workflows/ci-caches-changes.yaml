@@ -24,6 +24,7 @@ concurrency:
 permissions:
   contents: read
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # On ubuntu-24.04-arm, the changes job's runner: go list answers for the machine's own platform,
   # and the keys carry the architecture. changes-git is kept under refs/ci-cache/main, a ref
@@ -63,6 +64,7 @@ jobs:
         uses: ./.github/actions/setup-bun
       - name: Run bun install --frozen-lockfile
         if: steps.ci-filters.outputs.cache-hit != 'true'
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       - if: steps.ci-filters.outputs.cache-hit != 'true'
         run: |
