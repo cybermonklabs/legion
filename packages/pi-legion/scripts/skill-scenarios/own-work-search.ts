@@ -38,8 +38,9 @@ import { checkoutAbove } from "./production-dispatch";
 import {
   type CaseScanDependencies,
   captureDispatch,
+  gitleaksBinary,
   type SessionStoreEnvironment,
-  scanWithLeakGuard,
+  scanForCredentials,
   sessionStoreRead,
 } from "./rebuild";
 
@@ -260,12 +261,13 @@ export async function search(dir: string, date: string, options: SearchOptions) 
   }
 }
 
-/** The stage's Dispatch capture, transcript read and pinned leak guard, for every case that the
+/** The stage's Dispatch capture, transcript read and credential scan, for every case that the
  * search, a refresh or a record rebuild scans. */
 function stageCapture(
   services: readonly string[],
   env: SessionStoreEnvironment
 ): CaseScanDependencies {
+  const gitleaks = gitleaksBinary(process.env);
   return {
     dispatch: captureDispatch,
     transcript: async (sessionPath) => {
@@ -275,12 +277,7 @@ function stageCapture(
       }
       throw new Error("The session store has no case transcript");
     },
-    scan: (file) => {
-      // An unpinned guard can answer clean without an installed shared check.
-      if (!process.env.LEGION_LEAK_CHECKER_MANIFEST_SHA256)
-        throw new Error("LEGION_LEAK_CHECKER_MANIFEST_SHA256 is required");
-      return scanWithLeakGuard(file);
-    },
+    scan: (file) => scanForCredentials(file, gitleaks),
   };
 }
 

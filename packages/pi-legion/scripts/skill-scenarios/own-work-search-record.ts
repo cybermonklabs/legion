@@ -70,7 +70,7 @@ function tally(counts: Record<string, number>) {
 }
 
 /** The Markdown takes only identifiers, counts, hashes and closed verdict values. A row with a
- * hash is a case row; a row with a reason is a row of `## Refused by the leak scan`. */
+ * hash is a case row; a row with a reason is a row of `## Refused by the credential scan`. */
 function caseRecordLine(item: SavedCase | SavedRefusal) {
   const judge = item.verdict;
   const verdict = judge
@@ -129,10 +129,10 @@ export function caseRow(
 export type StageScan = "clean" | "unavailable" | { reason: string };
 
 /** Build the bundle `rebuild.ts stage` would upload for this case, in a scratch directory under
- * `dir` that is removed after the scan, and give the stage's answer: clean; refused, by the leak
- * scan or by the Dispatch capture, with the reason; or unavailable, where a Dispatch or transcript
- * read failed. A guard that cannot scan throws: no case counts as clean without a scan. No read's
- * body, diagnostic or matched text is kept. */
+ * `dir` that is removed after the scan, and give the stage's answer: clean; refused, by the
+ * credential scan or by the Dispatch capture, with the reason; or unavailable, where a Dispatch or
+ * transcript read failed. A scanner that cannot scan throws: no case counts as clean without a
+ * scan. No read's body, diagnostic or matched text is kept. */
 export async function scanStagedCase(
   kase: Case,
   dir: string,
@@ -145,7 +145,7 @@ export async function scanStagedCase(
     const { scan } = await prepareCase(kase, scratch, env, capture, async (event) => {
       scannerUnavailable ||= event.event === "scan" && event.result === "unavailable";
     });
-    return scan === "clean" ? "clean" : { reason: "refused by the leak scan" };
+    return scan === "clean" ? "clean" : { reason: "refused by the credential scan" };
   } catch (error) {
     if (scannerUnavailable) throw error;
     if (error instanceof DispatchRefusal)
@@ -298,7 +298,8 @@ export class SearchRecord {
     const file = path.join(this.dir, "cases", `${kase.id}.json`);
     const { session, mutation, policy, review, trailers, checks } = details;
     const item = savedItem(file, kase, details);
-    if (!this.capture) throw new Error("Case capture and leak scan dependencies are required");
+    if (!this.capture)
+      throw new Error("Case capture and credential scan dependencies are required");
     const scan = await scanStagedCase(kase, this.dir, this.capture);
     if (scan === "unavailable") {
       // A failed read is not a scan answer: the case is named, not counted.
@@ -398,7 +399,7 @@ export class SearchRecord {
     }
     if (this.refused.length) {
       lines.push(
-        "\n## Refused by the leak scan\n",
+        "\n## Refused by the credential scan\n",
         "These cases are not to run. A refresh rebuilds and scans them again.\n",
         ...this.refused.map(caseRecordLine)
       );

@@ -35,7 +35,7 @@ const identifiers =
   /^(?<issue>[A-Z][A-Z0-9]*-\d+), PR #(?<pull>[1-9]\d*), (?<head>[a-f0-9]{40}), (?<role>tester|reviewer), (?<session>[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}), (?<at>\S+), source (?<source>turn-[a-f0-9]{24}); (?<mutation>.+)$/i;
 const hashLine = /^- `([^`]+)`; sha256 `([0-9a-f]{64})`; (own-work-[123]|own-pass); (.+)$/;
 const refusedLine =
-  /^- `([^`]+)`; (own-work-[123]|own-pass); (.+); (refused by the leak scan|the stage's Dispatch capture refuses it: .+)\.$/;
+  /^- `([^`]+)`; (own-work-[123]|own-pass); (.+); (refused by the credential scan|the stage's Dispatch capture refuses it: .+)\.$/;
 const reviewKinds = KindJudgment.shape.review.options.join("|");
 const ownPasses = KindJudgment.shape.ownPass.options.join("|");
 const judgment = new RegExp(
@@ -115,10 +115,10 @@ function recordedRow(file: string, kind: Kind, tail: string, identifiers = tail)
 export function parseRefusedCases(markdown: string): RefusedCase[] {
   const rows: RefusedCase[] = [];
   const files = new Set<string>();
-  for (const line of sectionRows(markdown, "Refused by the leak scan")) {
+  for (const line of sectionRows(markdown, "Refused by the credential scan")) {
     const [, file, kind, tail, reason] = refusedLine.exec(line) ?? [];
     if (!file || !tail || !reason || !kinds.some((value) => value === kind))
-      throw new Error("Malformed row in Refused by the leak scan");
+      throw new Error("Malformed row in Refused by the credential scan");
     if (files.has(file)) throw new Error(`${file}: duplicate refused case`);
     files.add(file);
     rows.push({ ...recordedRow(file, kind as Kind, tail), reason });

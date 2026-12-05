@@ -5,7 +5,7 @@
 
 ## Rebuild a recorded case
 
-Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
+Run the staging command in the pod that can read the session store.
 Set `DISPATCH_URL` and the secrets broker's machine identity settings as for `dispatch`.
 The tool trades a read-only Dispatch token cut at the case's time (`at`, at most six fractional digits), sends only `GET` requests, and requires every 2xx or 304 answer to name that cut in `Dispatch-As-Of`.
 It refuses a case if the issue returns 404, but keeps a 404 for any other read.
@@ -19,7 +19,17 @@ It reads the added documents for pointers in turn, until no new target remains.
 It does not follow pointers to project-scope documents or issues in other projects, because the rig seeds neither.
 Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` entry for the read-only session-store login and `SKILL_REBUILD_PG_PASS_FILE` to that login's private password file.
 Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.
+Set `SKILL_REBUILD_GITLEAKS` to the absolute path of a gitleaks v8.30.1 binary: the release that `.github/ci-tools.yaml` pins in its `no_second_source` entry, and the one `packages/daemon/go.mod` links.
 The repository contains no defaults for those inputs.
+Fetch gitleaks from its release and check the archive's SHA-256 before you unpack it:
+
+```sh
+dir=$(mktemp -d)
+curl -fsSL -o "$dir/gitleaks.tar.gz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $dir/gitleaks.tar.gz" | sha256sum -c -
+tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks
+export SKILL_REBUILD_GITLEAKS="$dir/gitleaks"
+```
 
 Keep the case JSON outside the checkout:
 
@@ -65,13 +75,16 @@ Use `{{HEAD}}` in GitHub routes to refer to the replayed head.
 bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records -- /path/to/submit-and-wait
 ```
 
-The staging command checks that both session-store file variables are set before fetching the case commit and the base branch's tip at the case's time (`world.pull.baseCommit`).
+The staging command checks that both session-store file variables and `SKILL_REBUILD_GITLEAKS` are set before fetching the case commit and the base branch's tip at the case's time (`world.pull.baseCommit`).
 It fetches both without GitHub credentials and checks out a scratch working tree only if a patch needs verification.
-It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, and scans the bundle's object keys and string values with `legion leak-check text`.
+It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, and scans the bundle's object keys and string values for credential shapes (tokens, keys and private keys) with gitleaks's own default rules.
+It does not run the public leak check, `legion leak-check text`, because that check also refuses private names, and a case names private issues, people and hosts.
+It runs `gitleaks stdin --no-banner --redact --ignore-gitleaks-allow --exit-code 3 --log-level error` in an empty directory and without any `GITLEAKS_*` variable, so no `.gitleaks.toml`, `.gitleaksignore` or configuration variable changes those rules, and a `gitleaks:allow` comment in a case's text hides nothing on its line.
 The tool scans each key and string as written, and also scans decoded keys and string values in JSON, including JSON embedded in prose, duplicate keys, adjacent documents, and JSONL.
 This exposes embedded line breaks and `\u` escapes in Dispatch bodies and `gh` output.
 The scan also reads base64 bodies as UTF-8 text.
-A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text.
+Exit 0 is clean and exit 3 is a refusal; a refusal or any other exit stops the upload and records the case ID and scan status in `rebuild.jsonl`.
+gitleaks's stdout and stderr, which can quote the matching text, are discarded.
 After the scan, the tool verifies that the patch applies as one commit on top of `commit` before uploading the bundle, and records any refusal in `rebuild.jsonl`.
 Before uploading, the command records the object name in a `staging` row in `rebuild.jsonl`.
 The command after `--` is the trusted Job submitter:
@@ -166,14 +179,15 @@ A missing file, or one with no entry for the provider, stops the search rather t
 An invalid or failed judgment is tried three times, then counted as a `judge` drop.
 A saved judgment for the same input and rubric is reused.
 Before the search or a refresh counts a case, real or rebuilt, it assembles and scans the same bundle as `rebuild.ts stage`: Dispatch reads captured at the cut with the case's overrides, the task read from its transcript, and the world.
-Set the stage's Dispatch and secrets-broker settings and `LEGION_LEAK_CHECKER_MANIFEST_SHA256` as well as the libpq settings above.
+Set the stage's Dispatch and secrets-broker settings and `SKILL_REBUILD_GITLEAKS` as well as the libpq settings above.
 The temporary bundle is deleted after the scan; the search uploads nothing.
 Only a clean case is written to `cases/` and the case list.
-The `## Refused by the leak scan` section, next to `## Left the record`, lists refused cases with their identifiers and verdicts, without hashes or matched text.
+The `## Refused by the credential scan` section, next to `## Left the record`, lists refused cases with their identifiers and verdicts, without hashes or matched text.
+A case that names private issues, people or hosts but holds no credential shape is not refused.
 Each kind's `## Counts` line includes its refused count.
 The section also lists a case whose stage Dispatch capture refuses it, with that capture's reason.
 A failed capture or transcript read leaves the case under `## Listed cases not rebuilt`, not counted or runnable.
-A guard exit other than 0 or 3 stops the run; the guard's stdout, stderr and matched text are never recorded.
+A gitleaks exit other than 0 or 3 stops the run; gitleaks's stdout, stderr and matched text are never recorded.
 `record.md` gives dates, counts and case identifiers, SHA-256 hashes and verdict indexes without quoting evidence.
 Its `## Judges` section holds every verdict the search applied or made, one line per review, acts that made no case included.
 Each line reads `- Review<id>: review <kind>; own-pass <yes|no|unknown>.`, with `; behaviorFindings [<indexes>]` before the full stop where the verdict has finding indexes.
@@ -192,13 +206,13 @@ bun --smol scripts/skill-scenarios/own-work-search.ts "$out" --record /path/to/r
 ```
 
 The command reads the case identifiers and verdicts, then compares each rebuilt file's SHA-256 with the recorded hash.
-It scans each case whose hash matches, and each row of `## Refused by the leak scan`, through the stage's bundle and leak guard, with the settings the search needs.
+It scans each case whose hash matches, and each row of `## Refused by the credential scan`, through the stage's bundle and credential scan, with the settings the search needs.
 Run only the files in `cases/`: `rebuild-check.jsonl` gives each row's status.
 `match` is a matching hash with a clean scan, and `clean` a refused row whose scan now passes, kept with its rebuilt hash.
 `refused` is a scan or Dispatch refusal, with its reason, and the file is not kept.
 `unavailable` is a case that could not be rebuilt, or whose capture or transcript read failed.
 Files with a different hash go in `not-to-run/`, unscanned.
-A guard exit other than 0 or 3 stops the run.
+A gitleaks exit other than 0 or 3 stops the run.
 
 A record file given here may hold only some rows of a record, in whole source turns, so that a long record is rebuilt in chunks.
 So this command chooses no variant.
@@ -216,7 +230,7 @@ An act whose review its `## Left the record` section lists is neither judged nor
 Only an act that the record lists nowhere is judged.
 A `## Judges` line without finding indexes is read as well.
 The next record keeps the `## Left the record` section as it read it.
-A refresh also rebuilds and scans each row of `## Refused by the leak scan`.
+A refresh also rebuilds and scans each row of `## Refused by the credential scan`.
 A refused row stays there if refused again, or returns to the case list if its scan passes.
 After rebuilding the listed rows, a refresh adds `recorder` variants for each kind whose real and listed rebuilt cases total fewer than ten.
 It takes near misses only among the acts the record lists, by the search's rule: an act with no `own-work-3` or `own-pass` evidence whose single independent recorder can be changed to an implementer.

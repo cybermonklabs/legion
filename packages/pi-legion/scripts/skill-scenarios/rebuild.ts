@@ -502,7 +502,23 @@ function skipJsonSpace(text: string, start: number): number {
   return at;
 }
 
-export async function scanWithLeakGuard(file: string, legion = "legion"): Promise<ScanResult> {
+/** The gitleaks binary the stage and the record scan with: `SKILL_REBUILD_GITLEAKS`, an absolute
+ * path, required. */
+export function gitleaksBinary(env: Environment): string {
+  const gitleaks = required(env, "SKILL_REBUILD_GITLEAKS");
+  if (!path.isAbsolute(gitleaks)) {
+    throw new Error("SKILL_REBUILD_GITLEAKS must be an absolute path");
+  }
+  return gitleaks;
+}
+
+/** Scan the bundle for credential shapes only (tokens, keys and private keys), with gitleaks's
+ * own default rules. A case names private issues, people and hosts, so the public leak check, which
+ * refuses those too, does not gate the stage. gitleaks runs in an empty directory with no
+ * `GITLEAKS_*` variable, so no `.gitleaks.toml`, `.gitleaksignore` or configuration variable
+ * changes its rules, and with `--ignore-gitleaks-allow`, so a `gitleaks:allow` comment in a case's
+ * text hides nothing on its line. Exit 0 is clean, 3 is refused, and any other exit is no answer. */
+export async function scanForCredentials(file: string, gitleaks: string): Promise<ScanResult> {
   const lines = scanLines(await Bun.file(file).json());
   const encoder = new TextEncoder();
   const stdin = new ReadableStream({
@@ -512,19 +528,36 @@ export async function scanWithLeakGuard(file: string, legion = "legion"): Promis
       else controller.enqueue(encoder.encode(line.value));
     },
   });
-  const proc = Bun.spawn([legion, "leak-check", "text", "rebuilt case"], {
-    stdin,
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  // The guard's stderr can include what matched. It must not reach a record or the Job log.
-  switch (await proc.exited) {
-    case 0:
-      return "clean";
-    case 3:
-      return "refused";
-    default:
-      throw new Error("legion leak-check text could not scan the rebuilt case");
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("GITLEAKS_"))
+  );
+  const cwd = await mkdtemp(path.join(tmpdir(), "credential-scan-"));
+  try {
+    const proc = Bun.spawn(
+      [
+        gitleaks,
+        "stdin",
+        "--no-banner",
+        "--redact",
+        "--ignore-gitleaks-allow",
+        "--exit-code",
+        "3",
+        "--log-level",
+        "error",
+      ],
+      // gitleaks's stdout and stderr can quote what matched. Neither may reach a record or a log.
+      { cwd, env, stdin, stdout: "ignore", stderr: "ignore" }
+    );
+    switch (await proc.exited) {
+      case 0:
+        return "clean";
+      case 3:
+        return "refused";
+      default:
+        throw new Error("gitleaks could not scan the rebuilt case");
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
   }
 }
 
@@ -1070,15 +1103,12 @@ async function main(): Promise<void> {
     throw new Error("SKILL_REBUILD_STAGING_PREFIX must be a gs://<bucket>/in/ URL");
   }
   const sessionEnv = sessionStoreEnvironment(process.env);
+  const gitleaks = gitleaksBinary(process.env);
   await rebuild(kase, directory, process.env, {
     fetchCommits: fetchPublic,
     dispatch: captureDispatch,
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),
-    scan: (file) => {
-      // The unpinned guard can answer clean when no shared check is installed.
-      required(process.env, "LEGION_LEAK_CHECKER_MANIFEST_SHA256");
-      return scanWithLeakGuard(file);
-    },
+    scan: (file) => scanForCredentials(file, gitleaks),
     staging: {
       put: (object, file) =>
         checked(["gcloud", "storage", "cp", "--if-generation-match=0", file, `${prefix}${object}`]),

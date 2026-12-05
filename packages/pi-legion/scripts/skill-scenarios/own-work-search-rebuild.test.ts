@@ -31,7 +31,7 @@ import {
   rebuildFromRecord,
   type VariantLine,
 } from "./own-work-search-rebuild";
-import { DispatchRefusal, scanWithLeakGuard } from "./rebuild";
+import { DispatchRefusal, scanForCredentials } from "./rebuild";
 
 const date = "2026-01-02";
 const fresh = temporaryDirectories("own-work-record");
@@ -539,14 +539,16 @@ test("legacy tester variant carries the recorded check ID, not its quoted words"
   ]);
 });
 
-async function guardScript(dir: string, exit: number, marker?: string) {
-  const file = path.join(dir, "guard");
+/** A stand-in for gitleaks that writes a diagnostic to stdout and stderr, as gitleaks can quote
+ * what matched there, and exits `exit`, or 3 where its input holds `marker` and 0 where not. */
+async function scannerScript(dir: string, exit: number, marker?: string) {
+  const file = path.join(dir, "gitleaks");
   await writeFile(
     file,
     `#!${process.execPath}
 const text = await Bun.stdin.text();
-console.error("Private guard diagnostic and matched text");
-console.log("Private guard stdout");
+console.error("Private scanner diagnostic and matched text");
+console.log("Private scanner stdout");
 process.exit(${marker === undefined ? exit : `text.includes(${JSON.stringify(marker)}) ? 3 : 0`});
 `,
     { mode: 0o700 }
@@ -559,8 +561,8 @@ test.each(["dispatch", "task"] as const)(
   async (part) => {
     const output = fresh();
     const marker = "Private bundle-only text";
-    const guard = await guardScript(output, 0, marker);
-    const capture = fixtureCapture((file) => scanWithLeakGuard(file, guard));
+    const gitleaks = await scannerScript(output, 0, marker);
+    const capture = fixtureCapture((file) => scanForCredentials(file, gitleaks));
     if (part === "dispatch") {
       const dispatch = capture.dispatch;
       capture.dispatch = async (...args) =>
@@ -587,12 +589,12 @@ test.each(["dispatch", "task"] as const)(
     expect(parseRefusedCases(text)).toMatchObject([
       {
         pull: 12,
-        reason: "refused by the leak scan",
+        reason: "refused by the credential scan",
       },
     ]);
     expect(text).toContain("own-work-2: 0 real, 0 rebuilt, 1 refused;");
     expect(text).not.toContain(marker);
-    expect(text).not.toContain("Private guard");
+    expect(text).not.toContain("Private scanner");
     expect(await readdir(path.join(output, "cases"))).toEqual([]);
     expect((await readdir(output)).some((name) => name.startsWith("scan-"))).toBe(false);
   }
@@ -633,23 +635,23 @@ test("refresh rescans a refused row, carries its refusal and restores it when th
 });
 
 test.each([1, 2, 7])(
-  "guard exit %s stops a refresh, even while rebuilding a listed row",
+  "scanner exit %s stops a refresh, even while rebuilding a listed row",
   async (exit) => {
     const input = fresh();
     const previous = await initialRecord(input, [example(12)]);
     const output = fresh();
-    const guard = await guardScript(output, exit);
+    const gitleaks = await scannerScript(output, exit);
     const failure = await search(output, date, {
       previous,
       sources: new FixtureSources(output, [example(12)]),
       judge: fixtureJudge(output, 1, []),
-      capture: fixtureCapture((file) => scanWithLeakGuard(file, guard)),
+      capture: fixtureCapture((file) => scanForCredentials(file, gitleaks)),
     }).catch((error: unknown) => error);
-    expect(failure).toEqual(new Error("legion leak-check text could not scan the rebuilt case"));
-    expect(String(failure)).not.toContain("Private guard");
+    expect(failure).toEqual(new Error("gitleaks could not scan the rebuilt case"));
+    expect(String(failure)).not.toContain("Private scanner");
     const text = await readFile(path.join(output, "record.md"), "utf8");
     expect(text).toContain("Search stopped before completion.");
-    expect(text).not.toContain("Private guard");
+    expect(text).not.toContain("Private scanner");
     expect(parseCaseManifest(text)).toEqual([]);
     expect(parseRefusedCases(text)).toEqual([]);
     expect(await readdir(path.join(output, "cases"))).toEqual([]);
@@ -816,7 +818,7 @@ async function jsonl<T>(file: string): Promise<T[]> {
     : [];
 }
 
-/** A capture whose leak scan refuses each bundle that `refuse` names. */
+/** A capture whose credential scan refuses each bundle that `refuse` names. */
 function refusing(refuse: (bundle: { id: string; issue: { key: string } }) => boolean) {
   return fixtureCapture(async (file) =>
     refuse(JSON.parse(await readFile(file, "utf8"))) ? "refused" : "clean"
@@ -884,7 +886,12 @@ test("a record rebuild scans each matching case and each refused row, keeps only
   expect(report).toEqual(results);
   expect(report.map(({ file, status, reason, run }) => ({ file, status, reason, run }))).toEqual([
     { file: rows[0]?.file, status: "match", reason: undefined, run: true },
-    { file: rows[1]?.file, status: "refused", reason: "refused by the leak scan", run: false },
+    {
+      file: rows[1]?.file,
+      status: "refused",
+      reason: "refused by the credential scan",
+      run: false,
+    },
     {
       file: rows[2]?.file,
       status: "refused",
@@ -909,21 +916,21 @@ test("a record rebuild scans each matching case and each refused row, keeps only
   expect((await readdir(output)).some((name) => name.startsWith("scan-"))).toBe(false);
 });
 
-test.each([1, 2])("guard exit %s stops a record rebuild, with no case kept", async (exit) => {
+test.each([1, 2])("scanner exit %s stops a record rebuild, with no case kept", async (exit) => {
   const input = fresh();
   const previous = await initialRecord(input, [example(12)]);
   const output = fresh();
-  const guard = await guardScript(output, exit);
+  const gitleaks = await scannerScript(output, exit);
   const failure = await rebuildFromRecord(
     output,
     new FixtureSources(output, [example(12)]),
     previous,
     {
-      capture: fixtureCapture((file) => scanWithLeakGuard(file, guard)),
+      capture: fixtureCapture((file) => scanForCredentials(file, gitleaks)),
     }
   ).catch((error: unknown) => error);
-  expect(failure).toEqual(new Error("legion leak-check text could not scan the rebuilt case"));
-  expect(String(failure)).not.toContain("Private guard");
+  expect(failure).toEqual(new Error("gitleaks could not scan the rebuilt case"));
+  expect(String(failure)).not.toContain("Private scanner");
   expect(await readdir(path.join(output, "cases"))).toEqual([]);
   expect(await readFile(path.join(output, "rebuild-check.jsonl"), "utf8")).toBe("");
   expect((await readdir(output)).some((name) => name.startsWith("scan-"))).toBe(false);
@@ -994,8 +1001,10 @@ test("a record rebuild writes each listed near miss's recorder variant to varian
     },
   ]);
   expect(refusedLine?.sha256).toBeUndefined();
-  expect(parseRefusedCases(`## Refused by the leak scan\n\n${refusedLine?.line}\n`)).toMatchObject([
-    { file: variantName(14), mutation: "recorder", reason: "refused by the leak scan" },
+  expect(
+    parseRefusedCases(`## Refused by the credential scan\n\n${refusedLine?.line}\n`)
+  ).toMatchObject([
+    { file: variantName(14), mutation: "recorder", reason: "refused by the credential scan" },
   ]);
   // Over all chunks the picker takes the clean variants, in record row order.
   const picked = pickRecorderVariants(rows, checks, lines);
@@ -1058,7 +1067,7 @@ test("the picker fills each kind to ten from clean variants in record row order,
   // Act 8's case is refused, so own-pass counts seven real cases and one listed variant.
   const checks: HashCheck[] = rows.map(({ file, source }) =>
     source === caseId(example(8).session, at)
-      ? { file, status: "refused", reason: "refused by the leak scan", run: false }
+      ? { file, status: "refused", reason: "refused by the credential scan", run: false }
       : { file, status: "match", run: true }
   );
   const variants = [

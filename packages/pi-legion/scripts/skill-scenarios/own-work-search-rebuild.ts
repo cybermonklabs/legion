@@ -118,7 +118,7 @@ export async function rebuildListed<T extends RecordedRow>(
   return true;
 }
 
-/** A row of a chunk: a case row with its hash, or a row of `## Refused by the leak scan`. */
+/** A row of a chunk: a case row with its hash, or a row of `## Refused by the credential scan`. */
 type ChunkRow = RecordedCase | RefusedCase;
 
 /** The `recorder` variant of a listed act that is a near miss by the search's rule: with its
@@ -185,8 +185,8 @@ async function rebuildGroup(
 }
 
 /** One line of `rebuild-check.jsonl`. A case row runs where its rebuilt hash matches the record's
- * and the stage's scan passes; a row of `## Refused by the leak scan` has no hash to match, and
- * runs again (`clean`) where the scan now passes. */
+ * and the stage's scan passes; a row of `## Refused by the credential scan` has no hash to match,
+ * and runs again (`clean`) where the scan now passes. */
 export type HashCheck = {
   file: string;
   recordedSha256?: string;
@@ -210,9 +210,9 @@ export type VariantLine = {
 };
 
 type RecordRebuildOptions = {
-  /** The stage's capture and leak guard, as the search uses them. */
+  /** The stage's capture and credential scan, as the search uses them. */
   capture: CaseScanDependencies;
-  /** The record's `## Refused by the leak scan` rows. */
+  /** The record's `## Refused by the credential scan` rows. */
   refused?: readonly RefusedCase[];
   /** The record's `## Left the record` section. */
   left?: ReadonlyMap<string, string>;
@@ -222,7 +222,7 @@ type RecordRebuildOptions = {
  * refused row, as the stage would. Only clean cases go in the runnable directory; a refused case
  * is not kept. A record file may hold some of a record's rows, in whole source turns: it chooses
  * no variant, but writes the `recorder` variant of each listed near miss to `variants.jsonl`, at
- * most one per source turn. A guard that cannot scan stops the run. */
+ * most one per source turn. A scanner that cannot scan stops the run. */
 export async function rebuildFromRecord(
   dir: string,
   sources: Sources,

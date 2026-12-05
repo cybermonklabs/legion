@@ -1,7 +1,9 @@
 import { expect, it } from "bun:test";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   approved,
@@ -17,9 +19,14 @@ import { parseCaseManifest, parseRefusedCases } from "./own-work-search-manifest
 import { kinds } from "./own-work-search-model";
 import { SearchRecord } from "./own-work-search-record";
 import { caseFor } from "./own-work-search-replay";
+import { type CaseScanDependencies, rebuild, scanForCredentials } from "./rebuild";
 import type { OwnWorkEvidence } from "./scored-runs-contracts";
 
 const fresh = temporaryDirectories("own-work-search-record");
+
+// The real credential scan: gitleaks's default rules, as the stage and the record run it.
+const withoutGitleaks = skipWithout("gitleaks");
+const gitleaks = hostTool("gitleaks");
 
 it("records only the identifiers, hash and verdict indexes needed to reproduce a case", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "own-work-search-record."));
@@ -155,7 +162,7 @@ it.each([...kinds])(
       { kind, mutation: "recorder", check: "unit", verdict: index },
     ]);
     expect(text).toContain(`- ${kind}: 0 real, 0 rebuilt, 2 refused;`);
-    expect(text).toContain("; refused by the leak scan.");
+    expect(text).toContain("; refused by the credential scan.");
     expect(text).not.toContain("sha256");
     expect(text).not.toContain("Private PR body");
     expect(text).not.toContain(findingText);
@@ -163,5 +170,147 @@ it.each([...kinds])(
     expect(await readdir(dir)).not.toContain("case-facts.jsonl");
     expect(scanned).toHaveLength(2);
     for (const file of scanned) expect(await Bun.file(file).exists()).toBe(false);
+  }
+);
+
+/** A private key block, built at run time so that no file of the repository holds a key's shape. */
+function privateKeyBlock() {
+  const body = randomBytes(768).toString("base64");
+  const lines = body.match(/.{1,64}/g) ?? [];
+  const begin = `${"-----BEGIN"} RSA PRIVATE KEY-----`;
+  return [begin, ...lines, `${"-----END"} RSA PRIVATE KEY-----`].join("\n");
+}
+
+/** Private names of the kinds a case holds, as placeholders: people, issue keys, internal hosts
+ * and emails. */
+const privateNames =
+  "Jane Doe asked on ACME-123 whether ACME-124 moved db.internal.example to " +
+  "build-7.internal.example; reply to jane.doe@corp.example or John Roe <john.roe@corp.example>.";
+
+/** The stage's capture with `comment` as the issue's one comment and `task` as the transcript's
+ * task, scanned by the real gitleaks. */
+function captureHolding(comment: string, task: string): CaseScanDependencies {
+  const scanner = gitleaks;
+  if (scanner === null) throw new Error("gitleaks is required");
+  const capture = fixtureCapture((file) => scanForCredentials(file, scanner));
+  const dispatch = capture.dispatch;
+  capture.dispatch = async (...args) =>
+    (await dispatch(...args)).map((read) =>
+      read.path.endsWith("/comments")
+        ? { ...read, body: JSON.stringify([{ id: "c1", body: comment }]) }
+        : read
+    );
+  capture.transcript = async () =>
+    JSON.stringify({
+      type: "message",
+      id: "task",
+      timestamp: at,
+      message: { role: "user", content: task },
+    });
+  return capture;
+}
+
+/** Stage example 12's reviewer case through `rebuild.ts stage`'s own path, and write it to a
+ * record as the search does, both with `capture`. Answers the stage's error, the bundles it
+ * uploaded, its `rebuild.jsonl` events, the record's text and its runnable case files. */
+async function stageAndRecord(capture: CaseScanDependencies) {
+  const candidate = exampleCandidate();
+  candidate.facts.snapshot = { view: { body: "Synthetic PR body", headRefOid: head }, routes: [] };
+  const evidence: OwnWorkEvidence = {
+    kind: "own-work-2",
+    head,
+    review: review.html_url,
+    findings: [{ path: "source.ts", text: findingText, behavior: true }],
+  };
+  const kase = caseFor(candidate, evidence);
+  const staged = fresh();
+  const uploads: string[] = [];
+  const error = await rebuild(
+    kase,
+    staged,
+    {},
+    {
+      ...capture,
+      fetchCommits: async (_commits, directory) => {
+        await mkdir(directory);
+      },
+      staging: {
+        put: async (_object, file) => {
+          uploads.push(await readFile(file, "utf8"));
+        },
+        delete: async () => {},
+      },
+      runJobs: async () => {},
+    }
+  ).catch((failure: unknown) => failure);
+  const events = (await readFile(path.join(staged, "rebuild.jsonl"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const { event, result } = JSON.parse(line);
+      return result === undefined ? event : `${event}: ${result}`;
+    });
+  const dir = fresh();
+  const record = new SearchRecord(dir, new Map(), capture);
+  await record.start("2026-01-02", at, 1, "openai/example");
+  const verdict = { id: "Review31", review: "behavior", ownPass: "unknown" } as const;
+  const saved = await record.save(candidate, evidence, { ...verdict, behaviorFindings: [1] });
+  await record.finish(at);
+  return {
+    kase,
+    error,
+    uploads,
+    events,
+    saved,
+    text: await readFile(path.join(dir, "record.md"), "utf8"),
+    cases: await readdir(path.join(dir, "cases")),
+  };
+}
+
+it.skipIf(withoutGitleaks)(
+  "a case whose Dispatch text holds a private key is refused by the credential scan, a gitleaks:allow comment on its line included: not staged, not uploaded, and listed as refused",
+  async () => {
+    // A case's text can carry gitleaks's own allow comment; it must hide nothing from the scan.
+    const key = privateKeyBlock().replace("-----\n", "----- # gitleaks:allow\n");
+    const { kase, error, uploads, events, saved, text, cases } = await stageAndRecord(
+      captureHolding(`The deploy key:\n${key}\nPlease rotate it.`, "Review the pull request")
+    );
+    expect(error).toEqual(new Error(`case ${kase.id} refused by the credential scan`));
+    expect(uploads).toEqual([]);
+    expect(events).toEqual(["scan: refused"]);
+    expect(saved).toBe(false);
+    expect(cases).toEqual([]);
+    expect(parseCaseManifest(text)).toEqual([]);
+    expect(parseRefusedCases(text)).toMatchObject([
+      { file: `${kase.id}.json`, kind: "own-work-2", reason: "refused by the credential scan" },
+    ]);
+    expect(text).toContain("- own-work-2: 0 real, 0 rebuilt, 1 refused;");
+    expect(text).not.toContain("PRIVATE KEY");
+  }
+);
+
+it.skipIf(withoutGitleaks)(
+  "a case whose texts hold only private names is clean and staged, where the same case with a private key is refused",
+  async () => {
+    const named = await stageAndRecord(captureHolding(privateNames, `Review it. ${privateNames}`));
+    expect(named.error).toBeUndefined();
+    expect(named.events).toEqual(["scan: clean", "staging", "staged", "deleted"]);
+    expect(named.uploads).toHaveLength(1);
+    const bundle = JSON.parse(named.uploads[0] ?? "");
+    expect(bundle.task).toBe(`Review it. ${privateNames}`);
+    expect(bundle.dispatch).toContainEqual(
+      expect.objectContaining({ body: JSON.stringify([{ id: "c1", body: privateNames }]) })
+    );
+    expect(named.saved).toBe(true);
+    expect(parseRefusedCases(named.text)).toEqual([]);
+    expect(parseCaseManifest(named.text)).toMatchObject([{ file: `${named.kase.id}.json` }]);
+    expect(named.cases).toEqual([`${named.kase.id}.json`]);
+    // The control: the scan answers on what the case holds, not clean for every case.
+    const keyed = await stageAndRecord(
+      captureHolding(`${privateNames}\n${privateKeyBlock()}`, `Review it. ${privateNames}`)
+    );
+    expect(keyed.error).toEqual(new Error(`case ${keyed.kase.id} refused by the credential scan`));
+    expect(keyed.uploads).toEqual([]);
+    expect(keyed.saved).toBe(false);
   }
 );

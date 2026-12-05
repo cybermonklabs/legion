@@ -3,13 +3,20 @@ import { randomBytes } from "node:crypto";
 import { link, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { spawnWithin, spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { gitEnvironment } from "./case-patch";
-import { captureDispatch, RebuildCase, rebuild, runStagedCase, scanWithLeakGuard } from "./rebuild";
+import {
+  captureDispatch,
+  RebuildCase,
+  rebuild,
+  runStagedCase,
+  scanForCredentials,
+} from "./rebuild";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
@@ -408,16 +415,22 @@ test("rebuild keeps each write of the agent in the run's record", async () => {
   ).toBe(pushedHead);
 });
 
+/** A stand-in for gitleaks that keeps what it read beside itself, as `<path>.stdin`, and answers 3
+ * where `rule` matches it, else 0. It answers 2 unless the scan ran it as it runs gitleaks: with
+ * the scan's arguments, in an empty directory and with no `GITLEAKS_*` variable. */
 async function credentialScanner(
   dir: string,
   rule: RegExp = /ghp_[A-Za-z0-9]{36}/
 ): Promise<string> {
-  const legion = path.join(dir, "legion");
+  const gitleaks = path.join(dir, "gitleaks");
   await writeFile(
-    legion,
+    gitleaks,
     `#!/bin/sh
-[ "$1:$2:$3" = 'leak-check:text:rebuilt case' ] || exit 2
+[ "$*" = 'stdin --no-banner --redact --ignore-gitleaks-allow --exit-code 3 --log-level error' ] || exit 2
 SCAN_INPUT="$0.stdin" exec ${JSON.stringify(process.execPath)} -e '
+  import { readdirSync } from "node:fs";
+  if (readdirSync(".").length > 0) process.exit(2);
+  if (Object.keys(process.env).some((name) => name.startsWith("GITLEAKS_"))) process.exit(2);
   const text = await Bun.stdin.text();
   await Bun.write(process.env.SCAN_INPUT, text);
   process.exit(${rule.toString()}.test(text) ? 3 : 0);
@@ -425,17 +438,17 @@ SCAN_INPUT="$0.stdin" exec ${JSON.stringify(process.execPath)} -e '
 `,
     { mode: 0o700 }
   );
-  return legion;
+  return gitleaks;
 }
 
 test("rebuild stages no case that holds a credential shape", async () => {
   const { dir, deps, uploads } = fixture(plantedToken);
-  const legion = await credentialScanner(dir);
+  const gitleaks = await credentialScanner(dir);
   const result = await rebuild(
     kase,
     dir,
     {},
-    { ...deps, scan: (file) => scanWithLeakGuard(file, legion) }
+    { ...deps, scan: (file) => scanForCredentials(file, gitleaks) }
   ).catch((error: unknown) => error);
   expect(uploads).toEqual([]);
   expect(result).toEqual(new Error(`case ${kase.id} refused by the credential scan`));
@@ -448,15 +461,22 @@ test("rebuild stages no case that holds a credential shape", async () => {
   const contents = JSON.stringify({ first: "line one\nline two", nested });
   await writeFile(bundle, contents);
 
-  expect(await scanWithLeakGuard(bundle, legion)).toBe("clean");
-  expect(await readFile(`${legion}.stdin`, "utf8")).toBe(
+  // A configuration variable of gitleaks's own does not reach it.
+  const restore = captureEnvironment(["GITLEAKS_CONFIG"]);
+  try {
+    process.env.GITLEAKS_CONFIG = path.join(dir, "gitleaks.toml");
+    expect(await scanForCredentials(bundle, gitleaks)).toBe("clean");
+  } finally {
+    restore();
+  }
+  expect(await readFile(`${gitleaks}.stdin`, "utf8")).toBe(
     "first\nline one\nline two\nnested\nsecond\nnext value\n"
   );
 });
 
 test("rebuild stages no case whose world holds a credential shape", async () => {
   const { dir, deps, uploads } = fixture();
-  const legion = await credentialScanner(dir);
+  const gitleaks = await credentialScanner(dir);
   const input = RebuildCase.parse({
     ...kase,
     world: {
@@ -468,7 +488,7 @@ test("rebuild stages no case whose world holds a credential shape", async () => 
     input,
     dir,
     {},
-    { ...deps, scan: (file) => scanWithLeakGuard(file, legion) }
+    { ...deps, scan: (file) => scanForCredentials(file, gitleaks) }
   ).catch((error: unknown) => error);
   expect(uploads).toEqual([]);
   expect(result).toEqual(new Error(`case ${input.id} refused by the credential scan`));
@@ -748,14 +768,14 @@ test("rebuild shows checkout diagnostics and suppresses patch diagnostics", asyn
 
 test("rebuild stages no case whose patch holds a credential shape", async () => {
   const { dir, deps, uploads } = fixture();
-  const legion = await credentialScanner(dir);
+  const gitleaks = await credentialScanner(dir);
   const { input, fetchCommits } = await patchFixture(dir);
   const patch = input.patch.replace("+after\n", `+${plantedToken}\n`);
   const result = await rebuild(
     { ...input, patch },
     dir,
     {},
-    { ...deps, fetchCommits, scan: (file) => scanWithLeakGuard(file, legion) }
+    { ...deps, fetchCommits, scan: (file) => scanForCredentials(file, gitleaks) }
   ).catch((error: unknown) => error);
   expect(uploads).toEqual([]);
   expect(result).toEqual(new Error(`case ${input.id} refused by the credential scan`));
@@ -926,7 +946,7 @@ test.each([
   "rebuild refuses a case with $name under a word-bounded scan rule",
   async ({ input, commentsBody }) => {
     const { dir, deps, uploads } = fixture();
-    const legion = await credentialScanner(dir, wordBoundedPlantedShape);
+    const gitleaks = await credentialScanner(dir, wordBoundedPlantedShape);
     const result = await rebuild(
       input,
       dir,
@@ -941,7 +961,7 @@ test.each([
             body: route === issuePath ? JSON.stringify(issue) : commentsBody,
           }));
         },
-        scan: (file) => scanWithLeakGuard(file, legion),
+        scan: (file) => scanForCredentials(file, gitleaks),
       }
     ).catch((error: unknown) => error);
     expect(uploads).toEqual([]);
@@ -955,19 +975,19 @@ test.each([
 test("rebuild sends the decoded first value of a duplicate key to the scanner", async () => {
   const dir = fresh();
   const file = path.join(dir, "scan-text.json");
-  const legion = await credentialScanner(dir);
+  const gitleaks = await credentialScanner(dir);
   await writeFile(
     file,
     JSON.stringify({ output: '{"body":"First value.\\nNext line.","body":"Second value."}' })
   );
-  expect(await scanWithLeakGuard(file, legion)).toBe("clean");
-  const scanned = await readFile(`${legion}.stdin`, "utf8");
+  expect(await scanForCredentials(file, gitleaks)).toBe("clean");
+  const scanned = await readFile(`${gitleaks}.stdin`, "utf8");
   expect(scanned.includes("First value.\nNext line.\n")).toBe(true);
 });
 
 test("rebuild also scans the raw Dispatch body with the key next to its value", async () => {
   const { dir, deps, uploads } = fixture();
-  const legion = await credentialScanner(dir, /"body":"\bghp_[A-Za-z0-9]{36}\b"/);
+  const gitleaks = await credentialScanner(dir, /"body":"\bghp_[A-Za-z0-9]{36}\b"/);
   const input = {
     ...kase,
     world: {
@@ -981,7 +1001,7 @@ test("rebuild also scans the raw Dispatch body with the key next to its value", 
     {},
     {
       ...deps,
-      scan: (file) => scanWithLeakGuard(file, legion),
+      scan: (file) => scanForCredentials(file, gitleaks),
     }
   ).catch((error: unknown) => error);
   expect(uploads).toEqual([]);
@@ -1554,14 +1574,14 @@ test("rebuild keeps binary Dispatch bytes intact and scans their text", async ()
   });
   expect(replayed).toEqual(rawBytes);
 
-  // A binary body holding a token still fails the leak scan.
+  // A binary body holding a token still fails the credential scan.
   const badBytes = Buffer.concat([
     Buffer.from([0xff, 0xfe, 0x0a]),
     Buffer.from(plantedToken, "utf8"),
     Buffer.from([0x0a, 0xff]),
   ]);
   const refused = fixture();
-  const legion = await credentialScanner(refused.dir, wordBoundedPlantedShape);
+  const gitleaks = await credentialScanner(refused.dir, wordBoundedPlantedShape);
   await expect(
     rebuild(
       kase,
@@ -1586,7 +1606,7 @@ test("rebuild keeps binary Dispatch bytes intact and scans their text", async ()
                 }
           );
         },
-        scan: (file) => scanWithLeakGuard(file, legion),
+        scan: (file) => scanForCredentials(file, gitleaks),
       }
     )
   ).rejects.toThrow(`case ${kase.id} refused by the credential scan`);
