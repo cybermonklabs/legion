@@ -308,6 +308,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/settings/delivery", class: noVersion, handler: "(*server).getDeliverySettings"},
 	{route: "GET /api/v2/settings/new-issue", class: noVersion, handler: "(*server).getNewIssueSettings"},
 	{route: "GET /api/v2/settings/text-model", class: noVersion, handler: "(*server).getGoingCapability"},
+	{route: "GET /api/v2/source-maps/{file}", class: noVersion, handler: "(*server).getSourceMap"},
 	{route: "GET /api/v2/users", class: noVersion, handler: "(*server).listUsersV2"},
 }
 
