@@ -4,7 +4,12 @@
 // excerpt freshness (reference_excerpt_freshness, migration 20261204150510) and write-on-change
 // record rule keep GET /api/v1/references and GET /api/v2/references answering identically to the
 // previous build both when each build serves its own database alone and across every commit of a
-// rolling deploy, a restart of the previous build, and a rollback (dispatch://INFRA-7790).
+// rolling deploy, a restart of the previous build, and a rollback (dispatch://INFRA-7790). A
+// version too large to cut, or an unrendered one, owes its document in one row where no process of
+// a build before that row serves (reference_excerpt_owed, migration 20261205112557,
+// dispatch://INFRA-7808), so a mention is owed where its stamp is null or its document is owed
+// whole (excerptRowOwed), and the drift of a database the previous build alone migrated is read
+// with that build's query (driftedExcerptsOn).
 //
 // Both rows use the harness in twobuild_harness_test.go (openPreviousBuild, newTwoBuilds,
 // migrateInOrder, stop, jsonBody) and the process helpers in processes_test.go and
@@ -262,7 +267,7 @@ func waitForExcerptSettlement(t *testing.T, label string, database *store.Store,
 	deadline := time.Now().Add(excerptSettlementTimeout)
 	var lastState string
 	for {
-		drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 100, nil)
+		drifted, err := driftedExcerptsOn(t, database, 100)
 		if err != nil {
 			t.Fatalf("%s: read DriftedExcerptsAt: %v", label, err)
 		}
@@ -757,6 +762,77 @@ func readStoredExcerptRow(t *testing.T, label string, database *store.Store, doc
 	return row, true
 }
 
+// excerptRowOwed reports whether the mention of the issue targetID that docID writes is owed its
+// excerpt: its stamp is null, as every build owes a row, or its document is owed whole, its owed
+// row (reference_excerpt_owed, where the schema holds it) above its freshness, as this build owes
+// a version too large to cut, or an unrendered one, while no process of a build before that row
+// serves the database (dispatch://INFRA-7808). It fails the test where the document writes no
+// such mention.
+func excerptRowOwed(t *testing.T, label string, database *store.Store, docID, targetID string) bool {
+	t.Helper()
+	row, ok := readStoredExcerptRow(t, label, database, docID, "issue", targetID)
+	if !ok {
+		t.Fatalf("%s: %s writes no mention of %s", label, docID, targetID)
+	}
+	if row.Version == nil {
+		return true
+	}
+	if !hasTable(t, database, "reference_excerpt_owed") {
+		return false
+	}
+	var owed bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce((select o.version from reference_excerpt_owed o where o.artifact_id = $1::uuid), 0)
+		     > coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = $1::uuid), 0)
+	`, docID).Scan(&owed); err != nil {
+		t.Fatalf("%s: read whether %s is owed whole: %v", label, docID, err)
+	}
+	return owed
+}
+
+// previousDriftedExcerptsAtQuery is the drift query of the releases before the owed row
+// (dispatch://INFRA-7790 at 9329b4b176af, as main before it): in id order and at most $1, the
+// documents some of whose mentions are owed, through refs_excerpt_drift, less those waiting out a
+// backoff of their latest version that is not due by $2 (the database's now() where null). It
+// names no reference_excerpt_owed, which a database the previous build alone migrated lacks.
+const previousDriftedExcerptsAtQuery = `
+	select d.from_id,
+	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
+	       exists (select 1 from reference_excerpt_backoff b where b.artifact_id = d.from_id::uuid)
+	from (
+		select distinct r.from_id from refs r
+		where r.from_kind = 'artifact' and r.excerpt_version is null
+		  and not exists (
+			select 1 from reference_excerpt_backoff b
+			where b.artifact_id = r.from_id::uuid and b.next_attempt_at > coalesce($2::timestamptz, now())
+			  and b.version = (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = b.artifact_id)
+		  )
+		order by r.from_id
+		limit $1
+	) d
+	order by d.from_id`
+
+// driftedExcerptsOn is the drift of database at the database's now(), at most limit documents:
+// refs.DriftedExcerptsAt where the schema holds reference_excerpt_owed (migration
+// 20261205112557), which lists the documents owed whole as well, and the releases before's query
+// (previousDriftedExcerptsAtQuery) on a database whose schema holds no such table, which the
+// previous build alone migrated.
+func driftedExcerptsOn(t *testing.T, database *store.Store, limit int) ([]refs.ExcerptDrift, error) {
+	t.Helper()
+	if hasTable(t, database, "reference_excerpt_owed") {
+		return refs.DriftedExcerptsAt(context.Background(), database.Pool, limit, nil)
+	}
+	rows, err := database.Pool.Query(context.Background(), previousDriftedExcerptsAtQuery, limit, nil)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (refs.ExcerptDrift, error) {
+		var drift refs.ExcerptDrift
+		err := row.Scan(&drift.FromID, &drift.Version, &drift.BackedOff)
+		return drift, err
+	})
+}
+
 func readDocumentBlockIndexVersion(t *testing.T, label string, database *store.Store, docID string) *int {
 	t.Helper()
 	var version *int
@@ -1047,7 +1123,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	editExcerptDoc(t, prev.process, heavyPrev.ID, largeEditOps, "Edit one cited paragraph of a large document")
 	editExcerptDoc(t, curr.process, heavyCurr.ID, largeEditOps, "Edit one cited paragraph of a large document")
 	for _, side := range []*excerptSide{prev, curr} {
-		if drifted, err := refs.DriftedExcerptsAt(ctx, side.database.Pool, 50, nil); err != nil || len(drifted) != 0 {
+		if drifted, err := driftedExcerptsOn(t, side.database, 50); err != nil || len(drifted) != 0 {
 			t.Fatalf("%s: DriftedExcerptsAt after large document edit = %+v (%v), want none", side.name, drifted, err)
 		}
 	}
@@ -1116,8 +1192,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		if idx := readDocumentBlockIndexVersion(t, s.side.name, s.side.database, s.doc.ID); idx != nil {
 			t.Fatalf("%s: unrendered upload indexed at %d before drains, want nil", s.side.name, *idx)
 		}
-		if row, ok := readStoredExcerptRow(t, s.side.name, s.side.database, s.doc.ID, "issue", tUnrendered); !ok || row.Version != nil {
-			t.Fatalf("%s: unrendered upload refs row = %+v (ok=%t), want null stamp (owed)", s.side.name, row, ok)
+		if !excerptRowOwed(t, s.side.name, s.side.database, s.doc.ID, tUnrendered) {
+			t.Fatalf("%s: unrendered upload left the mention of %s served, want it owed: a null stamp, or its document owed whole", s.side.name, tUnrendered)
 		}
 	}
 	compareAcrossSides(t, prev, curr, crossSideCheck{
@@ -1622,8 +1698,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		t.Fatalf("v5 large upload indexed at %d before drains, want nil", *idx)
 	}
 	for _, target := range []string{tKeep, tEdit, tSecond} {
-		if row, ok := readStoredExcerptRow(t, "shared database", builds.database, rollDoc.ID, "issue", target); !ok || row.Version != nil {
-			t.Fatalf("v5 large upload refs row for %s = %+v (ok=%t), want null stamp (owed)", target, row, ok)
+		if !excerptRowOwed(t, "shared database", builds.database, rollDoc.ID, target) {
+			t.Fatalf("v5 large upload left the mention of %s served, want it owed: a null stamp, or its document owed whole", target)
 		}
 	}
 	// Before drains, tSecond has no block_refs yet so both builds answer its artifact mentions
@@ -1683,8 +1759,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		t.Fatalf("v8 unrendered upload indexed at %d before drains, want nil", *idx)
 	}
 	for _, target := range []string{tKeep, tEdit, tSecond} {
-		if row, ok := readStoredExcerptRow(t, "shared database", builds.database, rollDoc.ID, "issue", target); !ok || row.Version != nil {
-			t.Fatalf("v8 unrendered upload refs row for %s = %+v (ok=%t), want null stamp (owed)", target, row, ok)
+		if !excerptRowOwed(t, "shared database", builds.database, rollDoc.ID, target) {
+			t.Fatalf("v8 unrendered upload left the mention of %s served, want it owed: a null stamp, or its document owed whole", target)
 		}
 	}
 	compareBothBuildsOnShared(t, "v8 unrendered upload before drains", builds.database, prev, curr,

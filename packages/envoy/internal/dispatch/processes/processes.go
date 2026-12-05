@@ -23,7 +23,9 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake).
+// before it takes a project's starting point (EarlierLegionIntake), and whether it reads the
+// excerpts a document owes from the document's owed row (migration 20261205112557), which a
+// version write that owes its document reads (ExcerptsOwedByRow).
 package processes
 
 import (
@@ -115,6 +117,11 @@ type Instance struct {
 	EmbedderIdentity string
 	// FileStore is whether the process stores uploaded files in a bucket.
 	FileStore bool
+	// ExcerptsOwedByDocument is whether the process's build reads the excerpts a document owes
+	// from the document's owed row (reference_excerpt_owed) as well as from each of its refs rows,
+	// which every process of this build registers; a process of a build before it registers no
+	// such column (ExcerptsOwedByRow).
+	ExcerptsOwedByDocument bool
 	// Clock is the clock Register's wait between two admissions and the heartbeat's ticks run on;
 	// nil means clock.Real(). Which rows are live is measured on the database's clock whatever it
 	// is, so a test hands a clocktest.Fake and moves it past Register's give-up while a live peer
@@ -140,6 +147,10 @@ type Process struct {
 	SchemaCreatable  int
 	EmbedderIdentity string
 	FileStore        bool
+	// ExcerptsOwedByDocument is as the process registered it (Instance). A process of a build
+	// before migration 20261205112557 writes no such column, and its row holds null, which reads
+	// as false (ExcerptsOwedByRow).
+	ExcerptsOwedByDocument bool
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -163,7 +174,8 @@ type Querier interface {
 // the oldest process first.
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
-		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false)
+		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
+		coalesce(excerpts_owed_by_document, false)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -210,7 +222,7 @@ func Live(ctx context.Context, db Querier) ([]Process, error) {
 	for rows.Next() {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
-			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore); err != nil {
+			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.ExcerptsOwedByDocument); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -236,6 +248,27 @@ func Bucketless(ctx context.Context, db Querier) ([]Process, error) {
 		}
 	}
 	return bucketless, nil
+}
+
+// ExcerptsOwedByRow returns the live processes (Live) whose build reads the excerpts a document
+// owes from each of its refs rows alone (a null excerpt_version), not from the document's owed
+// row (reference_excerpt_owed): each one that registers no excerpts_owed_by_document, a build
+// before migration 20261205112557, whose row holds null and so reads as false. While one lives, a
+// version that owes its document also sets each of its mention rows null (docs' replaceVersionRefs,
+// refs.ClearExcerpts), so such a process serves no excerpt of an older version and its
+// reconciliation finds the document. The oldest comes first.
+func ExcerptsOwedByRow(ctx context.Context, db Querier) ([]Process, error) {
+	live, err := Live(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	var byRow []Process
+	for _, process := range live {
+		if !process.ExcerptsOwedByDocument {
+			byRow = append(byRow, process)
+		}
+	}
+	return byRow, nil
 }
 
 // Registration is this process's row in the registry, kept live by a heartbeat until Deregister.
@@ -409,12 +442,12 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			legion_state_intake, excerpts_owed_by_document)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, instance.ExcerptsOwedByDocument); err != nil {
 		return nil, err
 	}
 	return nil, nil

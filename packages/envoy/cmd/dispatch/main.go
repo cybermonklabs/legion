@@ -1809,19 +1809,23 @@ func main() {
 	// none, the same string the embedding queue compares stored vectors with, from which every
 	// process's queue takes the one identity that embeds and drops (embedqueue, active.go); and
 	// whether it stores files in a bucket, which keeps an upload's bytes in its row as well while
-	// any live process has none, and refuses backfill-files meanwhile.
+	// any live process has none, and refuses backfill-files meanwhile; and that it reads the
+	// excerpts a document owes from the document's owed row, which a version that owes its
+	// document reads to set each mention row null as well while any live process does not
+	// (processes.ExcerptsOwedByRow).
 	embedderIdentity := ""
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
 	registration, err := joinRegistry(ctx, database, processes.Instance{
-		Commit:           buildCommit,
-		DashboardBuild:   dashboardBuild.Build,
-		SigningKeys:      signingKey.Fingerprints(),
-		SchemaVersion:    pmdoc.SchemaVersion(),
-		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: embedderIdentity,
-		FileStore:        fileStore != nil,
+		Commit:                 buildCommit,
+		DashboardBuild:         dashboardBuild.Build,
+		SigningKeys:            signingKey.Fingerprints(),
+		SchemaVersion:          pmdoc.SchemaVersion(),
+		SchemaCreatable:        pmdoc.SchemaCreatable(),
+		EmbedderIdentity:       embedderIdentity,
+		FileStore:              fileStore != nil,
+		ExcerptsOwedByDocument: true,
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
