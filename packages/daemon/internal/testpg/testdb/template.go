@@ -144,9 +144,8 @@ func templateTeardownContext() (context.Context, context.CancelFunc) {
 // prepare makes the template: a database of its own on the server dsn names, with JIT off, which
 // migrate builds the initial schema in and which is then closed to connections. The making is
 // timed as one create span of no test's (testdbcost), from before the admin pool's first
-// connection until the template is closed, which names the template's size where the span
-// records it (pg_database_size, read only then); the migrate callback is a migrate span of its
-// own inside it, and each migration the store applies there a store run of its own.
+// connection until the template is closed; the migrate callback is a migrate span of its own
+// inside it, and each migration the store applies there a store run of its own.
 func (s *Template) prepare(dsn string) (err error) {
 	span := testdbcost.Start(nil, "create", "testdb.Template", testdbcost.String("database", "template"),
 		testdbcost.String("from", "empty"))
@@ -189,13 +188,6 @@ func (s *Template) prepare(dsn string) (err error) {
 		return fmt.Errorf("migrate the template database: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "testdb: migrated template %s in %s\n", s.prefix, time.Since(started).Round(time.Millisecond))
-	// The size is the span's alone: a read that fails leaves it out and the template as made.
-	if span != nil {
-		var bytes int64
-		if err := admin.QueryRow(ctx, "select pg_database_size($1)", name).Scan(&bytes); err == nil {
-			span.Set(testdbcost.Int64("bytes", bytes))
-		}
-	}
 	// Refuse every later connection, so no session holds the template when a test clones it.
 	if _, err := admin.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
 		return fmt.Errorf("close the template database to connections: %w", err)

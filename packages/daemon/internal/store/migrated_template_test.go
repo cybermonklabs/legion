@@ -102,9 +102,8 @@ func versionThrough(all []migrations.Migration, version int) int {
 // through the store's apply, and then closed to connections. It holds migratedTemplates' lock while
 // it builds, so two tests never build one twice and each build starts from every template built
 // before it. The build runs on empty's admin pool and is timed as a create span of t's, from its
-// create until it is closed to connections, which names its size (bytes, pg_database_size, read
-// only where the span records), and its migrations as a migrate span inside it; each migration
-// apply reports is a store run of its own.
+// create until it is closed to connections, and its migrations as a migrate span inside it; each
+// migration apply reports is a store run of its own.
 func migratedTemplate(t *testing.T, empty emptyDatabase, all []migrations.Migration, version int) string {
 	t.Helper()
 	migratedTemplates.Lock()
@@ -155,13 +154,6 @@ func migratedTemplate(t *testing.T, empty emptyDatabase, all []migrations.Migrat
 	// Postgres copies no database a session is connected to, so the template is left with none,
 	// and refuses connections from here on, so a stray one cannot make a copy fail.
 	template.Close()
-	// The size is the span's alone, read only where it records: a read that fails leaves it out.
-	if create != nil {
-		var bytes int64
-		if err := empty.admin.QueryRow(ctx, "select pg_database_size($1)", name).Scan(&bytes); err == nil {
-			create.Set(testdbcost.Int64("bytes", bytes))
-		}
-	}
 	if _, err := empty.admin.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
 		create.End(err)
 		t.Fatalf("close the template %s to connections: %v", name, err)

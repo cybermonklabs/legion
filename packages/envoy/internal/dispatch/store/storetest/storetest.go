@@ -740,8 +740,8 @@ func templateSessions(connection *pgxpool.Conn, template string) ([]templateSess
 // why it could not be made.
 //
 // The making is timed as one create span of no test's, from before the create's admin connection
-// until the template is closed to connections, which names the template's size where the span
-// records it (templateBytes); fill's own spans, a migrate, a prepare or a seed, are inside it.
+// until the template is closed to connections; fill's own spans, a migrate, a prepare or a seed,
+// are inside it.
 func makeTemplate(key string, end time.Time, bounded bool, from, step string, fill func(name, databaseURL string) error) (string, error) {
 	templates.Lock()
 	entry := templates.byKey[key]
@@ -789,12 +789,6 @@ func makeTemplate(key string, end time.Time, bounded bool, from, step string, fi
 			entry.err = fmt.Errorf("%s template database: %w", step, err)
 			return
 		}
-		// The size is the span's alone: a read that fails leaves it out and the template as made.
-		if span != nil {
-			if bytes, err := templateBytes(end, bounded, name); err == nil {
-				span.Set(testdbcost.Int64("bytes", bytes))
-			}
-		}
 		// Postgres refuses to clone a database another session is connected to. Refusing
 		// connections to the template keeps any stray session from making a clone wait or fail.
 		if err := adminExecUntil(end, bounded, "alter database "+name+" with allow_connections false", nil); err != nil {
@@ -804,21 +798,6 @@ func makeTemplate(key string, end time.Time, bounded bool, from, step string, fi
 		entry.err = nil
 	})
 	return entry.name, entry.err
-}
-
-// templateBytes is the size of the template database name (pg_database_size), read on an admin
-// connection whose wait is adminExecUntil's: what each clone of it copies, the bytes of
-// makeTemplate's span, read only where that span records. Like the rest of a template's making, it
-// is not in the clone summary.
-func templateBytes(end time.Time, bounded bool, name string) (int64, error) {
-	connection, err := acquireAdminUntil(end, bounded, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer connection.Release()
-	var bytes int64
-	err = connection.QueryRow(context.Background(), "select pg_database_size($1)", name).Scan(&bytes)
-	return bytes, err
 }
 
 // cloneStatement returns the create database that makes name a copy of template's files rather

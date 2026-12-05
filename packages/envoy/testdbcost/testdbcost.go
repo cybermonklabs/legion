@@ -117,7 +117,7 @@ func Start(t testing.TB, kind, key string, attrs ...Attr) *Span {
 }
 
 // Set adds attributes to the span, or replaces those of the same name, before End: the database a
-// helper named after its span started, a template's size.
+// helper named after its span started, how many attempts a drop took.
 func (s *Span) Set(attrs ...Attr) {
 	if s == nil {
 		return

@@ -1148,8 +1148,8 @@ func adminDatabaseURL(t *testing.T) url.URL {
 // migratedTemplate is the name of the template migrated through version, which it builds when
 // this binary has none yet. It holds migratedTemplates' lock while it builds, so two tests never
 // build one twice and each build starts from every template built before it. The build is timed as
-// a create span of t's, from its create until it is closed to connections, which names its size,
-// and its migrateAbove as a migrate span inside it.
+// a create span of t's, from its create until it is closed to connections, and its migrateAbove as
+// a migrate span inside it.
 func migratedTemplate(t *testing.T, admin url.URL, version int) string {
 	t.Helper()
 	migratedTemplates.Lock()
@@ -1187,12 +1187,6 @@ func migratedTemplate(t *testing.T, admin url.URL, version int) string {
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
 	database.Pool.Close()
-	// The size is the span's alone, read only where it records: a read that fails leaves it out.
-	if create != nil {
-		if bytes, err := databaseSize(admin, name); err == nil {
-			create.Set(testdbcost.Int64("bytes", bytes))
-		}
-	}
 	adminExec(t, admin, "alter database "+name+" with allow_connections false")
 	create.End(nil)
 	migratedTemplates.byVersion[version] = name
@@ -1248,20 +1242,6 @@ func execOnAdmin(admin url.URL, statement string) error {
 	defer conn.Close(ctx)
 	_, err = conn.Exec(ctx, statement)
 	return err
-}
-
-// databaseSize is the size of the database name (pg_database_size), read on a connection of its
-// own to the admin database: what each copy of a template copies.
-func databaseSize(admin url.URL, name string) (int64, error) {
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, admin.String())
-	if err != nil {
-		return 0, fmt.Errorf("connect to the Postgres server at %s: %w", admin.Host, err)
-	}
-	defer conn.Close(ctx)
-	var bytes int64
-	err = conn.QueryRow(ctx, "select pg_database_size($1)", name).Scan(&bytes)
-	return bytes, err
 }
 
 // storeTestParallelism is how many of this package's tests run at once when the command line names

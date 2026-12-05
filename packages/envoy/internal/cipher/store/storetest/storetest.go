@@ -273,9 +273,7 @@ func makeTemplate(raw string) (string, error) {
 
 // makeBuild makes the database build on conn's server, migrates it (migrateTemplate) and closes it
 // to connections: makeTemplate's build of the template, whose rename then gives it the template's
-// name. It is timed as a create span, from the create until the build is closed, with the build's
-// size, read on conn where the span records, so the span names what each copy of the template
-// copies.
+// name. It is timed as a create span, from the create until the build is closed.
 func makeBuild(ctx context.Context, conn *pgx.Conn, server *url.URL, build string) (err error) {
 	create := testdbcost.Start(nil, "create", "cipher.storetest.template", testdbcost.String("database", "template"),
 		testdbcost.String("from", "empty"), testdbcost.DB(build))
@@ -290,13 +288,6 @@ func makeBuild(ctx context.Context, conn *pgx.Conn, server *url.URL, build strin
 	}
 	if err := migrateTemplate(ctx, server, build); err != nil {
 		return err
-	}
-	// The size is the span's alone: a read that fails leaves it out and the build as made.
-	if create != nil {
-		var bytes int64
-		if err := conn.QueryRow(ctx, "select pg_database_size($1)", build).Scan(&bytes); err == nil {
-			create.Set(testdbcost.Int64("bytes", bytes))
-		}
 	}
 	// The terminate ends only client sessions, since the login that builds can be one that is not a
 	// superuser, and Postgres refuses such a login the end of an autovacuum worker, which has no role,

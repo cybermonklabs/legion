@@ -398,7 +398,7 @@ RIG_BATCHES = (
 COLUMNS = (
     "tests passed", "tests failed", "tests skipped", "subtests",
     "clones from template", "clones from empty", "clone s", "background clones", "background clone s",
-    "templates made", "template s", "largest template bytes",
+    "templates made", "template s",
     "seed s", "migration s", "scratch boot s", "tests that migrated their own database",
     "drops on a test's path", "drop s", "background drops", "background drop s",
     "checkpoints requested", "servers", "server num_done delta", "server num_requested delta",
@@ -409,7 +409,7 @@ COUNT_COLUMNS = {"tests passed", "tests failed", "tests skipped", "subtests", "c
                  "clones from empty", "background clones", "templates made", "tests that migrated their own database",
                  "drops on a test's path", "background drops", "checkpoints requested"}
 SPAN_COLUMNS = ("clones from template", "clones from empty", "clone s", "background clones", "background clone s",
-                "templates made", "template s", "largest template bytes", "seed s", "migration s", "scratch boot s",
+                "templates made", "template s", "seed s", "migration s", "scratch boot s",
                 "tests that migrated their own database",
                 "drops on a test's path", "drop s", "background drops", "background drop s",
                 "checkpoints requested")
@@ -1670,7 +1670,6 @@ def span_figures(execution: Execution) -> None:
     costs: dict[tuple[str, str], dict] = defaultdict(lambda: {"serial": 0.0, "parallel": 0.0, "seconds": 0.0})
     paused = {name for name, entry in execution.tests.items() if "/" not in name and entry["paused"]}
     binary_db = 0.0
-    largest = 0
     unknown = None
 
     def owner(span: dict) -> str:
@@ -1705,8 +1704,6 @@ def span_figures(execution: Execution) -> None:
             if attrs.get("database") == "template":
                 if not attrs.get("reused") and not span.get("error"):
                     figures["templates made"] += 1
-                    if number(attrs.get("bytes")):
-                        largest = max(largest, int(attrs["bytes"]))
                 add("templates", "template s", span, seconds)
             elif made_ahead(span):
                 figures["background clones"] += 1
@@ -1757,7 +1754,6 @@ def span_figures(execution: Execution) -> None:
             cost = costs[("seeds", span_part({"attrs": {"db": database}}, execution.job))]
             cost["seconds"] += gap
             cost["parallel" if test in paused else "serial"] += gap
-    figures["largest template bytes"] = largest
     figures["tests that migrated their own database"] = len([test for test in migrated if test])
     figures["checkpoints requested"] += figures.get("_drop_checkpoints", 0)
     if unknown:
@@ -2231,7 +2227,7 @@ def shown(value: object, column: str = "") -> str:
         return value
     if value is None:
         return "not read"
-    if column in COUNT_COLUMNS or column in ("largest template bytes", "server num_done delta",
+    if column in COUNT_COLUMNS or column in ("server num_done delta",
                                              "server num_requested delta", "other binaries on the server",
                                              WAL_COLUMN, SERVICE_WAL_COLUMN):
         return str(int(value))
@@ -2269,7 +2265,7 @@ def summed(executions: list[Execution]) -> dict:
         missing = [value for value in values if isinstance(value, str) or value is None]
         if missing:
             out[column] = missing[0] if missing[0] is not None else "not read"
-        elif column in ("largest template bytes", "other binaries on the server"):
+        elif column == "other binaries on the server":
             out[column] = max(values) if values else 0
         else:
             out[column] = sum(values)
@@ -2624,7 +2620,7 @@ class Document:
                 if isinstance(value, str):
                     figures[column] = value
                 elif not isinstance(figures[column], str):
-                    figures[column] = max(figures[column], value) if column == "largest template bytes" else figures[column] + value
+                    figures[column] = figures[column] + value
         if missing:
             # Phase 3's tests are those the spans show migrating their own database, so without the
             # spans not even its tests are known.
@@ -2868,8 +2864,6 @@ def phase_figures(ex: Execution, tests: set[str], which: str) -> dict:
                 out["template s"] += seconds
                 if not attrs.get("reused") and not span.get("error"):
                     out["templates made"] += 1
-                    if number(attrs.get("bytes")):
-                        out["largest template bytes"] = max(out["largest template bytes"], int(attrs["bytes"]))
             elif made_ahead(span):
                 out["background clones"] += 1
                 out["background clone s"] += seconds

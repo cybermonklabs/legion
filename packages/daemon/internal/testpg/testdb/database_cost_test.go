@@ -69,8 +69,8 @@ func databaseOf(t testing.TB, databaseURL string) string {
 
 // Each helper of the package records the span of each database it makes and drops
 // (packages/envoy/testdbcost), as database-cost.md's reader reads them: Database's create from
-// template1 and, in its test's cleanup, its drop; a Template's create of its template, which names
-// the template's size, with the migrate callback's own migrate span inside it; a Clone's create
+// template1 and, in its test's cleanup, its drop; a Template's create of its template, with the
+// migrate callback's own migrate span inside it; a Clone's create
 // from the template; the clone's drop once its test returned, marked background; and Main's drop
 // of the template. The spans of a test's own database name the test; those of a template, and the
 // background drop of a clone, which no test waits for, name none. Each drop names how many forced
@@ -135,11 +135,6 @@ func TestTheHelpersRecordASpanForEachDatabaseTheyMakeAndDrop(t *testing.T) {
 	if line, _, ok := spanOf(lines, "migrate", "testdb.Template", template); ok {
 		if seconds, _ := line["seconds"].(float64); seconds < waited.Seconds() {
 			t.Errorf("the template's migrate span took %gs, less than the %s its callback waited", seconds, waited)
-		}
-	}
-	if _, attrs, ok := spanOf(lines, "create", "testdb.Template", template); ok {
-		if bytes, _ := attrs["bytes"].(float64); bytes <= 0 {
-			t.Errorf("the template's create span names %v bytes, want its size", attrs["bytes"])
 		}
 	}
 }

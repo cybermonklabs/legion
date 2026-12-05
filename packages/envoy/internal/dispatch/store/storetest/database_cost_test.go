@@ -80,7 +80,7 @@ const spansTemplateKey = "the spans' template (TestTheHarnessRecordsASpanForEach
 // Each helper of the harness records the span of the database it makes (packages/envoy/testdbcost),
 // as database-cost.md's reader reads them: a clone's create from its template, Empty's create from
 // template1, OpenFrom's migrate as a prepare span of the template inside the template's own create
-// span, which names its size, and testdb.DatabaseOn's create and, in its test's cleanup, its drop.
+// span, and testdb.DatabaseOn's create and, in its test's cleanup, its drop.
 // The spans of a test's own database name the test; those of a template, which no test owns, name
 // none.
 func TestTheHarnessRecordsASpanForEachDatabaseItMakes(t *testing.T) {
@@ -130,11 +130,6 @@ func TestTheHarnessRecordsASpanForEachDatabaseItMakes(t *testing.T) {
 	if line, _, ok := spanOf(lines, "prepare", "storetest.OpenFrom", template); ok {
 		if seconds, _ := line["seconds"].(float64); seconds < waited.Seconds() {
 			t.Errorf("the prepare span took %gs, less than the %s its callback waited", seconds, waited)
-		}
-	}
-	if _, attrs, ok := spanOf(lines, "create", "storetest.makeTemplate", template); ok {
-		if bytes, _ := attrs["bytes"].(float64); bytes <= 0 {
-			t.Errorf("the template's create span names %v bytes, want its size", attrs["bytes"])
 		}
 	}
 }
