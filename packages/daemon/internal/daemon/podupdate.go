@@ -4562,7 +4562,9 @@ func (l startLack) Any() bool { return l.PodLack.Any() || l.Branch }
 // no branch: only a start waits for one. It is the one rule of what a pod lacks of a start.
 // waitReasons reads it, which opens the round and dates the wait (waitBegan); waitingRoles and
 // awaitingPodClaims read it, which name the wait in a notice; and so does the idle release's notice
-// (unownedPodWaiters). So every wait that is dated is a wait that is named.
+// (unownedPodWaiters). So one rule judges the waits that are dated and the waits that are named,
+// but each reader calls it apart: where the pod is replaced between two calls, the waits one call
+// dates and the waits another names can differ.
 func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, branch string) startLack {
 	var lack startLack
 	if pod == "" {
@@ -4586,18 +4588,15 @@ func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, 
 // gives a reason: the pod lacks its slot, its role or its task branch, startPodLack), the moment
 // its row records (record.WaitingStart.Since), and of each claim of group that records no process
 // and whose launch waits on pod for a name the pod was built without (awaitingPodClaims), the
-// moment that wait began (AwaitsPodSince). Each wait it dates is one waitingRoles names, since both
-// read startPodLack, so the mark of a limit's telling, which it dates (podWaitHeld.marks), stands
-// only while a wait that a notice named still waits. Both dates are the daemon's clock, as the
-// decline the walk reads against it is (podKeepStands): the outbox's retry dates a start's wait
-// (retryAt), and a claim's machine dates its own, publishing the pod its launch waits on and the
-// date of that wait together (supervise.Machine.AwaitsPod). A start's date is its row's, which a
-// restart keeps; a claim's wait is memory only, and a restart begins it again. A launch that waits
-// on the pod for another cause, a pod with no exchange identity or a reviewer's pod below the
-// contract floor, dates nothing, as no notice names it. Nor does it date a decline's hold
-// (podKeepStands): the walk reads a decline only for a round that nothing but a wait on the pod
-// opens. The zero time is the answer only where nothing waits on pod for such a cause, and then
-// there is no wait to hold back.
+// moment that wait began (AwaitsPodSince). Both dates are the daemon's clock, as the decline the
+// walk reads against it is (podKeepStands): the outbox's retry dates a start's wait (retryAt), and
+// a claim's machine dates its own, publishing the pod its launch waits on and the date of that wait
+// together (supervise.Machine.AwaitsPod). A start's date is its row's, which a restart keeps; a
+// claim's wait is memory only, and a restart begins it again. A launch that waits on the pod for
+// another cause, a pod with no exchange identity or a reviewer's pod below the contract floor,
+// dates nothing, as no notice names it. Nor does it date a decline's hold (podKeepStands): the walk
+// reads a decline only for a round that nothing but a wait on the pod opens. The zero time is the
+// answer only where nothing waits on pod for such a cause, and then there is no wait to hold back.
 func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) time.Time {
 	var oldest time.Time
 	older := func(at time.Time) {
