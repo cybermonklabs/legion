@@ -4265,6 +4265,56 @@ test("Tab right after the caret moved to the next item of the node's list sinks 
   }
 });
 
+// A numbered list sinks an item into a list of its own, which numbers from 1, and Shift+Tab lifts
+// the item back into the node's list, which numbers from 4: the list the lift empties hands its
+// item to a list of another start. The editor holds both moves to the node's block, which is the
+// list itself (`holdEditsToBlock`), and the lift is no change of a block's type or attributes, as
+// a heading made a paragraph would be (`innerBlocksKept`).
+test("Tab and Shift+Tab sink an item of the node's numbered list and lift it back", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const item = (words: string): LiveBlock => ({
+    content: [{ content: [{ text: words, type: "text" }], type: "paragraph" }],
+    type: "list_item",
+  });
+  const { editable, view } = await editLive(
+    user,
+    liveBlocks({
+      attrs: { blockId: "r1", order: 4 },
+      content: [item("The first item."), item("The second item.")],
+      type: "ordered_list",
+    })
+  );
+  const second = editable.querySelectorAll('[data-block-id="r1"] p')[1]?.firstChild;
+  if (!(second instanceof Text)) throw new Error("the editor draws no second item in the list");
+  // Each paragraph's depth and words: 2 for an item of the node's list, 4 for an item of a list in
+  // one of its items.
+  const outline = () =>
+    blocksOf(view).flatMap((line) => {
+      const read = /^(\d+) \S+ paragraph: (.*)$/s.exec(line);
+      return read === null ? [] : [`${read[1]} ${read[2]}`];
+    });
+  const top = [
+    "0 The words above the statement.",
+    "2 The first item.",
+    "2 The second item.",
+    "0 The words below the statement.",
+  ];
+  await select(second, 3);
+  pressIn(editable, "Tab");
+  expect(outline(), "Tab did not sink the second item").toEqual([
+    "0 The words above the statement.",
+    "2 The first item.",
+    "4 The second item.",
+    "0 The words below the statement.",
+  ]);
+  pressIn(editable, "Tab", { shiftKey: true });
+  expect(outline(), "Shift+Tab did not lift the second item back into the node's list").toEqual(
+    top
+  );
+  expect(view.state.doc.child(1).attrs.order, "the node's list numbers from another start").toBe(4);
+});
+
 /** A plan task `blockId` of `words`, which serves the words above the statement: the editor draws
  *  its header `contenteditable="false"`, with a link to the block it serves
  *  (`typed-block-drawing.ts`'s `renderTypedBlock`), where the browser stops for Tab. */

@@ -595,8 +595,11 @@ function keepsToBlock(
  *  `transaction`, that the transaction leaves standing is still a block of the type and the
  *  attributes it was (`ownAttributes`): the block that holds the place where its content started,
  *  wherever the transaction put that place - the paragraph before it, for a paragraph a join put
- *  there, or the heading a paragraph was made into. A block the transaction deleted whole stands
- *  nowhere, and one it made had nothing to keep (`holdEditsToBlock`). */
+ *  there, or the heading a paragraph was made into. A list is the exception: where a lift empties
+ *  it (Shift+Tab, `listTabPlugin`), its place stands in the list around it, which can number from
+ *  another start or be of the other kind, so a list stands where its place is in any list
+ *  (`LIST_TYPES`). A block the transaction deleted whole stands nowhere, and one it made had
+ *  nothing to keep (`holdEditsToBlock`). */
 function innerBlocksKept(transaction: Transaction, block: ProseMirrorNode, from: number): boolean {
   let kept = true;
   block.descendants((inner, offset) => {
@@ -608,12 +611,18 @@ function innerBlocksKept(transaction: Transaction, block: ProseMirrorNode, from:
     const place = transaction.mapping.mapResult(from + 1 + offset + 1, 1);
     if (!place.deletedAcross) {
       const now = transaction.doc.resolve(place.pos).parent;
-      kept = now.hasMarkup(inner.type, ownAttributes(inner, now), inner.marks);
+      kept =
+        LIST_TYPES[inner.type.name] === true
+          ? LIST_TYPES[now.type.name] === true
+          : now.hasMarkup(inner.type, ownAttributes(inner, now), inner.marks);
     }
     return kept && !inner.isTextblock;
   });
   return kept;
 }
+
+/** The node types of a list, whose items Tab and Shift+Tab move between lists (`innerBlocksKept`). */
+const LIST_TYPES: Readonly<Record<string, true>> = { bullet_list: true, ordered_list: true };
 
 /** `node`'s attributes, but for those no edit of the reader's sets, which read as `other`'s: the
  *  block's id, which the editor mints for a block a split or a sink makes or moves, and a
