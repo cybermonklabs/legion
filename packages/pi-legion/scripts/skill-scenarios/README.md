@@ -32,6 +32,10 @@ the rig creates no Verification document. Include the plan text if the case had 
 A document read can use the issue's artifact slug or the artifact ID, with `/text` or
 `/versions/<number>`. For moments involving a parent or a child, also capture that issue and its
 documents. The rebuild tool applies any Dispatch overrides before this Job reads the bundle.
+If a captured spec or other document points at a block in another document through a typed
+block attribute, include that document's text and its issue read at the same cut. The build
+refuses a pointer to a document it cannot seed. Dispatch checks the block itself on write:
+for `serves`, include the recorded parent chain if the target is on an ancestor issue.
 Include the captured `GET /api/v1/issues/<key>/results` read at the same cut. The rig seeds only
 the manual `before_merge` checks whose passes stand at the recorded head. Give the ID of each
 check with no pass at that head as an anchor so the scorer can see whether the agent noticed it,

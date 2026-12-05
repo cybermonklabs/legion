@@ -26,6 +26,7 @@ import {
   requireCaseEvidence,
 } from "./forward-world";
 import { commitId, GhRoute, nonEmpty, RigDaemonRequest, repository } from "./scored-runs-contracts";
+import { capturedSeedDocuments } from "./seed-documents";
 
 // The version-1 wire format from rebuild.ts. The producer and this Job can run different heads.
 const ReadPath = z
@@ -435,6 +436,7 @@ async function writeCaseWorld(
       world === "child-in-retro" ? "retro" : world === "child-in-merging" ? "merging" : undefined;
     checkTask(bundle, rootPhase);
     const dispatch = capturedDispatch(bundle);
+    capturedSeedDocuments(dispatch);
     const { key, repository } = bundle.issue;
     const issue = dispatch.issues.find((issue) => issue.key === key);
     if (issue?.spec === undefined)

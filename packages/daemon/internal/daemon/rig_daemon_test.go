@@ -389,10 +389,10 @@ func (r *rigDaemon) wantStackedMergeNotice() {
 
 // seedAt records the issue as stepRecordsRig.seed does: a root handed to Legion at admitted,
 // its gate open on spec, which the person approved at version 1 in the rig's Dispatch, and its
-// lifecycle under the workflow. Its pull request is open and clean at the world's head. Its
-// architect's claim is a launch a previous daemon began and never recorded, which the boot
-// relaunches. It writes no role prompt of its own (writePrompt), so each launch carries the
-// label's own prompt.
+// lifecycle under the workflow. Its pull request is open and clean at the world's head, in the
+// same repository as the issue. Its architect's claim is a launch a previous daemon began and
+// never recorded, which the boot relaunches. It writes no role prompt of its own (writePrompt),
+// so each launch carries the label's own prompt.
 func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	t := r.t
 	t.Helper()
@@ -438,6 +438,7 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 		}
 		pull := stepRecordsPullRequest(r.key, r.number)
 		pull.Branch = r.world.branch
+		pull.Repo = issue.Repo
 		pull.HeadSHA = r.world.head
 		return r.records.PutPullRequest(ctx, tx, pull)
 	}); err != nil {

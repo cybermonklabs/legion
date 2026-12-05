@@ -379,6 +379,118 @@ test("a case without a Verification document stages no document or checks", () =
   ).toEqual(["plan.md"]);
 });
 
+// A case's Verification document can hold a check that serves another issue's spec. The run's
+// Dispatch refuses a document whose block pointer names a document it does not hold
+// (400 INVALID_MARKDOWN "block pointer refused: ... which no document holds"), so such a case can
+// be seeded only with that spec as a document of the case, read from the bundle. 42 of the 180
+// held cases of INFRA-5581's real-case round failed every launch on that refusal
+// (dispatch://INFRA-5581/artifact/tester-seed-refusals-3e7ce9f2-md; Jobs legion-forward-only-grn8z
+// and legion-forward-only-gghwj, `seed.ts forward` at forward-seed.ts forwardIssues).
+test("a case whose Verification document points at another issue's spec stages only with that spec", () => {
+  const pointer = "dispatch://DEMO-3/spec#b-goal";
+  const pointing = verification.replace(
+    ':::check{#build surface="cli" run="bun run build"}',
+    `:::check{#build serves="${pointer}" surface="cli" run="bun run build"}`
+  );
+  expect(pointing).not.toBe(verification);
+  const withPointer = {
+    ...bundle,
+    dispatch: bundle.dispatch.map((entry) =>
+      entry.path === `${issue}/artifacts/verification-md/text`
+        ? read(entry.path, { markdown: pointing })
+        : entry
+    ),
+  };
+
+  // The bundle holds no document of DEMO-3: no launch can seed the Verification document, and the
+  // rig invents no text and drops no pointer, so the build refuses the case and names the pointer.
+  const missing = build(withPointer);
+  expect(missing.result.exitCode).not.toBe(0);
+  expect(missing.result.stderr.toString()).toContain(pointer);
+  expect(existsSync(missing.output)).toBe(false);
+
+  // The bundle holds DEMO-3 and its spec, as read at the case's cut: the world carries that spec,
+  // so the seed creates it from the bundle.
+  const otherSpec = "# The goal\n\nThe goal the build serves.\n";
+  const held = build({
+    ...withPointer,
+    dispatch: [
+      ...withPointer.dispatch,
+      read("/api/v1/issues/DEMO-3", { key: "DEMO-3", title: "Set the goal", status: "done" }),
+      read("/api/v1/issues/DEMO-3/artifacts/spec/text", { markdown: otherSpec }),
+    ],
+  });
+  expect({ code: held.result.exitCode, stderr: held.result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const captured = CaseDispatch.parse(
+    JSON.parse(readFileSync(path.join(held.output, "dispatch.json"), "utf8"))
+  );
+  expect(captured.issues.find(({ key }) => key === "DEMO-3")?.spec).toBe(otherSpec);
+});
+
+test("a carried issue's spec must have the captured artifact it points at", () => {
+  const carried = "/api/v1/issues/DEMO-3";
+  const pointer = "dispatch://DEMO-3/artifact/plan-md#b-goal";
+  const reads = [
+    ...bundle.dispatch,
+    read(carried, { key: "DEMO-3", title: "Set the goal", status: "done" }),
+    read(`${carried}/artifacts/spec/text`, {
+      markdown: `:::check{#build serves="${pointer}" surface="cli" run="bun test"}\nCheck it.\n:::\n`,
+    }),
+  ];
+  const missing = build({ ...bundle, dispatch: reads });
+  expect(missing.result.exitCode).not.toBe(0);
+  expect(missing.result.stderr.toString()).toContain(pointer);
+  expect(existsSync(missing.output)).toBe(false);
+
+  const held = build({
+    ...bundle,
+    dispatch: [
+      ...reads,
+      read(`${carried}/artifacts/plan-md/text`, {
+        markdown: ":::requirement{#goal}\nKeep the goal.\n:::\n",
+      }),
+    ],
+  });
+  expect({ code: held.result.exitCode, stderr: held.result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+});
+
+test("staging ignores pointer-shaped examples and attributes that are not block pointers", () => {
+  const pointer = "dispatch://DEMO-3/spec#b-goal";
+  const check = `:::check{#example serves="${pointer}"}\nAn example.\n:::`;
+  const markdown = [
+    "````markdown",
+    "```",
+    "> ````",
+    check,
+    "````",
+    "",
+    "> ~~~markdown",
+    ...check.split("\n").map((line) => `> ${line}`),
+    "> ~~~",
+    "",
+    `:::callout{#note title="${pointer}"}\nA note, not a pointer.\n:::`,
+    "",
+  ].join("\n");
+  const { result } = build({
+    ...bundle,
+    dispatch: bundle.dispatch.map((entry) =>
+      entry.path === "/api/v1/artifacts/spec-id/versions/2"
+        ? read(entry.path, { markdown })
+        : entry
+    ),
+  });
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+});
+
 test.each(["the issue's artifact ID", "the results read"])(
   "a case does not omit Verification when %s shows it exists",
   (evidence) => {

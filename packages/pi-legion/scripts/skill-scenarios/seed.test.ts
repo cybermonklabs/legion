@@ -5,6 +5,7 @@ import path from "node:path";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import type * as forwardSeedModule from "./forward-seed";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
 import type * as seedModule from "./seed";
 
@@ -16,6 +17,7 @@ import type * as seedModule from "./seed";
 // `afterEach` and `afterAll` the capture registered, so a write at module scope would stay written
 // for every later file.
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
+let forwardSeed: typeof forwardSeedModule;
 let seed: typeof seedModule;
 let ownerWalkSeed: typeof ownerWalkSeedModule;
 
@@ -30,6 +32,7 @@ beforeAll(async () => {
   // is waited for through the shared wait, so a load that outlasts the row's deadline fails here,
   // naming it, rather than as Bun's unnamed "a beforeEach/afterEach hook timed out".
   seed = await settled("seed.ts and the modules it imports to load", import("./seed"));
+  forwardSeed = await settled("forward-seed.ts to load", import("./forward-seed"));
   ownerWalkSeed = await settled(
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
@@ -104,6 +107,7 @@ interface Call {
 /** The scratch Dispatch seed.ts talks to, held in memory: just the routes seed.ts calls. */
 class FakeDispatch {
   calls: Call[] = [];
+  issueKeys: string[] = [];
   issues = new Map<
     string,
     { key: string; title: string; spec_artifact: string; parent: string | null; status: string }
@@ -179,7 +183,9 @@ class FakeDispatch {
       [
         /^POST \/api\/v1\/issues$/,
         () => {
-          const key = body?.project === "ACME" ? "ACME-1" : `LWEVAL-${this.issues.size + 2}`;
+          const key =
+            this.issueKeys.shift() ??
+            (body?.project === "ACME" ? "ACME-1" : `LWEVAL-${this.issues.size + 2}`);
           const spec = this.issue(key, body?.title, body?.parent ?? null);
           const artifact = this.artifacts.find((a) => a.id === spec);
           if (artifact !== undefined && typeof body?.spec === "string") {
@@ -1301,6 +1307,147 @@ describe("tester-proof", () => {
       ["h-test", '{"phase":"test"}'],
       [dispatch.handoffs[0]?.id, '{"phase":"implement"}'],
     ]);
+  });
+});
+
+describe("forward", () => {
+  const requirement = ":::requirement{#goal}\nKeep the recorded goal.\n:::\n";
+  const check = (...targets: string[]) =>
+    `:::check{#verify serves="${targets.map((target) => `${target}#b-goal`).join(" ")}" surface="cli" run="bun test"}\nCheck it.\n:::\n`;
+  const first = {
+    key: "FWD-1",
+    title: "First issue",
+    status: "done",
+    spec: requirement,
+    documents: [],
+    handoffs: [],
+  };
+  const second = { ...first, key: "FWD-2", title: "Second issue" };
+  type Issue = Omit<typeof first, "documents"> & {
+    parent?: string;
+    documents: { name: string; markdown: string }[];
+  };
+
+  function forwardWorld(issues: Issue[], issue = first.key) {
+    const dir = freshDir("forward");
+    const branch = `legion/${issue}`;
+    const commit = "a".repeat(40);
+    writeFileSync(
+      path.join(dir, "world.json"),
+      JSON.stringify({
+        daemon: "label",
+        scenario: "forward-only",
+        world: "retro-defect",
+        role: "implementer",
+        moment: "retro",
+        issue,
+        title: "Captured issue",
+        steps: ["implementer"],
+        repository: "sample/public-demo",
+        pull: 1,
+        passes: [],
+        item: 1,
+        case: {
+          id: "W1-1-example",
+          source: "example",
+          commit,
+          headCommit: commit,
+          baseCommit: "b".repeat(40),
+          baseBranch: "main",
+          headBranch: branch,
+          capturedStatus: "done",
+        },
+      })
+    );
+    writeFileSync(path.join(dir, "anchors.json"), JSON.stringify(["verify"]));
+    writeFileSync(
+      path.join(dir, "dispatch.json"),
+      JSON.stringify({ project: { key: "FWD", name: "Forward" }, issues, comments: [] })
+    );
+    dispatch.issueKeys.push(first.key, second.key);
+    return { dir, file: path.join(dir, "fixture.json") };
+  }
+
+  test("posts a document only after the spec of a later-filed issue exists", async () => {
+    const markdown = check("dispatch://FWD-2/spec", "dispatch://FWD-1/artifact/plan-md");
+    const { dir, file } = forwardWorld([
+      {
+        ...first,
+        documents: [
+          { name: "verification.md", markdown },
+          { name: "plan.md", markdown: requirement },
+        ],
+      },
+      second,
+    ]);
+    const fetchWithPointerCheck: typeof dispatch.fetch = async (input, init) => {
+      // Exercise document availability only. The live server checks issue ancestry separately.
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (
+        init?.method === "POST" &&
+        url.pathname === "/api/v1/issues/FWD-1/artifacts" &&
+        JSON.parse(String(init.body)).name === "verification.md" &&
+        (!dispatch.artifacts.some((a) => a.issue_key === second.key && a.markdown === requirement) ||
+          !dispatch.artifacts.some((a) => a.issue_key === first.key && a.name === "plan.md"))
+      )
+        return Response.json(
+          { code: "INVALID_MARKDOWN", error: "target document is absent" },
+          { status: 400 }
+        );
+      return dispatch.fetch(input, init);
+    };
+    fetchSpy.mockImplementation(fetchWithPointerCheck as typeof fetch);
+
+    await forwardSeed.forwardIssues(file, dir);
+
+    expect(
+      dispatch.calls
+        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .map(({ path, body }) => [path, body?.title ?? body?.name])
+    ).toEqual([
+      ["/api/v1/issues", first.title],
+      ["/api/v1/issues", second.title],
+      ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
+      ["/api/v1/issues/FWD-1/artifacts", "verification.md"],
+    ]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+      issue: first.key,
+      spec: { seeded: 1 },
+    });
+  });
+
+  test("posts a parent's target document before filing a child whose inline spec points at it", async () => {
+    const { dir, file } = forwardWorld(
+      [
+        { ...second, parent: first.key, spec: check("dispatch://FWD-1/artifact/plan-md") },
+        { ...first, documents: [{ name: "plan.md", markdown: requirement }] },
+      ],
+      second.key
+    );
+    await forwardSeed.forwardIssues(file, dir);
+
+    expect(
+      dispatch.calls
+        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .map(({ path, body }) => [path, body?.title ?? body?.name])
+    ).toEqual([
+      ["/api/v1/issues", first.title],
+      ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
+      ["/api/v1/issues", second.title],
+    ]);
+    expect(dispatch.issues.get(second.key)?.parent).toBe(first.key);
+  });
+
+  test("refuses a dependency cycle before writing to Dispatch", async () => {
+    const { dir, file } = forwardWorld([
+      { ...first, spec: check("dispatch://FWD-2/spec") },
+      { ...second, spec: check("dispatch://FWD-1/spec") },
+    ]);
+    await expect(forwardSeed.forwardIssues(file, dir)).rejects.toThrow(
+      "captured issue/document dependency cycle: FWD-1 waits for FWD-2; FWD-2 waits for FWD-1"
+    );
+    expect(dispatch.calls).toEqual([]);
+    expect(existsSync(file)).toBe(false);
   });
 });
 
