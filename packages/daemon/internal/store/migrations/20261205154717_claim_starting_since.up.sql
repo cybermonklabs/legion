@@ -2,7 +2,7 @@
 --
 -- claims.starting_since is when the claim moved into a state of a start under way that has not
 -- reached its agent's ready: queued, launch_uncertain, launching, shim_connected or registered
--- (record's startingStates). The claim store's write stamps it with its own time, Postgres's
+-- (supervise.UnreadyStates). The claim store's write stamps it with its own time, Postgres's
 -- now(), on the move into one of those states from a state that is none of them, keeps it on a
 -- move between two of them, and clears it on a write in any other state (the claim store's
 -- upsertClaim). The slots reading dates a claim in such a state by it where the claim holds no

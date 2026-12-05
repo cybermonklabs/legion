@@ -230,14 +230,10 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 }
 
 // startingStates are the claim states of a start under way that has not reached its agent's
-// ready: what HolderFacts.Starting dates a claim by, from its QueuedAt and the start of its role
-// on its way. The claim store's write names the same five where it stamps when a claim's start
-// began (claims.starting_since, internal/store's upsertClaim), so a state added here is added
-// there too.
-var startingStates = []supervise.ClaimState{
-	supervise.StateQueued, supervise.StateLaunching, supervise.StateLaunchUncertain,
-	supervise.StateShimConnected, supervise.StateRegistered,
-}
+// ready, supervise's unready set (supervise.UnreadyStates), which the claim store's write of when a
+// claim's start began reads too (claims.starting_since, internal/store's upsertClaim): what
+// HolderFacts.Starting dates a claim by, from its QueuedAt and the start of its role on its way.
+var startingStates = supervise.UnreadyStates()
 
 // readyStates are the two states of a claim whose agent is up and in no turn, where a task it
 // holds is one no turn has taken yet (HolderFacts.PendingTasks). A suspended, failed or retired
