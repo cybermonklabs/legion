@@ -1086,9 +1086,9 @@ _SKIP_STATE: tuple | None = None
 
 
 def _go_edit_json(kind: str, path: Path) -> dict | None:
-    """go's own reading of a go.work (`kind` "work") or a go.mod ("mod"): `go <kind> edit -json`
-    of that file, which writes nothing, as Session.module_files reads a go.work; None where go
-    refuses the file or cannot run, which listing_skipped reads as a scope it cannot bound."""
+    """go's own reading of a go.work or go.mod file, with `go work edit -json` or `go mod edit -json`
+    (`kind` is "work" or "mod"), which writes nothing, as Session.module_files reads a go.work; None
+    where go refuses the file or cannot run, which listing_skipped reads as a scope it cannot bound."""
     try:
         done = subprocess.run(["go", kind, "edit", "-json", str(path)], capture_output=True, text=True,
                               env=dict(os.environ, GOTOOLCHAIN="local", GOFLAGS="", GOWORK=""))
