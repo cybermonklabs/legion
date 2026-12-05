@@ -4721,6 +4721,17 @@ Do not attach the raw stack directory or its credentials.
 ### Focused Claude Code attachment proof
 
 Use the same setup above, but no model key or gateway is needed for these four commands.
+For both `normal` commands, use Oh My Pi release `18.18.6-sami.20261203-095017`, the pin in this checkout's `.omp-pin`.
+Set `SESSION_DELIVERY_OMP` to the absolute path of that release's `bin/omp`.
+Use that same binary for the head and baseline, even if the pod's `LEGION_OMP_PATH` points to an older build.
+With mise, set the path from the checkout before running the commands:
+
+```sh
+omp_pin=$(cat .omp-pin)
+mise install "$omp_pin"
+export SESSION_DELIVERY_OMP="$(mise where "$omp_pin")/bin/omp"
+```
+
 Run them in sequence: each starts one Chromium browser and a fresh loopback stack.
 
 ```sh
@@ -4774,6 +4785,17 @@ The terminal waits for the fixture server to list its resource before it types t
 The model stand-in only replies to that prompt if Claude Code includes the resource text in its request.
 The headless bridge does not use the terminal's resource catalogue.
 Calling `ReadMcpResourceTool` through the bridge returns a tool result, not a resource attachment.
+
+The `normal` profile also starts Oh My Pi with only `bash` and primes a native journal using a synthetic provider bound to `127.0.0.1`.
+A second Oh My Pi process resumes that journal with the selected release's packed Envoy plugin, a changed system section, and `read` added.
+The browser watches the session before the second prompt.
+The proof checks that the second provider request carries the changed private section and the `read` declaration.
+On the head, the browser shows `The system prompt changed.` and `Added tools: read.` from `Oh My Pi runtime`.
+The proof joins the two rows to the exact native journal IDs and checks that they appear before the ordinary second reply.
+On the baseline, the same native journal appends occur, but the two rows are absent and the ordinary reply is shown.
+Both runs check live frames and replay after reload.
+They require the private section name and words and the three state records to stay off the wire and page.
+The receipt records the provider request count and added tool names, not the private section.
 
 ## envoy-session-delivery.sh
 

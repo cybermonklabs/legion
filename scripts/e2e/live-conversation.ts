@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { Report } from "./lib/live-conversation-check";
@@ -9,6 +9,10 @@ import {
   nativeResourceScenario,
 } from "./lib/live-conversation-native";
 import { nativeClaudePin } from "./lib/live-conversation-native-inputs";
+import {
+  type NativePiProviderProof,
+  nativePiAppendixScenario,
+} from "./lib/live-conversation-native-pi";
 import { type Rig, waitFor } from "./lib/live-conversation-runtime";
 
 const mainRevision = "ea1a15a6dd7ff40fe98228008d979e5071fe235e";
@@ -34,6 +38,10 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
   const profile = values["native-attachments"];
   if (profile !== undefined && profile !== "plan" && profile !== "normal") {
     throw new Error("--native-attachments needs plan or normal");
+  }
+  const omp = process.env.SESSION_DELIVERY_OMP ?? "";
+  if (profile === "normal" && !isAbsolute(omp)) {
+    throw new Error("Set SESSION_DELIVERY_OMP to the absolute path of the Oh My Pi in .omp-pin");
   }
   const scratch = process.env.TMPDIR;
   if (!scratch) throw new Error("Set TMPDIR to the evidence and build volume");
@@ -106,6 +114,7 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
   let cases: Report[] = [];
   let browserErrors: string[] = [];
   let nativeInventory: NativeAttachmentInventoryEntry[] = [];
+  let nativePiProvider: NativePiProviderProof | undefined;
   let observedNativePin = false;
   const failures: string[] = [];
   try {
@@ -184,6 +193,14 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
           });
           nativeInventory.push(...resource.nativeInventory);
           result.cases.push(...resource.cases);
+          const pi = await nativePiAppendixScenario(view, values.baseline === true, {
+            omp,
+            evidence,
+            plugin: join(work, "pi-envoy/dist/envoy.js"),
+            envoyConfig: join(checkedRig.pi.home, "home/.config/legion/envoy.json"),
+          });
+          nativePiProvider = pi.provider;
+          result.cases.push(...pi.cases);
         }
         return result.cases;
       }
@@ -242,6 +259,7 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
         failures,
         label,
         plugins: rig?.plugins,
+        nativePiProvider,
         ...(profile !== undefined && {
           nativeAttachments: {
             profile,
