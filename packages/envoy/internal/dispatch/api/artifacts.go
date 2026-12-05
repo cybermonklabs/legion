@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -99,6 +100,8 @@ type artifactUploadInput struct {
 	// document's are checked as bytes for U+0000 and for a byte that is not UTF-8
 	// (documentTextRefusal), which a JSON body's content, read as a string, holds neither of.
 	file bool
+	// filePicker reports the exact source marker in the parsed multipart form.
+	filePicker bool
 }
 
 // artifactTarget is the owner an upload or a slug lookup names: an issue (IssueKey), a project
@@ -550,6 +553,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		return artifactUploadInput{}, false
 	}
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
+	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return artifactUploadInput{
 		name:         name,
 		content:      content,
@@ -558,6 +562,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		summary:      strings.TrimSpace(r.FormValue("summary")),
 		supplied:     supplied,
 		file:         true,
+		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
 	}, true
 }
 
@@ -1365,6 +1370,9 @@ func (s *server) storeArtifact(
 	// WrittenApproval): a file, and a new document, wrote neither, and keep what was read.
 	superseded = supersededAsWritten(ledger, artifact.ID, version.Number, digest.Owed, superseded)
 	moved := movedRead.asWritten(ledger)
+	if input.filePicker && target.Session != "" {
+		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
+	}
 	// A conversion seeds a live tree instead of replacing either kind of content unchecked.
 	if !created && !converted && input.precondition == nil {
 		if kind == "doc" {
