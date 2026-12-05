@@ -1,0 +1,38 @@
+-- pgmigrate:non-transactional
+-- 20261205170502_events_session_issue_created.up.sql
+--
+-- Serves legionfacts' sessionIssues (legionfacts/feeds.go, dispatch://INFRA-7958): reads the
+-- `issue.created` events that the sessions of a page of the Legion facts consumer wrote, by the
+-- session's id, one index entry for each filing it answers, without reading any other event of
+-- those sessions. Before it, the read scanned events_session_actor_created_at_idx (0026) over
+-- every event that each session of the page ever wrote, to keep its filings and the issues its
+-- retitled sessions worked: on production (2026-12-05), the newest page of 1,000 events named 238
+-- sessions, read 380,024 events (145,793 of them by one project's daemon session), wrote 26 MB of
+-- its CTE to disk and took 1,292 ms for 2,528 rows answered.
+--
+-- The predicate is the read's own conditions, `type = 'issue.created'`, `actor->>'kind' =
+-- 'session'` and `issue_key is not null`, which the statement writes as literals: the planner uses
+-- a partial index only when it can prove the read's condition implies the predicate, and literals
+-- prove it under the generic plan as under the plan for the read's values. A change to any of the
+-- three in the read owes a migration that builds the index again with it.
+--
+-- Rule 3 of section 4 of dispatch://INFRA-4847/artifact/data-architecture-md (no key or predicate
+-- on a column that changes after insert): type, actor and issue_key of an event are written at
+-- insert, and no production path updates them (20261204124951_events_issue_sessions says the same
+-- of issue_key and actor), so the index makes no HOT update non-HOT.
+--
+-- Cost on production (measured 2026-12-05): the predicate matches the 20,155 events that
+-- 20261205164544's events_issue_created_by_session holds, so the index is small beside the table.
+-- Each insert of a matching event adds one index entry, an insert of any other event writes
+-- nothing to it, and the outbox's publish update writes a second entry for a matching event's new
+-- row version until vacuum removes the dead version. Dispatch builds it at boot, before it serves,
+-- and its startup probe allows the migrations 30 minutes (infra/gcp/dispatch_kube.go); the build
+-- reads the heap of events twice.
+--
+-- Built concurrently outside the runner's transaction because events is past
+-- pgmigrate.CensusTableLimit: the build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary
+-- read or write of events. A failed build leaves an INVALID index of this name, which the runner
+-- drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.
+create index concurrently if not exists events_session_issue_created
+    on events ((actor ->> 'id'))
+    where type = 'issue.created' and actor ->> 'kind' = 'session' and issue_key is not null;
