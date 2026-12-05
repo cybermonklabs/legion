@@ -291,6 +291,18 @@ func (r *intakeRig) consumerInfo() *natsgo.ConsumerInfo {
 	return info
 }
 
+// awaitRunner queues a marker on project's runner (delivery.HeldDurable.Queue) and waits for it to
+// run: it runs once every call queued on that runner ahead of it has returned. what names what the
+// marker's run shows, for the failure.
+func (r *intakeRig) awaitRunner(project, what string) {
+	r.t.Helper()
+	ran := make(chan struct{})
+	if !r.intake.durable.Queue(project, func(context.Context) { close(ran) }) {
+		r.t.Fatalf("the intake took no work on %s's runner, so nothing shows %s", project, what)
+	}
+	testwait.Receive(r.t, what, ran)
+}
+
 // awaitDeferredCalls waits up to 5 s for the intake's clock to have deferred at least want calls,
 // and fails the test with why, the step that should have deferred one, if it has not.
 func (r *intakeRig) awaitDeferredCalls(want int, why string) {
