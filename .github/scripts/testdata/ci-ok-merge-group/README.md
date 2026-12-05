@@ -38,9 +38,9 @@ Before any file was written, the capture pipeline replaced every match of `(^|[^
 It is applied to every string value of a JSON answer, including text inside a value, such as a commit message, and to every line of a text answer.
 It replaced keys in these fields alone, all of one project:
 
-- `head_branch` of each job in `jobs-47226227529.json`, `jobs-47317346894.json`, `jobs-47327695112-attempt1.json`, `jobs-47327695112-latest.json` and `jobs-47376410725.json`, and of each job of `jobsroute-47373433991.json`;
-- `display_title`, `head_branch`, `head_commit.message` and `pull_requests[].head.ref` in `run-47327695112-attempt1.json`;
-- `workflow_runs[].head_branch` and `workflow_runs[].referenced_workflows[].ref` in `wfruns-dispatch-short.json`, the same and `workflow_runs[].head_commit.message` in `wfruns-dispatch-fj.json`, and those three and `workflow_runs[].pull_requests[].head.ref` in `wfruns-dispatch-completed.json`.
+- `head_branch` of each job, in the jobs listings of runs 47226227529, 47317346894, 47327695112 (both attempts) and 47376410725, and in the jobs-route page of run 47373433991;
+- `display_title`, `head_branch`, `head_commit.message` and `pull_requests[].head.ref` of the object of run 47327695112's attempt 1;
+- `workflow_runs[].head_branch` and `workflow_runs[].referenced_workflows[].ref` of the run list read with the branch's short name, the same and `workflow_runs[].head_commit.message` of the list of the five newest runs, and those three and `workflow_runs[].pull_requests[].head.ref` of the list of completed runs.
 
 It found nothing to replace anywhere else: the workflow files lose their comments to `PROJ`, and their values hold no key.
 The fake GitHub serves the scrubbed files, so every test compares against what it served.
@@ -56,9 +56,9 @@ The head is the `head_sha` of the run's own object, `run-<run>.json`.
 | --- | --- | --- | --- |
 | 47066326538 | merge_group | e6bc1bf81570cde3dd0ed8e7edfc4cfe4c7e3051 | `jobs-47066326538.json` |
 | 47226227529 | pull_request | 7421fab3bbb5d4de4c834a8142e8373165ab9b3b | `jobs-47226227529.json` |
-| 47251097814 | merge_group | 6e0db2eea80679b38125c53b1e5b428a8f0ea3d9 | `jobs-47251097814.json`, `jobs-47251097814-recovery.json` |
+| 47251097814 | merge_group | 6e0db2eea80679b38125c53b1e5b428a8f0ea3d9 | `jobs-47251097814.json` and `jobs-47251097814-recovery.json` |
 | 47317346894 | pull_request | 2a2713f5aab1db28b50fb9d4881c882b8ef31ae8 | `jobs-47317346894.json` |
-| 47327695112 | pull_request | 571a92abc88aa3c930f3383e1823d04242089314 | `jobs-47327695112-attempt1.json`, `jobs-47327695112-latest.json` |
+| 47327695112 | pull_request | 571a92abc88aa3c930f3383e1823d04242089314 | `jobs-47327695112-attempt1.json` and `jobs-47327695112-latest.json` |
 | 47369406079 | pull_request | 8f4a00c98edae51403d200032d64142037e439e9 | `jobsroute-47369406079.json` |
 | 47370278761 | pull_request | b8f42b1fc540ba5cda25c534a4f5b34411bfe3b4 | `jobsroute-47370278761.json` |
 | 47373433991 | pull_request | f51e6e3b03071e3119489352b32bd600c61b0fa3 | `jobsroute-47373433991.json` |
@@ -233,7 +233,7 @@ gh api --paginate "$R/actions/runs/47376410725/jobs?filter=latest&per_page=100" 
 
 ## `wfruns-dispatch-short.json`
 
-The `workflow_runs` list of `ci.yaml`'s `workflow_dispatch` runs on one branch, read with the branch's short name: `total_count` 1, run 47378907430, actor `legion-implementer[bot]`, still `queued`.
+The `workflow_runs` list of the `workflow_dispatch` runs of the CI workflow on one branch, read with the branch's short name: `total_count` 1, run 47378907430, actor `legion-implementer[bot]`, still `queued`.
 Captured by the planner at about 2026-12-04T16:57Z and copied from the same archive:
 
 ```sh
@@ -243,7 +243,7 @@ gh api -X GET "$R/actions/workflows/ci.yaml/runs" -f event=workflow_dispatch -f 
 ## `wfruns-dispatch-fullref.json`
 
 The same list read with the `refs/heads/` form of the same branch: `total_count` 0, since GitHub's `branch` filter matches the short name alone.
-Captured by the planner at about 2026-12-04T16:57Z with the command of `wfruns-dispatch-short.json`, `-f branch=refs/heads/<the branch>` in place of the short name; copied from the same archive.
+Captured by the planner at about 2026-12-04T16:57Z with the command of `wfruns-dispatch-short.json` and the branch's `refs/heads/` form in place of its short name; copied from the same archive.
 
 ## `wfruns-dispatch-fj.json`
 
@@ -293,7 +293,7 @@ rm -- "$log" "$log.needs" "$log.lines"
 
 ## `changes-outputs.zip`
 
-A zip of one file, `changes-outputs.json`: one JSON object with each output of `changes` in `needs-47066326538.json` by its name and its string value, the shape of the `changes-outputs` artifact.
+A zip of one file, `changes-outputs.json`: one JSON object with each output of the `changes` job by its name and its string value, read off the captured `toJSON(needs)` of run 47066326538, the shape of the `changes-outputs` artifact.
 It is built, not captured, so its time is fixed to the run's verdict:
 
 ```sh

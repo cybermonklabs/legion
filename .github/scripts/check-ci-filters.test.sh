@@ -2983,8 +2983,9 @@ check "names the check nothing would carry" \
 # ci_ok_carriers(documents) takes the documents check_ci_ok takes, each workflow file loaded by its
 # repository-relative path, .github/workflows/ci.yaml and .github/workflows/large-pr-lanes.yaml
 # among them, and returns, for each event by its label, the sorted names of the jobs that can carry
-# ci-ok there: a job of ci.yaml by its id, and under large-pr-lanes.yaml's call of ci.yaml,
-# `<caller> / <job id>`. The labels, exactly: pull_request, pull_request (draft), merge_group
+# ci-ok there: a job of ci.yaml by its id, and under the call of ci.yaml that large-pr-lanes.yaml
+# makes, the caller's id, a slash and the job's id (`<caller> / <job id>`). The labels, exactly:
+# pull_request, pull_request (draft), merge_group
 # (attempt 1), merge_group (attempt 2), workflow_dispatch (main), workflow_dispatch (other ref),
 # workflow_dispatch (changes failed), schedule and pull_request_review (large-pr-lanes.yaml). A
 # merge group's carrier, on both attempts, is ci-ok-merge-group, the verdict that needs no job;
