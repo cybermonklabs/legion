@@ -200,6 +200,7 @@ var checkKinds = map[string]checkClass{
 	"issue_links.issue_links_check":                                                   rowInvariant,
 	"issue_links.issue_links_kind_check":                                              onlySQL("replaceBlockers writes the SQL literal blocked_by, not a Go enum"),
 	"issue_role_holders.issue_role_holders_session_check":                             canonicalText,
+	"issue_sessions_fill.issue_sessions_fill_singleton_check":                         singleton,
 	"issues.issues_claim_complete":                                                    rowInvariant,
 	"issues.issues_task_progress_complete":                                            rowInvariant,
 	"legion_event_cursors.legion_event_cursors_check":                                 rowInvariant,
@@ -418,7 +419,7 @@ func readChecks(t *testing.T, db *store.Store) map[string]string {
 
 func TestEveryCheckConstraintHasAKind(t *testing.T) {
 	t.Parallel()
-	checks := readChecks(t, store.OpenMigratedTestStoreForTest(t))
+	checks := readChecks(t, store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest()))
 	counts := make(map[checkKind]int)
 	for _, id := range slices.Sorted(maps.Keys(checks)) {
 		class, ok := checkKinds[id]
@@ -469,7 +470,7 @@ func TestEveryCheckConstraintHasAKind(t *testing.T) {
 
 func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 	t.Parallel()
-	db := store.OpenMigratedTestStoreForTest(t)
+	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
 	checks := readChecks(t, db)
 	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
 		class := checkKinds[id]
@@ -566,7 +567,7 @@ func parseCheckWords(definition string, hasClause bool) (column string, values [
 
 func TestEveryPredicateCheckAgreesWithItsGoCode(t *testing.T) {
 	t.Parallel()
-	db := store.OpenMigratedTestStoreForTest(t)
+	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
 	checks := readChecks(t, db)
 	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
 		class := checkKinds[id]

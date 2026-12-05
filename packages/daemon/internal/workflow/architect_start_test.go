@@ -25,15 +25,19 @@ const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier gener
 // The closing sentence of each shape: what starts the tree's next work, and whether more is coming
 // to the architect, as each holds of the root its shape is written for. A carried root's depends on
 // the phase it stands in, so it has one for a phase a worker works, one for accepting, which is the
-// architect's own, one for held, which no worker works, and one for merging once its pull request
-// has merged, which the merge itself ended.
+// architect's own, one for held, which no worker works, one for merging once its pull request
+// has merged, which the merge itself ended, and one for merging once its pull request has merged
+// into another issue's branch, which ended the merger's work and is no merge of the root.
 const (
 	freshClosing         = " Nothing else starts this tree, and no message is coming."
 	carriedClosing       = " The daemon starts that phase's own worker itself."
 	carriedOwnClosing    = " That phase is your own, so the daemon starts no worker for it."
 	carriedHeldClosing   = " No worker works that phase, so the daemon starts none for it."
-	carriedMergedClosing = " Its pull request has merged, so the daemon starts no worker for that phase, and the root stands " +
-		"there until the rest of its tree has left the workflow, when the daemon closes it."
+	carriedMergedClosing = " Its pull request has merged, so the daemon starts no worker for that phase. The root moves into " +
+		"verifying, where it waits for its checks and the rest of its tree before the daemon closes it."
+	carriedStackedClosing = " Pull request #42 merged into `legion/LEGION-300`, so the daemon starts no worker for that phase. " +
+		"This merge closes nothing and moves no phase, so the root stays in merging. " +
+		"A person closes the root issue. `close_root` refuses it once its phase has started."
 	gateStandingClosing  = " Its own first phase starts only once its design gate opens."
 	gateOpenClosing      = " The daemon starts its first phase itself once it holds an admission slot and neither an open child under it nor an issue it is blocked by holds that phase back."
 	readmittedClosing    = " Its own first phase starts only once its design gate opens again."
@@ -42,7 +46,7 @@ const (
 
 // closings is every closing sentence above, which no task of the second rule carries.
 var closings = []string{freshClosing, carriedClosing, carriedOwnClosing, carriedHeldClosing, carriedMergedClosing,
-	gateStandingClosing, gateOpenClosing, readmittedClosing}
+	carriedStackedClosing, gateStandingClosing, gateOpenClosing, readmittedClosing}
 
 // specGated is a deployment that gates the spec step alone.
 var specGated = []record.DesignStep{record.DesignStepSpec}
@@ -646,18 +650,24 @@ func TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns(t *testing.T) {
 // the merge itself ended (PhaseFinished), so the promotion that opens its tree starts no merger
 // (admit's startMidPhaseMembers), and its architect's task says so rather than that the daemon
 // starts that phase's worker. The reader reads it from the record (ArchitectStartOf), over the
-// same pull request the promotion reads. The control is the same root whose pull request is still
-// open, whose merger the promotion does start.
+// same pull request the promotion reads. A pull request that merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) ended the merger's work too, but it is no merge of the
+// root: it closes nothing and moves no phase (merged, transition), so the task names the base it
+// merged into, says the root stays in merging and that a person closes it, as the merge's own
+// notice says (otherIssueBaseReason), and never that the root moves into verifying. The control
+// is the same root whose pull request is still open, whose merger the promotion does start.
 func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		state    record.PullRequestState
+		stacked  bool
 		finished bool
 		closing  string
 	}{
-		{"a pull request that has merged", record.PullRequestMerged, true, carriedMergedClosing},
-		{"a pull request still open", record.PullRequestOpen, false, carriedClosing},
+		{"a pull request that has merged", record.PullRequestMerged, false, true, carriedMergedClosing},
+		{"a pull request that merged into another issue's branch", record.PullRequestMerged, true, true, carriedStackedClosing},
+		{"a pull request still open", record.PullRequestOpen, false, false, carriedClosing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -668,8 +678,12 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
 			})
-			seedPR(t, pool, record.PullRequest{State: tc.state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/" + root.Key, HeadSHA: "head", Failing: []string{}})
+			pr := record.PullRequest{State: tc.state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+				Branch: "legion/" + root.Key, HeadSHA: "head", Failing: []string{}}
+			if tc.stacked {
+				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
+			}
+			seedPR(t, pool, pr)
 			// The root as every caller reads it from the store, with its running step: the merger's,
 			// at the merge of its run's one task.
 			stored := storedIssue(t, pool, root.Key)
@@ -685,8 +699,13 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 				t.Fatalf("the carried root's start = carried %t, phase finished %t; want carried, phase finished %t",
 					start.Carried, start.PhaseFinished, tc.finished)
 			}
-			if task := ArchitectStartTask(start); !strings.HasSuffix(task, tc.closing) {
+			task := ArchitectStartTask(start)
+			if !strings.HasSuffix(task, tc.closing) {
 				t.Fatalf("the architect's start task = %q, want it to end %q", task, tc.closing)
+			}
+			if tc.stacked && strings.Contains(task, "verifying") {
+				t.Fatalf("the architect's start task = %q; it says the root moves into verifying, which a merge into another issue's "+
+					"branch never moves it to", task)
 			}
 		})
 	}

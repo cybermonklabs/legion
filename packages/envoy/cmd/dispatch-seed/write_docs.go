@@ -131,13 +131,22 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	}
 	// The excerpts are stored at this version number, which is the document's highest:
 	// refs.MarkStaleExcerpts re-owes a mention whose excerpt_version is below
-	// max(artifact_versions.number), so a seed that wrote 1 would leave every one of the
-	// 28-version documents owed, which settle.go's owedWorkCounts refuses and a server started
-	// on the data set would rewrite. They are queued after the reconciliation, whose rows the
+	// max(artifact_versions.number) where the document's freshness is missing or below it too, so a
+	// seed that wrote 1 would leave every one of the 28-version documents owed, which settle.go's
+	// staleExcerptCounts refuses and a server started on the data set would rewrite. The record
+	// writes the document's freshness row at this version as well, which staleExcerptCounts also
+	// holds every document with a mention to. On a schema with no reference_excerpt_freshness
+	// (excerptFreshness), the record is the release before's, which keeps no freshness
+	// (recordExcerptsBeforeFreshness). They are queued after the reconciliation, whose rows the
 	// update reads (refs.QueueRecordExcerpts).
+	excerpts := refs.MentionExcerpts(latest, blocks, located, seedOrigins)
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.SettlingForms().Queue(b)
-		refs.QueueRecordExcerpts(b, document.ID, document.Versions, refs.MentionExcerpts(latest, blocks, located, seedOrigins))
+		if r.excerptFreshness {
+			refs.QueueRecordExcerpts(b, document.ID, document.Versions, excerpts)
+		} else {
+			queueRecordExcerptsBeforeFreshness(b, document.ID, document.Versions, excerpts)
+		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("index references: %w", err)
@@ -148,6 +157,28 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		}
 	}
 	return nil
+}
+
+// recordExcerptsBeforeFreshness is the statement the release before 20261204150510 queued to record
+// a document's excerpts (its refs.QueueRecordExcerpts), kept here for a database another commit
+// migrated without reference_excerpt_freshness (--no-migrate, seedRun.excerptFreshness): it writes
+// each mention of the document $1 owed an excerpt or stamped below version $2, with the block and
+// the text $3 to $6 hold for its target, null where they hold none, stamped $2. Every mention of a
+// seeded document is new, and so owed, so it writes the rows this release's record writes, without
+// the freshness row that schema has no table for.
+const recordExcerptsBeforeFreshness = `
+	with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))
+	update refs r
+	set excerpt_version = $2,
+	    (excerpt_block_id, excerpt_text) = (select e.block_id, e.text from e where e.kind = r.to_kind and e.id = r.to_id)
+	where r.from_kind = 'artifact' and r.from_id = $1
+	  and (r.excerpt_version is null or r.excerpt_version < $2)`
+
+// queueRecordExcerptsBeforeFreshness queues recordExcerptsBeforeFreshness on a write phase's batch
+// for the document fromID's version, with excerpts as the columns it unnests (refs.ExcerptColumns).
+func queueRecordExcerptsBeforeFreshness(b *store.WriteBatch, fromID string, version int, excerpts map[refs.Target]model.GraphExcerpt) {
+	kinds, ids, blockIDs, texts := refs.ExcerptColumns(excerpts)
+	b.Queue("record reference excerpts of "+fromID, recordExcerptsBeforeFreshness, fromID, version, kinds, ids, blockIDs, texts)
 }
 
 // versionStep is how far apart two versions of one document are written.
