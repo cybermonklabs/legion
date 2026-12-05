@@ -326,6 +326,8 @@ func (e *Engine) takeBack(ctx context.Context, tx pgx.Tx, issue record.Issue, fa
 // it (record.HoldTaskStopped), and only a later version of the plan, or a todo on the held issue
 // (releaseHeldRoot), starts it again. A task in any other state, and a run with no plan rows, is
 // left as it stands. The place does not move, so issues.phase stays the phase it derives.
+// The stop reason keeps the status that stopped the task, even when the issue
+// later moves to a different status out of the workflow.
 func (e *Engine) resumeStoppedTask(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if record.HeldFor(issue, record.HoldTaskStopped) {
 		return nil
@@ -334,12 +336,17 @@ func (e *Engine) resumeStoppedTask(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil || stored == nil {
 		return err
 	}
-	reason := fmt.Sprintf("%s is %s", issue.Key, issue.Status)
 	for _, task := range stored.Tasks {
-		if task.State == record.TaskStopped && task.StoppedReason == reason {
-			if err := e.store.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, task.Place, record.TaskRunning); err != nil {
-				return err
-			}
+		if task.State != record.TaskStopped {
+			continue
+		}
+		if !slices.ContainsFunc(record.OutOfWorkflowStatuses, func(status string) bool {
+			return task.StoppedReason == taskLeaveReason(issue.Key, status)
+		}) {
+			continue
+		}
+		if err := e.store.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, task.Place, record.TaskRunning); err != nil {
+			return err
 		}
 	}
 	return nil

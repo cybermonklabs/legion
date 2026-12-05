@@ -4524,14 +4524,10 @@ type Store interface {
 	SetStatusReplay(ctx context.Context, tx pgx.Tx, key string, replay *StatusReplay) error
 	StatusAttemptsBefore(ctx context.Context, tx pgx.Tx, key string, before int64) (map[int64]StatusObservation, error)
 	StatusSendExplains(ctx context.Context, tx pgx.Tx, key, status string, seq int64) (bool, error)
-	// CountedStatusWriteQueued says whether the outbox still holds a Dispatch status write of issue
-	// that its record has already passed — due, running, backing off or waiting behind an older
-	// row: every kind of status row but a person's handover (PersonHandoverStatusRow). An ordinary
-	// row is a status the daemon counted on the record when it queued it (R16 of
-	// dispatch://INFRA-3320), a re-assertion writes the status the record kept, and a close is
-	// owed on the record (Issue.PendingClose). A person's handover is counted on no record when it
-	// is queued, so its row, even while it waits, is no write the record has passed: its echo is
-	// what brings the todo to the record.
+	// CountedStatusWriteQueued reports whether an ordinary status write is still queued for issue,
+	// including one queued before rows named their counts' owners. Only ordinary rows count a
+	// status on the record (StatusWrite.CountsStatus). A close, a handover and a set-back hold
+	// no count of their own, so they cannot make a Dispatch status event wait.
 	CountedStatusWriteQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// DropUnfencedCheckWakes deletes every check_wake row of issue the outbox still holds that
 	// carries no wake of its own (CheckWakeDue.WakeAt): a row a release before that field queued,

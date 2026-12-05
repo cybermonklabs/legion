@@ -379,12 +379,16 @@ func (e *Engine) stopTaskAtLeave(ctx context.Context, tx pgx.Tx, issue record.Is
 				return err
 			}
 		}
-		if err := e.store.StopTask(ctx, tx, issue.Key, issue.Generation, s.walk.Task, fmt.Sprintf("%s is %s", issue.Key, status)); err != nil {
+		if err := e.store.StopTask(ctx, tx, issue.Key, issue.Generation, s.walk.Task, taskLeaveReason(issue.Key, status)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+// taskLeaveReason is the persisted reason for a task stopped when its issue
+// left the workflow. resumeStoppedTask uses it to recognize those stops.
+func taskLeaveReason(key, status string) string { return key + " is " + status }
 
 // endedState is the state the task of w ends its run in: done where its last step passed, which
 // is the merge's close (merged), and left at every other end of its run: a close_root, a root
