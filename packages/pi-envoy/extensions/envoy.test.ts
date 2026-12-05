@@ -961,6 +961,7 @@ describe("the live view's stop", () => {
       jest.advanceTimersByTime(1);
       expect(warn).toHaveBeenCalledWith("envoy: an agent stream stop reply expired", {
         sessionID: session,
+        withdrawn: [DIRECT_MESSAGE_ID],
       });
       await emit("agent_end");
       expect(answers("late-cutoff")).toEqual([]);

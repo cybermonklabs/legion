@@ -318,8 +318,10 @@ with the turn id, message ids and time. That entry reaches neither the model nor
 If abort throws synchronously, the frames are released for redelivery without either record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
 A stopped answer carrying withdrawals can arrive through Dispatch's late-answer window:
-the initial five-second deadline plus sixty seconds. Replies without withdrawals expire at
-the initial deadline. Neither path waits on the promise returned by abort.
+the initial five-second deadline plus sixty seconds. Past that cutoff the reply expires, and its
+warning names each withdrawn message id, since those messages neither run nor show as Not run.
+Replies without withdrawals expire at the initial deadline. Neither path waits on the promise
+returned by abort.
 Automatic reference context also excludes those message ids, including fresh reads, cached lists
 and lists rebuilt after a restart.
 A subagent's inherited list uses its parent's withdrawal records.

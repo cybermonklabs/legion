@@ -900,9 +900,12 @@ interface RelayDeliveryClaim extends DeliveryClaim {
 interface PendingDispatchInput {
   readonly address: CommandAddress;
   readonly identity: DedupeIdentity | undefined;
+  /** Aborted when Stop withdraws the input: the one mark of a withdrawal. */
   readonly cancellation: AbortController;
+  /** Resolves when `cancellation` aborts, so a wait races it with no listener of its own. */
+  readonly withdrawn: Promise<undefined>;
   readonly claim: RelayDeliveryClaim;
-  state: "reserved" | "accepted" | "handed" | "withdrawn";
+  state: "reserved" | "accepted" | "handed";
 }
 
 type AgentStreamTurn = {
@@ -916,6 +919,17 @@ type AgentStreamTurn = {
     failure?: string;
   };
 };
+
+/** When a Stop reply expires: its own deadline, plus the late window while the stop's answer
+ *  names withdrawals. The expiry and its timer both read this one rule. */
+function stopReplyCutoff(
+  stop: NonNullable<AgentStreamTurn["stop"]>,
+  reply: { readonly expiresAt: number }
+): number {
+  return (
+    reply.expiresAt + (stop.withdrawn.length === 0 ? 0 : AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS)
+  );
+}
 
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Every notice, tool answer and tool error this extension gives the host passes the scrub of
@@ -2742,10 +2756,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             const reserve = (): PendingDispatchInput | undefined => {
               if (owner.pendingInputs.size >= AGENT_STREAM_LIMITS.withdrawnMessages)
                 return undefined;
+              const cancellation = new AbortController();
+              const withdrawn = Promise.withResolvers<undefined>();
+              cancellation.signal.addEventListener("abort", () => withdrawn.resolve(undefined), {
+                once: true,
+              });
               const reserved: PendingDispatchInput = {
                 address,
                 identity,
-                cancellation: new AbortController(),
+                cancellation,
+                withdrawn: withdrawn.promise,
                 state: "reserved",
                 claim,
               };
@@ -3250,23 +3270,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 shownPictures(session)
               )
             : undefined;
-          const signal = input?.cancellation.signal;
-          const canceled = signal === undefined ? undefined : Promise.withResolvers<undefined>();
-          const cancelPictures = () => canceled?.resolve(undefined);
-          if (signal?.aborted) cancelPictures();
-          else signal?.addEventListener("abort", cancelPictures, { once: true });
-          let delivery: Awaited<typeof pictures>;
-          try {
-            delivery =
-              pictures === undefined
-                ? undefined
-                : canceled === undefined
-                  ? await pictures
-                  : await Promise.race([pictures, canceled.promise]);
-          } finally {
-            signal?.removeEventListener("abort", cancelPictures);
-          }
-          if (signal?.aborted) return;
+          const delivery =
+            pictures === undefined
+              ? undefined
+              : input === undefined
+                ? await pictures
+                : await Promise.race([pictures, input.withdrawn]);
+          if (input?.cancellation.signal.aborted) return;
           const returnSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
           const open = relayOpen(owner);
@@ -4210,10 +4220,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     stop: NonNullable<AgentStreamTurn["stop"]>
   ): void => {
     const now = performance.now();
-    const late = stop.withdrawn.length === 0 ? 0 : AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS;
-    while (stop.replies[0] !== undefined && stop.replies[0].expiresAt + late <= now) {
+    while (stop.replies[0] !== undefined && stopReplyCutoff(stop, stop.replies[0]) <= now) {
       stop.replies.shift();
-      logger.warn("envoy: an agent stream stop reply expired", { sessionID: turn.session });
+      logger.warn(
+        "envoy: an agent stream stop reply expired",
+        stop.withdrawn.length === 0
+          ? { sessionID: turn.session }
+          : { sessionID: turn.session, withdrawn: [...stop.withdrawn] }
+      );
     }
   };
 
@@ -4229,14 +4243,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         expireAgentStreamInterrupts(turn, stop);
         timeAgentStreamInterrupts(turn, stop);
       },
-      Math.max(
-        0,
-        Math.ceil(
-          next.expiresAt +
-            (stop.withdrawn.length === 0 ? 0 : AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS) -
-            performance.now()
-        )
-      )
+      Math.max(0, Math.ceil(stopReplyCutoff(stop, next) - performance.now()))
     );
   };
 
@@ -4286,7 +4293,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const messageID = input.address.message_id;
         if (input.state === "handed" && !withdrawn.has(messageID)) continue;
         removed.set(messageID, input.state === "accepted" ? input : undefined);
-        input.state = "withdrawn";
         input.cancellation.abort();
         input.claim.releaseReservation();
         owner?.waitingHandoffs.delete(held);
