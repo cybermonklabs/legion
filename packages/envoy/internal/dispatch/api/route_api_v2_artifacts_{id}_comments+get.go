@@ -16,11 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"ARTIFACT_NOT_FOUND.",
 		Handler:  s.listArtifactCommentsV2,
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
-		Query: artifactCommentsV2Query{},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: page[commentV2]{},
-			Also: []routeAnswer{{Status: http.StatusNotModified}},
-		},
+		Query:    artifactCommentsV2Query{},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[commentV2]{}},
 		IDs:      v2DocumentIDs(),
 		Refusals: listRefusals(projectDocumentRefusals()...),
 	}

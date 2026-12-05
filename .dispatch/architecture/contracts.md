@@ -13,8 +13,10 @@ The words of a read at a past time, the cut, are in `src/dispatch-api-limits.ts`
 
 `src/dispatch-api-limits.ts` also holds the closes the document websocket refuses a browser with, beside `DOCUMENT_SCHEMA_CLOSE_REASON` (`DOCUMENT_SCHEMA_CLOSE_CODE` (4409), `DOCUMENT_NEWER_CONTENT_CLOSE_CODE` (4425) and `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE` (4412) are in `src/dispatch-api-constants.ts`): `DOCUMENT_TOO_LARGE_CLOSE_CODE` (4413), in the band collaborative servers publish as permanent, with its reasons `DOC_TOO_LARGE`, `DOC_TOO_TANGLED`, `DOC_NEEDS_REBUILD`, `DOC_UPDATE_REFUSED` and `DOC_CLIENT_ID_REFUSED`; `DOCUMENT_BUSY_CLOSE_CODE` (4503), in the transient band, with `DOC_BUSY`; and the two words of a page's client id, the query parameter `DOCUMENT_CLIENT_ID_PARAMETER` (`client_id`) and `DOCUMENT_CLIENT_ID_MESSAGE_PREFIX` (`dispatch.client_id:`), which starts the stateless message that names the id Dispatch gives the page. `bun run gen:go` writes each into Go (`contracts.DocumentTooLargeCloseCode` and the rest), so the server's closes and the dashboard's reading of them are one set of words. The server sends none of them yet: the later changes that bound a document's memory do. A browser that hands back the history a rebuild replaced is still closed with 4409, so no `DOC_REBUILT` reason is defined here.
 
-`src/dispatch-api-constants.ts` holds each event type of the `EventType` union, which `src/dispatch-api-events.ts` declares, once, in a record over the union (`EVENT_TYPE_MEMBERS`), so the compiler refuses a type left out of it and a key that is no type.
-From it come `DISPATCH_EVENT_TYPES`, the types sorted, and `isEventType`, whether a string names one of them, which Dispatch's web client reads to narrow a frame's `type` (`packages/dispatch/web/src/api/event-feed.ts`), through the subpath `@legion/contracts/dispatch-api-constants`: beside the union's payload schemas, the read would bring those schemas, and zod, with it.
+`src/dispatch-api-event-members.ts` uses a record (`EVENT_TYPE_MEMBERS`) to list each `EventType` once, so the compiler checks for missing and unknown types.
+It imports the union from `src/dispatch-api-events.ts` as a type only, so it does not load zod or the event payload schemas.
+The public subpath `@legion/contracts/dispatch-api-constants` exports `DISPATCH_EVENT_TYPES` (the sorted list) and `isEventType` (the predicate).
+The web client uses `isEventType` to narrow a frame's `type` (`packages/dispatch/web/src/api/event-feed.ts`).
 `bun run gen:go` writes the list into the Go package as `contracts.DispatchEventTypes`, which the keyword fill's rules are held to: each type has a rule or a reason it changes no searchable text (`textversions`, `TestEveryEventTypeIsSortedForTheKeywordFill`).
 
 `src/dispatch-api-issues.ts` holds an issue's fields once, in `issueFields`, which `IssueSchema` and `WrittenIssueEventPayloadSchema` spread, among them `due_date`: the day the issue is due, a string `YYYY-MM-DD`, or null when none is set.
@@ -49,3 +51,46 @@ It is one of `POSSIBLY_DELIVERED_CAUSES`, beside it there, the list the dashboar
 It holds the two OpenAPI documents of Dispatch's API, which `envoy-dispatch openapi` writes from the server's route table: `schemas/dispatch-openapi.json` for the deprecated `/api/v1` and `schemas/dispatch-openapi-v2.json` for `/api/v2`, which Dispatch serves from the first `legion-envoy` release that carries pull request #4274. `scripts/gen-api.ts` renders each into a module of its own: `src/dispatch-api.generated.ts`, which the `dispatch-api.ts` entry re-exports for the clients that still call `/api/v1`, and `src/dispatch-api-v2.generated.ts`, re-exported by `src/dispatch-api-v2.ts` under the subpath `@legion/contracts/dispatch-api-v2`, which a client of `/api/v2` reads, since the two documents share schema names that one barrel cannot export twice. The `/api/v2` document lists the refusal codes of a `/api/v2` row's operation with their statuses (`x-refusal-codes`) for each row that `v2Bound` holds for: not the delivery and Legion rows that keep their `/api/v1` shape, nor the test hooks. It also lists every code `/api/v2` can answer once (`components.x-refusal-codes`). A document's text read carries the required `unsettled` in both documents, true when the markdown answered equals no stored version's markdown, its `version` then the newest version rather than the version of that text.
 
 `dispatch_artifact` takes a `precondition` of its own, the document token alone, built by `uploadPreconditionArgument` in `src/dispatch-tools.ts`, apart from `dispatch_doc_edit`'s `preconditionArgument`, which also takes `blocks`: an upload rewrites the whole tree, so only the document token says which version it replaces, and the server refuses a `blocks` guard on one `400 INVALID_PRECONDITION`. `CreateArtifactOptions.precondition` carries it to the upload route as `UploadPrecondition`. `EditPreconditionCurrent.version` is the number of the artifact's newest stored version. A `409 PRECONDITION_FAILED` carries it only where its caller read that number beside the write it refused. The refusal of an upload whose token is not the artifact's current token carries it, and the refusal of an edit does not. An upload that names a token where the artifact has no token is refused `409 PRECONDITION_FAILED` with no `current`: a first upload, a Markdown upload that changes an issue's file or image at a slug of `model.RoleDocumentSlugs` into that role's document, an upload over a repair, and an upload over a file version that Dispatch stored with no hash. `WriteAdvice.standing_review` is the review that a question's issue already carries on its specification. Dispatch sets it only on a question opened on an issue. It gives who reviewed, when Dispatch recorded the review, whether the reviewer approved or asked for changes, and the version that the review is pinned to. For a review that a person gave on that version, it also gives the first 500 characters of the reviewer's reason, if the review has a reason that does not start with Dispatch's carry words (`docs.CarriedReviewReasonPrefix`), a version number and a colon. If a person's own reason starts that way, Dispatch reads the review as carried (`docs.CarriedFromVersion`): it gives no reason, and gives that number in `carried_from_version`. For a review that Dispatch carried forward, it gives no reason and gives the version that Dispatch carried the review from, and its time is when Dispatch recorded the carry, not when the person reviewed.
+
+## Agent stream stop protocol
+
+`packages/contracts/src/agent-stream.ts` adds `AgentStreamTurnFrame` to `AgentStreamFrame`: `{v: 1, kind: "turn", seq, running, turnId?, stoppable, reason?}`.
+`seq` is a positive safe integer. `running` and `stoppable` are booleans.
+`turnId` is present exactly when `running` is true. It is opaque and unique to a turn, including across session restarts.
+`reason` is present exactly when `stoppable` is false. The viewer shows the session's reason.
+`isAgentStreamTurnFrame` checks the frame. The viewer keeps the state with the highest `seq`.
+The latest `turn` frame opens the replay's tail, before `settings`, the context slot (`context` or `context-cleared`) and the final `commands` frame.
+
+`AgentStreamInterrupt` is `{v: 1, type: "interrupt", turnId}`. `parseAgentStreamInterrupt` reads it.
+Dispatch sends it on `agentstream.<session>.control` with a reply subject under the session's grant (`bus.SessionReplySubject`).
+The session ignores an interrupt with no reply subject. An interrupt arms no viewer.
+`AgentStreamControlMessage` remains `replay` or `watch`.
+
+`parseAgentStreamInterruptAnswer` reads the session's `AgentStreamInterruptAnswer` on the reply subject:
+
+- `{v: 1, outcome: "stopped", withdrawn: string[]}`: the named turn stopped. The list contains Dispatch message ids, not plugin ids, and may be empty.
+- `{v: 1, outcome: "nothing_to_stop"}`: the named turn no longer runs. The session changes nothing.
+- `{v: 1, outcome: "cannot_stop", reason}`: the session could not stop the turn.
+
+`AGENT_STREAM_LIMITS.turnIdChars` and `stopReasonChars` each cap a nonempty string at 200 Unicode code points.
+`AGENT_STREAM_LIMITS.withdrawnMessages` caps `withdrawn` at 100 strings.
+`AGENT_STREAM_INTERRUPT_ANSWER_MS` is 5,000 ms. `bun run gen:go` emits the timeout and limits into Go.
+`packages/contracts/fixtures/agent-stream-stop.json` supplies named valid and invalid wire values for both languages.
+
+`POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` take `{turn_id}`.
+The reply is `{turn_id, outcome, withdrawn?, reason?}`. Only `stopped` carries `withdrawn`, and only `cannot_stop` carries `reason`.
+If Dispatch gets no valid session reply within the timeout, it returns `409 AGENT_NO_ANSWER`.
+On timeout, a request already in flight may still stop the named turn.
+
+On `stopped`, Dispatch sets nullable `message_deliveries.withdrawn_at` on the latest attempt to this session for each withdrawn message, never on an attempt to another session.
+For an in-time answer, Dispatch commits the changes before returning `200`.
+`withdrawn` lists the messages whose attempt to this session has a withdrawal after the commit.
+While serving, Dispatch can accept a valid answer for up to one minute after a timeout and record its withdrawals.
+Shutdown cancels that late work.
+A late answer does not change the `409`.
+Each new mark appends a quiet `message.withdrawn` event with `{message_id, attempt, session_id, target, turn_id}`.
+
+Both OpenAPI documents describe `MessageDelivery.withdrawn_at` as an optional timestamp.
+Dispatch omits the field on attempts a stop did not withdraw and writes the withdrawal time on attempts it withdrew.
+The bus decoder accepts absence or `null` as no withdrawal.
+See [Agent conversation interface](dispatch-agent-conversations.md) for how the live view uses the protocol.
