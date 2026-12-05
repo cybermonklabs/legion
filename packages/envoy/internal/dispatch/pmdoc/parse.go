@@ -99,6 +99,12 @@ func ParseRendering(markdown string) (*Node, error) {
 	return parseStamped(markdown, readBackBudget())
 }
 
+// ParseRenderingWithStoredIDs reads a stored rendering without minting block IDs.
+// Only IDs written into its Markdown are evidence of a block's identity in that version.
+func ParseRenderingWithStoredIDs(markdown string) (*Node, error) {
+	return parseUnstamped(markdown, fromStart, true, readBackBudget())
+}
+
 // ParseWithSourceStarts parses markdown as Parse does and also answers, for each of the tree's
 // top-level children, the byte offset in markdown where the goldmark block it was converted from
 // starts (startOf): a paragraph's first line, and every other block's recorded position, so a

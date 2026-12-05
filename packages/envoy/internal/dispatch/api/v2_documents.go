@@ -769,7 +769,7 @@ func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	s.writeComment(w, r, owner, v2Body[commentInput](r))
+	s.writeComment(w, r, owner, v2Body[commentInput](r), s.resolveAnchor)
 }
 
 // editArtifactV2 answers POST /api/v2/artifacts/{id}/edits: the edit POST
