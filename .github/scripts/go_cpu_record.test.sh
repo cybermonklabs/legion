@@ -1888,6 +1888,35 @@ read_captured "$overlapping" cpu --by-invocation --run 92101
 check "CPU rows held by both API windows go to the file whose events ran the tests their -test.run names" \
   "$(is "$status:$(pick "invocations: $race" "row_id=$api_cpu" key):$(pick "invocations: $race" "row_id=$stat_cpu" key)" \
     "0:$default_key:$pg_stat")"
+# A binary that stops partway, on a panic or a -timeout kill, runs only the start of its list:
+# here the default file's events ran the first test of the api row's list and no other.
+api_first=$(jq -r '.args[] | select(startswith("-test.run=^(")) | ltrimstr("-test.run=^(") | rtrimstr(")$") |
+  split("|")[0]' "$race_ref/cpu/$api_cpu.json")
+partway="$k/race-overlapping-api-windows-partway"
+cp -R "$overlapping" "$partway"
+art="$partway/artifacts/go-test-events-$race_id"
+k_change "$art/$default_inv.jsonl" --arg test "$api_first" 'select(.Action!="run" or .Test==$test)'
+read_captured "$partway" cpu --by-invocation --run 92101
+check "a CPU row held by both API windows goes to the file that ran only the first test its -test.run names, as a binary that stopped partway" \
+  "$(is "$status:$(pick "invocations: $race" "row_id=$api_cpu" key):$(pick "invocations: $race" "row_id=$stat_cpu" key)" \
+    "0:$default_key:$pg_stat")"
+# Here the pg-stat file starts at the default file's first event, but the default file still ends
+# before the stat row starts, as race_b's two commands ran one after the other: only the api row's
+# start is in both windows. The pg-stat file's events ran one test of the api row's list beside the
+# stat row's own, so only the default file ran no test outside the api row's list.
+one_shared="$k/race-overlapping-api-start-one-test-shared"
+cp -R "$race_b" "$one_shared"
+art="$one_shared/artifacts/go-test-events-$race_id"
+jq -c -s '.[0]' "$art/$default_inv.jsonl" > "$art/overlap"
+cat "$art/$stat_inv.jsonl" >> "$art/overlap"
+mv "$art/overlap" "$art/$stat_inv.jsonl"
+k_runs "$art/$default_inv.jsonl" "$art/cpu/$api_cpu.json"
+k_runs "$art/$stat_inv.jsonl" "$art/cpu/$stat_cpu.json"
+k_change "$art/$stat_inv.jsonl" -s --arg test "$api_first" '.[0], (.[0] | .Action="run" | .Test=$test), .[1:][]'
+read_captured "$one_shared" cpu --by-invocation --run 92101
+check "a CPU row held by both API windows goes to the file that ran only its tests, though the other ran one of them too" \
+  "$(is "$status:$(pick "invocations: $race" "row_id=$api_cpu" key):$(pick "invocations: $race" "row_id=$stat_cpu" key)" \
+    "0:$default_key:$pg_stat")"
 same_tests="$k/race-overlapping-api-windows-same-tests"
 cp -R "$overlapping" "$same_tests"
 art="$same_tests/artifacts/go-test-events-$race_id"

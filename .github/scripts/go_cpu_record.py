@@ -145,11 +145,13 @@ not hold is listed as absent.
 
 `cpu --by-invocation` matches each test and outside row to the top-level events file that names
 its package and contains its start; where two or more such files contain it, to the one whose
-events ran every test the row's `-test.run` names, an anchored `^(A|B|...)$` list. When no file
-matches, only the skip counter's control step can supply a match, and only if no other step shares
-that second. A control key adds the CPU row's class and rank by start; `-test.run` is shown beside
-it. It prints each row's CPU and wall seconds, then disjoint test, outside and control subtotals
-per package and job, with list and run rows apart. Nested rows and the total follow `cpu`.
+events ran at least one of the tests the row's `-test.run` names (an anchored `^(A|B|...)$` list)
+and no other top-level test. Two such files are an ambiguity; where there is none, the row is
+refused, naming that cause. When no file matches, only the skip counter's control step can supply a
+match, and only if no other step shares that second. A control key adds the CPU row's class and
+rank by start; `-test.run` is shown beside it. It prints each row's CPU and wall seconds, then
+disjoint test, outside and control subtotals per package and job, with list and run rows apart.
+Nested rows and the total follow `cpu`.
 A row still ambiguous or unmatched exits 1 and is named. Skipped jobs supply no figures.
 
 `gain` compares `--runs` with `--ref-runs`, one or more runs each. `--spreads` gives one
@@ -1783,6 +1785,22 @@ class InvocationRow:
         return self.cpu_wall_s if self.elapsed_s is None else self.elapsed_s
 
 
+def overlapping_window(where: str, row: dict, hits: list[Invocation], path: str) -> Invocation:
+    """The window whose events ran some of the tests the row's -test.run names and no other."""
+    names = run_names(row["args"])
+    if names is not None:
+        ran = [inv for inv in hits if inv.tests.get(path) and inv.tests[path] <= names]
+        if len(ran) == 1:
+            return ran[0]
+        if not ran:
+            raise MissingEvidence(
+                f"{where}: no overlapping invocation window ran only tests this row's -test.run names: "
+                f"{', '.join(inv.name for inv in hits)}"
+            )
+        hits = ran
+    raise MissingEvidence(f"{where}: multiple invocation windows: {', '.join(inv.name for inv in hits)}")
+
+
 def invocation_rows(
     entry: dict, rows: list[tuple[str, dict]], invocations: list[Invocation], module: str, include_package,
 ) -> list[InvocationRow]:
@@ -1814,13 +1832,7 @@ def invocation_rows(
         path = import_path(module, package)
         hits = [inv for inv in by_package[path] if inv.first_ns <= start * 1000 <= inv.last_ns]
         if len(hits) > 1:
-            # Overlapping windows of one package: keep the one whose events ran every test the
-            # row's -test.run names, when it names them as ^(A|B|...)$.
-            names = run_names(row["args"])
-            ran = [] if names is None else [inv for inv in hits if names <= inv.tests.get(path, set())]
-            if len(ran) != 1:
-                raise MissingEvidence(f"{where}: multiple invocation windows: {', '.join(inv.name for inv in hits)}")
-            hits = ran
+            hits = [overlapping_window(where, row, hits, path)]
         if hits:
             inv = hits[0]
             name, raw_name = inv.name, inv.raw_name
