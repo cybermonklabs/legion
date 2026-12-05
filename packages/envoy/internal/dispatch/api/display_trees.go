@@ -735,10 +735,9 @@ type handoffRead struct {
 // handoffProofField is the body field whose list the card splits into one row per entry.
 const handoffProofField = "proof"
 
-// handoffPointerToken writes a field's name as one reference token of a JSON Pointer (RFC 6901):
-// each `~` as `~0` and each `/` as `~1`, in one pass, so the `~` an escape writes is never escaped
-// again.
-var handoffPointerToken = strings.NewReplacer("~", "~0", "/", "~1")
+// pointerToken writes a name as one reference token of a JSON Pointer (RFC 6901): each `~` as
+// `~0` and each `/` as `~1`, in one pass, so the `~` an escape writes is never escaped again.
+var pointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 
 // shape registers each string of the body with reader, each filling its own key of FieldTrees
 // (shapeHandoffBody).
@@ -762,7 +761,7 @@ func shapeHandoffBody(reader *displayTreeReader, body string, trees *map[string]
 		return
 	}
 	for name, value := range fields {
-		pointer := "/" + handoffPointerToken.Replace(name)
+		pointer := "/" + pointerToken.Replace(name)
 		if name == handoffProofField && len(value) > 0 && value[0] == '[' {
 			var entries []json.RawMessage
 			if json.Unmarshal(value, &entries) == nil {

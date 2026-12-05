@@ -1,0 +1,25 @@
+package api
+
+import (
+	"net/http"
+)
+
+var _ = declareRoute(routeDecl{
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/events/_test/publish",
+	Auth:    authAny,
+	Description: "Test hook: {type, issue?, project?, payload, actor?} appends one event of type, any type of " +
+		"DISPATCH_EVENT_TYPES, through the server's own event write, so the event log and the live feed carry it as " +
+		"any event of that type, and answers {id, seq, type}. It takes exactly one of issue and project, the owner " +
+		"of the event, or neither for priority.updated, user_agent_state.updated and the message events addressed " +
+		"to a session, and a payload its type's contract reads (packages/contracts/schemas/" +
+		"dispatch-event-payloads.schema.json); 400 EVENT_TYPE_INPUT, EVENT_OWNER_INPUT or EVENT_PAYLOAD_INPUT " +
+		"otherwise, and 404 ISSUE_NOT_FOUND or PROJECT_NOT_FOUND for an owner no row holds. It changes no row but " +
+		"the event, its owner's event bookkeeping and the event's display trees.",
+	Handler:    (*server).publishTestEvent,
+	TestHook:   true,
+	WriteClass: scopeDeployment,
+	Shape: routeShape{
+		Status: http.StatusOK, Response: publishTestEventAnswer{}, Request: publishTestEventInput{},
+	},
+})

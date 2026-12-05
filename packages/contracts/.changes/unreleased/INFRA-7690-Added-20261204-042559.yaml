@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Each event type of `DISPATCH_EVENT_TYPES` has a payload contract, `EVENT_PAYLOAD_CONTRACTS`
+  (INFRA-7690): the exact zod schema of its payload (the `Written*` one where a family is read two
+  ways), or, for `project.created` and `project.updated`, the OpenAPI component `Project`.
+  `PayloadOf<T>` names the payload of type `T`. `scripts/gen-go.ts` renders the contracts as one
+  JSON Schema 2020-12 document, `schemas/dispatch-event-payloads.schema.json`, one `$defs` entry per
+  type, and into envoy's `internal/contracts` as `DispatchEventPayloadsSchemaJSON`, which the
+  server's test hook that publishes an event of a given type checks a payload against.
+  `fixtures/event-payloads.json` holds one payload of each type and names where each came from.
+  `WrittenCommentEventPayloadSchema` now declares the four routing fields the server writes on a
+  comment event (`suppress_route`, `suppressed_route`, `suppressed_route_session_id` and
+  `mentions_decide_routes`), each optional, so it reads the comment payloads Dispatch writes.
+  An `ask.resolved` event's payload is `AskResolvedEventPayload`, the output of
+  `AskResolvedEventPayloadSchema`, as every other ask payload is the output of its schema; its
+  `resolution` is that schema's resolution rather than one also typed as the generated
+  `AskResolution`, so the contract type-checks under `exactOptionalPropertyTypes`.
+time: 2026-12-04T04:25:59Z
+custom:
+    Issue: INFRA-7690

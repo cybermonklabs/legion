@@ -1,0 +1,1951 @@
+{
+  "between": "nothing",
+  "first": {
+    "body": [
+      {
+        "id": "66ade894-8034-47b5-b69b-6a51040b8dd0",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "https://github.com/acme/widgets/issues/42",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": true,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:00:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://github.com/acme/widgets/issues/42",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://github.com/acme/widgets/issues/42"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "8105a5d7-666d-40a8-976c-d9ebf73547cf",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 1: see #q1 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:01:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 1: see #q1 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "e6f2052d-2dd3-4d86-ae5e-444b3336e1c6",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 2: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:02:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 2: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "047142ab-70b7-4711-88b1-239e07ddce81",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 3: the fix landed in #6225.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:03:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 3: the fix landed in #6225."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "9934d5ec-3a7b-442e-bc3c-f61c191cdac6",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 4: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:04:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 4: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "d7848311-f690-42e6-be94-0d3210a68817",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 5: see #q2 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": true,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:05:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 5: see #q2 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "ced71c62-eec1-4c7c-9324-20caf89f1f73",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 6: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:06:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 6: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "9a131108-9d00-475f-a760-ce21b3677870",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 7: the fix landed in #6227.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:07:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 7: the fix landed in #6227."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "231ad7bb-afce-4423-b192-a861e96aee0b",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 8: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:08:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 8: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "52a620ee-1c7c-425d-8102-f0452fa1bc8b",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 9: see #q3 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:09:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 9: see #q3 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "da67488d-f94d-49d1-b2fc-574054362293",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 10: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": true,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:10:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 10: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "7d7ca16a-2e98-47af-a270-5148ee83c2a1",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 11: the fix landed in #6229.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:11:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 11: the fix landed in #6229."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "a689bc2c-1f1c-4f8a-9354-660739449bd7",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 12: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:12:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 12: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "dd902e0c-f1a9-4280-94d9-ea107342856b",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 13: see #q1 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:13:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 13: see #q1 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "70bae302-da68-4317-a6ff-87f524540032",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 14: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:14:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 14: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "60515183-5066-4809-9819-a14ceabf47c7",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 15: the fix landed in #6231.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": true,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:15:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 15: the fix landed in #6231."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "47976246-283e-4a28-a0c9-3ab5d966cd51",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 16: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:16:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 16: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "309884df-1dcf-475c-ab97-ee15c1296294",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 17: see #q2 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:17:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 17: see #q2 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "39b39fe3-bd72-4dab-a577-7e305dec6e6b",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 18: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:18:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 18: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "cfbb5bb4-2e1e-438a-b0bd-8c99f9ecdb39",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 19: the fix landed in #6233.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:19:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 19: the fix landed in #6233."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "310c2101-3930-4ea3-bc32-d8894f38da80",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 20: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": true,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:20:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 20: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "7cf06bdd-cd39-464e-b4e1-401108433886",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 21: see #q3 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:21:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 21: see #q3 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "e6d15ae1-7faf-47f4-ac33-a74d3901c041",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 22: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:22:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 22: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "bf20da5f-2a76-45ad-92dc-9a1d73dc663c",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 23: the fix landed in #6235.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:23:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 23: the fix landed in #6235."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      }
+    ],
+    "status": 200
+  },
+  "logins": ["alice", "alice"],
+  "read": "GET /api/v1/issues/SHAPE-1/comments",
+  "second": {
+    "body": [
+      {
+        "id": "66ade894-8034-47b5-b69b-6a51040b8dd0",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "https://github.com/acme/widgets/issues/42",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": true,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:00:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://github.com/acme/widgets/issues/42",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://github.com/acme/widgets/issues/42"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "8105a5d7-666d-40a8-976c-d9ebf73547cf",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 1: see #q1 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:01:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 1: see #q1 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "e6f2052d-2dd3-4d86-ae5e-444b3336e1c6",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 2: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:02:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 2: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "047142ab-70b7-4711-88b1-239e07ddce81",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 3: the fix landed in #6225.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:03:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 3: the fix landed in #6225."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "9934d5ec-3a7b-442e-bc3c-f61c191cdac6",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 4: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:04:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 4: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "d7848311-f690-42e6-be94-0d3210a68817",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 5: see #q2 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": true,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:05:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 5: see #q2 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "ced71c62-eec1-4c7c-9324-20caf89f1f73",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 6: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:06:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 6: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "9a131108-9d00-475f-a760-ce21b3677870",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 7: the fix landed in #6227.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:07:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 7: the fix landed in #6227."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "231ad7bb-afce-4423-b192-a861e96aee0b",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 8: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:08:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 8: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "52a620ee-1c7c-425d-8102-f0452fa1bc8b",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 9: see #q3 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:09:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 9: see #q3 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "da67488d-f94d-49d1-b2fc-574054362293",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 10: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": true,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:10:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 10: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "7d7ca16a-2e98-47af-a270-5148ee83c2a1",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 11: the fix landed in #6229.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:11:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 11: the fix landed in #6229."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "a689bc2c-1f1c-4f8a-9354-660739449bd7",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 12: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:12:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 12: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "dd902e0c-f1a9-4280-94d9-ea107342856b",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 13: see #q1 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:13:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 13: see #q1 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "70bae302-da68-4317-a6ff-87f524540032",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 14: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:14:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 14: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "60515183-5066-4809-9819-a14ceabf47c7",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 15: the fix landed in #6231.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": true,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:15:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 15: the fix landed in #6231."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "47976246-283e-4a28-a0c9-3ab5d966cd51",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 16: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:16:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 16: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "309884df-1dcf-475c-ab97-ee15c1296294",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 17: see #q2 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:17:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 17: see #q2 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "39b39fe3-bd72-4dab-a577-7e305dec6e6b",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 18: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:18:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 18: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "cfbb5bb4-2e1e-438a-b0bd-8c99f9ecdb39",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 19: the fix landed in #6233.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:19:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 19: the fix landed in #6233."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "310c2101-3930-4ea3-bc32-d8894f38da80",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 20: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": true,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:20:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 20: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "7cf06bdd-cd39-464e-b4e1-401108433886",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 21: see #q3 for the decision.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:21:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 21: see #q3 for the decision."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "e6d15ae1-7faf-47f4-ac33-a74d3901c041",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "body": "Note 22: the ledger and the mirror agree on this one.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:22:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 22: the ledger and the mirror agree on this one."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      },
+      {
+        "id": "bf20da5f-2a76-45ad-92dc-9a1d73dc663c",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "author": {
+          "kind": "user",
+          "id": "bob"
+        },
+        "body": "Note 23: the fix landed in #6235.",
+        "anchor": null,
+        "reply_to": null,
+        "answers": null,
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-01-01T01:23:00Z",
+        "mentions": [],
+        "deliveries": [],
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Note 23: the fix landed in #6235."
+                }
+              ]
+            }
+          ]
+        },
+        "reply_block": null
+      }
+    ],
+    "status": 200
+  }
+}

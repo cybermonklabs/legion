@@ -71,6 +71,7 @@ export * from "./dispatch-api-constants";
 export * from "./dispatch-api-core";
 export * from "./dispatch-api-delivery";
 export * from "./dispatch-api-documents";
+export * from "./dispatch-api-event-payload-contracts";
 export * from "./dispatch-api-events";
 export * from "./dispatch-api-graph";
 export * from "./dispatch-api-inbox";

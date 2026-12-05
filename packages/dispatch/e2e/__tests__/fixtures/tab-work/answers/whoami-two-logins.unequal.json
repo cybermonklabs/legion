@@ -1,0 +1,21 @@
+{
+  "between": "nothing: the second is bob's",
+  "first": {
+    "body": {
+      "event_head": "8",
+      "kind": "user",
+      "login": "alice"
+    },
+    "status": 200
+  },
+  "logins": ["alice", "bob"],
+  "read": "GET /auth/whoami",
+  "second": {
+    "body": {
+      "event_head": "8",
+      "kind": "user",
+      "login": "bob"
+    },
+    "status": 200
+  }
+}

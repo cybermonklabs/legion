@@ -53,7 +53,7 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 	}
 	locks := make([]store.Owner, 0, len(owners))
 	for _, owner := range owners {
-		if _, err := eventOwnerKey(owner); err != nil {
+		if _, err := EventOwnerKey(owner); err != nil {
 			return err
 		}
 		if lock, ok := eventOwnerLock(owner); ok {
@@ -186,7 +186,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	if b == nil {
 		return fmt.Errorf("event broker required")
 	}
-	if _, err := eventOwnerKey(e); err != nil {
+	if _, err := EventOwnerKey(e); err != nil {
 		return err
 	}
 	if logins != nil {
@@ -323,7 +323,7 @@ const SessionAccessChannel = "dispatch_session_access_changed"
 // commit.
 const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 
-// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey, and an event naming none
+// EventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey, and an event naming none
 // of them is one of exactly three kinds, each told by its payload: a session-addressed message or
 // viewer state (agentEventSessionID), keyed "agent:<session>"; a priority's write
 // (model.PriorityEventPayload, `priority.updated`), keyed "priority:<id>"; and a group's write
@@ -333,6 +333,9 @@ const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 // project, issue, or artifact of its own) has nothing valid to pass here. See
 // api/settings_delivery.go's putDeliverySettings doc comment for a worked example of a route that
 // checked this directly and deliberately skips appending an event rather than inventing an owner.
+// Append and LockOwners refuse what it refuses, and a writer that takes its event from a caller
+// asks it first, so the refusal names its reason before any transaction opens (api's
+// publishTestEvent).
 //
 // The key of an ownerless event locks nothing: eventOwnerLock names no owner lock for it, so
 // LockOwners takes none and lockEventOwner takes only the transaction id, and QueueAppend's
@@ -341,7 +344,7 @@ const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 // different priorities share no row, so the broker adds no wait between them; they wait on each
 // other only where their own writes do, as a create and a rank move both take the order's
 // allocation lock (prioritystore.RankAt).
-func eventOwnerKey(e model.Event) (string, error) {
+func EventOwnerKey(e model.Event) (string, error) {
 	owners := 0
 	if e.IssueKey != nil {
 		owners++

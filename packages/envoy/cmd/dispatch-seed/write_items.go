@@ -45,6 +45,20 @@ const askQuestionBlock = "b1"
 // every route that lists or reads it.
 func (r *seedRun) writeAsks(ctx context.Context) error {
 	seqs := r.askEventSeqs()
+	hasAskedOf := false
+	for _, ask := range r.plan.asks {
+		if ask.AskedOf != "" {
+			hasAskedOf = true
+			break
+		}
+	}
+	askColumns := "id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, state, answer, resolution, created_at, kind, block_id, block_artifact_id"
+	askParams := "$1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, $9::jsonb, $10::jsonb, $11, 'question', $12, $13"
+	if hasAskedOf {
+		askColumns += ", asked_of, asked_of_by, asked_of_at"
+		askParams += ", $14, $15, $16"
+	}
+	askInsert := "insert into asks (" + askColumns + ") values (" + askParams + ")"
 	// An ask costs a part index as a comment costs a block index, so the asks go in the smaller
 	// batches the indexed items are written in.
 	return r.inBatches(ctx, "asks", len(r.plan.asks), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
@@ -63,7 +77,11 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		owners := make([]store.Owner, 0, to-from)
 		for index := from; index < to; index++ {
 			ask := r.plan.asks[index]
-			nodes = append(nodes, graphstore.AskNode(ask.ID, r.itemProject(ask.Issue, ask.Document), nil, seedAuthor, ask.CreatedAt))
+			author, _, err := r.askAuthor(ask)
+			if err != nil {
+				return fmt.Errorf("ask %s: its author: %w", ask.ID, err)
+			}
+			nodes = append(nodes, graphstore.AskNode(ask.ID, r.itemProject(ask.Issue, ask.Document), nil, author, ask.CreatedAt))
 			if owner := r.askOwner(ask); owner != nil {
 				owners = append(owners, *owner)
 			}
@@ -76,11 +94,18 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		}
 		for index := from; index < to; index++ {
 			ask := r.plan.asks[index]
-			mention := ""
-			if nth := share(index, len(r.plan.asks), r.sizes.AskMentions); nth > 0 {
-				mention = r.plan.mentionText(index%len(mentionKinds), index)
+			author, authorJSON, err := r.askAuthor(ask)
+			if err != nil {
+				return fmt.Errorf("ask %s: its author: %w", ask.ID, err)
 			}
-			question := r.plan.askQuestion(r.random, mention, itemBodyBytes)
+			question := ask.Question
+			if question == "" {
+				mention := ""
+				if nth := share(index, len(r.plan.asks), r.sizes.AskMentions); nth > 0 {
+					mention = r.plan.mentionText(index%len(mentionKinds), index)
+				}
+				question = r.plan.askQuestion(r.random, mention, itemBodyBytes)
+			}
 			options := r.plan.askOptions(r.random, ask.Options)
 			var issueKey, anchor, blockID *string
 			var artifactID, blockArtifact *string
@@ -131,12 +156,19 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				}
 				answerJSON = string(encoded)
 			}
-			if _, err := tx.Exec(ctx, `
-				insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency,
-				                  anchor, state, answer, resolution, created_at, kind, block_id, block_artifact_id)
-				values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, $9::jsonb, $10::jsonb, $11, 'question', $12, $13)
-			`, ask.ID, issueKey, artifactID, seedActor, question, string(optionsJSON), anchor, ask.State,
-				answerJSON, resolution, ask.CreatedAt, blockID, blockArtifact); err != nil {
+			args := []any{ask.ID, issueKey, artifactID, authorJSON, question, string(optionsJSON), anchor, ask.State,
+				answerJSON, resolution, ask.CreatedAt, blockID, blockArtifact}
+			if hasAskedOf {
+				var askedOf, askedOfBy *string
+				var askedOfAt *time.Time
+				if ask.AskedOf != "" {
+					askedOf = &ask.AskedOf
+					askedOfBy = &ask.AskedOfBy
+					askedOfAt = &ask.CreatedAt
+				}
+				args = append(args, askedOf, askedOfBy, askedOfAt)
+			}
+			if _, err := tx.Exec(ctx, askInsert, args...); err != nil {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)
 			}
 			mentions.add(ask.ID, text.Refs(text.ExtractAt(question, seedOrigins)), ask.CreatedAt)
@@ -154,7 +186,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				ArtifactID:      artifactID,
 				BlockID:         blockID,
 				BlockArtifactID: blockArtifact,
-				Author:          seedAuthor,
+				Author:          author,
 				Kind:            "question",
 				Question:        question,
 				Options:         options,
@@ -179,9 +211,17 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			// The event is owned by the ask's own owner and dated at the ask, as one appended
 			// with the ask is, and it is published (`notify` false, `published_at` set) like
 			// every other event the seed writes.
+			eventID := ask.EventID
+			if eventID == 0 {
+				eventID = r.askEventIDBase() + int64(index) + 1
+			}
+			eventSeq := ask.EventSeq
+			if eventSeq == 0 {
+				eventSeq = seqs[index]
+			}
 			opened = append(opened, []any{
-				r.askEventIDBase() + int64(index) + 1, issueKey, artifactID, nil, seqs[index],
-				"ask.opened", seedActor, payload, false, ask.CreatedAt, ask.CreatedAt,
+				eventID, issueKey, artifactID, nil, eventSeq,
+				"ask.opened", authorJSON, payload, false, ask.CreatedAt, ask.CreatedAt,
 			})
 		}
 		if err := writeFollowerNodes(ctx, tx, followerNodes); err != nil {
@@ -196,6 +236,35 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		}
 		return mentions.write(ctx, tx)
 	})
+}
+
+// askAuthor is who opened ask, as the model reads the actor and as its row and its opening event
+// hold it: the actor a --counts shape names (askPlan.Author), or the seed's, which the default
+// data set's rows hold as seedActor.
+func (r *seedRun) askAuthor(ask askPlan) (model.Actor, string, error) {
+	if ask.Author == nil {
+		return seedAuthor, seedActor, nil
+	}
+	encoded, err := r.actorJSON(*ask.Author)
+	return *ask.Author, encoded, err
+}
+
+// actorJSON is actor as the model encodes it: the value an author or created_by column holds,
+// which is the made_by its row's node holds, encoded once for the run (seedRun.actorJSONs).
+func (r *seedRun) actorJSON(actor model.Actor) (string, error) {
+	key := [2]string{actor.Kind, actor.ID}
+	if encoded, ok := r.actorJSONs[key]; ok {
+		return encoded, nil
+	}
+	encoded, err := json.Marshal(actor)
+	if err != nil {
+		return "", fmt.Errorf("encode %s: %w", actor.ID, err)
+	}
+	if r.actorJSONs == nil {
+		r.actorJSONs = map[[2]string]string{}
+	}
+	r.actorJSONs[key] = string(encoded)
+	return string(encoded), nil
 }
 
 // itemProject is the project of an item of the plan: its issue's, or its document's where it
@@ -346,15 +415,18 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 	columns += ", node_kind, node_address"
 	parameters += fmt.Sprintf(", $%d, $%d", next, next+1)
 	insert := "insert into comments (" + columns + ") values (" + parameters + ")"
-	author, err := json.Marshal(seedAuthor)
-	if err != nil {
-		return fmt.Errorf("encode the comments' author: %w", err)
-	}
 	// AuthorFacts states nothing of an author that names nobody, so a comment of such an author
-	// would name an author on its row and hold no authored_by. The seed refuses that author once,
-	// before its first batch, and commentStoreWrite relies on it.
-	if _, _, ok := graphstore.AuthorOf(seedAuthor); !ok {
-		return fmt.Errorf("the seed's author %s names nobody the store can name", seedAuthor.ID)
+	// would name an author on its row and hold no authored_by. The seed refuses each comment whose
+	// author names nobody, and encodes each comment's author, before its first batch, and
+	// commentStoreWrite relies on the refusal.
+	for _, comment := range r.plan.comments {
+		actor := commentAuthor(comment)
+		if _, _, ok := graphstore.AuthorOf(actor); !ok {
+			return fmt.Errorf("comment %s: its author %s names nobody the store can name", comment.ID, actor.ID)
+		}
+		if _, err := r.actorJSON(actor); err != nil {
+			return fmt.Errorf("comment %s: its author: %w", comment.ID, err)
+		}
 	}
 	return r.inBatches(ctx, "comments", len(r.plan.comments), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		// The nodes the batch's rows project, their author's node, and what each of them
@@ -369,11 +441,14 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		mentions := newMentionRows("comment")
 		for index := from; index < to; index++ {
 			comment := r.plan.comments[index]
-			mention := ""
-			if comment.MentionTo >= 0 {
-				mention = r.plan.mentionText(comment.MentionTo, comment.MentionNth)
+			body := comment.Body
+			if body == "" {
+				mention := ""
+				if comment.MentionTo >= 0 {
+					mention = r.plan.mentionText(comment.MentionTo, comment.MentionNth)
+				}
+				body = r.plan.itemBody(r.random, comment.Blocks, mention, itemBodyBytes)
 			}
-			body := r.plan.itemBody(r.random, comment.Blocks, mention, itemBodyBytes)
 			var issueKey, artifactID, anchor, repliesTo, askID *string
 			var editedAt any
 			if comment.Issue >= 0 {
@@ -413,6 +488,11 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if comment.Edited {
 				editedAt = comment.CreatedAt.Add(time.Hour)
 			}
+			actor := commentAuthor(comment)
+			author, err := r.actorJSON(actor)
+			if err != nil {
+				return fmt.Errorf("comment %s: its author: %w", comment.ID, err)
+			}
 			arguments := []any{comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
 				comment.CreatedAt, askID, repliesTo, editedAt}
 			if hasAnswers {
@@ -436,7 +516,12 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if comment.Edited {
 				at = comment.CreatedAt.Add(time.Hour)
 			}
-			located := text.ExtractAt(body, seedOrigins)
+			var located []text.Located
+			if comment.ResolveMentions {
+				located = refs.NewReader(ctx, tx, actor, "comment", comment.ID, seedOrigins).Mentions(body)
+			} else {
+				located = text.ExtractAt(body, seedOrigins)
+			}
 			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins, at,
 				located, nil); err != nil {
 				return fmt.Errorf("index comment %s: %w", comment.ID, err)
@@ -467,29 +552,32 @@ func (r *seedRun) commentsCarryAnswers(ctx context.Context) (bool, error) {
 }
 
 // commentStoreWrite is what the comments from..to are in the node and tuple store: each
-// comment's node - project-visible, live, made by the seed's author at the row's own time - and
-// the artifact the comment is anchored to and the artifact that owns it, each stated only where
-// the comment has one (graphstore.CommentFacts), and who wrote the comment. The node write states
-// the two base attributes every node carries (graphstore.Write). All of it is drawn from the plan
-// alone, so the batch can state it before it writes a row.
+// comment's node - project-visible, live, made by the comment's author (commentAuthor) at the
+// row's own time - and the artifact the comment is anchored to and the artifact that owns it, each
+// stated only where the comment has one (graphstore.CommentFacts), and who wrote the comment. The
+// node write states the two base attributes every node carries (graphstore.Write). All of it is
+// drawn from the plan alone, so the batch can state it before it writes a row.
 //
 // Who wrote a comment is what graphstore.AuthorFacts states of it, which is what
 // graphstore.QueueAuthored writes for a comment of the server's: the comment's authored_by tuple
-// and the aliases the server proved of its author go among the comment's own tuples, and the
+// and the aliases the server proved of its author go among the comment's own tuples, and each
 // author's node goes among the batch's nodes once, as AuthorFacts makes it for the batch's first
-// comment. The batch's one graphstore.Write then takes every node row before it appends a tuple,
-// which is the store's lock order. Every batch writes the author's node again, so it restates the
-// author (graphstore.Node's Restates), as the backfill's comment write does: no comment owns its
-// author's state or visibility, so a later batch keeps the ones the store holds, and only the
-// first batch makes the author's node, at the time of the first comment the seed writes, as
-// QueueAuthored makes it at the first comment that names it. writeComments refused an author that
-// names nobody before its first batch, so every comment here names one.
+// comment by that author. The batch's one graphstore.Write then takes every node row before it
+// appends a tuple, which is the store's lock order. Every batch writes the node of each author of
+// its comments again, so it restates the author (graphstore.Node's Restates), as the backfill's
+// comment write does: no comment owns its author's state or visibility, so a later batch keeps the
+// ones the store holds, and only the first batch that holds a comment by an author makes that
+// author's node, at the time of the author's first comment the seed writes, as QueueAuthored
+// makes it at the first comment that names them. writeComments refused every comment whose
+// author names nobody before its first batch, so every comment here names one.
 func (r *seedRun) commentStoreWrite(from, to int) ([]graphstore.Node, []graphstore.Tuple) {
 	nodes := make([]graphstore.Node, 0, to-from+1)
 	tuples := make([]graphstore.Tuple, 0, 3*(to-from))
 	var authors []graphstore.Node
+	seenAuthors := map[string]bool{}
 	for index := from; index < to; index++ {
 		comment := r.plan.comments[index]
+		actor := commentAuthor(comment)
 		// A seeded comment is anchored only to the document it belongs to, which is the
 		// document whose address its row's artifact_id names.
 		anchor, owner := "", ""
@@ -500,12 +588,13 @@ func (r *seedRun) commentStoreWrite(from, to int) ([]graphstore.Node, []graphsto
 			}
 		}
 		var node graphstore.Node
-		node, tuples = graphstore.CommentFacts(tuples, comment.ID, seedAuthor, comment.CreatedAt, graphstore.NoEvent, anchor, owner,
+		node, tuples = graphstore.CommentFacts(tuples, comment.ID, actor, comment.CreatedAt, graphstore.NoEvent, anchor, owner,
 			r.itemProject(comment.Issue, comment.Document), nil)
 		nodes = append(nodes, node)
-		made, facts, _ := graphstore.AuthorFacts(graphstore.KindComment, comment.ID, seedAuthor, comment.CreatedAt, graphstore.NoEvent)
-		if index == from {
-			authors = made
+		made, facts, _ := graphstore.AuthorFacts(graphstore.KindComment, comment.ID, actor, comment.CreatedAt, graphstore.NoEvent)
+		if !seenAuthors[actor.ID] {
+			seenAuthors[actor.ID] = true
+			authors = append(authors, made...)
 		}
 		tuples = append(tuples, facts...)
 	}
@@ -514,6 +603,15 @@ func (r *seedRun) commentStoreWrite(from, to int) ([]graphstore.Node, []graphsto
 	}
 	nodes = append(nodes, authors...)
 	return nodes, tuples
+}
+
+// commentAuthor is who wrote comment: the actor a --counts shape names (commentPlan.Author), or
+// the seed's.
+func commentAuthor(comment commentPlan) model.Actor {
+	if comment.Author != nil {
+		return *comment.Author
+	}
+	return seedAuthor
 }
 
 // writeMessages writes the issue threads and indexes each message's blocks. Every fiftieth

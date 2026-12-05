@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Under `DISPATCH_TEST_HOOKS=1`, `POST /api/v1/events/_test/publish` and its `/api/v2` form
+  `POST /api/v2/_test/events/publish` take `{type, issue?, project?, payload, actor?}` and append
+  one event of any type of `DISPATCH_EVENT_TYPES` through the server's own event write, so the event
+  log and the live feed carry it as any event of that type, and answer `{id, seq, type}`
+  (INFRA-7690). The event takes exactly one of `issue` and `project`, or neither for
+  `priority.updated`, `user_agent_state.updated` and the message events addressed to a session, and
+  a payload that its type's contract reads (`contracts.DispatchEventPayloadsSchemaJSON`). A type
+  outside the list is `400 EVENT_TYPE_INPUT`, an owner the type does not take
+  `400 EVENT_OWNER_INPUT`, a payload the contract does not read `400 EVENT_PAYLOAD_INPUT`, naming
+  the first place that fails, and an owner that does not exist `404 ISSUE_NOT_FOUND` or
+  `404 PROJECT_NOT_FOUND`. It changes no row but the event, the owner's event bookkeeping (an
+  issue's `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, a project's `last_seq`
+  alone) and the event's display trees. Not mounted otherwise. `dispatch-seed --counts <file>`
+  seeds one named shape of the web app's measure (the resolved counts that `bun run shapes:counts`
+  writes) in place of the default data set, and `--subjects <file>` writes the rows the shape names
+  for the measure to open its pages.
+time: 2026-12-04T05:12:33Z
+custom:
+    Issue: INFRA-7690

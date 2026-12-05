@@ -14,7 +14,7 @@
 //
 // Like putDeliverySettings, these write no event. The write belongs to
 // the deployment, so there is no project whose event it would be, and events/broker.go's
-// eventOwnerKey refuses an ownerless event; the row's own created_by and updated_at are the
+// EventOwnerKey refuses an ownerless event; the row's own created_by and updated_at are the
 // record of who set it and when.
 package api
 

@@ -37,6 +37,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
+import { armsStopListener } from "../scripts/signal-ignores";
 import { type StackBus, stackBus } from "./harness-bus";
 import type { HarnessListener } from "./harness-listeners";
 import {
@@ -49,7 +50,6 @@ import { isDispatchProcess } from "./harness-processes";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
 import { controlPortVariable } from "./process-control";
-import { armsStopListener } from "./signal-ignores";
 
 /** What this module's own lines are prefixed with, as every starter in `e2e/` names itself. */
 const named = "e2e/harness-pool.ts";
@@ -158,7 +158,7 @@ const terminateGraceMs = 15_000;
  *  Neither listener is armed for a signal this process was started with ignored, as `nohup`
  *  ignores SIGHUP: a listener would end the run on the signal it was started to outlive, since
  *  taking one off brings back the default action, not the ignore. Where that cannot be read, no
- *  SIGHUP or SIGQUIT listener is armed either (`armsStopListener`, e2e/signal-ignores.ts). */
+ *  SIGHUP or SIGQUIT listener is armed either (`armsStopListener`, scripts/signal-ignores.ts). */
 let onInterrupt: (() => void) | undefined;
 let onTerminate: ((signal: TerminatingSignal) => void) | undefined;
 
