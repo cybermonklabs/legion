@@ -27,17 +27,47 @@ import (
 // has read the narrowed subjects, answers such a send 200 and hands it to whoever is subscribed
 // at that instant over core NATS, where nothing stores it.
 //
-// The listener in the image reads the deployed subjects every 60 s (streamSubjectsRefresh in
-// internal/bus), so the test waits for that read by its effect: a send before it takes JetStream,
-// and no stream answers it, which is a 503 that does not name the refusal.
+// The test creates the stream and narrows it as the quiesce does before the listener starts, so
+// the listener's first read of the deployed subjects, at its start, is the narrowed list: the
+// narrowing stamps the frozen generation (bustest.NarrowStream), and a start leaves a stream of a
+// higher generation than its own as it is. So the first send after the listener is healthy is
+// refused, and the test waits for no later read. The listener's read of the subjects every 60 s
+// while it runs (streamSubjectsRefresh in internal/bus), and a narrowing it reads only then, are
+// cmd/listener's TestASendWhileTheDeployedStreamLacksTheAgentSubjectAnswers503AndStoresNothing
+// (subject_not_deployed_routes_test.go), on a refresh it sets short.
 func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
+	// Not parallel: it observes a 500 ms wall-clock quiet window to confirm no stray message reaches core NATS.
 	const (
 		target = "ses_smoke_not_deployed"
 		sender = "ses_smoke_not_deployed_sender"
 	)
-	natsC, baseURL := startSmokeStack(t)
+	image := smokeImage(t)
+	net, natsC := startSmokeNATS(t)
 	ctx := context.Background()
+	natsURL, err := natsC.ConnectionString(ctx)
+	if err != nil {
+		t.Fatalf("read the NATS container's address: %v", err)
+	}
 
+	// The stream's owner, as a listener or Dispatch is, creates the stream, narrows it and closes
+	// before the listener starts, so no keeper of its own runs beside the listener's. Its
+	// environment allows a NATS that is not this machine's, since the container's address names
+	// the Docker host, which need not be this machine, and it names no credential and no proxy:
+	// the container's server takes any client, and nothing of the process environment reaches it.
+	owner, err := bus.ConnectOwningStream([]string{natsURL}, bus.WithReplicas(1),
+		bus.WithEnvironment(func(name string) (string, bool) {
+			if name == bus.AllowRemoteEnvVar {
+				return "1", true
+			}
+			return "", false
+		}))
+	if err != nil {
+		t.Fatalf("create the stream as its owner: %v", err)
+	}
+	bustest.NarrowStream(t, owner.JS(), nil)
+	bustest.Close(t, owner)
+
+	baseURL := startSmokeListener(t, net, image)
 	register, err := apiRequest(http.MethodPost, baseURL+"/v1/interests/subscribe",
 		`{"session_id":"`+target+`","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"smoke"}}`)
 	if err != nil {
@@ -48,10 +78,6 @@ func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 		t.Fatalf("register %s: status %d", target, register.StatusCode)
 	}
 
-	natsURL, err := natsC.ConnectionString(ctx)
-	if err != nil {
-		t.Fatalf("read the NATS container's address: %v", err)
-	}
 	conn, err := natsgo.Connect(natsURL, natsgo.Timeout(5*time.Second))
 	if err != nil {
 		t.Fatalf("connect to NATS: %v", err)
@@ -61,7 +87,6 @@ func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	bustest.NarrowStream(t, js, nil)
 
 	type answer struct {
 		status int
@@ -90,33 +115,24 @@ func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 		return a.status == http.StatusServiceUnavailable && strings.Contains(a.error, bus.ErrSubjectNotDeployed.Error())
 	}
 
-	// Step 1: send once a second until the listener has read the narrowing, for at most 90 s.
-	deadline := time.Now().Add(90 * time.Second)
-	for {
-		a := send()
-		if a.status == http.StatusOK {
-			t.Fatalf("a send while the stream lacks the agent subject was answered 200: %s", a.body)
-		}
-		if refused(a) {
-			// The refusal opens with the prefix envoy-client reads as a message nothing stored,
-			// never with "the message bus did not answer": the bus was never asked.
-			if !strings.HasPrefix(a.error, contracts.MessageNotSentPrefix+": ") {
-				t.Fatalf("the refusal reads %q, want it to open with %q", a.error, contracts.MessageNotSentPrefix+": ")
-			}
-			break
-		}
-		if a.status != http.StatusServiceUnavailable {
-			t.Fatalf("a send while the stream lacks the agent subject: status %d, want 503: %s", a.status, a.body)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no send in 90 s was refused naming %q; the last answer: %d %s", bus.ErrSubjectNotDeployed, a.status, a.body)
-		}
-		time.Sleep(time.Second)
+	// Step 1: the first send is refused. The listener read the narrowed subjects at its start, so
+	// any other answer fails the test, and nothing sends again: a 200 is an old image's core
+	// publish, and a 503 that does not name the refusal is a send the listener took to JetStream.
+	a := send()
+	if a.status == http.StatusOK {
+		t.Fatalf("a send while the stream lacks the agent subject was answered 200: %s", a.body)
+	}
+	if !refused(a) {
+		t.Fatalf("a send while the stream lacks the agent subject: status %d, want the 503 naming %q: %s", a.status, bus.ErrSubjectNotDeployed, a.body)
+	}
+	// The refusal opens with the prefix envoy-client reads as a message nothing stored, never with
+	// "the message bus did not answer": the bus was never asked.
+	if !strings.HasPrefix(a.error, contracts.MessageNotSentPrefix+": ") {
+		t.Fatalf("the refusal reads %q, want it to open with %q", a.error, contracts.MessageNotSentPrefix+": ")
 	}
 
 	// Step 2: only now a core subscriber of every notification topic, and the stream's last
-	// sequence as the baseline. One held from the start would be handed the JetStream publishes of
-	// step 1's earlier sends, which the listener made before its read.
+	// sequence as the baseline, so that step 3 reads what its own send does and nothing before it.
 	received, err := conn.SubscribeSync(bus.NotificationTopicPrefix + ">")
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
