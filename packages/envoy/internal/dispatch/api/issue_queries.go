@@ -2013,6 +2013,12 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // updated_at. The recursive walk uses `union` with parentDepthCap, so it terminates even if a
 // raced reparent ever commits a cycle. scanIssueChildren decodes its rows.
 //
+// Keep `offset 0` in the recursive `lateral`: it stops Postgres from flattening the lookup
+// into a join with the work table. In the unanalyzed fixture with `fillfactor = 80`, the
+// flattened plan used a hash join and read issues through a bitmap index scan with no index
+// condition. The fence keeps the lookup parameterized by `s.key`, so `issues_parent_key` can
+// find that parent's children directly.
+//
 // The walk reads each subtree issue's row already, so it carries that row's status and
 // updated_at and the rollup counts them where it stands. Joining the walk's keys back to issues
 // instead read the whole table: the planner has no estimate of a recursive CTE's size, so it
@@ -2035,7 +2041,12 @@ var issueChildrenStatement = `
 			select key as root, key, 1 as depth, status, updated_at from issues where parent_key = $1
 			union
 			select s.root, i.key, s.depth + 1, i.status, i.updated_at
-			from issues i join subtree s on i.parent_key = s.key
+			from subtree s
+			join lateral (
+				select key, status, updated_at
+				from issues where parent_key = s.key
+				offset 0
+			) i on true
 			where s.depth < ` + parentDepthCapSQL + `
 		), rollup as (
 			select s.root,

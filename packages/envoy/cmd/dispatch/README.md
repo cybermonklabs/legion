@@ -1545,6 +1545,7 @@ The test skips when the URL is unset, and refuses other URLs, connection fallbac
 It does not migrate, truncate, seed, or drop a database.
 It does create test login state, answer two seeded asks, post two comments, and store a Send and its first delivery attempt, so discard the clone after the run, including after a failure.
 Use a fresh clone for each run; do not run this test concurrently against one clone.
+Run the trace by itself when measuring latency so other tests do not compete for CPU and PostgreSQL resources.
 
 The test uses the lower median nonempty and busiest public, open subjects, counting every row the unpaged comment and ask reads return.
 It runs the reads before the writes, with display trees on cookie requests, and traces one Send to a seeded session through a fake listener.
