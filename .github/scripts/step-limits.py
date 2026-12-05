@@ -47,10 +47,12 @@ The reading:
       at least 1, and stays far below GitHub's 500,000 nodes. Each further page of a run's check
       runs, in pages of its first page's size, and of a check run's steps is read, 15 pages a query.
       Each run is read once.
-    Definitions: the `.github/workflows` tree entries at each kept run's head_sha, 50 heads a query,
-      then each distinct blob once by its oid, 25 blobs a query (1 point each): the run's file and
-      each file it calls, through every level, and .github/e2e-scripts.json at each head of an
-      e2e.yaml run.
+    Definitions: the `.github/workflows` tree entries at each kept run's revision, 50 revisions a
+      query, then each distinct blob once by its oid, 25 blobs a query (1 point each): the run's file
+      and each file it calls, through every level, and .github/e2e-scripts.json at each revision of
+      an e2e.yaml run. A run's revision is the commit whose files it ran: the one sha its run
+      object's `referenced_workflows` name, a pull_request run's merge commit (refs/pull/<n>/merge),
+      else its head_sha (run_revision). A revision GitHub no longer serves is gone, never replaced.
     Budgets: the REST core budget and the GraphQL budget are shared with every Legion implementer
       and merger. Before each call, while that budget is below half of its limit (both read from the
       answers' X-RateLimit headers or the query's rateLimit, never a constant), `read` waits until it
@@ -91,15 +93,15 @@ The reading:
                            and its "unread" reasons, and the runs "listed", "skipped", "kept",
                            "read", "gone", with their "check_runs" and "steps"; "runs": each kept
                            run by id, its listing fields (node_id, file, event, status,
-                           conclusion, created_at, run_attempt, head_sha) and "steps" (read, gone
-                           or unread); "heads": per head_sha the "workflows" its runs reach (name
-                           to blob oid), "e2e_scripts", "missing" (named but not in the tree),
-                           "gone"; "blobs": each blob oid to the answer file that holds its text,
-                           at data.repository.b<oid>.text.
+                           conclusion, created_at, run_attempt, head_sha, revision) and "steps"
+                           (read, gone or unread); "heads": per revision the "workflows" its runs
+                           reach (name to blob oid), "e2e_scripts", "missing" (named but not in
+                           the tree), "gone"; "blobs": each blob oid to the answer file that
+                           holds its text, at data.repository.b<oid>.text.
 
 What a reading's cache gives, read from the cache alone (but for job logs):
   The join: each run of a reading whose steps were read, each of its check runs resolved by name
-      to its leaf job in the files at the run's head: one " / " for each workflow call, followed
+      to its leaf job in the files of the run's revision: one " / " for each workflow call, followed
       through the calling job of each file; the leg is the matrix entry whose rendering of the
       job's name (its `name:`, or the job id and the leg's values in brackets) is the name's last
       part. A re-run's copies of a job (one name, started_at and completed_at) count once. The
@@ -107,7 +109,8 @@ What a reading's cache gives, read from the cache alone (but for job logs):
       Complete job) are left out, and the others are paired in order with the leaf job's steps,
       each pair agreeing by display name (each ${{ … }} as any text); a pair that disagrees is an
       unmatched record, printed and counted, and never read as "no successful run". A step's key
-      at a revision is its key at the head where the head has that key, else the ALIASES row's;
+      at a revision is its key at the head where the head has that key, else the ALIASES row's,
+      found by its identity or, for a named step whose commands changed, by its display name;
       a frozen install whose key the head lacks then is the head's step whose key differs from
       it in the B of `install-frozen-bun.sh <B>` alone, so a new B makes no new step.
       A successful run is a step whose conclusion is success, in a job of any conclusion; for a
@@ -131,16 +134,22 @@ What a reading's cache gives, read from the cache alone (but for job logs):
       installs in the 7-day reading (each through ALIASES), rounded up to 5 s, or 90 s where it
       has none; FROZEN_BUN_KEPT's two sites keep #6900's B. A continue-on-error install's sample
       counts when its log keeps it, those logs read longest first down to the 99th percentile.
+      Three kinds of step with no successful run in the 7 days read no 30 days, which could give
+      them none: a second path (its `if:` a guard's `cut == 'true'`), which runs only after a cut;
+      a step of a file the reading's revisions hold that none of them holds (new); and one whose
+      log showed a failure in each run the API called a success. Each takes ceil(bound / 60) where
+      it bounds its attempts (its bounds alone: the other work needs a run), else the step-kind
+      rule, and is named by its kind.
       After the rows, `#` lines: the B of each frozen install's site (`# frozen-bun B`), with its
       99th percentile, its installs and how many of them took longer than B; the named steps
-      (clamped, 30-day, step-kind, same-command, 5-minute, bounded), each log sample dropped or
-      unknown, each identity with runs but no head step in a job whose steps have none (the rows
-      ALIASES may lack), each unread file, the 30-day read each file needs, the unmatched records
-      and unresolved jobs of each reading, and the counts. A row is `unread`, `pending` (its
-      30-day read) or `unmatched` (a step with no successful run that unmatched records of any
-      reading name, a frozen install's included) until it can be computed, and limits exits 1
-      while any is, or while any file of the reading is unread; 2 where the cache holds no such
-      reading.
+      (clamped, 30-day, step-kind, same-command, 5-minute, after-a-cut, new-step, dropped-by-logs,
+      bounded), each log sample dropped or unknown, each identity with runs but no head step in a
+      job whose steps have none (the rows ALIASES may lack), each unread file, the 30-day read each
+      file needs, the unmatched records, unresolved jobs and refused runs of each reading, and the
+      counts. A row is `unread`, `pending` (its 30-day read) or `unmatched` (a step with no
+      successful run that unmatched records of any reading name, a frozen install's included, but
+      for those three kinds) until it can be computed, and limits exits 1 while any is, or while
+      any file of the reading is unread; 2 where the cache holds no such reading.
   audit --start <t> --end <t> --cache <dir>
       The reader of c-setup-production: reads the runs of [start, end) as `read --files ci.yaml`
       does (or takes that reading from the cache), and prints each `in` step at the head of the
@@ -456,7 +465,7 @@ FROZEN_BUN_KEPT: dict[tuple[str, str], int] = {
     ("dispatch-browser.yaml", "dashboard"): 105,
 }
 # The B in a frozen install's run text, which makes no new step: an install whose B changed is its site's step at the
-# head (_frozen_sites).
+# head (HeadSteps).
 _FROZEN_B_RE = re.compile(r"(\binstall-frozen-bun\.sh[\"']?\s+)\d+\b")
 
 _INSTALL_FROZEN_BUN_CMD_RE = re.compile(
@@ -1102,6 +1111,7 @@ class StepRecord:
     bound: BoundSpec | None = None
     uses: str = ""  # the step's `uses`, for the reading's step kind and same-command rules
     run: str = ""  # the step's `run` text, for the same
+    after_cut: bool = False  # a second path: it runs only on a guard's `cut == 'true'` (pairs), after a cut
 
 
 _JS_FETCH_RE = re.compile(r"\bfetch\(")
@@ -1340,6 +1350,7 @@ def inventory_steps(root: Path) -> list[StepRecord]:
                         bound=bound,
                         uses=uses,
                         run=run,
+                        after_cut=bool(_CUT_IF_RE.match(_condition(step))),
                     )
                 )
     return records
@@ -2144,6 +2155,26 @@ def _calls_in_text(text: str | None) -> list[str] | None:
     return _local_calls(doc) if isinstance(doc, dict) else None
 
 
+def run_revision(run: dict[str, Any]) -> str | None:
+    """The commit whose workflow files a run ran: the one sha every entry of its `referenced_workflows` in this
+    repository names, else its head_sha; None where those entries name more than one. A pull_request run (and a
+    pull_request_review one) runs the files of its merge commit, `refs/pull/<n>/merge`, not those at its head_sha:
+    run 46801611985 of ci.yaml, head f96db88a3e, ran ci-job-*.yaml at 959b95fd7f. The entries name it where the run
+    calls a reusable workflow; a run that calls none names nothing, and its head_sha is all the run object gives."""
+    local = f"{REPO_OWNER}/{REPO_NAME}/"
+    shas = {str(e.get("sha") or "") for e in run.get("referenced_workflows") or []
+            if isinstance(e, dict) and str(e.get("path") or "").startswith(local)}
+    if len(shas) > 1:
+        return None
+    return shas.pop() if shas else run.get("head_sha")
+
+
+def _run_files(run: dict[str, Any]) -> str | None:
+    """The commit whose files a run of a reading ran: the `revision` its listing kept (run_revision), else, in a
+    reading kept before a run carried one, its head_sha. None for a run whose referenced workflows name two."""
+    return run["revision"] if "revision" in run else run.get("head_sha")
+
+
 class Unread(Exception):
     """A call left unanswered after its tries (transient), or refused with a 4xx that is no rate limit."""
 
@@ -2689,7 +2720,7 @@ class Reading:
                     "id": run_id, "node_id": r.get("node_id"), "file": f.name, "path": r.get("path"),
                     "event": r.get("event"), "status": r.get("status"), "conclusion": r.get("conclusion"),
                     "created_at": r.get("created_at"), "run_attempt": r.get("run_attempt"),
-                    "head_sha": r.get("head_sha"), "head_branch": r.get("head_branch"),
+                    "head_sha": r.get("head_sha"), "head_branch": r.get("head_branch"), "revision": run_revision(r),
                 }
 
     # -- steps -------------------------------------------------------------------------------------------------
@@ -2990,10 +3021,12 @@ class Reading:
         return nodes, names, failed
 
     def read_definitions(self) -> None:
-        """The workflow files at each kept run's head: the run's file and each file it calls, through every level,
-        and .github/e2e-scripts.json at each head of an e2e.yaml run, each blob read once by its oid."""
+        """The workflow files at each kept run's revision (_run_files: a pull_request run's merge commit, else its
+        head): the run's file and each file it calls, through every level, and .github/e2e-scripts.json at each
+        revision of an e2e.yaml run, each blob read once by its oid. A revision GitHub no longer serves is gone, and the
+        runs of it stay unresolved, never read at another commit."""
         runs = [self.runs[i] for f in self.tops() for i in f.runs]
-        heads = sorted({r["head_sha"] for r in runs if _SHA_RE.match(r.get("head_sha") or "")})
+        heads = sorted({_run_files(r) for r in runs if _SHA_RE.match(_run_files(r) or "")})
         nodes, _, failed_heads = self._objects("tree", "heads", heads, HEADS_PER_QUERY, _tree_query, "h")
         trees: dict[str, dict[str, Any]] = {}
         for head in heads:
@@ -3017,7 +3050,7 @@ class Reading:
                 calls_of[oid] = _calls_in_text((node or {}).get("text"))
                 self.blobs[oid] = names[oid]
 
-        level = {(r["head_sha"], r["file"], r["file"]) for r in runs if r.get("head_sha") in trees}
+        level = {(_run_files(r), r["file"], r["file"]) for r in runs if _run_files(r) in trees}
         seen: set[tuple[str, str, str]] = set()
         while level:
             level -= seen
@@ -3038,7 +3071,7 @@ class Reading:
                 for called in calls_of.get(oid) or []:
                     after.add((head, top, called))
             level = after
-        e2e_heads = sorted({r["head_sha"] for r in runs if r["file"] == "e2e.yaml" and r.get("head_sha") in trees})
+        e2e_heads = sorted({_run_files(r) for r in runs if r["file"] == "e2e.yaml" and _run_files(r) in trees})
         for head in e2e_heads:
             self.heads[head]["e2e_scripts"] = trees[head]["e2e"]
         blobs({trees[head]["e2e"] for head in e2e_heads if trees[head]["e2e"]})
@@ -3047,7 +3080,7 @@ class Reading:
             if oid in failed_blobs:
                 self._unread(self.files["e2e.yaml"], f".github/e2e-scripts.json at {head}: {failed_blobs[oid]}")
         for f in self.tops():
-            lost = sorted({self.runs[i]["head_sha"] for i in f.runs} & failed_heads.keys())
+            lost = sorted({_run_files(self.runs[i]) for i in f.runs} & failed_heads.keys())
             if lost:
                 self._unread(f, f"the workflow files at {len(lost):,} heads: {failed_heads[lost[0]]}")
         reached = sum(len(h["workflows"]) for h in self.heads.values())
@@ -3224,8 +3257,22 @@ _FROZEN_INSTALL_JOBS: tuple[tuple[str, str], ...] = (
 
 # ALIASES: an identity a step had in the window, mapped to the head's identity of the same step, with the reason it
 # changed: (leaf file, job id, the identity in the window, the identity at the head, the reason). The ordinal stays.
-# A step's samples under its old identity count as the head step's. For each head step with no successful run,
-# `limits` prints the identities of its job that have samples but no step at the head: the rows this table may lack.
+# A step's samples under its old identity count as the head step's. A row whose two identities are `name:` and the
+# step's display name (_by_name) maps the step of that name in its job, at any revision whose key the head lacks, to
+# the head's step of that name: a named step whose commands changed, in as many versions as the window holds. For
+# each head step with no successful run, `limits` prints the identities of its job that have samples but no step at
+# the head: the rows this table may lack.
+_NAMED = "name:"
+
+
+def _by_name(file: str, job: str, display: str, why: str) -> tuple[str, str, str, str, str]:
+    """An ALIASES row for a step that kept its display name while its commands changed."""
+    return (file, job, _NAMED + display, _NAMED + display, why)
+
+
+_PUSH_READ = ("be299c5aa made the read of the pushed manifest stop at once on a permanent answer, and 0dceb4f2e read "
+              "it again on manifest unknown after the push")
+
 ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
     ("ci-job-claude-envoy.yaml", "claude-envoy", "run:bun install --frozen-lockfile",
      "run:.github/scripts/install-frozen-bun.sh 90", "#6900 put the frozen install behind install-frozen-bun.sh 90"),
@@ -3246,19 +3293,35 @@ ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
     ("ci-job-envoy-client.yaml", "envoy-client", f"run:docker pull {_NATS_IMAGE}", _NATS_PULL,
      "#6900 put the pull behind pull-test-images, which pulls again"),
     ("dispatch-browser.yaml", "multiprocess", f"run:docker pull {_STACK_PG_IMAGE}", _pull(_STACK_PG_IMAGE),
-     _PULL_AGAIN),
+     f"f8294810e: {_PULL_AGAIN}"),
     ("dispatch-browser.yaml", "embedder", f"run:docker pull {_STACK_PG_IMAGE}", _pull(_STACK_PG_IMAGE),
-     _PULL_AGAIN),
+     f"f8294810e: {_PULL_AGAIN}"),
     ("dispatch-browser.yaml", "visual", f"run:docker pull {_PLAYWRIGHT_IMAGE}", _pull(_PLAYWRIGHT_IMAGE),
-     _PULL_AGAIN),
+     f"f8294810e: {_PULL_AGAIN}"),
     ("dispatch-browser.yaml", "visual", f"run:docker pull {_STACK_PG_IMAGE}", _pull(_STACK_PG_IMAGE),
-     _PULL_AGAIN),
+     f"f8294810e: {_PULL_AGAIN}"),
     ("dispatch-unit-repeat.yaml", "repeat", _ZSH_APT, "uses:./.github/actions/install-zsh",
-     "the apt install of zsh moved into install-zsh"),
+     "f8294810e moved the apt install of zsh into install-zsh"),
     ("e2e.yaml", "proof", _E2E_APT_OLD, _E2E_APT_NEW,
-     "tmux moved out of the apt step into install-tmux"),
+     "f8294810e moved tmux out of the apt step into install-tmux"),
     *((file, job, "run:bun install --frozen-lockfile", "run:.github/scripts/install-frozen-bun.sh 90",
-       "the frozen install went behind install-frozen-bun.sh 90") for file, job in _FROZEN_INSTALL_JOBS),
+       "d62ba6b64 put the frozen install behind install-frozen-bun.sh") for file, job in _FROZEN_INSTALL_JOBS),
+    _by_name("ci-job-daemon-go.yaml", "daemon-go-race-legs",
+             "Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)",
+             "be299c5aa put the signing key's fetch behind install-pgdg-key.sh"),
+    *(_by_name("ci-job-dispatch-two-builds.yaml", job,
+               "Fetch main's history and the release tags, without their files",
+               "8255c2c14 put the history's fetch behind gh_read, and 0dceb4f2e asks for --unshallow in each attempt")
+      for job in ("dispatch-two-builds", "dispatch-two-builds-same")),
+    _by_name("ci-job-lint.yaml", "lint",
+             "Check every shell file the change adds or edits with ShellCheck at error severity",
+             "8255c2c14 put the base commit's fetch behind gh_read"),
+    _by_name("image-candidate.yaml", "listener", "Push the candidate", _PUSH_READ),
+    *(_by_name("release-envoy-listener.yaml", job, "Push the archive by its digest", _PUSH_READ)
+      for job in ("docker_push", "merge_window_push")),
+    _by_name("release.yaml", "worker_image_release", "Tag the worker image with the legion version",
+             "be299c5aa put the tag's read-back behind release-push.sh registry-read, and 0dceb4f2e reads it again on "
+             "manifest unknown after the write"),
 )
 _ALIAS_MAP = {(f".github/workflows/{file}", job, old): (new, why) for file, job, old, new, why in ALIASES}
 
@@ -3547,29 +3610,46 @@ def _frozen_site(key: str) -> str:
     return _FROZEN_B_RE.sub(r"\1<B>", key)
 
 
-def _frozen_sites(head_keys: set[str]) -> dict[str, str]:
-    """The site of each frozen install at the head, to its key there; a site two steps of the head share is left out."""
-    sites: dict[str, str | None] = {}
-    for key in head_keys:
-        site = _frozen_site(key)
-        if site != key:
-            sites[site] = None if site in sites else key
-    return {site: key for site, key in sites.items() if key is not None}
+@dataclass(frozen=True)
+class HeadSteps:
+    """The steps of the head (the working tree), as the join maps a step of a revision to one of them: the key of each;
+    the key of each frozen install by its site, its key with the B of its install-frozen-bun.sh written as <B>; and
+    the key of each step by its file, its job and its display name. A site or a display name that two steps of one job
+    share maps to neither."""
+    keys: frozenset[str]
+    frozen: dict[str, str]
+    named: dict[tuple[str, str, str], str]
 
+    @classmethod
+    def of(cls, records: list[StepRecord]) -> HeadSteps:
+        sites: dict[str, str | None] = {}
+        names: dict[tuple[str, str, str], str | None] = {}
+        for r in records:
+            site = _frozen_site(r.key)
+            if site != r.key:
+                sites[site] = None if site in sites else r.key
+            name = (r.workflow, r.job_id, r.display_name)
+            names[name] = None if name in names else r.key
+        return cls(frozenset(r.key for r in records), {site: key for site, key in sites.items() if key},
+                   {name: key for name, key in names.items() if key})
 
-def _head_key(path: str, job_id: str, d: _DefStep, head_keys: set[str],
-              frozen: dict[str, str]) -> tuple[str, str]:
-    """A step's key at the head: its own where the head has a step of that key, else the alias table's, with the
-    alias row's reason ("" where none applies). A frozen install whose key the head does not hold is the head's step
-    of its site (`frozen`, from _frozen_sites), whatever B either runs: a new B makes no new step."""
-    key = f"{path}::{job_id}::{d.identity}::{d.ordinal}"
-    if key in head_keys:
-        return key, ""
-    alias = _ALIAS_MAP.get((path, job_id, d.identity))
-    why = ""
-    if alias is not None:
-        key, why = f"{path}::{job_id}::{alias[0]}::{d.ordinal}", alias[1]
-    return (key if key in head_keys else frozen.get(_frozen_site(key), key)), why
+    def key(self, path: str, job_id: str, d: _DefStep) -> tuple[str, str]:
+        """A step's key at the head: its own where the head has a step of that key, else the alias table's, by its
+        identity or by its display name (_NAMED), with the alias row's reason ("" where none applies). A frozen install
+        whose key the head does not hold is the head's step of its site, whatever B either runs: a new B makes no new
+        step."""
+        key = f"{path}::{job_id}::{d.identity}::{d.ordinal}"
+        if key in self.keys:
+            return key, ""
+        alias = _ALIAS_MAP.get((path, job_id, d.identity)) or _ALIAS_MAP.get((path, job_id, _NAMED + d.display))
+        why = ""
+        if alias is not None:
+            target, why = alias
+            if target.startswith(_NAMED):
+                key = self.named.get((path, job_id, target[len(_NAMED):]), key)
+            else:
+                key = f"{path}::{job_id}::{target}::{d.ordinal}"
+        return (key if key in self.keys else self.frozen.get(_frozen_site(key), key)), why
 
 
 @dataclass(frozen=True)
@@ -3601,18 +3681,18 @@ def _readings(cache: Path) -> dict[str, Any]:
 
 class Join:
     """The runs of one reading whose steps were read, from its cache alone: each job resolved to its leaf job in the
-    files at the run's head and its steps paired with that job's, each pair given to `visit`. The jobs of a run that
-    agree by name, started_at and completed_at are one job a re-run copied, counted once (the lowest id)."""
+    files of the run's revision (_run_files) and its steps paired with that job's, each pair given to `visit`. The
+    jobs of a run that agree by name, started_at and completed_at are one job a re-run copied, counted once (the
+    lowest id). A run whose referenced workflows name two commits is refused: which files it ran is unknown."""
 
-    def __init__(self, cache: Path, reading: dict[str, Any], head_keys: set[str], log: Callable[[str], None]) -> None:
+    def __init__(self, cache: Path, reading: dict[str, Any], head: HeadSteps, log: Callable[[str], None]) -> None:
         self.gh = ActionsReader(cache, log)
         self.reading = reading
-        self.head_keys = head_keys  # the key of each step at the head, of any disposition
-        self.frozen = _frozen_sites(head_keys)
+        self.head = head  # each step at the head, of any disposition
         # A steps answer holds up to RUNS_PER_QUERY runs, several MB once parsed: keep few; a blobs answer is small.
         self.answers = _Answers(cache, 3)
         self.defs = _Definitions(reading, _Answers(cache, 8))
-        self.runs = self.missing = self.jobs = self.copies = 0
+        self.runs = self.missing = self.jobs = self.copies = self.refused = 0
         self.unresolved: dict[tuple[str, str], list[int]] = {}  # (file, job name) -> [jobs, a run, a job]
         # (leaf, API name, file's name) -> [records, a run, a job, a step]
         self.unmatched: dict[tuple[str, str, str], list[int]] = {}
@@ -3622,6 +3702,9 @@ class Join:
         runs = [r for r in (self.reading.get("runs") or {}).values() if r.get("steps") == "read" and keep(r)]
         runs.sort(key=lambda r: (*(self.gh.index.get(("steps", r["id"])) or ("", 0)), r["id"]))
         for run in runs:
+            if _run_files(run) is None:
+                self.refused += 1
+                continue
             state = self._checks(run)
             if state is None:
                 self.missing += 1
@@ -3675,7 +3758,7 @@ class Join:
 
     def _job(self, run: dict[str, Any], check: dict[str, Any], visit: Callable[[Sample], None]) -> None:
         name = one_line(check.get("name") or "")
-        found = self.defs.resolve(run.get("head_sha") or "", run["file"], name)
+        found = self.defs.resolve(_run_files(run) or "", run["file"], name)
         if found is None:
             record = self.unresolved.setdefault((run["file"], name), [0, run["id"], check.get("databaseId") or 0])
             record[0] += 1
@@ -3689,19 +3772,31 @@ class Join:
                                                [0, run["id"], check.get("databaseId") or 0, s["number"]])
             record[0] += 1
             if d is not None:
-                key = _head_key(path, job.job_id, d, self.head_keys, self.frozen)[0]
+                key = self.head.key(path, job.job_id, d)[0]
                 self.unmatched_keys[key] = self.unmatched_keys.get(key, 0) + 1
         for s, d in pairs:
             if not s.get("startedAt") or not s.get("completedAt"):
                 continue
-            key, alias = _head_key(path, job.job_id, d, self.head_keys, self.frozen)
+            key, alias = self.head.key(path, job.job_id, d)
             started, completed = _utc(s["startedAt"]), _utc(s["completedAt"])
             visit(Sample(key, f"{path}::{job.job_id}", int((completed - started).total_seconds()),
                          str(s.get("conclusion") or "").upper(), d.coe, run["id"], check.get("databaseId") or 0,
                          s["number"], leg, started, completed, d.command, alias))
 
+    def defined(self) -> tuple[set[str], set[str]]:
+        """The head's key of each step the files of any revision of the reading hold, whether or not its job ran in
+        the reading, and the paths of those files: a step of such a file that none of them holds, through ALIASES
+        and the frozen sites too, is new. Of a file no revision holds, the reading cannot tell."""
+        keys: set[str] = set()
+        files = {(name, oid) for h in self.defs.heads.values() for name, oid in (h.get("workflows") or {}).items()}
+        for name, oid in sorted(files):
+            for job in (_compile_jobs(name, self.defs._text(oid), None) or {}).values():
+                keys.update(self.head.key(f".github/workflows/{name}", job.job_id, d)[0] for d in job.steps)
+        return keys, {f".github/workflows/{name}" for name, _ in files}
+
     def notes(self) -> list[str]:
-        """The `#` lines that say what the join could not pair: each unmatched record and each unresolved job."""
+        """The `#` lines that say what the join could not pair: each unmatched record, each unresolved job, and the
+        runs refused for naming two revisions."""
         lines = [f"# unmatched records: {sum(r[0] for r in self.unmatched.values())}"]
         for (leaf, api, expected), (n, run, job, step) in sorted(self.unmatched.items()):
             against = f"its file's step {expected!r}" if expected else "no step of its file"
@@ -3709,8 +3804,9 @@ class Join:
                          f"({n} records)")
         lines.append(f"# unresolved jobs: {sum(r[0] for r in self.unresolved.values())}")
         for (file, name), (n, run, job) in sorted(self.unresolved.items()):
-            lines.append(f"# unresolved: {file}: run {run} job {job} {name!r}: no one job of the files at the run's "
-                         f"head renders this name ({n} jobs)")
+            lines.append(f"# unresolved: {file}: run {run} job {job} {name!r}: no one job of the files of the run's "
+                         f"revision renders this name ({n} jobs)")
+        lines.append(f"# runs refused, their referenced workflows naming two commits: {self.refused}")
         return lines
 
 
@@ -3965,9 +4061,9 @@ class _Pool:
     at the head; of each key of `installs`, the frozen installs, the seconds of each successful sample that continues
     on no error too."""
 
-    def __init__(self, cache: Path, reading: dict[str, Any], keys: set[str], head_keys: set[str],
+    def __init__(self, cache: Path, reading: dict[str, Any], keys: set[str], head: HeadSteps,
                  log: Callable[[str], None], orphans: bool = False, installs: frozenset[str] = frozenset()) -> None:
-        self.join = Join(cache, reading, head_keys, log)
+        self.join = Join(cache, reading, head, log)
         self.check = _LogCheck(self.join.gh)
         self.steps: dict[str, _Samples] = {}
         self.commands: dict[str, _Samples] = {}
@@ -3980,7 +4076,7 @@ class _Pool:
                 if s.key in installs and s.conclusion == "SUCCESS" and not s.coe:
                     self.installs.setdefault(s.key, []).append(s.seconds)
             _samples_of(self.commands, s.command).add(s)
-            if orphans and s.key not in head_keys:
+            if orphans and s.key not in head.keys:
                 leaf = self.orphans.get(s.leaf)
                 if leaf is None:
                     leaf = self.orphans[s.leaf] = {}
@@ -4009,7 +4105,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
         return 2
     everything = inventory_steps(root)
     records = [r for r in everything if r.disposition.startswith("in:")]
-    head_keys = {r.key for r in everything}
+    head = HeadSteps.of(everything)
     in_keys = {r.key for r in records}
 
     def unread_reasons(rd: dict[str, Any], name: str) -> list[str] | None:
@@ -4020,7 +4116,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
 
     unread = {Path(r.workflow).name: unread_reasons(reading, Path(r.workflow).name) for r in records}
     frozen = frozenset(r.key for r in records if r.bound is not None and r.bound.attempt_bound is not None)
-    pool7 = _Pool(cache, reading, in_keys, head_keys, log, orphans=True, installs=frozen)
+    pool7 = _Pool(cache, reading, in_keys, head, log, orphans=True, installs=frozen)
     events: list[tuple[str, Sample, str]] = []
     longest: dict[str, tuple[Sample | None, int, str]] = {}  # key -> (longest, samples, the reading it came from)
     for r in records:
@@ -4040,9 +4136,36 @@ def cmd_limits(args: argparse.Namespace) -> int:
             computed = frozen_bun_b(p99)
             bees[r.key] = FrozenB(computed if kept is None else kept, computed, p99, installs, kept)
 
+    # A step with no successful run in the 7 days that no 30-day read could give one (D14,
+    # dispatch://INFRA-7846/comment/62b73c10-7bac-4397-b01e-dcc2563b2026): a second path, which runs only after its
+    # first step's limit cut it; a step no revision of the reading holds, through ALIASES either, new in this change;
+    # and a step whose log showed a failure in each run of it the API called a success, as the installs of
+    # ci-job-tool-fallback.yaml under their planted faults. It reads no 30 days: it takes the limit of its bounds
+    # alone, the other work they would add needing a run, and a step that bounds no attempt its kind's.
+    no_sample: dict[str, tuple[str, str]] = {}  # key -> (its kind, the reason)
+    defined: tuple[set[str], set[str]] | None = None
+    for r in records:
+        if longest.get(r.key, (True,))[0] is not None or (r.bound is not None and r.bound.case == "alone"):
+            continue
+        if r.after_cut:
+            no_sample[r.key] = ("after-a-cut", "a second path that runs only after its first step's limit cut it, so "
+                                               "no successful run by design")
+            continue
+        if defined is None:
+            defined = pool7.join.defined()
+        if r.workflow in defined[1] and r.key not in defined[0]:
+            no_sample[r.key] = ("new-step", "no revision of the reading's runs holds it, through ALIASES either: new in "
+                                            "this change")
+            continue
+        verdicts = [verdict for verdict, s, _ in events if s.key == r.key]
+        if "dropped" in verdicts:
+            no_sample[r.key] = ("dropped-by-logs", f"its log shows a failure in each run of it the API called a success "
+                                                   f"({verdicts.count('dropped')} dropped, {verdicts.count('unknown')} "
+                                                   f"whose log is gone)")
+
     def needs_run(r: StepRecord) -> bool:
         return (r.key in longest and longest[r.key][0] is None and not (r.bound and r.bound.case == "alone")
-                and not pool7.join.unmatched_keys.get(r.key))
+                and not pool7.join.unmatched_keys.get(r.key) and r.key not in no_sample)
 
     need30 = [r for r in records if needs_run(r)]
     readings30 = {key30: rd for key30, rd in _readings(cache30).items()
@@ -4053,7 +4176,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
     pools30: dict[str, _Pool] = {}
     for key30, rd in readings30.items():
         if any(unread_reasons(rd, Path(r.workflow).name) is None for r in need30):
-            pools30[key30] = _Pool(cache30, rd, {r.key for r in need30}, head_keys, log)
+            pools30[key30] = _Pool(cache30, rd, {r.key for r in need30}, head, log)
     for r in need30:
         if Path(r.workflow).name not in covered:
             continue
@@ -4103,9 +4226,15 @@ def cmd_limits(args: argparse.Namespace) -> int:
         if sample is not None and sample.alias:
             note.append(f"its longest run came through the alias table: {sample.alias}")
         bounded_alone = r.bound is not None and r.bound.case == "alone"
+        ns = no_sample.get(r.key)
+        if ns is not None:
+            note.append(ns[1])
+            unmatched = pool7.join.unmatched_keys.get(r.key, 0)
+            if unmatched:
+                note.append(f"{unmatched} unmatched records name it too")
         # A step that runs its bounded command alone has a limit whatever its runs, but for the B of a frozen
         # install, which its runs give: such a step whose runs are unknown is unmatched too.
-        if sample is None and (not bounded_alone or r.key in bees):
+        elif sample is None and (not bounded_alone or r.key in bees):
             unmatched = sum(p.join.unmatched_keys.get(r.key, 0) for p in [pool7, *pools30.values()])
             if unmatched:
                 note.append(f"{unmatched} unmatched records name this step, so its runs are unknown, not none")
@@ -4113,12 +4242,14 @@ def cmd_limits(args: argparse.Namespace) -> int:
                 status = 1
                 continue
         if sample is None and not bounded_alone:
-            if Path(r.workflow).name in pending:
+            if ns is None and Path(r.workflow).name in pending:
                 row.update(limit_minutes="pending", fallback="30-day read needed", note="; ".join(note))
                 status = 1
                 continue
             kind = step_kind(r)
-            if kind is not None:
+            if ns is not None and r.bound is not None:
+                fallback, other = "bounds", 0.0
+            elif kind is not None:
                 fallback, other = f"step-kind {kind}", 1.5 * STEP_KINDS[kind]
                 arithmetic = f"1.5 × {STEP_KINDS[kind]} s ({kind}, the spec's table)"
             else:
@@ -4129,13 +4260,16 @@ def cmd_limits(args: argparse.Namespace) -> int:
                     note.append(f"the same command's longest, in {sample.key}")
                 else:
                     fallback, other, arithmetic = "5-minute", 300.0, "5 minutes"
+            if ns is not None:
+                fallback = f"{ns[0]} {fallback}"
         fb = bees.get(r.key)
         if r.bound is not None:
             rule = f"bounded {r.bound.case}"
             bound = BOUNDS["install-frozen-bun.sh"]["formula"](fb.b) if fb else r.bound.bound_seconds
-            calc = bounded_limit(bound, r.bound.case, sample.seconds if sample else None, job_limit,
-                                 fb.b if fb else r.bound.attempt_bound, None if sample is not None else other,
-                                 r.bound.min_seconds)
+            # A step whose runs give no other work (no_sample) takes its bounds alone.
+            calc = bounded_limit(bound, "alone" if ns else r.bound.case, sample.seconds if sample else None,
+                                 job_limit, fb.b if fb else r.bound.attempt_bound,
+                                 None if sample is not None else other, r.bound.min_seconds)
         elif sample is not None:
             rule, calc = "1.5x", rule_limit(sample.seconds, job_limit)
         else:
@@ -4158,7 +4292,9 @@ def cmd_limits(args: argparse.Namespace) -> int:
         said = f"{_step_name(r)}: {calc.arithmetic} = {calc.raw:.2f} min, limit {calc.final} min"
         if calc.clamp is not None:
             named.append(("clamped to the job's limit less 1", f"{said} (job {job_limit} min)"))
-        if fallback != "none":
+        if ns is not None:
+            named.append((ns[0], f"{said}; {ns[1]}"))
+        elif fallback != "none":
             named.append((fallback.split(" ", 1)[0], said))
         if r.bound is not None:
             named.append(("bounded", said + (f"; {calc.note}" if calc.note else "")))
@@ -4255,7 +4391,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         if s.key in listed and s.conclusion not in ("", "SKIPPED"):
             ran.setdefault(s.key, []).append(s)
 
-    join = Join(cache, reading, {r.key for r in everything}, log)
+    join = Join(cache, reading, HeadSteps.of(everything), log)
     join.run(visit, keep=lambda run: run.get("file") == AUDIT_FILE and run.get("event") == AUDIT_EVENT)
     groups = sum(1 for run in (reading.get("runs") or {}).values()
                  if run.get("file") == AUDIT_FILE and run.get("event") == AUDIT_EVENT)

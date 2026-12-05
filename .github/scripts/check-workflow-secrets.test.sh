@@ -7,12 +7,15 @@
 # from `release`, PRIVATE_NAME_TERMS from `release` or `private-names`), and no job forwards one to
 # a reusable workflow or hands it every secret with `secrets: inherit`; private-names.yaml's job
 # reads the term list in its fixed shape alone, so a change of that shape that could run the pull
-# request's code, or read the list elsewhere, is refused; a directory with no workflow, or one the
-# check cannot read, is UNKNOWN, never clean; and the repository's own workflows pass.
+# request's code, or read the list elsewhere, is refused, while its steps 1, 2 and 4 may carry an
+# integer-literal timeout-minutes and step 4 pass it on as an equal STEP_TIMEOUT_MINUTES; a
+# directory with no workflow, or one the check cannot read, is UNKNOWN, never clean; and the
+# repository's own workflows pass.
 #
 # Each case writes workflows under a temporary directory and runs the check over that directory, so
 # the check under test is the file CI runs. The trusted scanner's cases start from the repository's
-# own private-names.yaml and change one thing.
+# own private-names.yaml and change one thing; its steps' limits' cases (`limited`) take every
+# step's limit off it first and write the case's own.
 #
 # Run from anywhere: .github/scripts/check-workflow-secrets.test.sh
 # CI runs it in ci.yaml's test job.
@@ -280,6 +283,83 @@ refuses "a write scope" "its permissions are not contents, issues and pull-reque
   $'      pull-requests: read\n' $'      pull-requests: write\n'
 refuses "no if: that keeps a fork's pull request out" "its if: is not " \
   $'    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id\n' ''
+
+# limited <name> <step 1's> <step 2's> <step 4's timeout-minutes> <step 4's STEP_TIMEOUT_MINUTES> [old new]...: a
+# fixture holding the repository's private-names.yaml with no limit on any step, then each limit given (empty for
+# none) written on its step as that text, then each further change, checked.
+limited() {
+  local root file
+  root=$(fixture "$1")
+  file="$root/.github/workflows/private-names.yaml"
+  if [ ! -f "$trusted_file" ]; then
+    status=missing
+    out="no $trusted_file"
+    return
+  fi
+  python3 - "$trusted_file" "$file" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(re.sub(r"(?m)^(?: {8}timeout-minutes| {10}STEP_TIMEOUT_MINUTES):.*\n", "", text))
+PY
+  [ -z "$2" ] || mutate "$file" $'        with:\n          path: trusted\n' \
+    "        timeout-minutes: $2"$'\n        with:\n          path: trusted\n'
+  [ -z "$3" ] || mutate "$file" $'        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n' \
+    "        timeout-minutes: $3"$'\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n'
+  [ -z "$4" ] || mutate "$file" $'        if: ${{ !cancelled() }}\n' $'        if: ${{ !cancelled() }}\n'"        timeout-minutes: $4"$'\n'
+  [ -z "$5" ] || mutate "$file" "$text_env" "          STEP_TIMEOUT_MINUTES: $5"$'\n'"$text_env"
+  shift 5
+  while [ $# -ge 2 ]; do
+    mutate "$file" "$1" "$2"
+    shift 2
+  done
+  run_check "$root"
+}
+# limit_refused <label> <the reason, a regex>: the last `limited` fixture is refused, naming that reason.
+limit_refused() {
+  check "$1: exits 1" "$(is "$status" 1)"
+  check "$1: says why" "$(contains "$out" "job private-names: names stored secret PRIVATE_NAME_TERMS, and only this job in its fixed shape may read it on pull_request_target, but $2")"
+}
+limited limits-checkouts 2 3 '' ''
+check "an integer timeout-minutes on the two checkouts passes" "$(is "$status" 0)"
+limited limits-text '' '' 4 4
+check "an integer timeout-minutes and an equal STEP_TIMEOUT_MINUTES on step 4 pass" "$(is "$status" 0)"
+limited limits-all 2 3 4 4
+check "the three limits together pass" "$(is "$status" 0)"
+# shellcheck disable=SC2016 # the `${{ … }}` is the workflow's own text
+limited limits-expression '${{ inputs.minutes }}' 3 4 4
+limit_refused "an expression on step 1" \
+  "step 1, the checkout of main.s commit at trusted/ carries .timeout-minutes: .{{ inputs.minutes }}., not a whole number of minutes written as an integer"
+# shellcheck disable=SC2016 # the `${{ … }}` is the workflow's own text
+limited limits-text-expression '' '' '${{ inputs.minutes }}' 4
+limit_refused "an expression on step 4" \
+  "step 4, the check of the pull request.s text carries .timeout-minutes: .{{ inputs.minutes }}., not a whole number"
+limited limits-string 2 "'3'" '' ''
+limit_refused "a string on step 2" "step 2, the checkout of the head at candidate/ carries .timeout-minutes: '3'., not a whole number"
+limited limits-boolean true '' '' ''
+limit_refused "a boolean, which YAML reads as 1, on step 1" "step 1, the checkout of main.s commit at trusted/ carries .timeout-minutes: true., not a whole number"
+limited limits-differ '' '' 4 5
+limit_refused "a STEP_TIMEOUT_MINUTES that differs from step 4's limit" \
+  "step 4, the check of the pull request.s text sets .STEP_TIMEOUT_MINUTES: 5. in its env, which gh-read.sh reads as its limit, and carries .timeout-minutes: 4.: the two are one integer"
+limited limits-passed-string '' '' 4 "'4'"
+limit_refused "a STEP_TIMEOUT_MINUTES written as a string" \
+  "step 4, the check of the pull request.s text sets .STEP_TIMEOUT_MINUTES: '4'. in its env, which gh-read.sh reads as its limit, and carries .timeout-minutes: 4."
+limited limits-passed-alone '' '' '' 4
+limit_refused "a STEP_TIMEOUT_MINUTES with no timeout-minutes on step 4" \
+  "step 4, the check of the pull request.s text sets .STEP_TIMEOUT_MINUTES: 4. in its env, which gh-read.sh reads as its limit, and carries no timeout-minutes"
+limited limits-checkout-env 2 '' '' '' $'          path: trusted\n' $'          path: trusted\n        env:\n          STEP_TIMEOUT_MINUTES: 2\n'
+limit_refused "a STEP_TIMEOUT_MINUTES on a checkout" "step 1, the checkout of main.s commit at trusted/ carries env, which can change what it runs"
+limited limits-tree-scan '' '' '' '' "$tree_env" "$tree_env"$'        timeout-minutes: 2\n'
+limit_refused "a timeout-minutes on the tree scan, which fetches nothing" "step 3, the scan of candidate/ carries timeout-minutes, which can change what it runs"
+limited limits-tree-env '' '' '' '' "$tree_env" "$tree_env"$'          STEP_TIMEOUT_MINUTES: 2\n'
+limit_refused "a STEP_TIMEOUT_MINUTES on the tree scan" \
+  "step 3, the scan of candidate/ carries another env: than its fixed one: STEP_TIMEOUT_MINUTES is not in it"
+limited limits-text-env '' '' 4 4 "$text_env" "$text_env"$'          BASH_ENV: candidate/x\n'
+limit_refused "another env entry beside step 4's limit" \
+  "step 4, the check of the pull request.s text carries another env: than its fixed one: BASH_ENV is not in it"
+limited limits-other-key 2 '' '' '' $'        timeout-minutes: 2\n' $'        timeout-minutes: 2\n        continue-on-error: true\n'
+limit_refused "another key beside step 1's limit" "step 1, the checkout of main.s commit at trusted/ carries continue-on-error, which can change what it runs"
 trusted trusted-deploy-key "$tree_env" "$tree_env"$'          KEY: ${{ secrets.DEPLOY_KEY }}\n'
 check "the job reads DEPLOY_KEY too: exits 1, as any pull request's job reading it does" \
   "$(is "$status:$(contains "$out" 'names stored secret DEPLOY_KEY, PRIVATE_NAME_TERMS, but pull_request_target can start it')" 1:true)"

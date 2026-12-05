@@ -399,7 +399,8 @@ A separate control showed that the 90 s limit still cuts a stalled install and l
 The 12-minute job limit fits the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace.
 The remaining 25 s is not a limit on an individual Docker pull.
 
-Every other frozen `bun install` runs the same wrapper, `.github/scripts/install-frozen-bun.sh`, since dispatch://INFRA-7846, each attempt bounded at B = 90 s.
+Every other frozen `bun install` runs the same wrapper, `.github/scripts/install-frozen-bun.sh`, since dispatch://INFRA-7846, each attempt bounded at its site's B.
+The B of each workflow step that runs it is in .github/ci-notes/step-limits.md#the-steps-that-run-their-bounded-command-alone.
 The sites are each workflow step that ran a bare `bun install --frozen-lockfile`, which keeps the display name it had (`Run bun install --frozen-lockfile` where it had none of its own), and three scripts that run this checkout's wrapper in a tree that may predate it.
 `.github/scripts/ci-filters-generate.sh` runs it in the base tree, with a B cut below 90 s where two attempts would leave the base tree's generation less than 15 s of the 300 s the script gives both trees.
 `packages/envoy/scripts/build-dispatch-build.sh` runs it in the archive of the commit it builds, and `scripts/e2e/lib/live-rig.sh` in the pinned listener's tree, with that install's own arguments after the seconds.

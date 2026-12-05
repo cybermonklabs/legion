@@ -1225,6 +1225,8 @@ ap.add_argument("--heads", default=None, help="the files at each head, in place 
 ap.add_argument("--unread", action="append", default=[], help="a file a page of whose runs stayed unread")
 ap.add_argument("--no-log", action="append", default=[], help="a job whose log the cache does not hold")
 ap.add_argument("--listed", action="append", default=[], help="a file of the reading whose window held no run")
+ap.add_argument("--merge", action="append", default=[],
+                help="RUN=SHA: the run's referenced workflows name the merge commit SHA, as a pull_request run's do")
 ap.add_argument("runs", nargs="*", type=int)
 args = ap.parse_args()
 
@@ -1256,13 +1258,20 @@ def workflows(head):
     return sorted((heads / head / ".github/workflows").glob("*.y*ml"))
 
 
+merges = dict(m.split("=", 1) for m in args.merge)
 runs = {}
 for run_id in args.runs:
     run = json.loads((fixtures / "runs" / f"{run_id}.json").read_text())
     run["file"] = Path(run["path"]).name
+    if str(run_id) in merges:
+        run["referenced_workflows"] = [{"path": f"cybermonklabs/legion/.github/workflows/{run['file']}@{sha}",
+                                        "sha": sha, "ref": "refs/pull/0/merge"}
+                                       for sha in merges[str(run_id)].split(",")]
+    # As `read` lists a run: the commit whose files it ran.
+    run["revision"] = sl.run_revision(run)
     runs[run_id] = run
 tops = sorted(({run["file"] for run in runs.values()} | set(args.listed)) or {Path(n).name for n in args.files})
-called = sorted({p.name for run in runs.values() for p in workflows(run["head_sha"])} - set(tops))
+called = sorted({p.name for run in runs.values() if run["revision"] for p in workflows(run["revision"])} - set(tops))
 files = {name: sl.ReadFile(name, True, [], [], [name]) for name in tops}
 files.update({name: sl.ReadFile(name, False, [], tops, tops) for name in called})
 reading = sl.Reading(gh, files, end - timedelta(days=args.days), end, lambda message: None)
@@ -1302,7 +1311,7 @@ for run_id, run in runs.items():
     f.check_runs += checks
     f.steps += steps
 
-for head in sorted({run["head_sha"] for run in runs.values()}):
+for head in sorted({run["revision"] for run in runs.values() if run["revision"]}):
     oids = {}
     for p in workflows(head):
         data = p.read_bytes()
@@ -1373,6 +1382,14 @@ cell() {
     }' <<<"$out"
 }
 
+# keyed <key> <column>: that column of limits' row in $out for the step of key <key>.
+keyed() {
+  K="$1" C="$2" awk -F '\t' '
+    NR == 1 { for (i = 1; i <= NF; i++) at[$i] = i; next }
+    /^#/ { next }
+    $(at["key"]) == ENVIRON["K"] { print $(at[ENVIRON["C"]]) }' <<<"$out"
+}
+
 # tree_copy <name> <tree>: a copy of a fixture tree to change; echoes the directory that holds it.
 tree_copy() {
   mkdir -p "$work/$1"
@@ -1440,8 +1457,8 @@ echo "case: a step that timed out under continue-on-error is no successful run"
 check "the 192-s install of job 144172037457 is dropped by its log's timeout line" \
   "$(contains "$out" '^# log dropped: .*changes::run:bun install --frozen-lockfile::1: run 47083137095 job 144172037457 step 8 (192 s): its log holds ##\[error\] at 2026-12-03T10:12:27\.549873Z$')"
 check "it leaves the install with no longest run" "$(is "$(cell ci.yaml changes 7 longest_seconds)" -)"
-check "so its limit comes from the step-kind rule, past the empty 30-day read" \
-  "$(is "$(cell ci.yaml changes 7 fallback)" "step-kind bun install --frozen-lockfile")"
+check "so its limit comes from the step-kind rule, its log having failed each run, with no 30-day read" \
+  "$(is "$(cell ci.yaml changes 7 fallback)" "dropped-by-logs step-kind bun install --frozen-lockfile")"
 check "limits reads the cache alone" "$(is "$gh_calls" "")"
 
 echo "case: the ordinal gives each of the two setup-bun steps its own runs"
@@ -1465,11 +1482,10 @@ check "the warm install takes step 7, 1 s" \
 echo "case: a continue-on-error step whose log shows a failure is no successful run"
 check "job 143795552985's base-crane install, success by the API, is dropped by its log" \
   "$(contains "$out" '^# log dropped: .*tool-fallback::id:base-crane::1: run 46971203955 job 143795552985 step 18 (2 s): its log holds ##\[error\] at 2026-12-02T21:30:31\.524966Z$')"
-check "its step waits for the 30-day read, with no limit from those 2 s" \
-  "$(is "$(cell ci-job-tool-fallback.yaml tool-fallback 17 limit_minutes)" pending)"
-check "limits names its file for the 30-day read" \
-  "$(contains "$out" '^# 30-day read needed for .*ci-job-tool-fallback\.yaml')"
-check "limits exits 1 while a 30-day read is needed" "$(is "$status" 1)"
+check "with no other run, it reads no 30 days: it takes its bounds alone, the install's two ladders" \
+  "$(is "$(cell ci-job-tool-fallback.yaml tool-fallback 17 limit_minutes)/$(cell ci-job-tool-fallback.yaml tool-fallback 17 fallback)/$(cell ci-job-tool-fallback.yaml tool-fallback 17 arithmetic)" "7/dropped-by-logs bounds/380 s")"
+check "and is named with its reason" \
+  "$(contains "$out" '^# named dropped-by-logs: \.github/workflows/ci-job-tool-fallback\.yaml#tool-fallback step 17 (Run \./base/\.github/actions/install-crane): 380 s = 6\.33 min, limit 7 min; its log shows a failure in each run of it the API called a success (1 dropped, 0 whose log is gone)$')"
 
 echo "case: a continue-on-error sample whose log is gone is unknown and unused"
 make_cache gone 7 --no-log 144833580061 47269265955
@@ -1566,6 +1582,93 @@ check "its row names the alias row" \
   "$(contains "$(cell ci-job-claude-envoy.yaml claude-envoy 4 note)" 'alias table: #6900 put the frozen install behind install-frozen-bun.sh 90$')"
 check "install-tmux takes the apt install's 9 s of job 145070187774" \
   "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 longest_seconds)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 longest_job)" 9/145070187774)"
+
+echo "case: a named step whose commands changed takes its runs through its name's alias row"
+named_root=$(tree_copy named-root "$fixtures/heads/$h_lanes")/$h_lanes
+sed -i 's/sudo curl -fsSL --retry 3 --retry-all-errors -o/sudo curl -fsSL --retry 7 --retry-all-errors -o/' \
+  "$named_root/.github/workflows/ci-job-daemon-go.yaml"
+limits_of "$named_root" lanes
+check "the PostgreSQL install, its fetch changed, takes the 9-s run of job 145070187774" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 8 longest_seconds)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 8 longest_job)" 9/145070187774)"
+check "its row names the alias row" \
+  "$(contains "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 8 note)" "alias table: be299c5aa put the signing key's fetch behind install-pgdg-key.sh$")"
+sed -i 's/name: Install PostgreSQL 18 and pgvector (the launcher.s TestPGDisk tests)/name: Install PostgreSQL 18/' \
+  "$named_root/.github/workflows/ci-job-daemon-go.yaml"
+limits_of "$named_root" lanes
+check "under another name at the head no revision holds it: a new step, with no run and no 30-day read" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 8 longest_seconds)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 8 fallback)" "-/new-step 5-minute")"
+
+echo "case: a run's revision is the merge commit its referenced workflows name, else its head"
+merge_sha=959b95fd7f45778b1dcfea5f90a12193ca604dcc
+revisions=$(with_sl "$fixtures/run-objects/46801611985.json" <<'PY'
+import copy
+import json
+import sys
+
+run = json.load(open(sys.argv[1]))
+two = copy.deepcopy(run)
+two["referenced_workflows"][0]["sha"] = "0" * 40
+elsewhere = copy.deepcopy(run)
+elsewhere["referenced_workflows"].append({"path": "some-org/tools/.github/workflows/x.yaml@" + "1" * 40, "sha": "1" * 40})
+none = copy.deepcopy(run)
+del none["referenced_workflows"]
+print(sl.run_revision(run), sl.run_revision(two), sl.run_revision(elsewhere), sl.run_revision(none))
+PY
+)
+check "run 46801611985 ran the files of its merge commit, 959b95fd, which each of its 45 referenced workflows names" \
+  "$(is "$(cut -d' ' -f1 <<<"$revisions")" "$merge_sha")"
+check "a run whose referenced workflows name two commits has none" "$(is "$(cut -d' ' -f2 <<<"$revisions")" None)"
+check "a workflow of another repository names no commit of this one" \
+  "$(is "$(cut -d' ' -f3 <<<"$revisions")" "$merge_sha")"
+check "a run that calls no reusable workflow ran the files at its head" \
+  "$(is "$(cut -d' ' -f4 <<<"$revisions")" f96db88a3ec316d0906ca52a73503488f81370cd)"
+
+echo "case: a pull_request run's jobs pair with the files of its merge commit, not of its head"
+# At the head, the files name the changes job's install otherwise; at the merge commit, as the run ran it.
+merge_heads=$(tree_copy merge-heads "$fixtures/heads/$h_rerun")
+cp -R "$merge_heads/$h_rerun" "$merge_heads/$merge_sha"
+sed -i 's/^      - name: Install dependencies$/      - name: Install the dependencies/' \
+  "$merge_heads/$h_rerun/.github/workflows/ci.yaml"
+make_cache merge-files 7 --heads "$merge_heads" --merge "47269265955=$merge_sha" 47269265955
+limits_of "$fixtures/heads/$h_rerun" merge-files
+check "read at its merge commit, the run leaves no unmatched record" "$(contains "$out" '^# unmatched records: 0$')"
+check "and its install takes job 144833580061's 4 s" \
+  "$(is "$(cell ci.yaml changes 7 longest_job)/$(cell ci.yaml changes 7 longest_seconds)" 144833580061/4)"
+make_cache head-files 7 --heads "$merge_heads" 47269265955
+limits_of "$fixtures/heads/$h_rerun" head-files
+check "read at its head, as before, the same run leaves its install unmatched" \
+  "$(contains "$out" "^# unmatched: \.github/workflows/ci\.yaml#changes: run 47269265955 job 144833580061 step 8 'Install dependencies' against its file's step 'Install the dependencies' (1 records)$")"
+make_cache two-merges 7 --heads "$merge_heads" --merge "47269265955=$merge_sha,$h_rerun" 47269265955
+limits_of "$fixtures/heads/$h_rerun" two-merges
+check "a run whose referenced workflows name two commits is refused, and none of its jobs is read" \
+  "$(contains "$out" '^# runs refused, their referenced workflows naming two commits: 1$')"
+check "so the install has no run" "$(is "$(cell ci.yaml changes 7 samples)" 0)"
+
+echo "case: a step no revision of the reading holds takes its bounds alone, or its kind, with no 30-day read"
+new_root=$(tree_copy new-steps "$fixtures/heads/$h_merge")/$h_merge
+cat >> "$new_root/.github/workflows/ci-job-tool-fallback-arm.yaml" <<'YAML'
+
+      - uses: ./.github/actions/install-crane
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: again
+
+      - if: steps.first-checkout.outputs.cut == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: second
+YAML
+limits_of "$new_root" merge
+arm='.github/workflows/ci-job-tool-fallback-arm.yaml::tool-fallback-arm'
+check "a third install-crane, which no revision holds, takes its two ladders alone, 380 s, and no 30-day read" \
+  "$(is "$(keyed "$arm::uses:./.github/actions/install-crane::3" limit_minutes)/$(keyed "$arm::uses:./.github/actions/install-crane::3" fallback)/$(keyed "$arm::uses:./.github/actions/install-crane::3" arithmetic)" "7/new-step bounds/380 s")"
+check "a new checkout, which bounds no attempt, takes its kind's 58 s" \
+  "$(is "$(keyed "$arm::uses:actions/checkout|with={\"path\":\"again\"}::1" limit_minutes)/$(keyed "$arm::uses:actions/checkout|with={\"path\":\"again\"}::1" fallback)" "2/new-step step-kind actions/checkout")"
+check "a second path that runs only after a cut takes its kind's, named as one" \
+  "$(is "$(keyed "$arm::uses:actions/checkout|with={\"path\":\"second\"}::1" limit_minutes)/$(keyed "$arm::uses:actions/checkout|with={\"path\":\"second\"}::1" fallback)" "2/after-a-cut step-kind actions/checkout")"
+check "each is named with its reason" \
+  "$(is "$(grep -c '^# named \(new-step: .*; no revision of the reading.s runs holds it, through ALIASES either: new in this change\|after-a-cut: .*; a second path that runs only after its first step.s limit cut it, so no successful run by design\)$' <<<"$out" || true)" 3)"
 
 echo "case: a pair whose names disagree is printed as unmatched"
 renamed_heads=$(tree_copy renamed-heads "$fixtures/heads/$h_codeql")
