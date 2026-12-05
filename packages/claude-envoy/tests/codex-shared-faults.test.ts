@@ -21,7 +21,13 @@ import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { z } from "zod"
-import { currentOwner } from "../src/codex/codex-owner"
+import {
+  codexServersDirectory,
+  currentOwner,
+  hasStandbyServer,
+  registerServer,
+  unregisterServer,
+} from "../src/codex/codex-owner"
 import { cleanEndedSharedRegistrations, sharedToolCall } from "../src/codex/codex-server"
 import {
   markSharedCodexThreadEnded,
@@ -1022,6 +1028,167 @@ describe("a shared owner's standby startup failures", () => {
     }
     expect(run.stderr()).toContain("shutdown startup deadline")
   }, 30_000)
+})
+
+describe("a standby still waiting for ownership when Codex stops the app server", () => {
+  const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+  const stops: (() => Promise<void>)[] = []
+  afterEach(async () => {
+    for (const stop of stops.splice(0).reverse()) await stop()
+  }, 30_000)
+
+  test("deregisters the loaded thread an owner kept registered for it, then exits", async () => {
+    const directory = join(root, "app-server-stops")
+    const stateDirectory = join(directory, "state")
+    mkdirSync(stateDirectory, { recursive: true })
+    // `sh -c <script> app-server`: the arguments after the script name Codex's shared app server
+    // (`sharedAppServer`), and the shell waits on its standard input until the row kills it.
+    const app = Bun.spawn(["sh", "-c", "read -r _", "app-server"], {
+      stdin: "pipe",
+      stdout: "ignore",
+      stderr: "ignore",
+    })
+    stops.push(async () => {
+      if (app.exitCode === null && app.signalCode === null) app.kill("SIGKILL")
+      await app.exited
+    })
+    const appServerStart = processStarted(app.pid)
+    if (appServerStart === undefined)
+      throw new Error("the stand-in app server's start cannot be read")
+    const thread = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
+    const threadFile = sharedCodexRecordFile(stateDirectory, app.pid, thread)
+    const generation = "kept-for-the-standby"
+    await writeSharedCodexRecord(threadFile, {
+      codex_executable: null,
+      codex_home: directory,
+      codex_started: appServerStart,
+      cwd: directory,
+      generation,
+      session_id: thread,
+      source: "startup",
+      transcript_path: null,
+    })
+    // What an owner that stopped while the thread was loaded keeps for its standby: the
+    // registration's cleanup evidence, with no DELETE sent.
+    const instance = "d".repeat(32)
+    await recordSharedCodexRegistration(threadFile, generation, instance)
+    const registration = `${threadFile}.${instance}.registration`
+    // That owner stays elected while it releases its relay, so the standby waits for ownership.
+    const serversDirectory = codexServersDirectory(stateDirectory, app.pid)
+    const owner = await registerServer(
+      serversDirectory,
+      process.pid,
+      processStarted(process.pid) ?? null,
+    )
+    stops.push(() => unregisterServer(serversDirectory, owner))
+    const deregistrations: { session: string; instance: string | null }[] = []
+    const listener = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        const url = new URL(request.url)
+        if (request.method !== "DELETE" || !url.pathname.startsWith("/v1/sessions/"))
+          return new Response(null, { status: 404 })
+        deregistrations.push({
+          session: decodeURIComponent(url.pathname.slice("/v1/sessions/".length)),
+          instance: url.searchParams.get("client_instance_id"),
+        })
+        return new Response(null, { status: 200 })
+      },
+    })
+    stops.push(async () => {
+      listener.stop(true)
+    })
+    const config = join(directory, "envoy.json")
+    writeFileSync(
+      config,
+      JSON.stringify({
+        dispatch: { enabled: false },
+        envoy: { enabled: true, token: fixtureSecret("standby"), url: listener.url.toString() },
+      }),
+    )
+    // Each look the standby takes at the thread records, with how many threads were loaded.
+    const preload = join(directory, "looks.ts")
+    writeFileSync(
+      preload,
+      `
+        import { spyOn } from "bun:test"
+        import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
+        const read = records.readSharedCodexState
+        spyOn(records, "readSharedCodexState").mockImplementation(async (...args) => {
+          const state = await read(...args)
+          process.send?.(state.live.size)
+          return state
+        })
+      `,
+    )
+    let loadedLooks = 0
+    const standby = Bun.spawn(
+      [
+        process.execPath,
+        "--preload",
+        preload,
+        channelEntry,
+        "--codex-standby",
+        String(app.pid),
+        appServerStart,
+      ],
+      {
+        cwd: directory,
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          HOME: directory,
+          TMPDIR: process.env["TMPDIR"] ?? directory,
+          PLUGIN_DATA: stateDirectory,
+          XDG_RUNTIME_DIR: directory,
+          ENVOY_CONFIG_FILE: config,
+          ENVOY_URL: listener.url.toString(),
+          ...NO_TRANSPILER_CACHE,
+        },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "pipe",
+        ipc: (loaded) => {
+          if (loaded === 1) loadedLooks++
+        },
+      },
+    )
+    stops.push(async () => {
+      if (standby.exitCode === null && standby.signalCode === null) standby.kill("SIGKILL")
+      await standby.exited
+    })
+    let stderr = ""
+    void (async () => {
+      for await (const chunk of standby.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
+    })()
+    const state = () =>
+      `deregistrations ${JSON.stringify(deregistrations)}; standby exit ${standby.exitCode}; stderr:\n${stderr}`
+
+    await waitFor(
+      async () => loadedLooks >= 2 && (await hasStandbyServer(serversDirectory, owner)),
+      "the standby to stand by for ownership and see the loaded thread twice",
+      state,
+      10_000,
+    )
+    // While the app server runs, the thread is loaded and its registration is the owner's to keep.
+    expect(await currentOwner(serversDirectory)).toEqual(owner)
+    expect(deregistrations).toEqual([])
+    expect(existsSync(registration)).toBe(true)
+    expect(standby.exitCode).toBeNull()
+
+    app.kill("SIGKILL")
+    await app.exited
+    // The thread leaves the Agents page within 10 s of the app server's exit.
+    await waitFor(
+      async () => deregistrations.length > 0,
+      "the DELETE of the thread the stopped owner kept registered",
+      state,
+      10_000,
+    )
+    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state, 10_000)
+    expect(standby.exitCode).toBe(0)
+    expect(deregistrations).toEqual([{ session: thread, instance }])
+    expect(existsSync(registration)).toBe(false)
+  })
 })
 
 describe("a thread whose runtime ended in failure", () => {

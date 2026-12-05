@@ -350,6 +350,7 @@ and does not register.
   messages if Codex stops that MCP process. The trusted startup hook also starts an owner if
   a first prompt arrives with no MCP process. The standby exits when the last thread unloads
   or Codex stops the app server.
+  When Codex stops the app server, the standby first deregisters every thread of that app server, including the threads an owner kept registered for it.
   This also applies when an ephemeral first thread started the MCP process: unloading that
   thread leaves every recorded, loaded thread registered and receiving messages.
   Failed standby starts retry after one second, doubling the delay up to one minute.

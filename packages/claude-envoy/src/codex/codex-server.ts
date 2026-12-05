@@ -485,6 +485,13 @@ export async function runCodexEnvoyStandby(
   const pluginRoot = process.cwd()
   const stateDirectory = stateDirectoryFor(pluginRoot)
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
+  const options: CodexRuntimeOptions = {
+    stateDirectory,
+    codexPid,
+    configFile: sessionConfigFile("codex", process.env),
+    bundlePath: resolve(pluginRoot, process.argv[1] ?? ""),
+    warn: (text) => void process.stderr.write(`envoy-channel: ${text}\n`),
+  }
   if (fromHook) {
     // SessionStart can run while Codex is still starting its normal MCP server.
     await delay(RECORD_POLL_MS)
@@ -545,23 +552,28 @@ export async function runCodexEnvoyStandby(
     )
     if (owner === undefined || stopping.signal.aborted) return
     waiting = false
-    await runSharedCodexOwner(
-      serversDirectory,
-      owner,
-      {
-        stateDirectory,
-        codexPid,
-        configFile: sessionConfigFile("codex", process.env),
-        bundlePath: resolve(pluginRoot, process.argv[1] ?? ""),
-        warn: (text) => void process.stderr.write(`envoy-channel: ${text}\n`),
-      },
-      stopping.signal,
-      appServerStart,
-    )
+    await runSharedCodexOwner(serversDirectory, owner, options, stopping.signal, appServerStart)
   } finally {
     clearInterval(lifetime)
     for (const signal of signals) process.off(signal, stop)
     if (entry !== undefined) await unregisterServer(serversDirectory, entry).catch(() => undefined)
+    // A stopped app server unloaded every thread. An owner that stopped while it still ran kept
+    // its loaded threads' registrations for this standby, and the standby is the only process
+    // that outlives the app server: one guarded DELETE each, as a runtime's own shutdown sends.
+    if (processStarted(codexPid) !== appServerStart || !sharedAppServer(codexPid)) {
+      const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart).catch(
+        (error: unknown) => {
+          options.warn(`could not read Codex thread records: ${messageFor(error)}`)
+          return undefined
+        },
+      )
+      if (state !== undefined)
+        await cleanEndedSharedRegistrations(
+          [...state.liveRegistrations, ...state.endedRegistrations],
+          options,
+          new ThreadStartBackoff(),
+        )
+    }
   }
 }
 
@@ -825,7 +837,10 @@ async function runSharedCodexOwner(
   }
 }
 
-/** A successor cleans registrations the previous owner left when a thread was still loaded.
+/** A successor cleans registrations the previous owner left when a thread was still loaded. A
+ *  standby that saw the app server exit cleans every thread's: a stopped app server unloaded
+ *  every thread, an owner that stopped while it still ran kept its loaded threads' registrations
+ *  for the standby, and only the standby outlives the app server.
  *  Each DELETE names the recorded instance, so a late cleanup cannot remove a resumed thread. */
 export async function cleanEndedSharedRegistrations(
   registrations: SharedCodexState["endedRegistrations"],

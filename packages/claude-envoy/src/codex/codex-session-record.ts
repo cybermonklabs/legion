@@ -157,8 +157,12 @@ interface SharedEndedMarker {
   readonly generation: string
 }
 
+/** Each registration file is one instance's cleanup evidence. A loaded thread's instance is
+ *  served by its runtime, or kept for the standby by an owner that stopped while the app server
+ *  ran: only a process that saw this app server exit may act on `liveRegistrations`. */
 export interface SharedCodexState {
   readonly live: Map<string, CodexSessionRecord & { generation: string }>
+  readonly liveRegistrations: readonly SharedRegistration[]
   readonly endedRegistrations: readonly SharedRegistration[]
   readonly endedRecords: readonly (CodexSessionRecord & { generation: string })[]
   readonly orphanMarkers: readonly SharedEndedMarker[]
@@ -170,6 +174,23 @@ function endedMarker(name: string): SharedEndedMarker | undefined {
   if (match?.[1] === undefined || match[2] === undefined || !threadIdShape(match[1]))
     return undefined
   return { thread: match[1], generation: Buffer.from(match[2], "hex").toString() }
+}
+
+/** The registration files in `names` whose thread has a record in `records`. */
+function registrationsOf(
+  directory: string,
+  names: readonly string[],
+  records: ReadonlyMap<string, CodexSessionRecord>,
+): SharedRegistration[] {
+  return names.flatMap((name) => {
+    const match = /^([0-9A-Za-z-]+)\.json\.([0-9a-f]{32})\.registration$/.exec(name)
+    const thread = match?.[1]
+    const clientInstanceID = match?.[2]
+    const record = thread === undefined ? undefined : records.get(thread)
+    return record === undefined || clientInstanceID === undefined
+      ? []
+      : [{ record, clientInstanceID, file: join(directory, name) }]
+  })
 }
 
 async function sharedNames(directory: string): Promise<string[]> {
@@ -210,15 +231,8 @@ export async function readSharedCodexState(
     if (await readEnded(file, generation)) ended.set(thread, { ...record, generation })
     else live.set(thread, { ...record, generation })
   }
-  const endedRegistrations = names.flatMap((name) => {
-    const match = /^([0-9A-Za-z-]+)\.json\.([0-9a-f]{32})\.registration$/.exec(name)
-    const thread = match?.[1]
-    const clientInstanceID = match?.[2]
-    const record = thread === undefined ? undefined : ended.get(thread)
-    return record === undefined || clientInstanceID === undefined
-      ? []
-      : [{ record, clientInstanceID, file: join(directory, name) }]
-  })
+  const liveRegistrations = registrationsOf(directory, names, live)
+  const endedRegistrations = registrationsOf(directory, names, ended)
   const orphanMarkers = names.flatMap((name) => {
     const marker = endedMarker(name)
     return marker === undefined || generations.get(marker.thread) === marker.generation
@@ -227,6 +241,7 @@ export async function readSharedCodexState(
   })
   return {
     live,
+    liveRegistrations,
     endedRegistrations,
     endedRecords: [...ended.values()],
     orphanMarkers,
