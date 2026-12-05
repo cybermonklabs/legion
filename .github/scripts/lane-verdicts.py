@@ -16,9 +16,10 @@ annotation: ci-ok's notice names the suites a run held back
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
 
 Why a job runs whole is read from the answer file bazel-select.sh writes beside its outputs
-(answer.json: its `whole` names each job it runs whole and the reason, one of D2's four cases or
-D11's failure). A file that cannot be read is an `::error::` and exit 1, and each line that would
-say the tool reached its suite says instead that whether it runs whole is UNKNOWN.
+(answer.json: its `whole` names each job it runs whole and the reason, the plan's mode or a case
+of the answer, each of which bazel-select.sh's header lists, or D11's failure). A file that
+cannot be read is an `::error::` and exit 1, and each line that would say the tool reached its
+suite says instead that whether it runs whole is UNKNOWN.
 
 ci-router-outputs.test.sh hands the script the env ci.yaml's step evaluates to, checks that its
 SELECT is the answer step's outputs and its ANSWER_FILE the file that step writes, and holds each

@@ -108,7 +108,9 @@ chmod +x "$work/bazel"
 #   dispatch-two-builds  the job two-builds-previous runs alone, with the unit that answers the
 #                  step gate dispatch_two_builds_go
 #   lint           a job no output selects, with the unit that answers the step gate go_notices
-#   preview        a job whose if: tests an output for NOT 'true' as well, which selects nothing
+#   preview        a job whose if: tests an output for NOT 'true' as well: ci-ok-classes.jq puts it
+#                  in no class, so no output selects it, and its output answers for its unit as a
+#                  step gate's does
 write_router() {
   local root=$1
   mkdir -p "$root/.github/workflows"
@@ -539,6 +541,33 @@ check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
 check "calls no Bazel: the stand-in's log is empty, so its units come from the workflows as written" "$(is "$queries" 0)"
 check "and selector_failed is false" "$(is "$(value selector_failed)" false)"
 
+echo "case: a change to .bazelversion: every job, whole, no query, no selector_failed; a change to another file still queries"
+# bazel-diff would hash the base with the base's Bazel, and setup-bazel verified the head's alone, so
+# the plan asks it nothing, on a pull request and on a merge group alike.
+root=$(repo bazel-version)
+echo 8.9.0 > "$root/.bazelversion"
+git -C "$root" add .bazelversion && git -C "$root" commit -qm 'pin Bazel' && git -C "$root" tag -f base >/dev/null
+echo 9.0.0 > "$root/.bazelversion"
+git -C "$root" commit -qam 'move Bazel' && git -C "$root" tag -f head >/dev/null
+for event in pull_request merge_group; do
+  if [ "$event" = pull_request ]; then event_json=$PULL_REQUEST; else event_json=$MERGE_GROUP; fi
+  run_select "$root" "$event" "$event_json" go-leaf OUTCOMES="plan=success setup=skipped affected=skipped"
+  check "$event: exits 0" "$(is "$status" 0)"
+  check "$event: plans no query, in the mode of its own" "$(is "$(plan_value mode)/$(plan_value query)" bazel-version/)"
+  check "$event: says why: the two pins, and the base's Bazel is not the one setup-bazel verified" \
+    "$(contains "$out" "bazel-select plan: bazel-version: .bazelversion pins Bazel 8.9.0 at the base and 9.0.0 at the head, and bazel-diff would hash the base with the base's Bazel, which is not the one setup-bazel verified")"
+  check "$event: every output is true" "$(every_output_true)"
+  check "$event: every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
+  check "$event: calls no Bazel" "$(is "$queries" 0)"
+  check "$event: and selector_failed is false" "$(is "$(value selector_failed)" false)"
+done
+git -C "$root" tag -f base head >/dev/null
+change "$root" packages/daemon/internal/lookpath/lookpath.go
+run_select "$root" merge_group "$MERGE_GROUP" go-leaf
+check "a head that changes another file, over a base that pins the same Bazel: the query" \
+  "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
+check "  which runs the daemon's job on the tests it reached" "$(is "$(value daemon_go_tests)/$(value selector_failed)" true/false)"
+
 echo "case: a change to .github/actions/install-helm/ reaches the _steps target of each job that uses it, and each runs whole"
 root=$(repo action)
 change "$root" README.md
@@ -695,6 +724,27 @@ change "$root" README.md
 run_select "$root" merge_group '{"merge_group": {}}' go-leaf OUTCOMES="plan=failure"
 check "selector_failed is true, and every output true" "$(is "$(value selector_failed)/$(every_output_true)" true/true)"
 
+echo "case: D11, ci-ok's classes cannot be read off ci.yaml: every job, whole, selector_failed"
+# The jobs each output selects are ci-ok's reading (ci_ok_classes.py, which runs jq): a jq that
+# fails leaves the answer no job to hold an output to.
+root=$(repo no-classes)
+change "$root" README.md
+mkdir -p "$work/failing-jq"
+printf '#!/usr/bin/env bash\necho "jq: error: the stand-in fails" >&2\nexit 3\n' > "$work/failing-jq/jq"
+chmod +x "$work/failing-jq/jq"
+run_select "$root" merge_group "$MERGE_GROUP" go-leaf
+(
+  cd "$root" && env PATH="$work/failing-jq:$PATH" OUTCOMES="plan=success setup=success affected=success" \
+    BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" \
+    BAZEL_SELECT_DIR="$root.run/select" BAZEL_REACHED_DIR="$root.run/reached2" BAZEL_AFFECTED_DIR="$root.run/affected" \
+    GITHUB_OUTPUT="$root.run/answer2.out" "$select_script" answer > "$root.run/answer2.log" 2>&1
+)
+outputs=$(cat "$root.run/answer2.out")
+check "says why, with jq's own message" \
+  "$(contains "$(cat "$root.run/answer2.log")" "::error::bazel-select: ci-ok's classes cannot be read off .github/workflows/ci.yaml: jq: error: the stand-in fails")"
+check "every output is true, every unit whole, and selector_failed" \
+  "$(is "$(every_output_true)/$(units)/$(value selector_failed)" "true/$WHOLE_UNITS/true")"
+
 echo "case: the label terms are ci.yaml's: a pull request with no label still gets the tool's answer"
 root=$(repo labels)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
@@ -705,7 +755,7 @@ echo "case: an output a job's if: tests for NOT 'true' selects no job: preview k
 root=$(repo negated)
 change "$root" README.md
 run_select "$root" merge_group "$MERGE_GROUP" go-leaf
-check "dispatch_browser and preview are answered for their own jobs" \
+check "dispatch_browser is answered for its own job, and preview, which selects no job, for its unit" \
   "$(is "$(value dispatch_browser)/$(value preview)" false/false)"
 
 echo "case: the leg verb: a whole file's share, and a reached file as it stands"

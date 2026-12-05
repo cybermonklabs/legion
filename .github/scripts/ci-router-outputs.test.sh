@@ -23,8 +23,10 @@
 # what a merge group with the same answer selects, the plan step measures a branch's dispatch
 # against its merge base with main as it measures a merge group against its base, and is handed
 # that base only because the base step runs before it (the runner evaluates a step's env when the
-# step starts), `every-job` selects every job on a branch, and a newer dispatch of a branch cancels
-# that branch's older one while a dispatch of main is never cancelled. A dispatch that names
+# step starts), a dispatch of a branch that names migration-base hands that commit to the base
+# step, which measures the dispatch against it, `every-job` selects every job on a branch, and a
+# newer dispatch of a branch cancels that branch's older one while a dispatch of main is never
+# cancelled. A dispatch that names
 # two-builds-previous selects the two-build job and its Go step alone, at a tag or a branch, and
 # is refused on main and beside every-job
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
@@ -709,6 +711,35 @@ check "every-job: none" \
 check "a dispatch of a tag: none" \
   "$(is "$(plan_base_of "$ci" --event workflow_dispatch --ref refs/tags/main --base "$merge_base")" "base=")"
 
+# base_env_of <workflow> <argument>...: the MIGRATION_BASE the base step hands
+# edited-migrations-base.sh, its env as the runner evaluates it when that step starts (<unset> when
+# the step's env holds no such name).
+base_env_of() {
+  local workflow=$1
+  shift
+  "$script_dir/ci_router_outputs.py" "$workflow" --step-env "Find the commit this run's change is measured against" "$@" |
+    python3 -c 'import json, sys; print("MIGRATION_BASE=" + json.load(sys.stdin).get("MIGRATION_BASE", "<unset>"))'
+}
+named_base=5555555555555555555555555555555555555555
+echo "case: a dispatch of a branch that names migration-base is measured against that commit"
+# This reads the base step's env as ci.yaml writes it. edited-migrations-base.sh reads the input
+# from MIGRATION_BASE alone and then prints that commit (edited-migrations-base.test.sh, "a
+# migration-base named on a branch's dispatch is the base, over the merge base"), and the plan step
+# is handed what the base step prints (the case above). Without the variable, a dispatch that names
+# a base is measured against the merge base with main, whose diff holds every file the branch
+# changed.
+check "a dispatch of a branch that names migration-base hands the base step that commit" \
+  "$(is "$(base_env_of "$ci" --event workflow_dispatch --ref refs/heads/feature --input migration-base="$named_base")" "MIGRATION_BASE=$named_base")"
+check "  one that names none hands it nothing, so the script takes the merge base with main" \
+  "$(is "$(base_env_of "$ci" --event workflow_dispatch --ref refs/heads/feature)" "MIGRATION_BASE=")"
+check "  a pull request hands it nothing, so the script takes the merge commit's first parent" \
+  "$(is "$(base_env_of "$ci" --event pull_request)" "MIGRATION_BASE=")"
+broken=$(copy_with "$work/base-no-migration-base" ci.yaml \
+  $'        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: |\n          sha=$(.github/scripts/edited-migrations-base.sh)' \
+  $'        run: |\n          sha=$(.github/scripts/edited-migrations-base.sh)')
+check "a base step that passes no MIGRATION_BASE fails it: the named commit never reaches the script" \
+  "$(is "$(base_env_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input migration-base="$named_base")" "MIGRATION_BASE=<unset>")"
+
 # concurrency_of <workflow> <argument>...: the run's concurrency group and cancel-in-progress.
 concurrency_of() {
   local workflow=$1
@@ -857,6 +888,10 @@ base_step=$(cat <<'YAML'
         id: base
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
         timeout-minutes: 3
+        # A dispatch that names migration-base is measured against that commit, as its
+        # envoy-go-build and text-checks are: the script reads the input from this variable alone.
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"

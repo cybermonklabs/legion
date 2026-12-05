@@ -31,6 +31,12 @@
 #                      ref that is no branch): every job, whole, and no Bazel at all.
 #         no-workspace the base holds no MODULE.bazel (the move's own runs, a branch cut before
 #                      it): every job, whole, no query, and no selector_failed.
+#         bazel-version
+#                      the base's .bazelversion and the head's pin different Bazel versions: every
+#                      job, whole, no query, and no selector_failed. bazel-diff would hash the base
+#                      with the base's Bazel, which is not the one .github/actions/setup-bazel
+#                      verified: setup-bazel holds bazelisk to the digest of the head's Bazel alone,
+#                      so bazelisk's download of the base's fails, and with it the query.
 #         workflow     a merge group that changes any file under .github/workflows/, or a pull
 #                      request (and its pull_request_review run, and a dispatch of a branch) that
 #                      changes .github/workflows/ci.yaml: every job, whole, no query.
@@ -49,12 +55,14 @@
 #       Writes the outputs, and the files of the artifact bazel-reached under
 #       $BAZEL_REACHED_DIR, and answer.json under $BAZEL_SELECT_DIR (lane-verdicts.py reads it).
 #       Outputs (to $GITHUB_OUTPUT): one `true`/`false` per output of ci.yaml's changes job that
-#       reads steps.select.outputs.<name>: a job's own output is true when any unit of a job whose
-#       `if:` tests it is listed below, and a step gate's output (one no job's `if:` tests, such as
-#       go_notices) is true when the unit named after it, its `_` as `-`, is listed; `bazel_units`,
-#       `{"<job>": {"<unit>": [<leg>, ...]}}`, every unit that runs and the legs that have targets;
-#       and `selector_failed`. The label terms stay in ci.yaml's expressions (D10): these values are
-#       the tool's answer before them.
+#       reads steps.select.outputs.<name>: a job's own output, the one ci-ok reads the job as
+#       selected by (`selected_by` of .github/scripts/ci-ok-classes.jq, read through
+#       ci_ok_classes.py as lane-verdicts.py and ci_router_outputs.py read it), is true when any
+#       unit of a job it selects is listed below, and a step gate's output (one that selects no
+#       job, such as go_notices) is true when the unit named after it, its `_` as `-`, is listed;
+#       `bazel_units`, `{"<job>": {"<unit>": [<leg>, ...]}}`, every unit that runs and the legs that
+#       have targets; and `selector_failed`. The label terms stay in ci.yaml's expressions (D10):
+#       these values are the tool's answer before them.
 #       In the query mode a unit runs on the tests bazel-diff reached among
 #       `tests(<its patterns>)` (bazel query), and a unit of no test (a build unit) on the
 #       targets it reached among the patterns themselves. A job whose step files,
@@ -65,8 +73,9 @@
 #       equal count (no label dropped); a whole unit's file is the line `whole` and then its
 #       patterns, and each of its legs takes its share when it expands them (the `leg` verb).
 #       Any failure (a step of the plan's that did not succeed, a query that failed, a unit that
-#       cannot be read, a job an output selects that names no unit) is D11's: every job true,
-#       every unit whole, and selector_failed=true, which ci-ok fails.
+#       cannot be read, ci-ok's classes that cannot be read off ci.yaml, a job an output selects
+#       that names no unit) is D11's: every job true, every unit whole, and selector_failed=true,
+#       which ci-ok fails.
 #       Env: OUTCOMES, the outcome of each step the plan ran, as `<step>=<outcome>` words (plan,
 #       and in the query mode setup and affected); BAZEL_AFFECTED_DIR, where bazel/affected.sh
 #       left reached.txt (its stdout) and bazel-diff.txt (the tool's raw answer).
@@ -125,8 +134,9 @@ case "$verb" in
     ;;
 esac
 
-# The patterns' reader and `bazel query` are bazel_patterns.py's, beside this script.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir${PYTHONPATH:+:$PYTHONPATH}" exec python3 - "$@" <<'PY'
+# The patterns' reader and `bazel query` are bazel_patterns.py's, beside this script; ci-ok's classes
+# of ci.yaml's jobs, which say the job each output selects, are .github/scripts/ci_ok_classes.py's.
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir:$script_dir/../.github/scripts${PYTHONPATH:+:$PYTHONPATH}" exec python3 - "$@" <<'PY'
 import json
 import os
 import re
@@ -144,12 +154,12 @@ REACHED_DIR = Path(os.environ["BAZEL_REACHED_DIR"])
 AFFECTED_DIR = Path(os.environ["BAZEL_AFFECTED_DIR"])
 CI = Path(".github/workflows/ci.yaml")
 WORKFLOWS = ".github/workflows/"
+BAZEL_VERSION = ".bazelversion"
 UNIT = re.compile(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)(?:\[([1-9][0-9]*)\])?")
 UNIT_KEY = re.compile(r"BAZEL_UNIT(_[2-9])?")
-# An output of the changes job that this script answers, and the one test of an output a job's
-# `if:` makes for it to select the job: a test for NOT 'true' turns a job off and selects none.
+# An output of the changes job that this script answers: one whose expression reads the select
+# step's output of that name.
 READS_SELECT = re.compile(r"\bsteps\.select\.outputs\.([A-Za-z0-9_-]+)")
-TESTED = re.compile(r"needs\.changes\.outputs\.([A-Za-z0-9_-]+)(\s*!=)?")
 MACHINERY = {"bazel_units", "selector_failed"}
 STEPS_PREFIX = "//.github/ci/jobs:"
 STEPS_SUFFIX = "_steps"
@@ -179,6 +189,13 @@ def git(*args, check=True):
     if check and done.returncode != 0:
         raise Failed(f"git {' '.join(args)} exited {done.returncode}: {done.stderr.strip()}")
     return done
+
+
+def pinned_bazel(commit):
+    """The Bazel version the commit's .bazelversion pins (its text, less the white space around it),
+    or None where the commit holds no .bazelversion."""
+    done = git("show", f"{commit}:{BAZEL_VERSION}", check=False)
+    return done.stdout.strip() if done.returncode == 0 else None
 
 
 def load(path):
@@ -286,22 +303,35 @@ def run_of(path, sub_id, sub, unit):
     return {"workflow": str(path), "job": sub_id, "runs_on": str(sub.get("runs-on", "")),
             "setup_bazel": bool(setup_steps), "restore_cache": restore_cache, "steps": runs_unit}
 
-def outputs_of_ci():
-    """The outputs of the changes job this script answers, in the file's order, and the job each
-    selects (from each job's `if:`), and the step gates."""
-    ci_jobs = jobs_of_ci()
-    changes = (ci_jobs.get("changes") or {}).get("outputs") or {}
+def answered_outputs():
+    """The outputs of the changes job this script answers, in the file's order."""
+    changes = (jobs_of_ci().get("changes") or {}).get("outputs") or {}
     answered = []
-    for name, expression in changes.items():
-        for read in READS_SELECT.findall(str(expression)):
+    for value in changes.values():
+        for read in READS_SELECT.findall(str(value)):
             if read not in answered and read not in MACHINERY:
                 answered.append(read)
+    return answered
+
+
+def selections(answered):
+    """{output: [job, ...]}: the jobs each answered output selects, as ci-ok reads them
+    (`selected_by` of .github/scripts/ci-ok-classes.jq, through ci_ok_classes.py), so this answer
+    and ci-ok's verdict never read a job's output two ways. An answered output that selects no job
+    is a step gate."""
+    # Imported here and not above: the answer alone reads the classes, and the leg and units verbs,
+    # which .github/actions/bazel-test runs in every job, read no file of .github/scripts.
+    from ci_ok_classes import Unreadable, classes
+
+    try:
+        selected_by = classes(load(CI))["selected_by"]
+    except Unreadable as error:
+        raise Failed(f"ci-ok's classes cannot be read off {CI}: {error}") from error
     selects = {}
-    for job_id, job in ci_jobs.items():
-        for tested, negated in TESTED.findall(str((job or {}).get("if", ""))):
-            if not negated and tested in answered:
-                selects.setdefault(tested, []).append(job_id)
-    return answered, selects
+    for job_id, output in selected_by.items():
+        if output in answered:
+            selects.setdefault(output, []).append(job_id)
+    return selects
 
 
 def query(text):
@@ -356,9 +386,15 @@ def plan():
         changed = [line for line in git("diff", "--name-only", base, head, "--", WORKFLOWS).stdout.splitlines() if line]
         record["changed_workflows"] = changed
         pull_request_like = event != "merge_group"
+        base_bazel, head_bazel = pinned_bazel(base), pinned_bazel(head)
         if git("cat-file", "-e", f"{base}:MODULE.bazel", check=False).returncode != 0:
             record.update(mode="no-workspace",
                           why=f"the base {base[:12]} holds no MODULE.bazel, so there is no graph to compare the head with")
+        elif base_bazel != head_bazel:
+            record.update(mode="bazel-version",
+                          why=f"{BAZEL_VERSION} pins Bazel {base_bazel or 'in no file'} at the base and "
+                              f"{head_bazel or 'in no file'} at the head, and bazel-diff would hash the base with "
+                              "the base's Bazel, which is not the one setup-bazel verified")
         elif event == "merge_group" and changed:
             record.update(mode="workflow", why=f"this merge group changes {', '.join(changed)} under {WORKFLOWS}")
         elif pull_request_like and str(CI) in changed:
@@ -390,14 +426,20 @@ def outcomes():
 
 
 def answer():
-    answered, selects = outputs_of_ci()
-    jobs_by_output = {name: selects.get(name, []) for name in answered}
-    gates = [name for name in answered if not jobs_by_output[name]]
+    answered = answered_outputs()
     failure = None
     try:
         units = read_units()
     except Failed as error:
         units, failure = {}, str(error)
+    selects = {}
+    if failure is None:
+        try:
+            selects = selections(answered)
+        except Failed as error:
+            failure = str(error)
+    jobs_by_output = {name: selects.get(name, []) for name in answered}
+    gates = [name for name in answered if not jobs_by_output[name]]
     record = None
     if failure is None:
         try:

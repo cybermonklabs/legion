@@ -36,6 +36,12 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
     fails on it).
   - `no-workspace`: the base commit has no `MODULE.bazel`: runs every job whole with no Bazel step
     and no `selector_failed`.
+  - `bazel-version`: the base's `.bazelversion` and the head's pin different Bazel versions: runs
+    every job whole with no Bazel step and no `selector_failed`. bazel-diff would hash the base
+    with the Bazel the base pins, which is not the one `.github/actions/setup-bazel` verified:
+    setup-bazel puts the head's Bazel alone in bazelisk's cache and holds any other download to
+    the head's digest (`BAZELISK_VERIFY_SHA256`), so bazelisk's download of the base's Bazel would
+    fail that check, the query with it, and every Bazel upgrade would end in `selector_failed`.
   - `workflow`: a merge group changing any file under `.github/workflows/`, or a pull-request-like
     run changing `.github/workflows/ci.yaml`: runs every job whole with no Bazel step.
   - `query`: the one mode that sets Bazel up, and runs `bazel/affected.sh <base> <head>`, which
@@ -55,10 +61,12 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
   as before), splits each unit's sorted reached labels across its `[<legs>]` runners in contiguous
   runs of equal count, writes one file per leg into the `bazel-reached` artifact
   (`<job>/<unit>.<leg>.txt`, or `whole` followed by the unit's patterns when run whole), writes each
-  job's boolean output plus `bazel_units` and `selector_failed`, and writes `answer.json` for
-  `.github/scripts/lane-verdicts.py`. On any selector failure (a failed plan step, a failed setup
-  or query step in the query mode, or an unreadable unit), `answer` fails open on selection (every
-  job true, every unit whole) and sets `selector_failed=true`, which `ci-ok` fails.
+  job's boolean output (the output ci-ok reads the job as selected by:
+  .github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if) plus `bazel_units` and
+  `selector_failed`, and writes `answer.json` for `.github/scripts/lane-verdicts.py`. On any
+  selector failure (a failed plan step, a failed setup or query step in the query mode, an
+  unreadable unit, or ci-ok's classes that cannot be read), `answer` fails open on selection
+  (every job true, every unit whole) and sets `selector_failed=true`, which `ci-ok` fails.
 
 Each unit's sub-job checks `bazel_units` in its `if:` (and uses `bazel_units[<job>][<unit>]` as
 its legs matrix), sets up Bazel through `.github/actions/setup-bazel`, downloads `bazel-reached`,
@@ -458,9 +466,10 @@ scheduled run ran.
 ## What a dispatched run of a branch selects, and when to ask for every job
 
 A dispatched run of any branch other than `refs/heads/main` selects the jobs and targets
-`bazel/affected.sh` (bazel-diff) reaches between the branch's merge base with main and the run's
-commit, as a merge group does, the slow suites included, since their lane term holds a suite back
-on a pull request alone. A diff that changes `.github/workflows/ci.yaml` runs every job whole. The
+`bazel/affected.sh` (bazel-diff) reaches between the branch's merge base with main (or the commit
+its `migration-base` input names) and the run's commit, as a merge group does, the slow suites
+included, since their lane term holds a suite back on a pull request alone. A diff that changes
+`.github/workflows/ci.yaml` runs every job whole. The
 bypass check's dispatch on main still selects every job: its run answers for a push the queue never
 tested, and the push's range, not one diff, is what it must cover.
 
@@ -486,12 +495,17 @@ selects; a tag dispatch, `every-job` and a scheduled run select every job with n
 The changes job's step "Find the commit this run's change is measured against" runs on a branch
 dispatch, on a pull request, and on an approval's `pull_request_review`
 (#the-commit-a-change-is-measured-against), and on no run that selects every job. It runs
-`.github/scripts/edited-migrations-base.sh`, which fetches main into `refs/remotes/origin/main`
-and prints the merge base. `bazel/bazel-select.sh plan` takes that commit as `BASE` (on a merge
-group, `github.event.merge_group.base_sha`) and passes it to `bazel/affected.sh <base> <head>`.
+`.github/scripts/edited-migrations-base.sh` with the dispatch's `migration-base` input as
+`MIGRATION_BASE`, the one place the script reads it. A dispatch that names `migration-base` is
+measured against that commit; one that names none against its merge base with main, which the
+script fetches main into `refs/remotes/origin/main` to find; a pull request and an approval's run
+against the first parent of the merge commit they checked out. `bazel/bazel-select.sh plan`
+takes that commit as `BASE` (on a merge group, `github.event.merge_group.base_sha`) and passes it
+to `bazel/affected.sh <base> <head>`.
 The base step stays off a dispatch of main, where `edited-migrations-base.sh` exits 2 for want of
 a `migration-base`, and comes before `plan` so `steps.base.outputs.sha` is already written.
-`ci-router-outputs.test.sh` holds the base handed to `plan` on each event.
+`ci-router-outputs.test.sh` holds the base handed to `plan` on each event, and the
+`migration-base` handed to the base step.
 
 ## A dispatch that names a previous build runs the two-build job alone
 
@@ -540,8 +554,8 @@ the commit the run's change lands onto: a merge group's `base_sha`; on a pull re
 approval-time run of a large one, which runs under `pull_request_review` and checks out the same
 merge commit (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head), the first
 parent of the merge commit the run checked out, which is main as GitHub merged the branch into it;
-on a dispatch of a branch, its merge base with main
-(#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job). The step "Find the
+on a dispatch of a branch, its merge base with main, or the commit its `migration-base` input
+names (#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job). The step "Find the
 commit this run's change is measured against" finds the last two with
 `.github/scripts/edited-migrations-base.sh`, which picks the base of envoy-go-build's migration
 check by the same rule.
@@ -629,6 +643,9 @@ request only holds nothing back, though its output may read the labels, so the o
 jobs are left out of the slow suites it lists. lane-verdicts.py, which prints a line for each of
 those suites, reads the classes through it too, to name each one's job
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
+`bazel/bazel-select.sh answer` reads them through it as well: a job's output is the one
+`selected_by` maps the job to, true when a unit of that job runs, so the answer and ci-ok's verdict
+hold a job to the same output.
 No reader works a job's class out a second way: rule 16 of check-workflow-files.sh
 (`.github/scripts/ci_workflow_rules.py#check_ci_ok`) refuses each job the program leaves in no
 class (one whose `if:` tests two outputs or one for not 'true') and refuses an env that still
@@ -1356,10 +1373,12 @@ the run or only the pull request. The notice is written inside the verdict step,
 cancelled before that step ends carries none, as it carries no verdict. A run that held nothing
 back writes no summary and no notice.
 
-## What the filter step diffs on a dispatched run
+## What a dispatched run diffs
 
 On a dispatched run of a branch other than `refs/heads/main`, the base step runs
-`.github/scripts/edited-migrations-base.sh` to find the branch's merge base with main, and
+`.github/scripts/edited-migrations-base.sh` with the dispatch's `migration-base` input as
+`MIGRATION_BASE`. A dispatch that names `migration-base` compares with that commit; one that names
+none compares with the branch's merge base with main, which the script finds.
 `bazel/bazel-select.sh plan` hands that base and `github.sha` to `bazel/affected.sh <base> <head>`
 (bazel-diff). Using the commit SHA rather than the branch name ensures a later push to the branch
 does not change what this run selects. On a run that selects every job (`every-job`, main, tag,

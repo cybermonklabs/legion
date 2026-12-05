@@ -24,7 +24,8 @@
 #
 # Read by .github/scripts/ci-ok-classes.sh (the ci-ok job, ci-ok-report.sh) and
 # .github/scripts/ci_ok_classes.py (lane-verdicts.py, ci_router_outputs.py's held-back outputs,
-# check-workflow-files.sh's rule 16): one reading, so no reader of the classes disagrees with another.
+# check-workflow-files.sh's rule 16, and bazel/bazel-select.sh's answer, whose output for a job is
+# the one selected_by maps it to): one reading, so no reader of the classes disagrees with another.
 
 def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 

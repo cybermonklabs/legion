@@ -16,7 +16,8 @@ exports_files(
 # Job test: bazel-select.sh's answer for each event of D13 and each case that runs a job whole,
 # over fixtures F1 (bazel-diff's answers, captured in the pod) and F4 (event payloads),
 # with a stand-in Bazel that answers bazel query over the test targets testdata/select/tests.txt
-# lists; and .github/actions/bazel-test's run step over that answer's files, and with none.
+# lists; and .github/actions/bazel-test's run step over that answer's files, and with none. The
+# answer reads the job each output selects through ci_ok_classes.py, which runs ci-ok-classes.jq.
 harness_test(
     name = "bazel_select_test",
     src = "bazel-select.test.sh",
@@ -24,6 +25,8 @@ harness_test(
         "bazel-select.sh",
         "bazel_patterns.py",
         "//.github/actions/bazel-test:all_files",
+        "//.github/scripts:ci-ok-classes.jq",
+        "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:test-lib.sh",
     ] + glob(["testdata/select/**"]),
 )
