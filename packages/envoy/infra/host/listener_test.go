@@ -134,6 +134,7 @@ var exampleContainer = map[string]any{
 }
 
 func TestListenerDefaultsReproduceTheDockerHostContainer(t *testing.T) {
+	t.Parallel()
 	// The listener's outputs are plain Outputs that RunErr does not wait for, so each capture
 	// signals the WaitGroup the assertions below wait on.
 	var captured sync.WaitGroup
@@ -176,6 +177,7 @@ func TestListenerDefaultsReproduceTheDockerHostContainer(t *testing.T) {
 }
 
 func TestListenerNatsUrlsFromAnOutputResolveIntoTheSameEnvs(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.NatsUrls = pulumi.String("nats://hub.internal.example:4222").ToStringOutput().
 		ApplyT(func(u string) []string { return []string{u} }).(pulumi.StringArrayOutput)
@@ -187,6 +189,7 @@ func TestListenerNatsUrlsFromAnOutputResolveIntoTheSameEnvs(t *testing.T) {
 }
 
 func TestListenerSeedIsAppendedAndMakesTheEnvsSecret(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.Seed = pulumi.String("SUEXAMPLESEED")
 	m, err := run(t, args, nil, "docker")
@@ -198,6 +201,7 @@ func TestListenerSeedIsAppendedAndMakesTheEnvsSecret(t *testing.T) {
 }
 
 func TestListenerWaitForHealthy(t *testing.T) {
+	t.Parallel()
 	t.Run("unset waits up to 90 s", func(t *testing.T) {
 		m, err := run(t, exampleArgs(), nil, "docker")
 		require.NoError(t, err)
@@ -217,6 +221,7 @@ func TestListenerWaitForHealthy(t *testing.T) {
 }
 
 func TestListenerAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.Watchdog = &host.WatchdogArgs{Host: "example-host-a"}
 	args.Adopt = &host.AdoptArgs{
@@ -241,6 +246,7 @@ func TestListenerAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
 }
 
 func TestListenerRefusesMissingProvidersBeforeRegistering(t *testing.T) {
+	t.Parallel()
 	t.Run("docker", func(t *testing.T) {
 		m, err := run(t, exampleArgs(), nil)
 		require.ErrorContains(t, err, `envoy-infra:host:Listener needs a "docker" provider in its providers option`)
@@ -261,6 +267,7 @@ func TestListenerRefusesMissingProvidersBeforeRegistering(t *testing.T) {
 // name and as the InputError naming its input, and that an explicit port 0 is passed to it rather
 // than read as the default.
 func TestListenerRefusesInvalidInputs(t *testing.T) {
+	t.Parallel()
 	type refusal = struct {
 		name     string
 		listener string // the listener's name; example-host-a when empty
@@ -349,6 +356,7 @@ func TestListenerRefusesInvalidInputs(t *testing.T) {
 // NewListener resolves its inputs before it requires a provider or registers anything, so a
 // refused input leaves only the program's own providers behind.
 func TestListenerRefusesBeforeRegistering(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.MachineID = "a\nENVEOF\nid"
 	args.Watchdog = &host.WatchdogArgs{Host: "example-host-a"}
@@ -364,6 +372,7 @@ func TestListenerRefusesBeforeRegistering(t *testing.T) {
 // stops the constructor with the InputError naming the input, before anything but the test's
 // provider registers.
 func TestListenerSenderMessageLimit(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name        string
 		rate, burst *int
@@ -409,6 +418,7 @@ func TestListenerSenderMessageLimit(t *testing.T) {
 // core.ListenerConfig.Env refuses a URL holding a comma, and natsUrls resolves only when the
 // container's envs do, so the refusal fails the run rather than the constructor.
 func TestListenerNatsUrlCoreRefusesFailsTheRun(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.NatsUrls = pulumi.StringArray{pulumi.String("nats://a:1,nats://b:2")}
 	_, err := run(t, args, nil, "docker")
@@ -418,6 +428,7 @@ func TestListenerNatsUrlCoreRefusesFailsTheRun(t *testing.T) {
 // natsUrls may come from another stack, so a URL that would end the watchdog's env-file heredoc
 // fails the run when the envs resolve, and no create script is rendered from it.
 func TestListenerNatsUrlThatWouldEscapeTheWatchdogHeredocFailsTheRun(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.NatsUrls = pulumi.StringArray{pulumi.String(
 		"nats://hub.internal.example:4222\nENVEOF\ntouch /root/injected\ncat > /dev/null << 'ENVEOF'")}
@@ -434,12 +445,14 @@ func TestListenerNatsUrlThatWouldEscapeTheWatchdogHeredocFailsTheRun(t *testing.
 
 // A listener's name is refused only with a watchdog, whose script echoes it.
 func TestListenerNameIsFreeWithoutAWatchdog(t *testing.T) {
+	t.Parallel()
 	require.NoError(t, host.ResolveListener("example-host-$a", exampleArgs()))
 }
 
 // A blank seed would start a listener that refuses its NATS_NKEY_SEED and restarts until the
 // health wait gives up, naming no input, so it fails the run naming seed.
 func TestListenerBlankSeedFailsTheRun(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.Seed = pulumi.String(" ")
 	_, err := run(t, args, nil, "docker")
@@ -464,6 +477,7 @@ func readGolden(t *testing.T, name string) string {
 }
 
 func TestListenerWatchdogTextsAreTheDockerHostProgramsByteForByte(t *testing.T) {
+	t.Parallel()
 	cmd, m := watchdogOf(t, exampleArgs())
 
 	require.Equal(t, "example-host-a-watchdog", cmd.Name)
@@ -480,6 +494,7 @@ func TestListenerWatchdogTextsAreTheDockerHostProgramsByteForByte(t *testing.T) 
 }
 
 func TestListenerWatchdogOnAnotherPortMovesOnlyItsTwoPortLines(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.Port = pulumi.IntRef(9021)
 	cmd, _ := watchdogOf(t, args)
