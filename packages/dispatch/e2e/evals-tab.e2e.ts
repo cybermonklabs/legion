@@ -87,7 +87,7 @@ import {
   watchFirstFootMeasure,
 } from "./foot-probe";
 import { sql } from "./psql";
-import { settledState } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test, type WebSocketRoute } from "./test";
 
 /** The section ids the tab draws, in the order it draws them (`data-section`). */
@@ -709,8 +709,10 @@ test("the panel's method is the eval's evals-md section, and a write of it reach
   try {
     for (const id of EVAL_BOX_SECTIONS) {
       const boxes = evalsSection(page, id).locator("article[data-card], article[data-eval]");
-      const slugs = await boxes.evaluateAll((found) =>
-        found.map((one) => one.getAttribute("data-card") ?? one.getAttribute("data-eval") ?? "")
+      const slugs = await settledValue(`the ${id} section's boxes`, () =>
+        boxes.evaluateAll((found) =>
+          found.map((one) => one.getAttribute("data-card") ?? one.getAttribute("data-eval") ?? "")
+        )
       );
       for (const [index, slug] of slugs.entries()) {
         const where = `the ${id} section's box of ${slug}`;
@@ -737,7 +739,7 @@ test("the panel's method is the eval's evals-md section, and a write of it reach
         if (!record.evals.includes(slug)) record.evals.push(slug);
         const method = shown.locator("[data-method-text]");
         await expect(method, `${where}: the panel draws a method`).toBeVisible();
-        const text = await method.textContent();
+        const text = await settledValue(`${where}: the panel's method`, () => method.textContent());
         if (!stored.has(slug)) {
           const detail = await getJson<EvalDetailResponse>(
             `/api/v1/projects/${EVERY_SOURCE}/evals/${encodeURIComponent(slug)}?limit=1`
