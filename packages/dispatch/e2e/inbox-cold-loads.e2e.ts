@@ -1,9 +1,7 @@
-/**
- * The server decides what each view lists: the asks, the decision blocks and the approval
- * requests it indexes from the seeded writes, and the threads its Inbox read answers. It also
- * decides the order in which its reads answer. A cold load paints as its reads answer, so a
- * recording cannot answer a cold load's paints.
- */
+/** @stack real the server decides what each view lists (the asks, decision blocks and approval
+ *  requests it indexes from the seeded writes, and the threads its Inbox read answers) and the
+ *  order in which its reads answer; a cold load paints as its reads answer, so a recording cannot
+ *  answer a cold load's paints */
 
 /**
  * Cold loads of each Inbox view. Each load records the page's elements and its reads. Every
