@@ -169,8 +169,10 @@ GREP
 # required check run for real, rather than filters the stub fakes; it refuses a read of another
 # repository or pull request, or one not sent as --input -. The files it answers from keep the
 # REST shapes the cases write. The pull request as it is now is `$work/pull` (the event's own
-# unless a case rewrites it): title, body, head.ref, base.ref, created_at, changed_files,
-# additions and deletions. The comparison of the base branch with the head the query names comes
+# unless a case rewrites it): title, body, head.ref, base.ref, created_at, updated_at (GraphQL's
+# updatedAt), changed_files, additions and deletions; its body is answered empty where it is
+# null, and null where `$work/body-null` exists. The comparison of the base branch with the head
+# the query names comes
 # from `$work/compare` (one REST compare page a JSON object, as `gh api --paginate` prints them:
 # each a GraphQL page, the first's total_commits the totalCount) when that head is the event's,
 # and from `$work/pr-commits`, whatever head the pull request has by then, when it is not: a run
@@ -305,7 +307,8 @@ if [ "$1 $2" = "api graphql" ]; then
     --slurpfile threads "$answer_dir/review-comments" --argjson cut "$cuts" \
     --argjson miscount "$miscounts" \
     --argjson first "$(cat "$dir/thread-first" 2> /dev/null || echo 100)" \
-    --argjson base_gone "$([ -e "$dir/base-gone" ] && echo true || echo false)" '
+    --argjson base_gone "$([ -e "$dir/base-gone" ] && echo true || echo false)" \
+    --argjson body_null "$([ -e "$dir/body-null" ] && echo true || echo false)" '
     def item: {fullDatabaseId: (.id | if type == "number" then tostring else . end), body,
       authorAssociation: .author_association,
       author: (if .user == null then null else {__typename: .user.type, login: .user.login} end)};
@@ -351,8 +354,9 @@ if [ "$1 $2" = "api graphql" ]; then
       else
         $pull[0] as $pull
         | {data: {repository: {pullRequest: (
-            (if $v.full then {title: $pull.title, body: ($pull.body // ""), headRefName: $pull.head.ref,
-                baseRefName: ($pull.base.ref // "main"), createdAt: $pull.created_at,
+            (if $v.full then {title: $pull.title, body: (if $body_null then null else $pull.body // "" end),
+                headRefName: $pull.head.ref, baseRefName: ($pull.base.ref // "main"),
+                createdAt: $pull.created_at, updatedAt: $pull.updated_at,
                 changedFiles: $pull.changed_files, additions: $pull.additions, deletions: $pull.deletions}
               else {} end)
             + {baseRef: (if $base_gone then null else
@@ -425,7 +429,7 @@ write_pr_text() {
   jq -nc --argjson commit "$commit" '[$commit]' > "$work/pr-commits"
   printf '%s' "$body" > "$work/pr-body"
   jq -n --arg title "$title" --arg branch "$branch" --rawfile body "$work/pr-body" \
-    '{pull_request: {number: 7, title: $title, commits: 1,
+    '{pull_request: {number: 7, title: $title, commits: 1, updated_at: "2026-12-01T09:00:00Z",
                       head: {ref: $branch, sha: "event-head-sha"}, base: {sha: "base-sha"},
                       body: (if $body == "" then null else $body end)}}' \
     > "$work/event.json"
@@ -433,7 +437,7 @@ write_pr_text() {
   rm -f "$work"/comments.* "$work"/reviews.* "$work"/review-comments.* "$work/cutoff-commits" \
     "$work"/release.* "$work"/commit.* "$work/pr-files" "$work"/cut.* "$work/base-gone" \
     "$work/compare-not-found" "$work/graphql-fails" "$work/compare-rest" "$work/graphql-rate-limited" \
-    "$work/rate-reset" "$work"/miscount.*
+    "$work/rate-reset" "$work"/miscount.* "$work/body-null"
 }
 run_pr_text() {
   if [ $# -gt 0 ]; then write_pr_text "$@"; fi
