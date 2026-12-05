@@ -18,7 +18,8 @@ import (
 // window, where each system is read from, the files and clones an operator gathered, and what
 // the raw directory records beside its inputs. Both commands take the same flags, since
 // git-wants reads the same window to say what the clones given do not answer; git-wants takes
-// --raw besides, the raw directory it reads and never writes.
+// --raw besides, the raw directory it reads and never writes, and --merges-left, what the git
+// phase of that directory has left to merge.
 type collectFlags struct {
 	project       string
 	from, to      string
@@ -49,9 +50,10 @@ type collectFlags struct {
 	parts           []string
 	collector       string
 
-	out    string
-	resume bool
-	raw    string
+	out        string
+	resume     bool
+	raw        string
+	mergesLeft bool
 }
 
 // bind gives flags to the command every collection takes them from.
@@ -115,7 +117,7 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
 		MemoryCap: f.memoryCap, VerdictsFrom: f.verdictsFrom, SkipRepositories: f.skip,
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
-		Collector: f.collector, Out: f.out, Resume: f.resume, Raw: f.raw,
+		Collector: f.collector, Out: f.out, Resume: f.resume, Raw: f.raw, MergesLeft: f.mergesLeft,
 	}
 	var err error
 	if cfg.From, err = readTime("--from", f.from); err != nil {
@@ -288,7 +290,9 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"  merge <owner>/<repo> <a> <b>    a merge the collection will make in a clone made without file\n" +
 			"                                  contents, whose blobs the fetch before the collection brings in\n" +
 			"The merges are named only for a clone made without file contents, and they rest on the window's own\n" +
-			"reading of the work the record holds, which --raw is read for. It makes no merge, writes nothing\n" +
+			"reading of the work the record holds, which --raw is read for. With --merges-left they are named for\n" +
+			"every clone given, and counted by repository on standard error: the merges the git phase of --raw\n" +
+			"still has to make, which are the merges a resume of it runs. It makes no merge, writes nothing\n" +
 			"anywhere, and takes no --out.",
 		Args: noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -323,6 +327,10 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 		"the raw directory of a collection of this window, which git-wants reads and never writes: it takes from "+
 			"it every file that collection wrote whole, so it sends no request for one of them, and the reading of "+
 			"the work it recorded, which names the merges the collection's git phase will make")
+	wants.Flags().BoolVar(&flags.mergesLeft, "merges-left", false,
+		"name every merge the git phase of --raw still has to make, in each clone given, one holding its file "+
+			"contents and one made without them alike, and count them on standard error by repository: the merges "+
+			"a resume of that directory runs, which are the work of its git phase that is left")
 	return holdsCommands(cmd, wants)
 }
 

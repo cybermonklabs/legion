@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -198,6 +199,112 @@ func TestTheFetchOfTheMergesGivesThePartialCloneTheVerdictsOfAWholeOne(t *testin
 			t.Errorf("the collection in the clone fetched for merged %s with %s, which the clone whole does not",
 				pair[0], pair[1])
 		}
+	}
+}
+
+// The git phase of a busy repository is the long part of a collection, and a collection stopped
+// in the middle of one leaves an operator asking how much of that work is left. --merges-left
+// names every merge the git phase of the raw directory still has to make, in every clone given,
+// one holding its file contents and one made without them alike: the merges of writeGit and of
+// readPairs, run with none made, leaving out every merge whose verdict the directory's records
+// hold.
+// So what it names is what a resume of that directory merges, and no more, and its summary on
+// standard error counts those merges by repository, the merges of a head with the base commits
+// of its chain apart from those of a pair of heads.
+func TestGitWantsNamesTheMergesTheGitPhaseHasLeft(t *testing.T) {
+	t.Parallel()
+	stopped := filepath.Join(t.TempDir(), "stopped")
+	fixture := newFixture(t, stopped)
+
+	// The collection stopped where the git phase begins the second pull request of the
+	// repository: the first one's block is finished, and the record holds it with the merges
+	// it records.
+	ctx, stop := context.WithCancel(context.Background())
+	cfg := fixture.cfg
+	cfg.OnGit = func(argv []string) {
+		fixture.recordGit(argv)
+		if gitSubcommand(argv) == "merge-base" && slices.Contains(argv, fixture.head20) {
+			stop()
+		}
+	}
+	if _, err := Collect(ctx, cfg); err == nil {
+		t.Fatal("the collection the stop ended returned no error")
+	}
+	took := mergesOf(gitLines(t, filepath.Join(stopped, CollectGitDir, "acme__repo-1.jsonl")))
+	if len(took) == 0 {
+		t.Fatal("the blocks the record holds record no merge, so this test proves nothing of the merges left out")
+	}
+
+	var said bytes.Buffer
+	wants := fixture.cfg
+	wants.Out, wants.Raw, wants.MergesLeft, wants.Stderr = "", stopped, true, &said
+	mark := len(fixture.gitCommands())
+	wanted, err := GitWants(context.Background(), wants)
+	if err != nil {
+		t.Fatalf("GitWants --merges-left of the raw directory of the collection the stop ended: %v", err)
+	}
+	left := mergeWants(wanted)
+	if merges := mergeCommands(fixture.gitCommands()[mark:]); len(merges) > 0 {
+		t.Errorf("git-wants ran %d merges of its own: %v", len(merges), merges)
+	}
+
+	// The resume of that very directory: every merge it makes is one git-wants named, and it
+	// makes every one of them.
+	cfg.OnGit, cfg.Resume = fixture.recordGit, true
+	mark = len(fixture.gitCommands())
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the resumed collection: %v", err)
+	}
+	made := mergedPairs(t, fixture.gitCommands()[mark:])
+	slices.SortFunc(made, comparePair)
+	if !slices.Equal(left, made) {
+		t.Errorf("git-wants named the merges left\n%v\nand the resume made\n%v", left, made)
+	}
+	for _, pair := range left {
+		if slices.Contains(took, pair) {
+			t.Errorf("git-wants named the merge of %s with %s, whose verdict the records of the directory hold",
+				pair[0], pair[1])
+		}
+	}
+
+	// The summary counts the merges of the pairs of heads apart from those of a head with the
+	// base commits of its chain, which the resume wrote into the two files.
+	pairs := map[[2]string]bool{}
+	for _, line := range pairVerdicts(t, stopped) {
+		if line.Kind == raw.GitPairKind {
+			pairs[[2]string{line.Head1, line.Head2}] = true
+		}
+	}
+	ofPairs := 0
+	for _, pair := range left {
+		if pairs[pair] {
+			ofPairs++
+		}
+	}
+	if ofPairs == 0 || ofPairs == len(left) {
+		t.Fatalf("%d of the %d merges left are of a pair of heads, so the summary's counts prove nothing apart",
+			ofPairs, len(left))
+	}
+	summary := fmt.Sprintf("collect: acme/repo-1: %d merges left of its git phase: %d of a head with a base commit "+
+		"of its chain, %d of a pair of heads\n", len(left), len(left)-ofPairs, ofPairs)
+	if !strings.Contains(said.String(), summary) {
+		t.Errorf("git-wants said\n%s\nwant %q among it", said.String(), summary)
+	}
+
+	// The same count of the directory that resume finished: its git phase has nothing left to
+	// make, and a resume of it merges nothing.
+	said.Reset()
+	done, err := GitWants(context.Background(), wants)
+	if err != nil {
+		t.Fatalf("GitWants --merges-left of the raw directory the resume finished: %v", err)
+	}
+	if merges := mergeWants(done); len(merges) > 0 {
+		t.Errorf("git-wants named %v of the directory whose git phase the resume finished", merges)
+	}
+	none := "collect: acme/repo-1: 0 merges left of its git phase: 0 of a head with a base commit of its chain, " +
+		"0 of a pair of heads\n"
+	if !strings.Contains(said.String(), none) {
+		t.Errorf("git-wants said\n%s\nwant %q among it", said.String(), none)
 	}
 }
 

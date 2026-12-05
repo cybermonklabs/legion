@@ -138,6 +138,7 @@ It prints one line for each repository, commit and merge the clones given do not
 
 - `merge <owner>/<repo> <a> <b>`: a merge the collection's git phase will make in a clone made without file contents, whose blobs the fetch below brings in.
   Such a clone takes `--raw`, below: which merges those are rests on the window's own reading of the work the record holds, and the tool refuses the clone without it.
+  `--merges-left` names them for every clone given, one holding its file contents and one made without them alike, and counts them on standard error by repository, the merges of a head with a base commit of its chain apart from those of a pair of heads: the merges the git phase of the `--raw` directory still has to make, which are the merges a `--resume` of it runs.
 
 Clone each repository it names and fetch the heads of its pull requests:
 

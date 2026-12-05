@@ -126,6 +126,11 @@ type Config struct {
 	// for one of them, and the reading of the work it recorded, which names the heads the git
 	// phase merges (raw.ReadWork). A collection that writes a raw directory takes none.
 	Raw string
+	// MergesLeft has GitWants name every merge the git phase of Raw still has to make, in each
+	// clone given, one holding its file contents and one made without them alike, and count them
+	// on Stderr by repository: what a resume of that directory has left to merge. It needs Raw,
+	// which the merges rest on the reading of.
+	MergesLeft bool
 
 	// Wait is how a read a server refused for now waits before it is tried again; nil waits on a
 	// timer. OnGit, where set, is told the command line of each git command before it runs.
@@ -170,7 +175,8 @@ type Collected struct {
 // clone holds, which holds the repository alone; a commit no clone given holds, with the pull
 // request whose head it is (0 for a base commit); or a merge the git phase will make in a clone
 // made without file contents, which holds both its commits (With), whose blobs a fetch brings
-// into that clone before the collection reads it.
+// into that clone before the collection reads it, and which Config.MergesLeft names of every
+// clone given.
 type Want struct {
 	Repo string
 	SHA  string
@@ -229,6 +235,10 @@ func Collect(ctx context.Context, cfg Config) (Collected, error) {
 // GitHub and the clones as Collect does, makes no merge, writes nothing at all and takes no
 // cfg.Out: an operator clones and fetches what it prints, and the collection that follows
 // reaches no remote.
+//
+// With cfg.MergesLeft it names the merges of every clone given, one holding its file contents
+// and one made without them alike, and counts them on cfg.Stderr by repository: the merges the
+// git phase of cfg.Raw still has to make, which are the merges a resume of that directory runs.
 //
 // The merges rest on the window's own reading of the work the record holds (raw.ReadWork),
 // which the raw directory cfg.Raw is read for; a collection of this window has written that
@@ -365,8 +375,9 @@ func (c *collection) read(ctx context.Context) error {
 // empty span, a negative reach or run-out, a memory cap below zero, no log, no Dispatch or
 // GitHub to read, a GitHub token that is empty, no collector, no tick interval, a part that
 // names no rule, a clone named for no repository, a raw directory to read beside the one the
-// collection writes, and an output directory that holds files already, which only a resume
-// carries on (readEarlier).
+// collection writes, the merges a git phase has left asked for with no raw directory to count
+// them of, and an output directory that holds files already, which only a resume carries on
+// (readEarlier).
 func (cfg Config) check() error {
 	switch {
 	case !projectKey.MatchString(cfg.Project):
@@ -392,6 +403,9 @@ func (cfg Config) check() error {
 	case cfg.Raw != "" && cfg.Out != "":
 		return errors.New("collect: a raw directory to read is no part of a collection that writes one; " +
 			"`collect git-wants` reads one, and a collection carries its own on with --resume")
+	case cfg.MergesLeft && cfg.Raw == "":
+		return errors.New("collect: which merges a git phase still has to make rests on the window's own reading " +
+			"of the work the record holds: give --raw the raw directory whose merges left are counted")
 	}
 	for _, part := range cfg.Parts {
 		if part.Rule == "" || part.Start.IsZero() {

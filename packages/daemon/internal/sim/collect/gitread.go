@@ -46,6 +46,9 @@ func (c *collection) readGit(ctx context.Context) error {
 // wanted is what the window needs of git that the clones given do not answer (GitWants): each
 // repository whose pull requests the window names that no clone holds, each commit no clone
 // holds, and, of a clone made without file contents, each merge the git phase will make in it.
+// Where the caller asks what each git phase has left to make (Config.MergesLeft), the merges
+// are named of every clone given, one holding its file contents and one made without them
+// alike, and counted on standard error.
 //
 // The commits are the base commits of the window's merges and, of each pull request, its heads
 // and the commit the phase reads its tip from (readTip), which it names with the pull request
@@ -96,12 +99,16 @@ func (c *collection) wanted(ctx context.Context) ([]Want, error) {
 		if !holdsClone {
 			continue
 		}
-		partial, err := clone.partial(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !partial {
-			continue
+		// A clone holding its file contents needs the blobs of no merge fetched, so its merges
+		// are named only where the caller asks what the phase has left to make.
+		if !c.cfg.MergesLeft {
+			partial, err := clone.partial(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if !partial {
+				continue
+			}
 		}
 		merges, err := c.mergesWanted(ctx, repo)
 		if err != nil {
@@ -113,10 +120,13 @@ func (c *collection) wanted(ctx context.Context) ([]Want, error) {
 }
 
 // mergesWanted is each merge the git phase of the repository will make, which a clone without
-// file contents must fetch the blobs of first: the phase itself, run with every merge named
-// and none made, writing nothing at all (collection.listing, rawFile). A merge whose verdict
-// this collection's memo holds — one the blocks of a resumed directory record, or one a
-// collection beside it merged — is no merge the phase will make and no line of this.
+// file contents must fetch the blobs of first and which a caller asking what a stopped
+// collection has left to merge counts: the phase itself, run with every merge named and none
+// made, writing nothing at all (collection.listing, rawFile). A merge whose verdict this
+// collection's memo holds — one the blocks of a resumed directory record, one its pair
+// verdicts hold, or one a collection beside it merged (Config.VerdictsFrom) — is no merge the
+// phase will make and no line of this, so what it names is what a resume of that directory
+// merges and no more.
 func (c *collection) mergesWanted(ctx context.Context, r *repoReads) ([]Want, error) {
 	if c.in() == "" {
 		return nil, fmt.Errorf("collect: the clone of %s holds no file contents, so the collection's merges in it "+
@@ -130,19 +140,33 @@ func (c *collection) mergesWanted(ctx context.Context, r *repoReads) ([]Want, er
 	if err := c.readRepositoryGit(ctx, r); err != nil {
 		return nil, err
 	}
+	if c.cfg.MergesLeft {
+		fmt.Fprintf(c.stderr(), "collect: %s: %d merges left of its git phase: %d of a head with a base commit of "+
+			"its chain, %d of a pair of heads\n", r.name, len(listing.wants), listing.heads,
+			len(listing.wants)-listing.heads)
+	}
 	return listing.wants, nil
 }
 
 // mergeListing is the merges one repository's git phase would make, in the order the phase
-// makes them, each once: what GitWants names of a clone made without file contents.
+// makes them, each once: what GitWants names of a clone made without file contents, and what
+// it names of every clone given where the caller asks what each phase has left to make.
 type mergeListing struct {
 	repo  string
 	wants []Want
+	// heads is how many of the merges are of a head with a base commit of its chain, which the
+	// phase makes before it merges the pairs of heads; ofPairs says it has reached those pairs
+	// (readPairs). The summary of the merges left counts the two apart.
+	heads   int
+	ofPairs bool
 }
 
 // add names one merge the phase would make.
 func (l *mergeListing) add(pair commitPair) {
 	l.wants = append(l.wants, Want{Repo: l.repo, SHA: pair.one, With: pair.two})
+	if !l.ofPairs {
+		l.heads++
+	}
 }
 
 // askedCommits is every commit of a repository a collection asks its clone for, sorted and
@@ -1217,11 +1241,14 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 //
 // A collection that names the merges it would make and makes none (GitWants) names each pair
 // here and reads it as clean: the phase then runs on as it will once the blobs those merges
-// read are fetched, since what a merge gives changes none of the merges that follow it.
+// read are fetched, since what a merge gives changes none of the merges that follow it. It
+// takes the verdicts of the collections beside it as the phase does, so a pair one of them has
+// merged while the naming ran is no merge it names.
 func (c *collection) mergePairs(ctx context.Context, clone *gitClone, pairs []commitPair,
 	endAtFirstRefusal bool,
 ) (map[commitPair]gitRun, error) {
 	if c.listing != nil {
+		c.takeVerdicts()
 		for _, pair := range pairs {
 			if _, held := c.verdicts[pair]; held {
 				continue
@@ -1313,6 +1340,11 @@ func (c *collection) readPairs(ctx context.Context, r *repoReads, clone *gitClon
 ) error {
 	if clone == nil {
 		return nil
+	}
+	if c.listing != nil {
+		// Every merge named from here is of a pair of heads, which the listing counts apart
+		// from the merges of a head with the base commits of its chain.
+		c.listing.ofPairs = true
 	}
 	asked := askedPairs(pulls, headPaths)
 	kept, err := c.takePairs(r, asked)
