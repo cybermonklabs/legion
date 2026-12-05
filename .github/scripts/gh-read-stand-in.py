@@ -86,8 +86,6 @@ RELEASE = {"id": 1, "tag_name": "v1", "name": "the draft's name", "body": "the d
 # its request is answered by nothing, and gh reports an EOF, no rate limit, so the helper has
 # nothing to wait for (run 45015045673).
 STATE_LOCK = threading.Lock()
-# What the hold knobs wait on: how many requests have arrived, and per case (the token the case
-# wrote into the knob's file) what the held steps have done.
 EVENTS = threading.Condition()
 arrivals = [0]
 held = {}

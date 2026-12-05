@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -139,7 +140,7 @@ func TestAHostProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			run := workspace.NewRunner(workspace.CommandTimeout, map[string]string{"git": git})
+			run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git})
 			r := &outbox{
 				log: quietLogger(), stateDir: t.TempDir(),
 				tokens:     struct{ appauth.Tokens }{refusingImplementMint(t, pool)},
