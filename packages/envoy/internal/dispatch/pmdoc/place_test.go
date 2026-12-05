@@ -2,6 +2,8 @@ package pmdoc
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -364,6 +366,33 @@ func TestWholeBlockPlaceIsTheTextAroundTheQuoteInItsBlocks(t *testing.T) {
 				t.Fatalf("WholeBlockPlace(%v) = %+v, want %+v", r, got, test.want)
 			}
 		})
+	}
+}
+
+// BenchmarkFindPlaceAdversarialPrefix is FindPlace over one paragraph of n a's with the quote a,
+// which stands at every rune, and a prefix of m a's and then a b, which stands nowhere: the
+// review's input (#7345). Comparing the prefix again at each match cost n times m; finding it
+// once costs n plus m, so the time grows with n alone. The whole-block-context case reads the same
+// input as a place an occurrence takes (WholeBlockPlace) is read.
+func BenchmarkFindPlaceAdversarialPrefix(b *testing.B) {
+	for _, size := range []struct{ text, prefix int }{{20_000, 10_000}, {40_000, 20_000}, {80_000, 40_000}} {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: strings.Repeat("a", size.text)}}}}}
+		prefix := strings.Repeat("a", size.prefix) + "b"
+		for _, whole := range []bool{false, true} {
+			name := fmt.Sprintf("context/n=%d/m=%d", size.text, size.prefix)
+			if whole {
+				name = "whole-block-" + name
+			}
+			place := QuotePlace{Prefix: prefix, WholeBlockContext: whole}
+			b.Run(name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, err := FindPlace(doc, "a", place); !errors.Is(err, ErrPlaceNotFound) {
+						b.Fatalf("FindPlace = %v, want %v", err, ErrPlaceNotFound)
+					}
+				}
+			})
+		}
 	}
 }
 

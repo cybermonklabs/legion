@@ -69,6 +69,36 @@ func TestAQuotedCommentRefusesAMalformedAnchor(t *testing.T) {
 	}
 }
 
+// A place's prefix and suffix are each at most 256 characters, Unicode code points counted as
+// sent: one more is refused by its member's name and writes nothing, though the text around the
+// quote holds it, and 256 lands. Each é is one code point and two bytes, so a bound counted in
+// bytes would refuse the 256.
+func TestAQuotedCommentBoundsItsPrefixAndSuffixInCharacters(t *testing.T) {
+	t.Parallel()
+	side := strings.Repeat("é", 300)
+	r := newQuotedCommentRig(t, side+" hit "+side+"\n")
+	read := r.read(t)
+	id, words := read.block(t, 0)
+	if words != side+" hit "+side {
+		t.Fatalf("served block = %q, want 300 é on each side of hit", words)
+	}
+	prefix := func(characters int) string { return strings.Repeat("é", characters-1) + " " }
+	suffix := func(characters int) string { return " " + strings.Repeat("é", characters-1) }
+	for _, test := range []struct {
+		name, member, prefix, suffix string
+	}{
+		{"a prefix of 257 characters", "quoted.place.prefix", prefix(257), suffix(256)},
+		{"a suffix of 257 characters", "quoted.place.suffix", prefix(256), suffix(257)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := quotedBody(quotedToken("spec", "hit", read.Token, quotedPlace(id, id, test.prefix, test.suffix)))
+			r.refuses(t, r.issueRoute(), body, http.StatusBadRequest, "INVALID_ANCHOR", test.member, "at most 256 characters")
+		})
+	}
+	r.lands(t, r.issueRoute(), quotedToken("spec", "hit", read.Token, quotedPlace(id, id, prefix(256), suffix(256))),
+		quotedMarkPiece{id, side + " ", "hit"})
+}
+
 func TestAQuotedCommentLandsOnTheQuotedOccurrenceAfterItsBlockMoved(t *testing.T) {
 	t.Parallel()
 	r := newQuotedCommentRig(t, "hit beside ash\n\nhit beside oak\n")

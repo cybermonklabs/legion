@@ -7891,6 +7891,7 @@ Each item below names a path with its method and identity, then its purpose.
     `prefix` is text immediately before the quote in its first block, and `suffix` text immediately after it in its last block; either may be empty.
     Quote matching reads the text runs in order, one space between textblocks and every run of whitespace as one space, so a quote can span paragraphs.
     The quote, prefix and suffix use that same reading (`pmdoc.FindPlace`); up to 32 characters of prefix and suffix each is recommended.
+    A `prefix` or `suffix` longer than 256 characters (Unicode code points, counted as sent) is `400 INVALID_ANCHOR`, naming its member.
 
   - With `version` and `place`, the place must stand in that version: each id it names must be a typed block's id, which the version's stored text names and a version read with blocks lists (`include=blocks` on `/api/v2`, `blocks=true` on `/api/v1`; it lists no untyped block).
     The current text is then searched with the reader's place: a typed block by its id, an endpoint the place names by no id in any block.
@@ -9426,7 +9427,7 @@ Each item below names a status and code, then its meaning.
 - `400 INVALID_ANCHOR`
 
   A quoted comment's required `quoted` anchor is missing or malformed, naming the member: `artifact`, `quote`, exactly one of `token` and `version`, a `place` beside `token`, or exactly one of `place` and `occurrence` beside `version`.
-  An empty quote or block id, an occurrence below 0 and a token outside `sha256:` plus 64 lowercase hex digits are refused too.
+  An empty quote or block id, an occurrence below 0, a token outside `sha256:` plus 64 lowercase hex digits, and a `place.prefix` or `place.suffix` longer than 256 characters are refused too.
 
 - `409 QUOTE_PLACE_NOT_FOUND`
 
