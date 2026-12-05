@@ -18,20 +18,28 @@
 -- `priority_members_recompute`, the table's one writer of rows, writes the seven with each row it
 -- inserts, from the issue as it reads it under the table's advisory lock, so every row a trigger or
 -- a fill writes from now on carries them. A row written before this migration holds them null
--- until the fill whose progress row 20261205102002 creates recomputes it, and the read reads them
+-- until the fill whose progress row 20261205102002 creates writes them, and the read reads them
 -- only once that fill has recorded itself done (api/priority_queries.go,
 -- priorityMembersFieldsFilled). The two functions below are those of the triggers 20261205102001
--- puts on `issues`:
+-- puts on `issues`, and update the values of the issue's existing rows in place; neither inserts
+-- or deletes a row, which `priority_members_recompute` alone does:
 --   - `issues_priority_members_fields`, after an update that changes one of the four fields: it
---     recomputes that issue's own rows, so they take its new fields at the commit of the write. It
---     recomputes them rather than updating them so membership keeps one writer, whose lock and
---     READ COMMITTED rule (20261203101732) cover this write too.
+--     writes the issue's four fields onto that issue's rows, so they take its new fields at the
+--     commit of the write. A change of these fields moves no membership. Each update that changes
+--     a field queues a firing of its own, which runs at the commit in the order of the updates, so
+--     the last firing writes the values the transaction leaves; a recompute in the same commit
+--     reads the issue as the commit leaves it, and one in another transaction has committed before
+--     this function is granted the lock, so the update reads the rows it wrote.
 --   - `issues_priority_members_pair`, after an update that changes `last_seq` or the pair, which
 --     every event append makes (events/broker.go, QueueAppendWithLogins): it writes the issue's
 --     `last_seq` and pair onto that issue's rows, which `priority_members_recompute` writes no other
 --     way between two recomputes of the issue. It is a trigger in the database rather than a
 --     statement of the append, so it runs whichever build appends: a process of the release before
 --     appends during a roll and after a rollback, and the rows still follow its appends.
+--   - `issues_priority_members_delete`, after a delete of an issue: it deletes that issue's rows.
+--     20261203101732 declares no foreign key to `issues`, and one now would scan the filled table
+--     to validate it; without this, a deleted issue's rows would stay, read by no reader, which
+--     joins each row to its `issues` row, and counted by the census as rows the walk lacks.
 --
 -- The pair's trigger and the lock: an append is the hottest write there is, so the function writes
 -- only the rows of its one issue, and only where they hold another pair, and it runs deferred, at
@@ -178,9 +186,46 @@ begin
   group by s.priority_id, a.issue_key, i.key;
 end $$;
 
-create or replace function issues_priority_members_fields() returns trigger language plpgsql as $$
+-- issues_priority_members_delete deletes the rows of the issue the delete that fired it removed,
+-- under the table's lock, as the other functions of the triggers on issues write theirs.
+create or replace function issues_priority_members_delete() returns trigger language plpgsql as $$
+declare
+  v_isolation text;
 begin
-  perform public.priority_members_recompute(array[new.key], null, false);
+  v_isolation := pg_catalog.current_setting('transaction_isolation');
+  if v_isolation <> 'read committed' then
+    raise exception
+      'issues_priority_members_delete requires READ COMMITTED isolation (got %): under a fixed snapshot it would miss the rows a recompute wrote while it waited on the advisory lock',
+      v_isolation
+      using errcode = 'object_not_in_prerequisite_state';
+  end if;
+  perform public.priority_members_lock();
+  delete from public.priority_members where issue_key = old.key;
+  return null;
+end $$;
+
+-- issues_priority_members_fields writes the issue's four fields, as the update that fired it left
+-- them, onto its rows, under the table's lock, as issues_priority_members_pair writes the pair.
+create or replace function issues_priority_members_fields() returns trigger language plpgsql as $$
+declare
+  v_isolation text;
+begin
+  v_isolation := pg_catalog.current_setting('transaction_isolation');
+  if v_isolation <> 'read committed' then
+    raise exception
+      'issues_priority_members_fields requires READ COMMITTED isolation (got %): under a fixed snapshot it would miss the rows a recompute wrote while it waited on the advisory lock',
+      v_isolation
+      using errcode = 'object_not_in_prerequisite_state';
+  end if;
+  perform public.priority_members_lock();
+  update public.priority_members
+  set project_key = new.project_key,
+      status = new.status,
+      closed_at = new.closed_at,
+      claimed = new.claimed_by is not null
+  where issue_key = new.key
+    and (project_key, status, closed_at, claimed)
+        is distinct from (new.project_key, new.status, new.closed_at, new.claimed_by is not null);
   return null;
 end $$;
 

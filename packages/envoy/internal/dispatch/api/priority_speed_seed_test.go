@@ -217,7 +217,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 
 	trace := &speedTrace{}
 	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	requirePriorityMembersRead(t, srv, true, "the speed corpus")
+	requirePriorityMembersRead(t, srv, true, true, "the speed corpus")
 	return speedCorpusShape{
 		handler: handler, server: srv, heaviest: heaviest, chain: chain, priorities: priorityIDs,
 		database: database, trace: trace, moreRelations: more,
@@ -261,28 +261,21 @@ func fillPriorityMembers(t testing.TB, database *store.Store) {
 }
 
 // requirePriorityMembersRead stops the test unless s reads the fill of priority_members done
-// where want is set, and the fill of the fields it stores done too, so its reads take the stored
-// membership and its fields, and the first not done where want is not, so they walk the issues
-// (priorityMembersFilled, priorityMembersFieldsFilled). over names the store s serves, for the
-// message.
-func requirePriorityMembersRead(t testing.TB, s *server, want bool, over string) {
+// where members is set and not done where it is not, so its reads take the stored membership or
+// walk the issues (priorityMembersFilled); and, where members is set, unless it reads the fill of
+// the fields priority_members stores done where fields is set and not done where it is not, so
+// those reads take the fields from the table or from issues (priorityMembersFieldsFilled). over
+// names the store s serves, for the message.
+func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, over string) {
 	t.Helper()
-	if got := s.priorityMembersFilled(context.Background()); got != want {
-		t.Fatalf("the server over %s reads the fill of priority_members done = %t, want %t", over, got, want)
+	if got := s.priorityMembersFilled(context.Background()); got != members {
+		t.Fatalf("the server over %s reads the fill of priority_members done = %t, want %t", over, got, members)
 	}
-	if want {
-		requirePriorityMembersFieldsRead(t, s, true, over)
+	if !members {
+		return
 	}
-}
-
-// requirePriorityMembersFieldsRead stops the test unless s reads the fill of the fields
-// priority_members stores done where want is set and not done where it is not
-// (priorityMembersFieldsFilled): where it reads the stored membership, its reads then take the
-// fields from the table or from issues.
-func requirePriorityMembersFieldsRead(t testing.TB, s *server, want bool, over string) {
-	t.Helper()
-	if got := s.priorityMembersFieldsFilled(context.Background()); got != want {
-		t.Fatalf("the server over %s reads the fill of the fields of priority_members done = %t, want %t", over, got, want)
+	if got := s.priorityMembersFieldsFilled(context.Background()); got != fields {
+		t.Fatalf("the server over %s reads the fill of the fields of priority_members done = %t, want %t", over, got, fields)
 	}
 }
 

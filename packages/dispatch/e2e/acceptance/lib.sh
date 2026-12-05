@@ -415,9 +415,9 @@ fleet_waits() {
 # form's read; `agent_prefix`; `probe_route`, the route of the probe's lines; `reads_per_form`,
 # `stop_after`, `slow_read_us` and `bound_ms`; `log_window_s`, the time from PROBE_AT within which
 # the probe's lines count, and `log_pause_s` and `log_pauses`, the pauses between reads of them;
-# `base`, `fleet` and `work`; and the bearer's header in $work/auth. `send_probe` checks the first
-# answer of each form through the look's own `probe_first_answer FORM`, which nothing here
-# defines.
+# `base`, `fleet` and `work`; and the bearer's header in $work/auth. `send_probe` refuses a first
+# answer of a form that is not 200, which ends the look as one that cannot measure, and checks the
+# rest of that answer through the look's own `probe_first_answer FORM`, which nothing here defines.
 
 # probe_inputs: an earlier look's probe, PROBE_ID, PROBE_AT and PROBE_STOPPED as the line that ends
 # a look prints them, all three or none. Sets `replay` to 1 where they are given, and then
@@ -452,7 +452,7 @@ probe_inputs() {
 
 # send_probe: the probe, sent now. Sets `probe_id`, a new one for the fleet's commit; `probe_at` and
 # `probe_at_s`, one minute before its first read; and `stopped`, `none` or the form it stopped at
-# and the reads sent of it, as `page:21`. It then prints, for each form, the p90 of curl's clock
+# and the reads sent of it, as `<form>:21`. It then prints, for each form, the p90 of curl's clock
 # over the reads it sent, and the line `PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<value>`.
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 send_probe() {
@@ -471,7 +471,11 @@ send_probe() {
     for ((i = 1; i <= reads_per_form; i++)); do
       fetch "$work/body" "$base${probe_path[$form]}" -H "@$work/auth" -A "$agent_prefix/$probe_id/$form"
       client_reads[$form]=$i
-      if ((i == 1)); then probe_first_answer "$form"; fi
+      if ((i == 1)); then
+        [[ "$code" == 200 ]] ||
+          cannot_measure "${title[$form]}: the first answer of GET ${probe_path[$form]} is HTTP $code, not 200: $(head -c 300 "$work/body" 2>/dev/null)"
+        probe_first_answer "$form"
+      fi
       printf '%d\n' $((elapsed_us / 1000)) >>"$work/client-$form"
       ((elapsed_us <= slow_read_us)) || slow=$((slow + 1))
       if ((slow >= stop_after)); then

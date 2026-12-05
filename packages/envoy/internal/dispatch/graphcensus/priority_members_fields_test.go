@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -84,8 +83,10 @@ func execIssues(t *testing.T, database *store.Store, what, sql string, args ...a
 // priority tuple added and removed. After each, the census (CensusPriorityMembers) reads no
 // difference, the fields each row stores included, and the moved issue has the rows the write
 // leaves, each with its fields (requireStoredFields). A write of a field under REPEATABLE READ is
-// refused at its commit with an error that names READ COMMITTED, as a parent move is, and an event
-// append's update of issues, which names none of the fields, fires no trigger.
+// refused at its commit with an error that names READ COMMITTED, as a parent move is. An event
+// append's update of issues fires the pair's trigger: its rows take the append's pair at its
+// commit, and under REPEATABLE READ the commit is refused, naming READ COMMITTED. An update that
+// names no stored value fires no trigger.
 //
 // Negative control: 20261205102001 without its trigger leaves the status move's row with the
 // status it had, and the census refuses it: `census: priority_members REFUSED (1 difference(s))`.
@@ -320,19 +321,7 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 		t.Fatalf("fill the membership before the fields: %v", err)
 	}
 
-	oldConn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect a transaction older than the migration: %v", err)
-	}
-	defer oldConn.Close(ctx)
-	oldTx, err := oldConn.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin a transaction older than the migration: %v", err)
-	}
-	defer oldTx.Rollback(ctx)
-	if _, err := oldTx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
-		t.Fatalf("take a transaction id older than the migration: %v", err)
-	}
+	oldTx := holdOlderTransaction(t, database)
 
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply the fields' migrations: %v", err)
@@ -352,29 +341,8 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) before the fill ran, want false", done, err)
 	}
 
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	fillResult := make(chan error, 1)
-	go func() {
-		_, err := database.FillPriorityMembersFields(ctx)
-		fillResult <- err
-	}()
-	var returned bool
-	var returnedErr error
-	testwait.Eventually(t, "the fields fill to reach its wait for the older transaction, or to return", func() bool {
-		for _, record := range records.Records() {
-			if record.Message == priorityMembersFieldsFillWaitingLine {
-				return true
-			}
-		}
-		select {
-		case returnedErr = <-fillResult:
-			returned = true
-			return true
-		default:
-			return false
-		}
-	})
+	fillResult, returned, returnedErr := startFillUntilWaiting(t, database.FillPriorityMembersFields, priorityMembersFieldsFillWaitingLine,
+		"the fields fill to reach its wait for the older transaction, or to return")
 	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || done {
 		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) while a transaction older than the migration was still open, want false", done, err)
 	}
@@ -439,4 +407,43 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 	}
 	report := requirePriorityMembersEqual(t, database, "after the fields fill while writes went on")
 	t.Logf("after the fill: table=%d walk=%d fields_differing=%d", report.TableCount, report.WalkCount, report.FieldsDiffering)
+}
+
+// TestADeletedIssueLeavesNoRowOfPriorityMembers deletes two issues priority_members holds rows of,
+// one that states a priority itself and one that inherits it from its parent, and holds that
+// their rows are gone once each delete commits (issues_priority_members_delete, 20261205102001),
+// that the parent's row stays, and that the census reads no difference: the walk reads existing
+// issues alone, so it holds no row of them either. It is in this package rather than the store's,
+// since the census (CensusPriorityMembers) is this package's and this package imports the store.
+//
+// Negative control: 20261205102001 without that trigger leaves both issues' rows, and the census
+// refuses them as only_in_table.
+func TestADeletedIssueLeavesNoRowOfPriorityMembers(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedPriorityProject(t, database, "DEL")
+	createPriorityNode(t, database, "del-p")
+	parent := insertPriorityIssue(t, database, "DEL", 1, nil)
+	child := insertPriorityIssue(t, database, "DEL", 2, &parent)
+	stating := insertPriorityIssue(t, database, "DEL", 3, nil)
+	writeAdvance(t, database, parent, "del-p", true)
+	writeAdvance(t, database, stating, "del-p", true)
+	for _, key := range []string{parent, child, stating} {
+		if present, _, _ := readMemberRow(t, database, "del-p", key); !present {
+			t.Fatalf("priority_members holds no row of %s before the deletes", key)
+		}
+	}
+	requirePriorityMembersEqual(t, database, "before the deletes")
+
+	execIssues(t, database, "delete the child", `delete from issues where key = $1`, child)
+	execIssues(t, database, "delete the issue that states the priority", `delete from issues where key = $1`, stating)
+	for _, key := range []string{child, stating} {
+		if present, _, _ := readMemberRow(t, database, "del-p", key); present {
+			t.Errorf("priority_members holds a row of %s after its delete committed, want none", key)
+		}
+	}
+	if present, _, _ := readMemberRow(t, database, "del-p", parent); !present {
+		t.Errorf("priority_members holds no row of %s, which no delete removed, after the deletes", parent)
+	}
+	requirePriorityMembersEqual(t, database, "after the deletes")
 }

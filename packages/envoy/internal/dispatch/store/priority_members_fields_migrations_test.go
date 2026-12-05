@@ -16,7 +16,7 @@ import (
 )
 
 // The first and the last of the migrations of the fields priority_members stores: the columns
-// and the recompute that writes them, then the trigger on issues, then the fill's progress row.
+// and the recompute that writes them, then the triggers on issues, then the fill's progress row.
 const (
 	priorityMembersFieldsVersion     = 20261205102000
 	priorityMembersFieldsFillVersion = 20261205102002
@@ -55,6 +55,10 @@ var priorityMembersFieldsMigrationFiles = []struct {
 // Negative control: an `alter table issues add column zz int;` added to 20261205102000 asks ACCESS
 // EXCLUSIVE on issues, which the reader holds, and the test fails naming issues and
 // AccessExclusiveLock as soon as that request waits.
+//
+// Its body copies TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables'. It is folded
+// into requireMigrationsTakeNoAccessExclusiveLock, the helper cybermonklabs/legion#7255 (INFRA-5609)
+// extracts from that test, when this branch merges main forward after #7255.
 func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -274,24 +278,11 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 		}
 	}
 
-	open := func(name string) (*pgx.Conn, pgx.Tx) {
-		t.Helper()
-		conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-		if err != nil {
-			t.Fatalf("connect the %s: %v", name, err)
-		}
-		t.Cleanup(func() { conn.Close(context.Background()) })
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the %s: %v", name, err)
-		}
-		return conn, tx
-	}
-	statusConn, statusWrite := open("status move")
+	statusConn, statusWrite := openWriteTx(t, ctx, db, "status move")
 	if _, err := statusWrite.Exec(ctx, `update issues set status = 'in_progress' where key = 'PMFF-1'`); err != nil {
 		t.Fatalf("the status move: %v", err)
 	}
-	issueConn, issueWrite := open("issue write")
+	issueConn, issueWrite := openWriteTx(t, ctx, db, "issue write")
 	if _, err := issueWrite.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, status, created_by, rank)
 		values ('PMFF-2', 'PMFF', 2, 'Child', 'PMFF-1', 'needs_review', '{"kind":"user","id":"alice"}', '00000002')
@@ -300,26 +291,7 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 	}
 	writers := []int{int(statusConn.PgConn().PID()), int(issueConn.PgConn().PID())}
 
-	migrations := shippedMigrations(t)
-	type attempt struct {
-		name string
-		err  error
-	}
-	migrated := make(chan []attempt, 1)
-	go func() {
-		var attempts []attempt
-		for _, migration := range migrations {
-			if migration.Version < priorityMembersFieldsVersion || migration.Version > priorityMembersFieldsFillVersion {
-				continue
-			}
-			err := db.applyMigrationOnce(ctx, migrations, migration)
-			attempts = append(attempts, attempt{migration.Name, err})
-			if err != nil {
-				break
-			}
-		}
-		migrated <- attempts
-	}()
+	migrated := applyMigrationsAsync(t, ctx, db, priorityMembersFieldsVersion, priorityMembersFieldsFillVersion)
 
 	behindWrites := testwait.Until(t, "a migration to wait behind the writes of issues", func() (bool, bool) {
 		if len(migrated) == 1 {
@@ -353,24 +325,7 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 	}
 	attempts := testwait.Receive(t, "the fields' migrations to end", migrated)
 
-	applied := 0
-	for _, a := range attempts {
-		var pgErr *pgconn.PgError
-		switch {
-		case a.err == nil:
-			applied++
-			t.Logf("%s applied beside both writes", a.name)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "55P03":
-			t.Errorf("%s gave up on its lock wait (55P03) beside the two writes: %v", a.name, a.err)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "40P01":
-			t.Errorf("%s deadlocked (40P01) with the two writes: %v", a.name, a.err)
-		default:
-			t.Errorf("apply %s beside the two writes: %v", a.name, a.err)
-		}
-	}
-	if applied != len(priorityMembersFieldsMigrationFiles) {
-		t.Errorf("%d of the %d fields' migrations applied", applied, len(priorityMembersFieldsMigrationFiles))
-	}
+	requireMigrationsApplied(t, attempts, len(priorityMembersFieldsMigrationFiles), "fields' migrations")
 	for _, s := range steps {
 		var pgErr *pgconn.PgError
 		switch {

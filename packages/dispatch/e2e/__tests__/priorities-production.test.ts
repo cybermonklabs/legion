@@ -42,6 +42,8 @@ import {
   announcementRead,
   anotherSha,
   curlArguments,
+  curlRecord,
+  curlRequests,
   dispatchPackage,
   dispatchUrl,
   distinct,
@@ -59,13 +61,13 @@ import {
   type Printed,
   printed,
   probeLogAnswer,
+  probeLogRead,
   probeOf,
   recorded,
   requestLine,
   requiredInputs,
   said,
   secondsOf,
-  stamp,
   standInFunctions,
   times,
 } from "./production-look-fixture";
@@ -133,7 +135,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
   const time = production.slowProbe ? "1.500000" : "0.040000";
   const curl = [
     ...curlArguments,
-    `printf '%s %s\\n' "$agent" "$url" >>'${join(dir, "curl-calls")}'`,
+    curlRecord(dir),
     ...refuse,
     ...(production.healthzDown
       ? [
@@ -212,10 +214,7 @@ async function look(
   });
   return {
     ...printed(run),
-    requests: recorded(dir, "curl-calls").map((line) => {
-      const space = line.indexOf(" ");
-      return { agent: line.slice(0, space), url: line.slice(space + 1) };
-    }),
+    requests: curlRequests(dir),
     gh: recorded(dir, "gh-calls"),
     gcloud: gcloudCalls(dir),
     date: recorded(dir, "date-calls"),
@@ -338,16 +337,6 @@ function logRead(start: string, end: string): string[] {
     'textPayload:"route=/api/v1/priorities "',
     `timestamp>="${start}"`,
     `timestamp<"${end}"`
-  );
-}
-
-/** The `gcloud` arguments of a look's read of the lines of probe `id`, from `at` to two hours
- *  after it. */
-function probeLogRead(id: string, at: string): string[] {
-  return accessLogRead(
-    `textPayload:"user_agent=priorities-production/${id}/"`,
-    `timestamp>="${at}"`,
-    `timestamp<="${stamp(secondsOf(at) + 7200)}"`
   );
 }
 
@@ -565,7 +554,7 @@ test(
       logReads: [
         announcementRead,
         logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z"),
-        probeLogRead(probe.id, probeAt),
+        probeLogRead("priorities-production", probe.id, probeAt),
       ],
     });
   },
@@ -708,7 +697,7 @@ test(
     const logReads = [
       announcementRead,
       logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z"),
-      probeLogRead(probe.id, probeAt),
+      probeLogRead("priorities-production", probe.id, probeAt),
     ];
     expect(
       {
@@ -1026,7 +1015,7 @@ test(
       reads: 0,
       logReads: [
         logRead("2026-11-25T11:00:00Z", "2026-11-25T14:00:00Z"),
-        probeLogRead(probe.id, probeAt),
+        probeLogRead("priorities-production", probe.id, probeAt),
       ],
     });
   },

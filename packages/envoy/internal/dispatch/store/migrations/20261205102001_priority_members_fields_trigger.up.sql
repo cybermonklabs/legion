@@ -1,16 +1,18 @@
--- 20261205102001_priority_members_fields_trigger.up.sql — the two deferred constraint triggers on
--- `issues` that keep the values 20261205102000 stores on `priority_members` equal to its issue's.
+-- 20261205102001_priority_members_fields_trigger.up.sql — the three deferred constraint triggers on
+-- `issues` that keep the values 20261205102000 stores on `priority_members` equal to its issue's,
+-- and keep no row of an issue that is gone.
 --
 -- `issues_priority_members_fields`: after an update of `issues` that changes `project_key`,
--- `status`, `closed_at` or whether `claimed_by` is null, it recomputes that issue's own rows
--- through `priority_members_recompute`, at the commit of the writer's transaction and under the
--- advisory lock every writer of the table takes, so it reads the issue as the transaction leaves
--- it and after every recompute committed before it (20261203101732 says why it is deferred and
--- locked). It recomputes no other issue's rows: a change of these fields moves no membership. The
--- two triggers 20261203101732 puts on `issues` write the values of every row they write, so an
--- insert and a move of `parent_key` need nothing of this one; a transaction that fires both
--- recomputes the issue twice, each time from the row as the transaction leaves it. A claim, a
--- release, a move of status and a close or reopen each fire it once, for one issue.
+-- `status`, `closed_at` or whether `claimed_by` is null, it writes the four onto that issue's rows,
+-- at the commit of the writer's transaction and under the advisory lock every writer of the table
+-- takes, so it writes after every recompute committed before it (20261203101732 says why it is
+-- deferred and locked). It writes no other issue's rows, and inserts and deletes none: a change of
+-- these fields moves no membership. Each update that changes one of them fires it once for the
+-- issue, and the firings run at the commit in the order of the updates, so the last one writes the
+-- values the transaction leaves. The two triggers 20261203101732 puts on `issues` write the values
+-- of every row they write, from the issue as the transaction leaves it, so an insert and a move of
+-- `parent_key` need nothing of this one. A claim, a release, a move of status and a close or
+-- reopen each fire it once, for one issue.
 --
 -- `issues_priority_members_pair`: after an update that changes `last_seq`, `last_event_at` or
 -- `last_event_at_seq`, it writes the three onto that issue's rows, under the same lock at the same
@@ -18,7 +20,11 @@
 -- (events/broker.go, QueueAppendWithLogins) changes `last_seq` and the pair, whichever build
 -- appends, so it fires once for each append; so do 20261125144002's fill of the pair and a
 -- release's append that leaves the pair as it was, which leave the rows holding what the issue
--- holds. An append names none of the four fields, so it fires no recompute.
+-- holds. An append names none of the four fields, so it fires only this one.
+--
+-- `issues_priority_members_delete`: after a delete of an issue, it deletes that issue's rows, under
+-- the same lock at the same commit, so a recompute that read the issue before the delete committed
+-- has committed before it deletes, and one after it reads no issue to write rows for.
 --
 -- Locks and pre-deploy census: every statement here is a `set` or `create trigger`, so the
 -- pre-deploy census exempts this migration from `pgmigrate.CensusTableLimit` (catalog-only: no
@@ -48,3 +54,9 @@ create constraint trigger issues_priority_members_pair
         or old.last_event_at is distinct from new.last_event_at
         or old.last_event_at_seq is distinct from new.last_event_at_seq)
   execute function issues_priority_members_pair();
+
+create constraint trigger issues_priority_members_delete
+  after delete on issues
+  deferrable initially deferred
+  for each row
+  execute function issues_priority_members_delete();

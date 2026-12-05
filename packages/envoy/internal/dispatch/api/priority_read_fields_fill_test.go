@@ -47,7 +47,7 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 	}
 
 	filled := newFieldsFillReader(t, corpus.database)
-	requirePriorityMembersRead(t, filled.server, true, "the filled corpus")
+	requirePriorityMembersRead(t, filled.server, true, true, "the filled corpus")
 	want := map[string][]byte{}
 	for _, r := range reads {
 		want[r.target] = filled.read(t, r.target, fieldsFillText(r.summary, true))
@@ -70,10 +70,7 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 	}
 
 	filling := newFieldsFillReader(t, corpus.database)
-	if !filling.server.priorityMembersFilled(ctx) {
-		t.Fatal("the server over the corpus reads the fill of priority_members not done, want done")
-	}
-	requirePriorityMembersFieldsRead(t, filling.server, false, "the corpus with its fields' record set back")
+	requirePriorityMembersRead(t, filling.server, true, false, "the corpus with its fields' record set back")
 	for _, r := range reads {
 		if got := filling.read(t, r.target, fieldsFillText(r.summary, false)); !bytes.Equal(got, want[r.target]) {
 			t.Errorf("GET %s over the fields from issues, before the fill, answers %d bytes, want the stored fields' %d byte for byte: %s",
@@ -180,15 +177,19 @@ func fieldsFillText(summary, stored bool) string {
 	}
 }
 
+// priorityMembersFieldsDifferingCount counts the rows of priority_members whose seven stored values
+// are not their issue's. The corpus's census (readCorpusCensusQuery) splices it into its one
+// statement, and fieldsDiffering sends it alone.
+const priorityMembersFieldsDifferingCount = `select count(*) from priority_members m join issues i on i.key = m.issue_key
+        where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
+              is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null,
+                                i.last_seq, i.last_event_at, i.last_event_at_seq)`
+
 // fieldsDiffering is how many rows of priority_members store fields that are not their issue's.
 func fieldsDiffering(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var differing int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from priority_members m join issues i on i.key = m.issue_key
-		where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
-		      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null,
-		                        i.last_seq, i.last_event_at, i.last_event_at_seq)`).Scan(&differing); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), priorityMembersFieldsDifferingCount).Scan(&differing); err != nil {
 		t.Fatalf("count the rows whose fields differ: %v", err)
 	}
 	return differing

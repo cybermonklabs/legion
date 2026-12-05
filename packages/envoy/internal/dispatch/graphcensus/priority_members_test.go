@@ -558,7 +558,7 @@ func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t
 					txs[name] = tx
 				}
 
-				// The four transactions perform their DML before any commits.
+				// The five transactions perform their DML before any commits.
 				if _, err := txs["reparent"].Exec(ctx, `update issues set parent_key = $1 where key = $2`, nodeX, nodeY); err != nil {
 					rollback()
 					t.Fatalf("reparent Y under X: %v", err)
@@ -707,19 +707,7 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 
 	// Hold a pre-migration transaction with an assigned xid across the migration so the fill must
 	// wait for pg_snapshot_xmin(pg_current_snapshot()) > migration_xid.
-	oldConn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect pre-migration tx: %v", err)
-	}
-	defer oldConn.Close(ctx)
-	oldTx, err := oldConn.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin pre-migration tx: %v", err)
-	}
-	defer oldTx.Rollback(ctx)
-	if _, err := oldTx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
-		t.Fatalf("assign xid to pre-migration tx: %v", err)
-	}
+	oldTx := holdOlderTransaction(t, database)
 
 	// Apply migrations 20261203101732, 20261203101733 and 20261203101734.
 	if err := database.Migrate(ctx); err != nil {
@@ -740,29 +728,8 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 	// has returned. oldTx is still open, so the fill's record must still read not done and the fill
 	// must not have returned: a fill that does not wait for the transactions older than the
 	// migration batches through at once and records itself done.
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	fillResult := make(chan error, 1)
-	go func() {
-		_, err := database.FillPriorityMembers(ctx)
-		fillResult <- err
-	}()
-	var returned bool
-	var returnedErr error
-	testwait.Eventually(t, "the fill to reach its wait for oldTx, or to return", func() bool {
-		for _, record := range records.Records() {
-			if record.Message == priorityMembersFillWaitingLine {
-				return true
-			}
-		}
-		select {
-		case returnedErr = <-fillResult:
-			returned = true
-			return true
-		default:
-			return false
-		}
-	})
+	fillResult, returned, returnedErr := startFillUntilWaiting(t, database.FillPriorityMembers, priorityMembersFillWaitingLine,
+		"the fill to reach its wait for oldTx, or to return")
 	done, err = database.PriorityMembersFillDone(ctx)
 	if err != nil {
 		t.Fatalf("read done while waiting for oldTx: %v", err)
@@ -855,4 +822,57 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 	if report.TableCount == 0 {
 		t.Fatal("expected non-empty priority_members after fill")
 	}
+}
+
+// holdOlderTransaction begins a transaction on a connection of its own and takes it an id, so a
+// fill whose migration comes after it waits for it until it ends. The test's cleanup rolls it back
+// where it is still open and closes the connection.
+func holdOlderTransaction(t *testing.T, database *store.Store) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect a transaction older than the migration: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin a transaction older than the migration: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+		t.Fatalf("take a transaction id older than the migration: %v", err)
+	}
+	return tx
+}
+
+// startFillUntilWaiting starts fill in a goroutine, with the default logger recording into a
+// recorder of its own (logtest.SetDefault), and waits, as what says, until the fill has logged
+// waitingLine, the line it logs once it begins to wait for the transactions older than its
+// migration, or has returned. It answers the channel the fill's error arrives on, and whether the
+// fill returned before it logged that line and with what error.
+func startFillUntilWaiting(t *testing.T, fill func(context.Context) (int64, error), waitingLine, what string) (fillResult chan error, returned bool, returnedErr error) {
+	t.Helper()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fillResult = make(chan error, 1)
+	go func() {
+		_, err := fill(context.Background())
+		fillResult <- err
+	}()
+	testwait.Eventually(t, what, func() bool {
+		for _, record := range records.Records() {
+			if record.Message == waitingLine {
+				return true
+			}
+		}
+		select {
+		case returnedErr = <-fillResult:
+			returned = true
+			return true
+		default:
+			return false
+		}
+	})
+	return fillResult, returned, returnedErr
 }

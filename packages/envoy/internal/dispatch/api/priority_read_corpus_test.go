@@ -439,10 +439,7 @@ select (select count(*) from issues),
        (select count(*) from ((select * from walked except select * from kept)
                               union all (select * from kept except select * from walked)) differing),
        (select done from priority_members_fill),
-       (select count(*) from priority_members m join issues i on i.key = m.issue_key
-        where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
-              is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null,
-                                i.last_seq, i.last_event_at, i.last_event_at_seq)),
+       (` + priorityMembersFieldsDifferingCount + `),
        (select done from priority_members_fields_fill),
        pg_database_size(current_database())`
 

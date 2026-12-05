@@ -1355,7 +1355,7 @@ func main() {
 	go api.RunPriorityMembersFill(ctx, database)
 	// The issue fields priority_members stores on each row (migrations 20261205102000 to
 	// 20261205102002) are filled the same way, by a fill with a progress row of its own, which
-	// recomputes the rows written before the recompute wrote them; the priorities read takes the
+	// writes the issue values onto the rows written before the recompute wrote them, in place; the priorities read takes the
 	// fields from the table once `priority_members_fields_fill.done` reads true
 	// (api.RunPriorityMembersFieldsFill).
 	go api.RunPriorityMembersFieldsFill(ctx, database)

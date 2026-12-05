@@ -102,8 +102,6 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 		`update priority_members_fill set done = false, completed_at = null, migration_xid = $1::xid8`, olderID); err != nil {
 		t.Fatalf("set the fill's record back to not done, behind transaction %s: %v", olderID, err)
 	}
-	options = builds.options(nil)
-	options.Binary = builds.binary
 	walking := startDispatchProcessWith(t, builds.databaseURL(t), options)
 	walking.waitHealthy(t)
 	// The fill's record reads not done behind the open transaction. No request reached the third
@@ -203,11 +201,9 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	write(stateAdvances(b))
 	check("the previous build retracts "+first+" on "+b, member(second, e, true, false))
 	write(stateAdvances(a, first))
-	check("the previous build asserts "+first+" on "+a+" again",
-		member(first, a, true, false), member(first, b, false, true), member(first, c, false, true), member(first, n, false, true),
-		member(second, e, true, false))
 	held := []string{member(first, a, true, false), member(first, b, false, true), member(first, c, false, true), member(first, n, false, true),
 		member(second, e, true, false)}
+	check("the previous build asserts "+first+" on "+a+" again", held...)
 
 	// The first and the second process send two texts: a status that b's row stores and b does not
 	// hold moves the read over the stored fields, which counts b in that status, and not the read

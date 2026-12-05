@@ -117,10 +117,7 @@ func (r *PriorityMembersReport) Write(w io.Writer) {
 		fmt.Fprintf(w, "census: priority_members fields_differ priority=%s issue=%s stored=(%s) issue=(%s)\n",
 			d.PriorityID, d.IssueKey, d.Stored, d.Issue)
 	}
-	if r.FieldsDiffering > int64(len(r.ReportedFieldsDiffering)) {
-		fmt.Fprintf(w, "census: priority_members and %s more fields_differ not printed\n",
-			pgmigrate.Thousands(r.FieldsDiffering-int64(len(r.ReportedFieldsDiffering))))
-	}
+	writeNotPrinted(w, "fields_differ", r.FieldsDiffering, len(r.ReportedFieldsDiffering))
 	if r.Equal() {
 		fmt.Fprintln(w, "census: priority_members ok")
 	} else {
@@ -135,9 +132,15 @@ func writePriorityMemberDifferences(w io.Writer, side string, total int64, found
 		fmt.Fprintf(w, "census: priority_members %s priority=%s issue=%s own=%t inherited=%t\n",
 			side, d.PriorityID, d.IssueKey, d.Own, d.Inherited)
 	}
-	if total > int64(len(found)) {
+	writeNotPrinted(w, side, total, len(found))
+}
+
+// writeNotPrinted prints how many more of side's total than the printed it does not print, where
+// there are more.
+func writeNotPrinted(w io.Writer, side string, total int64, printed int) {
+	if total > int64(printed) {
 		fmt.Fprintf(w, "census: priority_members and %s more %s not printed\n",
-			pgmigrate.Thousands(total-int64(len(found))), side)
+			pgmigrate.Thousands(total-int64(printed)), side)
 	}
 }
 

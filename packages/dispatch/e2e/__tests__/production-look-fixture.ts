@@ -142,6 +142,12 @@ export function gcloudRecord(dir: string): string {
   return `{ printf 'call\\0'; printf '%s\\0' "$@"; } >>'${join(dir, "gcloud-calls")}'`;
 }
 
+/** The line of a stand-in `curl` that records the request it was asked for in `dir`/curl-calls:
+ *  its User-Agent and its URL, as `curlArguments` read them, which `curlRequests` reads back. */
+export function curlRecord(dir: string): string {
+  return `printf '%s %s\\n' "$agent" "$url" >>'${join(dir, "curl-calls")}'`;
+}
+
 /** The lines of a stand-in `gcloud` that answer a read of a probe's lines, one whose filter names
  *  the User-Agent `<agent>/<probe id>/`, with the text of `dir`/`log` with that probe id in place
  *  of each `@PROBE@`, and return; the first `lateReads` such reads answer nothing, as a log the
@@ -224,6 +230,24 @@ export function gcloudCalls(dir: string): string[][] {
     .split("call\0")
     .slice(1)
     .map((call) => call.split("\0").slice(0, -1));
+}
+
+/** Each request the stand-in `curl` of `dir` was asked for, as `curlRecord` wrote it. */
+export function curlRequests(dir: string): { agent: string; url: string }[] {
+  return recorded(dir, "curl-calls").map((line) => {
+    const space = line.indexOf(" ");
+    return { agent: line.slice(0, space), url: line.slice(space + 1) };
+  });
+}
+
+/** The `gcloud` arguments of a look's read of the lines of probe `id`, whose User-Agent starts
+ *  `agent`, from `at` to two hours after it. */
+export function probeLogRead(agent: string, id: string, at: string): string[] {
+  return accessLogRead(
+    `textPayload:"user_agent=${agent}/${id}/"`,
+    `timestamp>="${at}"`,
+    `timestamp<="${stamp(secondsOf(at) + 7200)}"`
+  );
 }
 
 /** The arguments of the `gcloud logging read` a look runs, with each of `flags`, for the entries of

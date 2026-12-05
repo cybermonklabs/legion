@@ -29,13 +29,14 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
   type Announcement,
-  accessLogRead,
   announcedMsgEscaped,
   announcementAnswer,
   announcementEntry,
   announcementRead,
   anotherSha,
   curlArguments,
+  curlRecord,
+  curlRequests,
   dispatchPackage,
   dispatchUrl,
   distinct,
@@ -54,6 +55,7 @@ import {
   printed,
   probeLine,
   probeLogAnswer,
+  probeLogRead,
   probeOf,
   recorded,
   requestLine,
@@ -121,7 +123,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
   const shells = join(dir, "shells");
   const curl = [
     ...curlArguments,
-    `printf '%s %s\\n' "$agent" "$url" >>'${join(dir, "curl-calls")}'`,
+    curlRecord(dir),
     `printf 'curl %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
     ...(production.sendsNothing
       ? ["echo 'curl: this look was to send nothing' >&2", "return 7"]
@@ -188,10 +190,7 @@ async function look(
   });
   return {
     ...printed(run),
-    requests: recorded(dir, "curl-calls").map((line) => {
-      const space = line.indexOf(" ");
-      return { agent: line.slice(0, space), url: line.slice(space + 1) };
-    }),
+    requests: curlRequests(dir),
     gh: recorded(dir, "gh-calls"),
     gcloud: gcloudCalls(dir),
     sleeps: recorded(dir, "sleeps"),
@@ -640,14 +639,7 @@ test(
           times(200, { agent: `priority-list-production/${probe.id}/${form}`, url: urls[form] })
         ),
       ],
-      logReads: [
-        announcementRead,
-        accessLogRead(
-          `textPayload:"user_agent=priority-list-production/${probe.id}/"`,
-          `timestamp>="${probe.at}"`,
-          `timestamp<="${stamp(at + 7200)}"`
-        ),
-      ],
+      logReads: [announcementRead, probeLogRead("priority-list-production", probe.id, probe.at)],
       sleeps: [],
     });
 

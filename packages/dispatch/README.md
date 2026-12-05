@@ -1054,12 +1054,19 @@ both so no process the script starts inherits it.
 It holds the check vocabulary, `pass`, `fail`, `skip`, `want_status`, `expect` and `query`.
 It also holds the steps the two looks at production share: `cannot_measure`, which ends a look
 that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints one and back again;
+`now`, the host's clock in seconds; `fetch`, one GET with its status and curl's time;
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
 `MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
 with the flags and terms it is given, through which `access_log` reads; `access_log`, the
 `gcloud logging read` of the access log's lines; `announcement`, the server's newest announcement
-of a build in those logs; `fleet_since`, the start of a look's three hours; and
-`fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3).
+of a build in those logs; `fleet_since`, the start of a look's three hours;
+`fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3); and
+the probe's steps: `probe_inputs`, an earlier look's probe given back to it; `send_probe`, the
+probe sent now; `probe_sent`, what it sent of each form; `read_probe_log`, its lines the log holds
+now; `probe_complete`, whether the log holds every line it sent; `probe_lines`, its lines read
+until they are all there or the window ends; `probe_verdicts`, each form's p90 by the server's
+clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when the next look
+comes where the lines decided nothing yet.
 `with-harness.sh` is no driver and sources none of it.
 
 `e2e/acceptance/outside-path-reach.sh` is the driver of the check `c-outside-path-reach`: it

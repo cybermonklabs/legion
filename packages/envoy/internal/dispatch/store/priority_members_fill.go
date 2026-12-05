@@ -72,23 +72,26 @@ const fillPriorityMembersNextKeysQuery = `
 	order by key
 	limit $2`
 
-// priorityMembersPass is one of the two boot fills that run priority_members_recompute, the
-// table's one writer, over every issue in key order, each recording its place in a progress row of
-// its own. Each batch recomputes its issues' own rows (no descendants), which leaves each issue's
-// membership as the walk holds it and each row with its issue's fields, so the two differ only in
-// what they are for and when they are needed:
+// priorityMembersPass is one of the two boot fills of priority_members, each recording its place
+// in a progress row of its own and running its batch statement over every issue in key order:
 //
 //   - the fill of the membership (priority_members_fill, 20261203101734), which writes the rows of
-//     every issue and relation stored before the membership's triggers existed;
-//   - the fill of the fields (priority_members_fields_fill, 20261205102002), which writes the
-//     fields 20261205102000 stores on each row into the rows stored before the recompute wrote
-//     them and before 20261205102001's trigger kept them.
+//     every issue and relation stored before the membership's triggers existed, through
+//     priority_members_recompute, the table's one writer of rows: each batch recomputes its
+//     issues' own rows (no descendants), which leaves each issue's membership as the walk holds it
+//     and each row with its issue's values;
+//   - the fill of the fields (priority_members_fields_fill, 20261205102002), which writes the seven
+//     issue values 20261205102000 stores on each row into the rows stored before the recompute
+//     wrote them and before 20261205102001's triggers kept them, updating each row of its issues
+//     in place where it holds other values, and inserting or deleting none.
 //
 // table is the progress table, gone the sentinel a missing row answers, name what an error calls
-// the fill, migration what the wait's error calls its migration, and the lines what it logs.
+// the fill, migration what the wait's error calls its migration, batch the statement each batch
+// runs over its keys ($1), batchDoes what a batch's error says it did, and the lines what it logs.
 type priorityMembersPass struct {
 	table, name, migration                     string
 	gone                                       error
+	batch, batchDoes                           string
 	began, waiting, filling, finished, nothing string
 }
 
@@ -96,13 +99,23 @@ var (
 	priorityMembersFill = priorityMembersPass{
 		table: "priority_members_fill", name: "priority_members fill", migration: "priority_members migration",
 		gone:  ErrPriorityMembersProgressGone,
+		batch: `select public.priority_members_recompute($1::text[], null, false)`, batchDoes: "recompute priority_members",
 		began: priorityMembersFillBeganLine, waiting: priorityMembersFillWaitingLine, filling: priorityMembersFillFillingLine,
 		finished: priorityMembersFillFinishedLine, nothing: priorityMembersFillNothingLine,
 	}
 	priorityMembersFieldsFill = priorityMembersPass{
 		table: "priority_members_fields_fill", name: "priority_members fields fill", migration: "priority_members fields migration",
-		gone:  ErrPriorityMembersFieldsProgressGone,
-		began: priorityMembersFieldsFillBeganLine, waiting: priorityMembersFieldsFillWaitingLine, filling: priorityMembersFieldsFillFillingLine,
+		gone: ErrPriorityMembersFieldsProgressGone,
+		batch: `
+			update priority_members m
+			set project_key = i.project_key, status = i.status, closed_at = i.closed_at, claimed = i.claimed_by is not null,
+			    last_seq = i.last_seq, last_event_at = i.last_event_at, last_event_at_seq = i.last_event_at_seq
+			from issues i
+			where m.issue_key = any($1::text[]) and i.key = m.issue_key
+				and (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
+				    is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq)`,
+		batchDoes: "write the issue values onto priority_members",
+		began:     priorityMembersFieldsFillBeganLine, waiting: priorityMembersFieldsFillWaitingLine, filling: priorityMembersFieldsFillFillingLine,
 		finished: priorityMembersFieldsFillFinishedLine, nothing: priorityMembersFieldsFillNothingLine,
 	}
 )
@@ -145,14 +158,15 @@ func (s *Store) FillPriorityMembers(ctx context.Context) (int64, error) {
 	return s.fillPriorityMembersPass(ctx, priorityMembersFill)
 }
 
-// FillPriorityMembersFields writes into priority_members the fields 20261205102000 stores on each
-// row (the project, the status, the close and whether the issue is claimed) for every row stored
-// before that migration's recompute wrote them and 20261205102001's trigger kept them, by
-// recomputing every issue's own rows as FillPriorityMembers does, and answers how many issues its
-// own batches processed. It takes no lease, for FillPriorityMembers' reason, and records its place
-// in priority_members_fields_fill (20261205102002), whose migration_xid it waits past before its
+// FillPriorityMembersFields writes into priority_members the seven issue values 20261205102000
+// stores on each row (the project, the status, the close, whether the issue is claimed, its
+// last_seq and its newest-event pair) for every row stored before that migration's recompute wrote
+// them and 20261205102001's triggers kept them, by updating every issue's rows in place where they
+// hold other values than the issue's, and answers how many issues its own batches processed. It
+// takes no lease, for FillPriorityMembers' reason, and records its place in
+// priority_members_fields_fill (20261205102002), whose migration_xid it waits past before its
 // first batch, as FillPriorityMembers waits past its own: a recompute that ran the function before
-// 20261205102000, and an update of a field that fired no trigger, have then ended and their rows
+// 20261205102000, and an update of a value that fired no trigger, have then ended and their rows
 // are visible to it.
 func (s *Store) FillPriorityMembersFields(ctx context.Context) (int64, error) {
 	return s.fillPriorityMembersPass(ctx, priorityMembersFieldsFill)
@@ -264,8 +278,8 @@ func (s *Store) fillPriorityMembersBatch(ctx context.Context, pass priorityMembe
 	finished := len(keys) == 0
 	nextCursor := cursor
 	if len(keys) > 0 {
-		if _, err := tx.Exec(ctx, `select public.priority_members_recompute($1::text[], null, false)`, keys); err != nil {
-			return 0, false, fmt.Errorf("recompute priority_members for a batch of %d issues: %w", len(keys), err)
+		if _, err := tx.Exec(ctx, pass.batch, keys); err != nil {
+			return 0, false, fmt.Errorf("%s for a batch of %d issues: %w", pass.batchDoes, len(keys), err)
 		}
 		nextCursor = keys[len(keys)-1]
 	}

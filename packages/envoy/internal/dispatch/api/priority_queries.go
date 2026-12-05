@@ -1,10 +1,10 @@
 // priority_queries.go is the read behind GET /api/v1/priorities and GET /api/v2/priorities: every
 // live priority with the work that advances it, and the two faults. It is the query half of
 // priorities.go, as issue_queries.go is of the issue routes. It writes neither `priority_nodes` nor
-// `priority_tuples`, which prioritystore alone writes, nor `priority_members`, which
-// `priority_members_recompute` alone writes, for the triggers on `issues` and `priority_tuples`
-// and the boot fills (migrations 20261203101732 to 20261203101734 and 20261205102000 to
-// 20261205102002); it reads them through prioritystore.List and through the SQL below, which reads
+// `priority_tuples`, which prioritystore alone writes, nor `priority_members`, whose rows
+// `priority_members_recompute` alone writes and whose stored issue values the triggers on `issues`
+// and the fill of the fields update too (migrations 20261203101732 to 20261203101734 and
+// 20261205102000 to 20261205102002); it reads them through prioritystore.List and through the SQL below, which reads
 // the stored membership or splices prioritystore.AdvancesTupleRead, the one reading of the
 // `advances` relation, and joins either to the issues it counts. The rows of the second fault carry
 // their `advances` entries through issueAdvancesTerms, the inheritance walk every issue read climbs.
@@ -250,13 +250,14 @@ func priorityBacklogTerms(stated string) string {
 const priorityFaultRowColumns = `'key', i.key, 'title', i.title, 'project', i.project_key, 'status', i.status,
 			'assignee', i.assignee, 'claimed_by', i.claimed_by, 'claimed_at', i.claimed_at, 'changed_at', i.updated_at`
 
-// The terms of priorityReadQuery that a test holds on their own, and the names EXPLAIN gives
-// their plans: the issues row of each member issue, read once for every part; the newest event's
-// read of one event of each member issue; and the second fault's read of each listed issue's
-// move. The statement defines each term under its constant, so a test that reads a part's plan
-// by the name below reads the term the statement runs; the statement's own references to a term
-// spell its name, and a constant changed alone leaves them naming a term the statement no longer
-// defines, which Postgres refuses before it runs anything.
+// The terms of the full reads that a test holds on their own, and the names EXPLAIN gives their
+// plans: the issues row of each member issue, read once for every part; the newest event's read of
+// one event of each member issue; and the second fault's read of each listed issue's move.
+// priorityReadIssuesQuery and priorityReadWalkQuery define all three under these constants, and
+// priorityReadQuery, which reads no member_issue, defines member_event and backlog_listed alone. A
+// test that reads a part's plan by the name below so reads the term the statement runs; the
+// statement's own references to a term spell its name, and a constant changed alone leaves them
+// naming a term the statement no longer defines, which Postgres refuses before it runs anything.
 const (
 	priorityMemberIssueTerm = "member_issue"
 	priorityNewestEventTerm = "member_event"
@@ -383,7 +384,7 @@ var priorityReadIssuesQuery = `with recursive ` + priorityStoredMemberTerms + `,
 // priorityStoredFieldTerms are priorityStoredMemberTerms with the issue fields priority_members
 // stores on each row (migration 20261205102000), narrowed to the projects the request names by
 // the project each row stores, with the issue's last_seq and newest-event pair the table stores
-// too. The triggers on `issues` and the table's one writer keep them equal to the issue's in the
+// too. The triggers on `issues` and the table's one writer of rows keep them equal to the issue's in the
 // transaction of each write, whichever build writes, and the fill of the fields
 // (store.FillPriorityMembersFields) wrote them into the rows stored before, so once that fill has
 // recorded itself done (priorityMembersFieldsFilled) a read takes them from the row: the counts,
@@ -461,12 +462,7 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 			where m.last_seq > 0 and m.last_event_at_seq is distinct from m.last_seq
 		) probed
 	), unplaced as (
-		select i.key, i.project_key, i.updated_at
-		from issues i
-		where i.closed_at is null
-			and i.status in (` + sqlStringList(priorityInFlightStatuses) + `)
-			and ` + priorityProjectFilter + `
-			and not exists (select 1 from members m where m.key = i.key)
+		select i.key, i.project_key, i.updated_at` + priorityUnplacedFrom + `
 	), member_counts as materialized (
 		select m.priority, m.status,
 		       count(*) filter (where m.closed_at is null) as open,
@@ -551,13 +547,18 @@ var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + pri
 		join issues i on i.key = m.key
 		where ` + priorityProjectFilter + `
 	), ` + priorityNewestEventTerms(``) + `, unplaced as (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
+		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at` + priorityUnplacedFrom + `
+	), ` + priorityReadParts
+
+// priorityUnplacedFrom is the from and where of `unplaced` in priorityReadWalkQuery and
+// priorityReadQuery: the open issues in flight that the project filter keeps and that no member
+// issue is. Each read keeps its own select list above it.
+var priorityUnplacedFrom = `
 		from issues i
 		where i.closed_at is null
 			and i.status in (` + sqlStringList(priorityInFlightStatuses) + `)
 			and ` + priorityProjectFilter + `
-			and not exists (select 1 from members m where m.key = i.key)
-	), ` + priorityReadParts
+			and not exists (select 1 from members m where m.key = i.key)`
 
 // priorityNewestEventTerms is the term `member_event` of the three full reads, which
 // priorityReadIssuesQuery describes, over the rows of member_issue that member keeps. member is a
@@ -655,7 +656,12 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 // is the issues of the second fault's climb (priorityBacklogTerms), from the relations' own issues
 // that the project filter keeps, each counted once however many priorities it originates.
 var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
-	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + `
+	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + prioritySummaryCounts
+
+// prioritySummaryCounts is the two counts of prioritySummaryWalkQuery and prioritySummaryQuery,
+// from one scan of the open issues in flight that the project filter keeps, each joined to the
+// distinct keys of `members`, and the distinct issues of `backlog_origins`.
+var prioritySummaryCounts = `
 	select count(*) filter (where member_key.key is null),
 	       (select count(distinct key) from backlog_origins)
 	from issues i
@@ -696,14 +702,7 @@ var prioritySummaryIssuesQuery = `with recursive ` + priorityStoredMemberTerms +
 // (priorityStoredOriginTerms), so the summary climbs no parent link and its scan of issues reads
 // the open issues in flight alone, where prioritySummaryIssuesQuery's read the open issues in
 // backlog and icebox too, for the climb's seeds.
-var prioritySummaryQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityStoredOriginTerms + `
-	select count(*) filter (where member_key.key is null),
-	       (select count(distinct key) from backlog_origins)
-	from issues i
-	left join (select distinct key from members) member_key on member_key.key = i.key
-	where i.closed_at is null
-		and i.status in (` + sqlStringList(priorityInFlightStatuses) + `)
-		and ` + priorityProjectFilter
+var prioritySummaryQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityStoredOriginTerms + prioritySummaryCounts
 
 // backlogMoveLateral reads when the issue aliased `issue` was moved into `backlog` or `icebox` and
 // who moved it, as `moved.created_at` and `moved.actor`: that issue's own newest `issue.updated`

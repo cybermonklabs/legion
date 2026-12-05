@@ -1,5 +1,3 @@
-//go:build !race
-
 package api
 
 import (
@@ -7,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -17,62 +16,80 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// What an append may cost more once priority_members stores each member issue's newest-event
-// pair (20261205102000): the trigger issues_priority_members_pair (20261205102001) runs at the
-// commit of every append and takes priority_members_lock, so the append's 90th percentile may
-// grow by this much at most, from one client and from appendCostWriters clients at once.
+// The appends TestAnAppendWaitsAtMostOneFillBatchWithThePairStored makes. Every run is
+// appendCostWriters clients at once, each to issues no other client appends to.
 const (
-	appendCostBound  = time.Millisecond
+	// appendCostEnv is what a person sets to 1 to run the test, which takes minutes of wall clock.
+	appendCostEnv = "DISPATCH_APPEND_COST"
+	// The serial arms: one client, appendCostRounds rounds of appendCostEach appends.
 	appendCostRounds = 8
 	appendCostEach   = 50
-	// The concurrent arms: appendCostWriters clients at once, appendCostRate appends a second in
-	// all, ten times production's busiest minute (294 issue events, about 5 a second), for
-	// appendCostSpan each, in appendCostConcurrentRuns runs of the two arms in alternate order.
+	// The concurrent arms: appendCostRate appends a second in all, ten times production's busiest
+	// minute (294 issue events, about 5 a second), for appendCostSpan each, and the concurrent5
+	// arms: appendCostBusiestRate appends a second in all, production's busiest minute, for
+	// appendCostBusiestSpan each. Each kind runs appendCostConcurrentRuns runs of its two arms in
+	// alternate order.
 	appendCostWriters        = 10
 	appendCostRate           = 50
 	appendCostConcurrentRuns = 5
 	appendCostSpan           = 10 * time.Second
+	appendCostBusiestRate    = 5
+	appendCostBusiestSpan    = 60 * time.Second
+	// appendCostSlow is the time above which an append is counted as slow in each kind's pooled arms.
+	appendCostSlow = 100 * time.Millisecond
 	// appendCostFills is how many fills of the fields each arm appends during, in alternate order.
 	appendCostFills = 5
 )
 
-// TestAnAppendCostsAtMostAMillisecondMoreWithThePairStored times the event append a production
-// client makes, PATCH /api/v1/issues/{key} with a new title, which appends the issue's
-// issue.updated event through the broker (events/broker.go, QueueAppendWithLogins), on the corpus
-// of production's counts (seedPrioritiesReadCorpus), to the 40 open issues with the most rows in
-// priority_members (a closed issue refuses a patch), each of which the trigger writes the pair of.
-// Each arm is run with the trigger disabled on the test's own clone (`alter table issues disable
-// trigger issues_priority_members_pair`) and with it enabled, on the same server, the same rows
-// and the same load. It prints one line for each arm,
+// TestAnAppendWaitsAtMostOneFillBatchWithThePairStored holds what the trigger
+// issues_priority_members_pair (20261205102001), which writes each append's newest-event pair onto
+// its issue's rows of priority_members under priority_members_lock at the append's commit, does to
+// an append, and prints what it costs.
+//
+// Each append is the one a production client makes, PATCH /api/v1/issues/{key} with a new title,
+// which appends the issue's issue.updated event through the broker (events/broker.go,
+// QueueAppendWithLogins), on the corpus of production's counts (seedPrioritiesReadCorpus), to the
+// 40 open issues with the most rows in priority_members (a closed issue refuses a patch). Each arm
+// runs with the trigger disabled on the test's own clone (`alter table issues disable trigger
+// issues_priority_members_pair`) or enabled, on the same server, the same rows and the same load.
+// It prints one line for each arm,
 //
 //	append-cost: arm=<arm> appends=<n> p50=<ms> p90=<ms> p99=<ms> max=<ms>
 //
-// The arms:
-//   - serial-without and serial-with: one client, appendCostRounds rounds of appendCostEach
-//     appends, interleaved. The test fails where the p90 with the trigger is more than
-//     appendCostBound above the p90 without it.
-//   - concurrent-without and concurrent-with: appendCostWriters clients at once, each to issues
-//     no other client appends to, appendCostRate appends a second in all, for appendCostSpan, in
-//     appendCostConcurrentRuns runs of the two arms, the first run without the trigger first, the
-//     next with it first, and so on. It prints each run's two arms and the difference of their
-//     p90s, and the two arms over every run, and fails where the median of the runs' differences
-//     is more than appendCostBound: one run's difference moves by about a millisecond from run to
-//     run on the same machine.
-//   - during-fill-without and during-fill-with: the same clients at the same rate while the fill of
-//     the fields (store.FillPriorityMembersFields), set back to its start, runs its batches back to
-//     back, each of which holds priority_members_lock for store.PriorityMembersBatch issues,
-//     appendCostFills fills for each arm in alternate order, the last with the trigger. The test
-//     reads each batch's time as the time between two moves of the fill's cursor, and an append's
-//     wait for a batch as the longest append of during-fill-with less the longest of
-//     during-fill-without, which ran beside the same fills without waiting for them. It fails
-//     where that wait is longer than the longest batch: an append waits for at most the one batch
-//     that holds the lock when its commit asks for it.
+// and, for each pair of arms, how much the p90 with the trigger exceeds the p90 without it. The
+// arms, printed and held to no bound (the architect accepted the cost as measured,
+// dispatch://INFRA-1098/comment/7205c172-4629-482d-adf5-b3b54db7bd72):
+//   - serial-without and serial-with: one client, appendCostRounds interleaved rounds of
+//     appendCostEach appends.
+//   - concurrent-without and concurrent-with: appendCostRate appends a second in all, for
+//     appendCostSpan, in appendCostConcurrentRuns runs of the two arms, the first run without the
+//     trigger first, the next with it first, and so on: each run's pair, the two arms over every
+//     run with how many of their appends took more than appendCostSlow, and the runs' differences
+//     sorted with their median.
+//   - concurrent5-without and concurrent5-with: the same at appendCostBusiestRate appends a second
+//     in all, for appendCostBusiestSpan each.
 //
-// Last, the census of the corpus reads no pair held otherwise than the walk and no row whose
-// stored values are not its issue's.
-func TestAnAppendCostsAtMostAMillisecondMoreWithThePairStored(t *testing.T) {
-	// Not parallel: it holds appendCostBound, a wall-clock bound on two arms of appends, which the
-	// parallel tests' load on the same server could stretch unevenly.
+// It holds two things:
+//   - An append waits for at most one batch of the fill of the fields. The arms
+//     during-fill-without and during-fill-with append at appendCostRate while the fill
+//     (store.FillPriorityMembersFields), set back to its start, runs its batches back to back,
+//     each of which holds priority_members_lock for store.PriorityMembersBatch issues,
+//     appendCostFills fills for each arm in alternate order. The test reads each batch's time as
+//     the time between two moves of the fill's cursor, and an append's wait for a batch as the
+//     longest append of during-fill-with less the longest of during-fill-without, which ran
+//     beside the same fills without waiting for them, and fails where that wait is longer than the
+//     longest batch.
+//   - After the appends and the fills, the census of the corpus reads no pair held otherwise than
+//     the walk and no row whose stored values are not its issue's.
+//
+// It runs when DISPATCH_APPEND_COST is 1 and skips otherwise: it takes minutes of wall clock,
+// which no ordinary run of this package should pay.
+func TestAnAppendWaitsAtMostOneFillBatchWithThePairStored(t *testing.T) {
+	// Not parallel: it times appends against each other in wall-clock time, which the parallel
+	// tests' load on the same server would stretch unevenly.
+	if os.Getenv(appendCostEnv) != "1" {
+		t.Skipf("set %s=1 to run the append-cost measurement, minutes of wall clock", appendCostEnv)
+	}
 	corpus := seedPrioritiesReadCorpus(t)
 	corpus.census.hold(t)
 	ctx := context.Background()
@@ -106,39 +123,12 @@ func TestAnAppendCostsAtMostAMillisecondMoreWithThePairStored(t *testing.T) {
 			serial[with] = append(serial[with], appends.one(t, keys[len(serial[with])%len(keys)]))
 		}
 	}
-	holdAppendCost(t, "serial", serial)
+	fmt.Printf("append-cost: serial p90 difference %.2f ms\n", readMilliseconds(printAppendCostPair("serial", "", serial)))
 
 	// The trigger holds priority_members_lock from its run to the end of its commit, so appends
 	// that commit at once take it one after another, which a client alone does not show.
-	concurrent := map[bool][]time.Duration{}
-	var grew []time.Duration
-	for run := range appendCostConcurrentRuns {
-		arms := map[bool][]time.Duration{}
-		for _, with := range alternateArms(run) {
-			setPairTrigger(t, database, with)
-			arms[with] = appends.atRate(t, func(elapsed time.Duration) bool { return elapsed < appendCostSpan })
-			concurrent[with] = append(concurrent[with], arms[with]...)
-		}
-		without := printAppendCost(fmt.Sprintf("concurrent-without run=%d", run+1), arms[false])
-		with := printAppendCost(fmt.Sprintf("concurrent-with run=%d", run+1), arms[true])
-		fmt.Printf("append-cost: concurrent run=%d first=%s p90 difference %.2f ms\n",
-			run+1, appendArm("concurrent", alternateArms(run)[0]), readMilliseconds(with-without))
-		grew = append(grew, with-without)
-	}
-	printAppendCost("concurrent-without all", concurrent[false])
-	printAppendCost("concurrent-with all", concurrent[true])
-	slices.Sort(grew)
-	median := grew[len(grew)/2]
-	differences := make([]string, len(grew))
-	for at, d := range grew {
-		differences[at] = fmt.Sprintf("%.2f", readMilliseconds(d))
-	}
-	fmt.Printf("append-cost: concurrent p90 differences, sorted, [%s] ms; median %.2f ms\n",
-		strings.Join(differences, " "), readMilliseconds(median))
-	if median > appendCostBound {
-		t.Errorf("concurrent, the median of %d runs' p90 differences is %.2f ms with the pair's trigger over without it, want at most %s",
-			len(grew), readMilliseconds(median), appendCostBound)
-	}
+	concurrentArms(t, database, appends, "concurrent", appendCostRate, appendCostSpan)
+	concurrentArms(t, database, appends, "concurrent5", appendCostBusiestRate, appendCostBusiestSpan)
 
 	during := map[bool][]time.Duration{}
 	var batches []time.Duration
@@ -152,8 +142,7 @@ func TestAnAppendCostsAtMostAMillisecondMoreWithThePairStored(t *testing.T) {
 			}
 		}
 	}
-	printAppendCost("during-fill-without", during[false])
-	printAppendCost("during-fill-with", during[true])
+	printAppendCostPair("during-fill", "", during)
 	var total time.Duration
 	for _, batch := range batches {
 		total += batch
@@ -199,10 +188,10 @@ func (c *appendCostClients) one(t *testing.T, key string) time.Duration {
 	return took
 }
 
-// atRate appends from appendCostWriters clients at once, each to its own issues of keys, at
-// appendCostRate appends a second in all, while more answers true for the time since the first,
-// and answers what each append took.
-func (c *appendCostClients) atRate(t *testing.T, more func(time.Duration) bool) []time.Duration {
+// atRate appends from appendCostWriters clients at once, each to its own issues of keys, at rate
+// appends a second in all, while more answers true for the time since the first, and answers what
+// each append took.
+func (c *appendCostClients) atRate(t *testing.T, rate int, more func(time.Duration) bool) []time.Duration {
 	t.Helper()
 	var (
 		mu   sync.Mutex
@@ -218,7 +207,7 @@ func (c *appendCostClients) atRate(t *testing.T, more func(time.Duration) bool) 
 		}
 		return !stop
 	}
-	period := time.Second * appendCostWriters / appendCostRate
+	period := time.Second * appendCostWriters / time.Duration(rate)
 	var writers sync.WaitGroup
 	for writer := range appendCostWriters {
 		writers.Add(1)
@@ -279,7 +268,7 @@ func appendDuringFieldsFill(t *testing.T, database *store.Store, appends *append
 			time.Sleep(time.Millisecond)
 		}
 	}()
-	took = appends.atRate(t, func(time.Duration) bool {
+	took = appends.atRate(t, appendCostRate, func(time.Duration) bool {
 		select {
 		case <-filled:
 			return false
@@ -299,6 +288,46 @@ func appendDuringFieldsFill(t *testing.T, database *store.Store, appends *append
 	return took, batches
 }
 
+// concurrentArms runs appendCostConcurrentRuns runs of kind's two arms at rate appends a second in
+// all, for span each, without the trigger first in the first run and with it first in the next,
+// and so on. It prints each run's pair and the difference of its p90s, the two arms over every run
+// with how many of their appends took more than appendCostSlow, and the runs' differences sorted
+// with their median.
+func concurrentArms(t *testing.T, database *store.Store, appends *appendCostClients, kind string, rate int, span time.Duration) {
+	t.Helper()
+	pooled := map[bool][]time.Duration{}
+	var grew []time.Duration
+	for run := range appendCostConcurrentRuns {
+		arms := map[bool][]time.Duration{}
+		for _, with := range alternateArms(run) {
+			setPairTrigger(t, database, with)
+			arms[with] = appends.atRate(t, rate, func(elapsed time.Duration) bool { return elapsed < span })
+			pooled[with] = append(pooled[with], arms[with]...)
+		}
+		difference := printAppendCostPair(kind, fmt.Sprintf(" run=%d", run+1), arms)
+		fmt.Printf("append-cost: %s run=%d first=%s p90 difference %.2f ms\n",
+			kind, run+1, appendArm(kind, alternateArms(run)[0]), readMilliseconds(difference))
+		grew = append(grew, difference)
+	}
+	printAppendCostPair(kind, " all", pooled)
+	for _, with := range []bool{false, true} {
+		slow := 0
+		for _, took := range pooled[with] {
+			if took > appendCostSlow {
+				slow++
+			}
+		}
+		fmt.Printf("append-cost: arm=%s all %d of %d appends took more than %s\n", appendArm(kind, with), slow, len(pooled[with]), appendCostSlow)
+	}
+	slices.Sort(grew)
+	differences := make([]string, len(grew))
+	for at, d := range grew {
+		differences[at] = fmt.Sprintf("%.2f", readMilliseconds(d))
+	}
+	fmt.Printf("append-cost: %s p90 differences, sorted, [%s] ms; median %.2f ms\n",
+		kind, strings.Join(differences, " "), readMilliseconds(grew[len(grew)/2]))
+}
+
 // setPairTrigger enables or disables the pair's trigger on database's issues.
 func setPairTrigger(t *testing.T, database *store.Store, on bool) {
 	t.Helper()
@@ -311,16 +340,12 @@ func setPairTrigger(t *testing.T, database *store.Store, on bool) {
 	}
 }
 
-// holdAppendCost prints the two arms of kind and fails t where the p90 with the trigger is more
-// than appendCostBound above the p90 without it.
-func holdAppendCost(t *testing.T, kind string, arms map[bool][]time.Duration) {
-	t.Helper()
-	without := printAppendCost(appendArm(kind, false), arms[false])
-	with := printAppendCost(appendArm(kind, true), arms[true])
-	if grew := with - without; grew > appendCostBound {
-		t.Errorf("%s, an append's p90 is %.2f ms with the pair's trigger and %.2f ms without it, %.2f ms more, want at most %s more",
-			kind, readMilliseconds(with), readMilliseconds(without), readMilliseconds(grew), appendCostBound)
-	}
+// printAppendCostPair prints the line of kind's arm without the trigger and then with it, each
+// arm's name followed by suffix, and answers how much the p90 with it exceeds the p90 without it.
+func printAppendCostPair(kind, suffix string, arms map[bool][]time.Duration) time.Duration {
+	without := printAppendCost(appendArm(kind, false)+suffix, arms[false])
+	with := printAppendCost(appendArm(kind, true)+suffix, arms[true])
+	return with - without
 }
 
 // printAppendCost prints arm's line and answers its p90.

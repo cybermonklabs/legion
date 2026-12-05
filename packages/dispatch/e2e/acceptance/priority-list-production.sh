@@ -92,12 +92,10 @@ work_dir
 trap 'rm -rf "$work"' EXIT
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
-# probe_first_answer FORM: the probe's first answer of FORM is 200, else the look cannot measure,
-# and holds an issue, else the look fails: a list that holds none times nothing the check measures.
+# probe_first_answer FORM: the probe's first answer of FORM, which send_probe has found 200, holds
+# an issue, else the look fails: a list that holds none times nothing the check measures.
 probe_first_answer() {
   local issues
-  [[ "$code" == 200 ]] ||
-    cannot_measure "${title[$1]}: the first answer of GET ${probe_path[$1]} is HTTP $code, not 200: $(head -c 300 "$work/body" 2>/dev/null)"
   issues="$(jq 'if type == "array" then length else (.issues | length) end' "$work/body" 2>/dev/null)" ||
     issues=0
   if [[ ! "$issues" =~ ^[0-9]+$ ]] || ((issues == 0)); then
@@ -169,8 +167,6 @@ else
 fi
 readonly probe_id probe_at probe_at_s stopped
 
-# What the probe sent of each form: 200 of each before the one that stopped, the reads sent of that
-# one, and none after it.
 probe_sent
 readonly stopped_form
 

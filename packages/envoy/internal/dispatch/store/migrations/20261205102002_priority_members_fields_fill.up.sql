@@ -3,12 +3,13 @@
 -- (store.FillPriorityMembersFields).
 --
 -- 20261205102000 made `priority_members_recompute` write the fields with each row, and
--- 20261205102001 recomputes an issue's rows when one of its fields changes. A row written before
--- them holds its fields null, or as they were at its write; the fill recomputes every issue's rows
--- once, as the fill of 20261203101734 does, so each takes its issue's fields. It is a progress row
--- of its own, beside `priority_members_fill`'s, so a deployment whose membership is filled keeps
--- reading it while this fill runs: the read takes the fields from `priority_members` only once this
--- row reads done, and from `issues` until then (api/priority_queries.go).
+-- 20261205102001 writes an issue's values onto its rows when one of them changes. A row written
+-- before them holds its fields null, or as they were at its write; the fill updates every issue's
+-- rows once, in place, where they hold other values than the issue's, so each takes its issue's
+-- values. It is a progress row of its own, beside `priority_members_fill`'s, so a deployment whose
+-- membership is filled keeps reading it while this fill runs: the read takes the fields from
+-- `priority_members` only once this row reads done, and from `issues` until then
+-- (api/priority_queries.go).
 --
 -- Why this progress table is its own migration after 20261205102000 and 20261205102001, as
 -- 20261203101734 is after the membership's two trigger migrations: `migration_xid` records
@@ -21,7 +22,7 @@
 -- This migration touches only the new table `priority_members_fields_fill` and locks no existing
 -- table.
 --
--- `cursor` is the last `issues.key` the fill recomputed in keyset order (empty before the first
+-- `cursor` is the last `issues.key` the fill wrote in keyset order (empty before the first
 -- batch). `done` stays false until the last batch commits.
 create table priority_members_fields_fill (
   singleton boolean primary key default true check (singleton),

@@ -837,12 +837,7 @@ func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string,
 			}
 		}
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
-		if got := served.priorityMembersFilled(ctx); got != read.members {
-			t.Fatalf("the server over %s reads the fill of priority_members done = %t, want %t", over, got, read.members)
-		}
-		if read.members {
-			requirePriorityMembersFieldsRead(t, served, read.fields, over)
-		}
+		requirePriorityMembersRead(t, served, read.members, read.fields, over)
 		paths = append(paths, path{over: over + ", " + read.name, handler: handler})
 	}
 	frozen := directServer(Deps{Store: database})
