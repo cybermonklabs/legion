@@ -1342,6 +1342,9 @@ check "  and the other $((${#held[@]} - 1)) say their paths matched" "$(is "$(li
 fixtures="$script_dir/testdata/ci-scope"
 pr_head=c5688d89eabe6b1b133a0c78401f01656784650c
 pr_other=0951aead1a29e342d0fdade721ceaf64cdd9a35c
+# The head commit of the open pull request #7207 (commit-pulls-head.json), at which a request on
+# another branch names all four values.
+pr_tip=d7afa79aa389ee8d3b777275ec956f802ad385a3
 
 run_name_of() {
   local workflow=$1 out rc=0
@@ -1558,6 +1561,8 @@ check_refusal_outputs "closed PR" "closed, not open" --ref refs/heads/legion/INF
   --pulls "$fixtures/pulls-one.json" --pull "$fixtures/pull-closed.json" \
   --input job=text-checks --input pull-request=7151 --input head-sha="$pr_head" --input issue=INFRA-7843 --input check=c-1
 check_refusal_outputs "failed pulls read" "failed" --ref refs/heads/legion/INFRA-7684 --sha "$pr_head" --pulls-fail --input job=text-checks
+CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-head.json" check_refusal_outputs "no values at an open PR's head commit" \
+  "is the head of open pull request #7207" --ref refs/heads/feature --sha "$pr_tip" --input job=text-checks
 
 # The jobs each run starts: the events whose selection this change keeps, against their baselines,
 # a request of each job of ci.yaml and of the fixture copy, the fallbacks on both graphs, and the
@@ -1603,6 +1608,9 @@ check "dispatch on refs/heads/Main with job=text-checks is a request" \
   "$(is "$(jobs_ci --event workflow_dispatch --ref refs/heads/Main --input job=text-checks)" "changes ci-ok text-checks ")"
 check "dispatch on refs/tags/main with job=text-checks is a request" \
   "$(is "$(jobs_ci --event workflow_dispatch --ref refs/tags/main --input job=text-checks)" "changes ci-ok text-checks ")"
+check "a refused dispatch starts only changes and ci-ok: job=test with no values on another branch at an open pull request's head commit" \
+  "$(is "$(CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-head.json" jobs_ci --event workflow_dispatch --ref refs/heads/feature \
+    --sha "$pr_tip" --input job=test)" "changes ci-ok ")"
 
 # The request inventory: expected outcomes computed from this harness's own yq walk of `needs:`
 # and the producers file, plus the hard-coded refused set below, never from ci-job-graph.jq.

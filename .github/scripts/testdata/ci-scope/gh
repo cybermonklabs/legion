@@ -2,16 +2,31 @@
 # Stand-in `gh` for ci-scope.test.sh and ci_router_outputs.py. Put its directory (or a symlink to
 # this file) first on PATH, and point it at fixtures through its environment:
 #
-#   CI_SCOPE_GH_PULLS       path to the JSON array for the open-pulls list (default: `[]`)
-#   CI_SCOPE_GH_PULLS_FAIL  when `1` or `true`, fail the open-pulls list with the captured 404
-#   CI_SCOPE_GH_PULL        path to the JSON object for a direct `pulls/<n>` read
-#   CI_SCOPE_GH_PULL_FAIL   when `1` or `true`, fail a direct `pulls/<n>` read with the captured 404
-#   CI_SCOPE_GH_LOG         when set, append one line of arguments (`$*`) per call to this file
-#   CI_SCOPE_GH_EXPECT_HEAD when set, require the list call's `head` parameter to equal this value
+#   CI_SCOPE_GH_PULLS               path to the JSON array for the branch's open-pulls list, a
+#                                   `repos/<owner>/<repo>/pulls` read with a `head` value
+#                                   (default: `[]`)
+#   CI_SCOPE_GH_PULLS_FAIL          when `1` or `true`, fail the branch's list with the captured 404
+#   CI_SCOPE_GH_OPEN_PULLS          path to the JSON array for the open list, a
+#                                   `repos/<owner>/<repo>/pulls` read with no `head` value
+#                                   (default: `[]`)
+#   CI_SCOPE_GH_OPEN_PULLS_FAIL     when `1` or `true`, fail the open list with the captured 404
+#   CI_SCOPE_GH_COMMIT_PULLS        path to the JSON array for a commit's pull requests, a
+#                                   `repos/<owner>/<repo>/commits/<sha>/pulls` read (default: `[]`)
+#   CI_SCOPE_GH_COMMIT_PULLS_FAIL   when `1` or `true`, fail a commit's pull requests with the
+#                                   captured 404
+#   CI_SCOPE_GH_PULL                path to the JSON object for a direct `pulls/<n>` read
+#   CI_SCOPE_GH_PULL_FAIL           when `1` or `true`, fail a direct `pulls/<n>` read with the
+#                                   captured 404
+#   CI_SCOPE_GH_LOG                 when set, append one line of arguments (`$*`) per call to this
+#                                   file
+#   CI_SCOPE_GH_EXPECT_HEAD         when set, require the `head` value of a list read that carries
+#                                   one to equal this value
 #
-# The open-pulls list is answered only to a call with --paginate, whole, as gh 2.98.0 prints every
-# page of a REST list (one JSON array, the README's recorded shape); a call without it reads the
-# first page alone, so it exits 2 here.
+# Each of the three lists is answered only to a call with --paginate, whole, as gh 2.98.0 prints
+# every page of a REST list (one JSON array, the README's recorded shape); a call without it reads
+# the first page alone, so it exits 2 here. A call that carries `-f`/`-F` fields without `-X GET`
+# or `--method GET` exits 2 too: gh sends such a call as a POST (`gh api --help`), which a list
+# route does not answer.
 #
 # Also answers `gh api rate_limit` with remaining budget so `.github/scripts/gh-read.sh#gh_wait_reset`
 # reads a simulated 404 as the command's own refusal rather than a spent rate limit.
@@ -28,16 +43,25 @@ if [ "${1:-}" != api ]; then
   exit 2
 fi
 shift
+call="api $*"
 
 filter=''
 endpoint=''
 head_field=''
 paginate=''
+method=''
+fields=''
 while [ $# -gt 0 ]; do
   case "$1" in
-    -X|--method|-H|--header)
+    -X|--method)
+      method=$2
       shift 2 ;;
-    --method=*|--header=*)
+    --method=*)
+      method=${1#--method=}
+      shift ;;
+    -H|--header)
+      shift 2 ;;
+    --header=*)
       shift ;;
     -q|--jq)
       filter=$2
@@ -46,12 +70,14 @@ while [ $# -gt 0 ]; do
       filter=${1#--jq=}
       shift ;;
     -f|-F|--raw-field|--field)
+      fields=yes
       kv=$2
       if [[ $kv == head=* ]]; then
         head_field=${kv#head=}
       fi
       shift 2 ;;
     --raw-field=*|--field=*)
+      fields=yes
       kv=${1#*=}
       if [[ $kv == head=* ]]; then
         head_field=${kv#head=}
@@ -66,7 +92,7 @@ while [ $# -gt 0 ]; do
       shift
       if [ $# -gt 0 ]; then endpoint=$1; shift; fi ;;
     -*)
-      echo "stand-in gh: unsupported flag $1 in: api $*" >&2
+      echo "stand-in gh: unsupported flag $1 in: $call" >&2
       exit 2 ;;
     *)
       if [ -z "$endpoint" ]; then
@@ -75,6 +101,11 @@ while [ $# -gt 0 ]; do
       shift ;;
   esac
 done
+
+if [ -n "$fields" ] && [ "$method" != GET ]; then
+  echo "stand-in gh: a call with -f or -F fields and no -X GET is sent as a POST: $call" >&2
+  exit 2
+fi
 
 serve_json() {
   if [ -n "$filter" ]; then
@@ -90,40 +121,68 @@ fail_404() {
   exit 1
 }
 
+# failing <value>: whether a *_FAIL variable's value asks for a refused read.
+failing() { [ "$1" = 1 ] || [ "$1" = true ]; }
+
+# whole_list <what>: exits 2 unless the call reads every page.
+whole_list() {
+  if [ -z "$paginate" ]; then
+    echo "stand-in gh: a read of $1 without --paginate reads its first page alone: $call" >&2
+    exit 2
+  fi
+}
+
+# serve_list <file or empty>: the list in the file, or `[]`.
+serve_list() {
+  if [ -n "$1" ]; then
+    serve_json < "$1"
+  else
+    printf '[]\n' | serve_json
+  fi
+}
+
+# The `head` value of a list read, from its fields or its query string; empty when it has none.
+if [ -z "$head_field" ] && [[ $endpoint == *\?* ]]; then
+  query=${endpoint#*\?}
+  IFS='&' read -r -a pairs <<<"$query"
+  for pair in "${pairs[@]}"; do
+    if [[ $pair == head=* ]]; then
+      head_field=${pair#head=}
+    fi
+  done
+fi
+
 case "$endpoint" in
   rate_limit|/rate_limit)
     printf '%s\n' '{"resources":{"core":{"remaining":5000,"reset":0},"graphql":{"remaining":5000,"reset":0}}}' | serve_json ;;
-  repos/*/*/pulls|repos/*/*/pulls\?*)
-    if [ -z "$paginate" ]; then
-      echo "stand-in gh: a read of the open-pulls list without --paginate reads its first page alone: api $endpoint" >&2
-      exit 2
-    fi
-    if [ -n "${CI_SCOPE_GH_EXPECT_HEAD:-}" ]; then
-      got_head=$head_field
-      if [ -z "$got_head" ] && [[ $endpoint == *\?* ]]; then
-        query=${endpoint#*\?}
-        IFS='&' read -r -a pairs <<<"$query"
-        for pair in "${pairs[@]}"; do
-          if [[ $pair == head=* ]]; then
-            got_head=${pair#head=}
-          fi
-        done
-      fi
-      if [ "$got_head" != "$CI_SCOPE_GH_EXPECT_HEAD" ]; then
-        echo "stand-in gh: expected head=$CI_SCOPE_GH_EXPECT_HEAD, got ${got_head:-<unset>}" >&2
-        exit 2
-      fi
-    fi
-    if [ "${CI_SCOPE_GH_PULLS_FAIL:-}" = 1 ] || [ "${CI_SCOPE_GH_PULLS_FAIL:-}" = true ]; then
+  # Before the pattern of the pulls list: in a case pattern `*` matches `/` too, so
+  # repos/*/*/pulls also matches repos/o/r/commits/<sha>/pulls.
+  repos/*/*/commits/*/pulls|repos/*/*/commits/*/pulls\?*)
+    whole_list "a commit's pull requests"
+    if failing "${CI_SCOPE_GH_COMMIT_PULLS_FAIL:-}"; then
       fail_404
     fi
-    if [ -n "${CI_SCOPE_GH_PULLS:-}" ]; then
-      serve_json < "$CI_SCOPE_GH_PULLS"
+    serve_list "${CI_SCOPE_GH_COMMIT_PULLS:-}" ;;
+  repos/*/*/pulls|repos/*/*/pulls\?*)
+    if [ -n "$head_field" ]; then
+      whole_list "the branch's open-pulls list"
+      if [ -n "${CI_SCOPE_GH_EXPECT_HEAD:-}" ] && [ "$head_field" != "$CI_SCOPE_GH_EXPECT_HEAD" ]; then
+        echo "stand-in gh: expected head=$CI_SCOPE_GH_EXPECT_HEAD, got $head_field" >&2
+        exit 2
+      fi
+      if failing "${CI_SCOPE_GH_PULLS_FAIL:-}"; then
+        fail_404
+      fi
+      serve_list "${CI_SCOPE_GH_PULLS:-}"
     else
-      printf '[]\n' | serve_json
+      whole_list "the open list"
+      if failing "${CI_SCOPE_GH_OPEN_PULLS_FAIL:-}"; then
+        fail_404
+      fi
+      serve_list "${CI_SCOPE_GH_OPEN_PULLS:-}"
     fi ;;
   repos/*/*/pulls/[0-9]*)
-    if [ "${CI_SCOPE_GH_PULL_FAIL:-}" = 1 ] || [ "${CI_SCOPE_GH_PULL_FAIL:-}" = true ]; then
+    if failing "${CI_SCOPE_GH_PULL_FAIL:-}"; then
       fail_404
     fi
     if [ -n "${CI_SCOPE_GH_PULL:-}" ]; then

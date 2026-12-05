@@ -298,9 +298,6 @@ refused "a fork's pull request with the same branch name is no open pull request
   "${on_pr[@]}" CI_SCOPE_GH_PULLS="$fixtures/pulls-fork.json" JOB=text-checks "${four[@]}"
 
 echo "case: the pages of the branch's open pull requests are all read"
-check "a list read without --paginate is refused by the stand-in gh, exit 2" \
-  "$(is "$(CI_SCOPE_GH_PULLS="$fixtures/pulls-page-two.json" "$fixtures/gh" api -X GET repos/cybermonklabs/legion/pulls \
-    -f state=open > /dev/null 2>&1 && echo 0 || echo $?)" 2)"
 # page_two: a request that names none of the four values on a branch whose one same-repository
 # pull request is on page two of the list, behind a full page of a same-owner fork's.
 page_two() {
@@ -670,6 +667,121 @@ done
 request text-checks CHECK=$'50%\r\n'
 check "the notice holds %25%0D%0A for %, CR and LF" "$(holds "$(notices)" "check=50%25%0D%0A")"
 
+# The commits of the captures of a commit's pull requests (testdata/ci-scope/README): the head of
+# the open pull request #7207, a commit of its branch that is not its head, main's tip then, and the
+# head of the open pull request #2653 from a fork.
+pr_tip=d7afa79aa389ee8d3b777275ec956f802ad385a3
+inside=338c6da3cadc340c3ab6192ec6734f674d7b9efe
+main_tip=d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd
+fork_tip=7837abb79bf34b4bad9ef886b8fe742e32dbc562
+# A run at each commit on scope's default branch, which no open pull request has as its head, with
+# the stand-in gh's answers for the commit's pull requests and for the open list (default `[]`).
+at_head=(GITHUB_SHA=$pr_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-head.json")
+at_closed=(GITHUB_SHA=$pr_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-closed-head.json")
+at_inside=(GITHUB_SHA=$inside CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-inside.json"
+  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-none-at-head.json")
+at_main=(GITHUB_SHA=$main_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-main.json"
+  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-none-at-head.json")
+at_main_open=(GITHUB_SHA=$main_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-main.json"
+  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-main-head.json")
+at_fork=(GITHUB_SHA=$fork_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-fork-head.json"
+  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-fork-head.json")
+# The four values that name #7207 at its head.
+four_at_head=(PULL_REQUEST=7207 "HEAD_SHA=$pr_tip" ISSUE=INFRA-7843 CHECK=c-test-at-head)
+# at_commit <sha> <pull requests> <missing values>: the refusal at a commit that is the head of an
+# open pull request.
+at_commit() {
+  printf 'commit %s is the head of open pull request %s, so a request names pull-request, head-sha, issue and check: this one names no %s' \
+    "$1" "$2" "$3"
+}
+none_named="pull-request, head-sha, issue or check"
+# The list reads as the stand-in gh logs each call: the open pull requests of scope's default
+# branch, a commit's pull requests and the open list.
+branch_read="api --paginate -X GET repos/cybermonklabs/legion/pulls -f state=open -f head=cybermonklabs:feature/requests -f per_page=100"
+commit_read() { printf 'api --paginate -X GET repos/cybermonklabs/legion/commits/%s/pulls -f per_page=100' "$1"; }
+open_read="api --paginate -X GET repos/cybermonklabs/legion/pulls -f state=open -f per_page=100"
+
+echo "case: at a commit that is the head of an open pull request, a request on another ref names all four values"
+refused "none of the four values on another branch at #7207's head commit" "$(at_commit "$pr_tip" "#7207" "$none_named")" \
+  JOB=text-checks "${at_head[@]}"
+check "  it read the run's commit's pull requests, on every page, as a GET" "$(holds "$calls" "$(commit_read "$pr_tip")")"
+check "  and, the first read having found the open head, made no read of the open list" \
+  "$(is "$(holds "$calls" "$open_read")" false)"
+refused "none of the four values on a tag at #7207's head commit" "$(at_commit "$pr_tip" "#7207" "$none_named")" \
+  JOB=text-checks GITHUB_REF=refs/tags/legion-envoy-v1.2.3 "${at_head[@]}"
+refused "pull-request alone missing at #7207's head commit" "$(at_commit "$pr_tip" "#7207" pull-request)" \
+  JOB=text-checks "${at_head[@]}" "${four_at_head[@]}" PULL_REQUEST=
+check "  the refusal names pull-request alone" "$(is "$(out refusal)" "$(at_commit "$pr_tip" "#7207" pull-request)")"
+refused "pull-request and check missing at #7207's head commit" "$(at_commit "$pr_tip" "#7207" "pull-request or check")" \
+  JOB=text-checks "${at_head[@]}" "${four_at_head[@]}" PULL_REQUEST= CHECK=
+# With pull-request named, the ref that is no open pull request's head branch refuses first.
+no_head_branch="refs/heads/feature/requests is the head of no open pull request of cybermonklabs/legion, and the request names pull-request #7207"
+refused "check alone missing at #7207's head commit, on a ref that is no open pull request's head branch" "$no_head_branch" \
+  JOB=text-checks "${at_head[@]}" "${four_at_head[@]}" CHECK=
+refused "all four values on another branch at #7207's head commit, the ref being no open pull request's head branch" \
+  "$no_head_branch" JOB=text-checks "${at_head[@]}" "${four_at_head[@]}"
+check "  and no commit's pull requests were read" "$(is "$(holds "$calls" /commits/)" false)"
+
+echo "case: a failed read of the open pull requests whose head is the run's commit is refused"
+refused "a failed read of the commit's pull requests" "the read of the open pull requests whose head is commit $pr_tip failed" \
+  JOB=text-checks "${at_head[@]}" CI_SCOPE_GH_COMMIT_PULLS_FAIL=1
+refused "a failed read of the open list" "the read of the open pull requests whose head is commit $main_tip failed" \
+  JOB=text-checks "${at_main[@]}" CI_SCOPE_GH_OPEN_PULLS_FAIL=1
+
+echo "case: when the commit's pull requests hold no open one whose head is the commit, the open list decides"
+request text-checks "${at_inside[@]}"
+check "a commit inside #7207's branch, not its head, none of the four values: accepted" \
+  "$(accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+check "  after a read of the open list, on every page, as a GET" "$(holds "$calls" "$open_read")"
+request text-checks "${at_main[@]}"
+check "main's tip, whose pull requests name only the merged #7098, none of the four values, no open pull request at it: accepted" \
+  "$(accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+check "  after a read of the open list" "$(holds "$calls" "$open_read")"
+check "a commit whose one pull request has it as its head but is closed, none of the four values: accepted" \
+  "$(request text-checks "${at_closed[@]}" && accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+refused "the head commit of the fork's open pull request #2653, which the commit's pull requests omit and the open list holds" \
+  "$(at_commit "$fork_tip" "#2653" "$none_named")" JOB=text-checks "${at_fork[@]}"
+refused "a commit of main that the open pull request #7154 has as its head, the commit's pull requests naming only the merged #7098" \
+  "$(at_commit "$main_tip" "#7154" "$none_named")" JOB=text-checks "${at_main_open[@]}"
+
+echo "case: each list read reads every page, as a GET"
+# stand_in <gh argument>...: the stand-in gh's exit status for one call, with its default answers.
+stand_in() { "$fixtures/gh" "$@" > /dev/null 2>&1 && echo 0 || echo $?; }
+# list_read <what> <gh argument>...: one list read, its route and fields, made through the stand-in
+# gh as the selector makes it, without --paginate, and without -X GET.
+list_read() {
+  local what=$1
+  shift
+  check "$what with --paginate -X GET is answered, exit 0" "$(is "$(stand_in api --paginate -X GET "$@")" 0)"
+  check "$what without --paginate is refused by the stand-in gh, exit 2" "$(is "$(stand_in api -X GET "$@")" 2)"
+  check "$what with -f fields and no -X GET is refused by the stand-in gh, exit 2" "$(is "$(stand_in api --paginate "$@")" 2)"
+}
+list_read "the branch's list" repos/cybermonklabs/legion/pulls -f state=open -f head=cybermonklabs:legion/INFRA-7684 -f per_page=100
+list_read "a commit's pull requests" "repos/cybermonklabs/legion/commits/$pr_tip/pulls" -f per_page=100
+list_read "the open list" repos/cybermonklabs/legion/pulls -f state=open -f per_page=100
+# A commit's pull requests on two pages, one array as `gh api --paginate` prints it: a full page of
+# 100 open pull requests whose head is another commit, then #7207, whose head is the commit.
+jq -c --arg other "$inside" '[range(100) as $i | .[0] | .number = 9001 + $i | .head.sha = $other] + .' \
+  "$fixtures/commit-pulls-head.json" > "$work/commit-pulls-page-two.json"
+at_page_two=(GITHUB_SHA=$pr_tip CI_SCOPE_GH_COMMIT_PULLS="$work/commit-pulls-page-two.json")
+refused "#7207 on page two of the commit's pull requests, behind a full page whose heads are another commit" \
+  "$(at_commit "$pr_tip" "#7207" "$none_named")" JOB=text-checks "${at_page_two[@]}"
+check "  naming #7207 alone" "$(is "$(out refusal)" "$(at_commit "$pr_tip" "#7207" "$none_named")")"
+
+echo "case: the commit's reads are made only where they decide"
+request text-checks
+check "a request with none of the four values on a branch with no pull request, both commit reads answering []: accepted" \
+  "$(accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+check "  its gh calls: the branch's list, the run's commit's pull requests and the open list, in that order" \
+  "$(is "$calls" "$branch_read"$'\n'"$(commit_read "$head")"$'\n'"$open_read")"
+request text-checks "${on_pr[@]}" "${four[@]}"
+check "on #7154's head branch, all four values right: accepted" "$(accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+check "  its gh calls: the branch's list and the direct read of #7154, and no commit read" \
+  "$(is "$calls" "api --paginate -X GET repos/cybermonklabs/legion/pulls -f state=open -f head=cybermonklabs:legion/INFRA-7684 -f per_page=100"$'\n'"api repos/cybermonklabs/legion/pulls/7154")"
+request text-checks "${on_pr[@]}" "${at_head[@]}"
+check "on #7154's head branch, none of the four values: refused by the branch, with no commit read" \
+  "$(is "$(holds "$(out refusal)" "legion/INFRA-7684 is the head of open pull request #7154")|$(holds "$calls" /commits/)" "true|false")"
+
 echo "case: dispatch_reason refuses the two forms alone, read with GitHub's precedence"
 # reason_of <condition>: dispatch_reason of a job whose `if:` is <condition>, or null.
 reason_of() {
@@ -778,10 +890,40 @@ check "a selector that leaves the step gates off fails the step-gate case" \
   "$(SCRIPTS=$copy request text-checks && is "$(out go_notices)|$(out dispatch_two_builds_go)" "|")"
 check "and the accepted-request case" \
   "$(is "$(SCRIPTS=$copy request text-checks && accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")" false)"
-copy=$(scripts_with "$work/scope-one-page" ci-scope.sh 'gh_read gh api --paginate -X GET' 'gh_read gh api -X GET')
+copy=$(scripts_with "$work/scope-one-page" ci-scope.sh '! pulls=$(gh_read gh api --paginate -X GET' '! pulls=$(gh_read gh api -X GET')
 SCRIPTS=$copy scope "${on_pr[@]}" CI_SCOPE_GH_PULLS="$fixtures/pulls-page-two.json" JOB=text-checks
 check "a selector that reads the list without --paginate fails the page-two case: the read is refused instead" \
   "$(holds "$(out refusal)" "the read of the open pull requests whose head is legion/INFRA-7684 failed")"
+copy=$(scripts_with "$work/scope-no-commit-reads" ci-scope.sh $'else\n  # No open pull request has this ref as its head branch' \
+  $'elif false; then\n  # No open pull request has this ref as its head branch')
+SCRIPTS=$copy request text-checks "${at_head[@]}"
+check "a selector without the commit's reads accepts a request with no values at #7207's head commit, failing the first row" \
+  "$(is "$(out refusal)|$(out requested_jobs)" '|["text-checks"]')"
+copy=$(scripts_with "$work/scope-commit-any-head" ci-scope.sh \
+  'select(.state == "open" and .head.sha == $sha)' 'select(.state == "open")')
+check "a selector whose commit read keeps an open pull request of another head refuses inside #7207's branch, failing that row" \
+  "$(SCRIPTS=$copy request text-checks "${at_inside[@]}" && holds "$(out refusal)" "$(at_commit "$inside" "#7207" "$none_named")")"
+copy=$(scripts_with "$work/scope-commit-closed" ci-scope.sh \
+  'select(.state == "open" and .head.sha == $sha)' 'select(.head.sha == $sha)')
+check "a selector whose commit read keeps a closed pull request refuses at its head commit, failing the closed row" \
+  "$(SCRIPTS=$copy request text-checks "${at_closed[@]}" && holds "$(out refusal)" "$(at_commit "$pr_tip" "#7207" "$none_named")")"
+copy=$(scripts_with "$work/scope-no-open-list" ci-scope.sh "if [ \"\$at_commit\" = '[]' ]; then" 'if false; then')
+SCRIPTS=$copy request text-checks "${at_fork[@]}"
+check "a selector without the read of the open list accepts at the fork's head commit, failing the fork row" \
+  "$(is "$(out refusal)|$(out requested_jobs)" '|["text-checks"]')"
+copy=$(scripts_with "$work/scope-commit-post" ci-scope.sh \
+  'gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/commits/' 'gh api --paginate "repos/$GITHUB_REPOSITORY/commits/')
+SCRIPTS=$copy request text-checks
+check "a selector whose commit read has no -X GET refuses a request of text-checks on a branch with no pull request" \
+  "$(is "$(out refusal)" "the read of the open pull requests whose head is commit $head failed")"
+check "  and fails the accepted rows of the commit's reads" \
+  "$(is "$(SCRIPTS=$copy request text-checks "${at_inside[@]}" && accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")|$(
+    SCRIPTS=$copy request text-checks "${at_main[@]}" && accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")" "false|false")"
+copy=$(scripts_with "$work/scope-commit-one-page" ci-scope.sh \
+  'gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/commits/' 'gh api -X GET "repos/$GITHUB_REPOSITORY/commits/')
+SCRIPTS=$copy request text-checks "${at_page_two[@]}"
+check "a selector that reads the commit's pull requests without --paginate fails the page-two row: the read is refused instead" \
+  "$(is "$(out refusal)" "the read of the open pull requests whose head is commit $pr_tip failed")"
 QUIET=''
 
 summary "the scope step's selector"

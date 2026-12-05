@@ -1692,7 +1692,7 @@ Mode table (held by `.github/scripts/ci-router-outputs.test.sh` and `.github/scr
 | `workflow_dispatch`, `refs/heads/main`, `two-builds-previous` | `scope` exits 1; no work job; `ci-ok` fails |
 | `workflow_dispatch`, tag or branch off `main`, `two-builds-previous`, no `job` | `changes`, `lint`, `priority-conflicts`, `pr-title (dispatch)`, `dispatch-two-builds` (not `dispatch-two-builds-same`), `ci-ok (dispatch)` |
 | `workflow_dispatch`, branch or tag off `main` (including `refs/heads/Main` or `refs/tags/main`), accepted request `job=<id>` | `changes`, `<id>` and its `needs:` and wait-in-place producers (with `dispatch-two-builds-same` when `job=dispatch-two-builds`), `ci-ok (dispatch)` |
-| `workflow_dispatch`, any refusal (missing `job`, unknown or non-dispatchable job, missing or mismatched PR/SHA/issue/check, unreadable pulls) | `changes`, `ci-ok (dispatch)` (fails naming the refusal) |
+| `workflow_dispatch`, any refusal (missing `job`, unknown or non-dispatchable job, PR/SHA/issue/check missing on an open pull request's head branch or at an open pull request's head commit, a malformed PR/SHA/issue, a named PR that is not this branch's open pull request at this commit or a named SHA that is not this commit, or a pull request read that failed) | `changes`, `ci-ok (dispatch)` (fails naming the refusal) |
 | `workflow_dispatch`, any ref/inputs, `changes` does not succeed (any step failed before or after `scope`, or `changes` published no outputs) | zero work jobs; `ci-ok` (on exactly main once the ref step wrote) or `ci-ok (dispatch)` fails |
 | non-dispatch (`pull_request`, `merge_group`, `pull_request_review`, `schedule`), `changes` fails at any fault point | the fail-open set for that event and fault point (plus both fallbacks where `tool_fallback` was written before the fault, including a scheduled run after `schedule`) |
 
@@ -2337,7 +2337,17 @@ no work job started, and `ci-ok (dispatch)` failing with the reason):
 - on an open same-repository pull request's head branch, any of `pull-request`, `head-sha`, `issue`
   or `check` missing, or the named pull request not open, on another branch or repository, at
   another `head.sha`, or unreadable;
-- on a ref that is no open same-repository pull request's head branch, `pull-request` given.
+- on a ref that is no open same-repository pull request's head branch, `pull-request` given;
+- on a ref that is no open same-repository pull request's head branch (another branch, or a tag)
+  and with no `pull-request` given, a run's commit that is the head of an open pull request of any
+  repository, naming the commit, the pull request and the missing values, or a failed read of those
+  pull requests. GitHub shows a check run on its commit, so a run on any branch at a pull request's
+  head shows on that pull request, and Dispatch reads it there for a `ci_check`. The read is the
+  commit's own pull requests (`gh api --paginate -X GET repos/<repo>/commits/<sha>/pulls`), keeping
+  each open one whose head is the commit, then, when that keeps none, the open pull requests
+  (`gh api --paginate -X GET repos/<repo>/pulls -f state=open`), keeping each whose head is the
+  commit: the commit's list leaves out a fork's pull request at its head, and for a commit of `main`
+  names only the merged pull request that introduced it.
 
 What Dispatch reads: Dispatch reads the named check run at the pull request's current head SHA. A
 result at another SHA gives no pass, and a later push starts no run from an earlier request.
@@ -3101,7 +3111,8 @@ When `changes` does not succeed on any dispatch (a request, a refusal, a dispatc
 Every job whose `if:` holds `!cancelled()` (the nine fail-open jobs, `lint`, `priority-conflicts`, `tool-fallback`, `tool-fallback-arm` and `pr-title`) carries a top-level dispatch term that reads the event and `needs.changes.result == 'success'`, never an output: `(github.event_name != 'workflow_dispatch' || needs.changes.result == 'success')` for the nine fail-open jobs, and the id-carrying variant for `lint`, `priority-conflicts`, `tool-fallback` and `tool-fallback-arm`.
 Reading an output instead would fail open when `changes` published no outputs, or start jobs whose flags `scope` wrote before a later step failed.
 Every other job that needs `changes` carries no status function, so GitHub's implicit `success()` already skips it when `changes` fails.
-So on such a dispatch every work job skips by design, and `ci-ok (dispatch)` names `changes`' failure alone: each skipped job's row says that `changes` did not succeed, and no skip is called a fault of its own or a disagreement between a job's `if:` and `changes` (`.github/scripts/ci-ok.sh`).
+So on such a dispatch every work job skips by design, and `ci-ok (dispatch)` names the fault of `changes` alone.
+It prints no row for a skipped job, and no skip is called a disagreement between a job's `if:` and `changes` (`.github/scripts/ci-ok.sh`).
 A job that started anyway ends the verdict red as well, naming the job.
 
 ## What the test job runs, and how each harness step is gated

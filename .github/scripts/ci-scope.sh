@@ -33,10 +33,24 @@
 # requests fails; the branch is the head of an open pull request of this repository and a request
 # does not name all four of pull-request, head-sha, issue and check; the pull request it names,
 # read directly, is not open, is of another branch or repository, or has another head, or cannot be
-# read; or it names a pull request on a ref that is the head of none.
-# The list is read with --paginate, since GitHub's `head` filter selects by owner and branch, so a
-# fork of the same owner can fill a first page with pull requests of the same branch name, and only
-# entries whose head repository is this one count. No pull request is read on any other run.
+# read; it names a pull request on a ref that is the head of none; or, on a branch that is the head
+# of no open pull request of this repository or on a tag, and with no pull-request named, the read
+# of the open pull requests whose head is the run's commit fails, or the run's commit is the head of
+# an open pull request of any repository. GitHub shows a check run on its commit, so a run on any
+# branch at a pull request's head shows on that pull request, and Dispatch reads it there for a
+# `ci_check`: a request at such a commit names the four values, on whatever ref it runs.
+# The branch's list is read with --paginate, since GitHub's `head` filter selects by owner and
+# branch, so a fork of the same owner can fill a first page with pull requests of the same branch
+# name, and only entries whose head repository is this one count. The open pull requests whose head
+# is the run's commit are read, on a branch or a tag, only where they decide: no open pull request
+# of this repository has the branch as its head, and the request names no pull-request. They are
+# two reads, each with --paginate: the commit's own pull requests
+# (`repos/<repo>/commits/<sha>/pulls`), keeping each open one whose head is the commit; then, when
+# that keeps none, the repository's open pull requests, keeping each whose head is the commit. The
+# second holds what the first leaves out: for the head commit of a fork's open pull request the
+# commit's list is empty, and for a commit of main it names only the merged pull request that
+# introduced it. Each list read carries -X GET, since gh sends a call with -f fields as a POST
+# otherwise. No pull request is read on any other run.
 #
 # Every input reaches this script through the step's `env:`, never as an expression in its `run:`,
 # and every one that goes into a notice has `%`, CR and LF escaped, as GitHub's workflow commands
@@ -179,21 +193,53 @@ if [[ $GITHUB_REF == refs/heads/* ]]; then
     '[.[][] | select(.head.repo.full_name == $repository) | .number]' <<<"$pulls")
 fi
 
-if [ "$heads" != '[]' ]; then
-  missing=()
+# missing: the values the request does not name, as a refusal lists them ("pull-request, issue or
+# check"); empty when it names all four.
+missing() {
+  local names=() input variable at text=''
   for input in pull-request:PULL_REQUEST head-sha:HEAD_SHA issue:ISSUE check:CHECK; do
     variable=${input#*:}
-    [ -n "${!variable}" ] || missing+=("${input%%:*}")
+    [ -n "${!variable}" ] || names+=("${input%%:*}")
   done
-  if [ "${#missing[@]}" -gt 0 ]; then
-    names=${missing[0]}
-    for ((at = 1; at < ${#missing[@]}; at++)); do
-      if [ "$at" -eq $((${#missing[@]} - 1)) ]; then names+=" or ${missing[at]}"; else names+=", ${missing[at]}"; fi
-    done
-    refuse "$branch is the head of open pull request $(jq -r 'map("#\(.)") | join(", ")' <<<"$heads"), so a request names pull-request, head-sha, issue and check: this one names no $names"
-  fi
+  for ((at = 0; at < ${#names[@]}; at++)); do
+    if [ "$at" -eq 0 ]; then
+      text=${names[0]}
+    elif [ "$at" -eq $((${#names[@]} - 1)) ]; then
+      text+=" or ${names[at]}"
+    else
+      text+=", ${names[at]}"
+    fi
+  done
+  printf '%s' "$text"
+}
+# numbered <JSON list of numbers>: the pull requests, as a refusal names them ("#7207, #7208").
+numbered() { jq -r 'map("#\(.)") | join(", ")' <<<"$1"; }
+
+if [ "$heads" != '[]' ]; then
+  names=$(missing)
+  [ -z "$names" ] ||
+    refuse "$branch is the head of open pull request $(numbered "$heads"), so a request names pull-request, head-sha, issue and check: this one names no $names"
 elif [ -n "$PULL_REQUEST" ]; then
   refuse "$GITHUB_REF is the head of no open pull request of $GITHUB_REPOSITORY, and the request names pull-request #$PULL_REQUEST"
+else
+  # No open pull request has this ref as its head branch, and the request names no pull-request:
+  # the open pull requests whose head is the run's commit, of any repository, on every page (the
+  # header says why, and why the open list follows when the commit's own list keeps none).
+  if ! commit_pulls=$(gh_read gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+    -f per_page=100); then
+    refuse "the read of the open pull requests whose head is commit $GITHUB_SHA failed"
+  fi
+  at_commit=$(jq -s -c --arg sha "$GITHUB_SHA" \
+    '[.[][] | select(.state == "open" and .head.sha == $sha) | .number]' <<<"$commit_pulls")
+  if [ "$at_commit" = '[]' ]; then
+    if ! open_pulls=$(gh_read gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
+      -f per_page=100); then
+      refuse "the read of the open pull requests whose head is commit $GITHUB_SHA failed"
+    fi
+    at_commit=$(jq -s -c --arg sha "$GITHUB_SHA" '[.[][] | select(.head.sha == $sha) | .number]' <<<"$open_pulls")
+  fi
+  [ "$at_commit" = '[]' ] ||
+    refuse "commit $GITHUB_SHA is the head of open pull request $(numbered "$at_commit"), so a request names pull-request, head-sha, issue and check: this one names no $(missing)"
 fi
 
 if [ -n "$PULL_REQUEST" ]; then
