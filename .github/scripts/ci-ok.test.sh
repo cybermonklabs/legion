@@ -686,6 +686,31 @@ check "and judges lint as no job that runs on every change where changes publish
   "$(is "$(contains "$out" '^lint: skipped$')" false)"
 ci_ok=$script_dir/ci-ok.sh
 
+echo "case: a dispatch whose changes failed names changes' fault alone, never a job GitHub skipped because of it"
+# On a workflow_dispatch whose changes did not succeed, every work job is skipped by design: the
+# dispatch term of each job's if: needs changes to succeed, and GitHub's implicit success() skips
+# the rest. So a skipped lint, priority-conflicts, requested job or selected job is no fault of its
+# own and no if:/changes disagreement, and the verdict that names it as one sends the author after
+# a cause that does not exist. The three runs below are the ones the tester drove at 9dd541ae's
+# scratch branches: 47543822832 (changes failed before the selector wrote), 47543831072 (an
+# accepted request of text-checks, then the filter generation failed) and 47543835798 (the release
+# comparison, then the filter generation failed); each ci-ok (dispatch) named those skips as faults.
+for shape in request no-outputs release; do
+  case $shape in
+    request) run_request "$(dispatch_needs failure "$(requested text-checks)")" ;;
+    no-outputs) run_request "$(dispatch_needs failure '{}')" ;;
+    release) run_request "$(dispatch_needs failure "$two_builds_outputs")" ;;
+  esac
+  check "$shape: fails" "$(is "$status" 1)"
+  check "$shape: names changes' failure" "$(contains "$out" '^::error::changes ended failure')"
+  for job in text-checks lint priority-conflicts dispatch-two-builds; do
+    check "$shape: names no fault of $job, which the failed changes skipped" \
+      "$(is "$(contains "$out" "^::error::$job ended")" false)"
+  done
+  check "$shape: calls no skip a disagreement between a job's if: and changes" \
+    "$(is "$(contains "$out" 'a disagreement between the two the author must fix')" false)"
+done
+
 echo "case: a selected job whose runner was shut down under it"
 # GitHub reports such a job `failure`, and the runner's two ##[error] lines are the annotations
 # on its check run (runner-shutdown.sh holds the reading). ci-ok reads it as cancelled: the
