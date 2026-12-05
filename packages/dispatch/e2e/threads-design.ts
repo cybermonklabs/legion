@@ -449,9 +449,27 @@ export function filterTrigger(page: Page): Locator {
   return control(threadsBar(page), CONTROL.panelTrigger);
 }
 
-/** The bar's chip that reads `words`. */
+/** The chip that reads `words`, either in the bar's line or in its shared more-chips panel.
+ *  The panel is portalled outside the bar, and each chip stands in only one of those places. */
 export function filterChip(page: Page, words: string): Locator {
-  return control(threadsBar(page), CONTROL.chip).filter({ hasText: words });
+  const morePanel = page.getByRole("dialog", { name: /^\d+ more filters?$/ });
+  return control(threadsBar(page), CONTROL.chip)
+    .or(control(morePanel, CONTROL.chip))
+    .filter({ hasText: words });
+}
+
+/** Reveals a chip before reading or pressing it (SF-4). At widths where the shared bar keeps it
+ *  behind "+N more", open that panel rather than requiring a chip to fit in the bar's line. */
+export async function openFilterChip(page: Page, words: string): Promise<Locator> {
+  const chip = filterChip(page, words);
+  const more = threadsBar(page).getByRole("button", { name: /^\d+ more filters?$/ });
+  const place = await settledState(`the chip "${words}"`, [
+    ["line-or-panel", chip],
+    ["more", more],
+  ]);
+  if (place === "more") await more.click();
+  await expect(chip, `the whole chip "${words}"`).toBeVisible();
+  return chip;
 }
 
 /** The bar's × beside Filter, in its wide layout. */

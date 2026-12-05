@@ -175,37 +175,31 @@ function routeRead(
   };
 }
 
-/** The line a route's failure draws, in the words of a search's page while one narrows the list
- *  (content ST-15): a failed first page, or a failed read of the pages again after a write (R14),
- *  asks the route again from its start, a failed next page asks that page again, and an older
- *  build's answer draws its own line (`olderBuildOf`). */
-function failedRoute(route: RouteRead, searching: boolean): FailedRead[] {
-  if (route.error === null || isOlderBuild(route.error)) return [];
-  const message = searching
-    ? ANSWER_LINES.threads_search_unreadable
-    : ANSWER_LINES.threads_unreadable;
-  if (route.pages === undefined || route.refetchFailed) {
-    return [
-      {
-        failure: route.failure,
-        id: route.id,
-        message,
-        retry: route.refetch,
-        retrying: route.fetching,
+/** One refusal for the list page, even when several of its routes fail (content ST-7, ST-15).
+ *  Retry asks each failed first page or refresh from its start, and each failed next page from
+ *  that position. Login, replies and mark failures keep their own distinct lines. */
+function failedRoutes(routes: readonly RouteRead[], searching: boolean): FailedRead[] {
+  const failed = routes.filter(
+    (route) =>
+      route.error !== null &&
+      !isOlderBuild(route.error) &&
+      (route.pages === undefined || route.refetchFailed || route.nextFailed)
+  );
+  if (failed.length === 0) return [];
+  return [
+    {
+      failure: failed.reduce((sum, route) => sum + route.failure, 0),
+      id: "page",
+      message: searching ? ANSWER_LINES.threads_search_unreadable : ANSWER_LINES.threads_unreadable,
+      retry: () => {
+        for (const route of failed) {
+          if (route.pages === undefined || route.refetchFailed) route.refetch();
+          else route.next();
+        }
       },
-    ];
-  }
-  return route.nextFailed
-    ? [
-        {
-          failure: route.failure,
-          id: route.id,
-          message,
-          retry: route.next,
-          retrying: route.fetching,
-        },
-      ]
-    : [];
+      retrying: failed.some((route) => route.fetching),
+    },
+  ];
 }
 
 /** The older build's line of `routes`, whose Retry reads each route it answered again. */
@@ -279,7 +273,6 @@ function useMergedChoice({
   on,
   order,
   page,
-  person,
   routes,
   searching,
   sort,
@@ -290,8 +283,6 @@ function useMergedChoice({
   readonly on: boolean;
   readonly order: ListView["order"];
   readonly page: number;
-  /** With's pick where the pages' own `author` cannot carry it: Mine's (content SF-7). */
-  readonly person?: string;
   readonly routes: readonly RouteRead[];
   readonly searching: boolean;
   readonly sort: ListView["sort"];
@@ -299,7 +290,6 @@ function useMergedChoice({
   const merged = mergeThreads({
     mine,
     order,
-    person,
     routes: routes.map((route) => route.pages ?? []),
     shown: page * THREADS_PAGE,
     sort,
@@ -317,7 +307,7 @@ function useMergedChoice({
   return {
     busy: on && busy,
     count: drawn ? merged.count : 0,
-    failed: on ? routes.flatMap((route) => failedRoute(route, searching)) : [],
+    failed: on ? failedRoutes(routes, searching) : [],
     olderBuild: on ? olderBuildOf(routes) : undefined,
     read: [],
     rows: drawn ? merged.rows.slice((shown - 1) * THREADS_PAGE) : undefined,
@@ -433,29 +423,34 @@ function useWaitingChoice({
 }
 
 /**
- * Waiting on me under a search, a filter or a sort (content SF-3, SF-9): its rows are all read at
- * once, so the narrowing reads Mine's pages under it, the threads the reader wrote in, through to
- * their last page, and keeps those that stand among Waiting on me's rows (`threads`), in Mine's
- * order. The `Pager` pages them in the browser. The rows are drawn once every page has answered.
+ * A choice whose intersection must be counted exactly before it is paged: Mine with With
+ * (content SF-7), or Waiting on me under a search, filter or sort (SF-3, SF-9). Read Mine's
+ * narrowed routes through their last pages, apply the second actor and optional waiting-thread
+ * set, then count and page the matches in the browser. The server accepts one author, so its
+ * remaining count alone cannot count the intersection. No default cold-open takes this path.
  */
-function useWaitingNarrowed({
+function useFilteredChoice({
+  mine,
   on,
   order,
   page,
   person,
+  ready = true,
   routes,
   searching,
   sort,
   threads,
 }: {
+  readonly mine?: string;
   readonly on: boolean;
   readonly order: ListView["order"];
   readonly page: number;
   readonly person: string | undefined;
+  readonly ready?: boolean;
   readonly routes: readonly RouteRead[];
   readonly searching: boolean;
   readonly sort: ListView["sort"];
-  readonly threads: ReadonlySet<string> | undefined;
+  readonly threads?: ReadonlySet<string>;
 }): ChoicePages {
   useEffect(() => {
     if (!on) return;
@@ -465,24 +460,22 @@ function useWaitingNarrowed({
       }
     }
   });
-  const whole =
-    on &&
-    threads !== undefined &&
-    routes.every((route) => route.pages !== undefined && !route.hasNext);
+  const whole = on && ready && routes.every((route) => route.pages !== undefined && !route.hasNext);
   const kept = whole
     ? mergeThreads({
+        mine,
         order,
         person,
         routes: routes.map((route) => route.pages ?? []),
         shown: Number.MAX_SAFE_INTEGER,
         sort,
-      }).rows.filter((record) => threads.has(record.thread))
+      }).rows.filter((record) => threads === undefined || threads.has(record.thread))
     : [];
   const shown = Math.min(page, Math.max(1, Math.ceil(kept.length / THREADS_PAGE)));
   return {
     busy: false,
     count: kept.length,
-    failed: on ? routes.flatMap((route) => failedRoute(route, searching)) : [],
+    failed: on ? failedRoutes(routes, searching) : [],
     olderBuild: on ? olderBuildOf(routes) : undefined,
     read: [],
     rows: whole ? kept.slice((shown - 1) * THREADS_PAGE, shown * THREADS_PAGE) : undefined,
@@ -604,9 +597,18 @@ export function useThreadLists(
     searching,
     sort: view.sort,
   });
-  const minePages = useMergedChoice({
+  const mineMerged = useMergedChoice({
     mine: login,
-    on: choice === "mine" && login !== undefined,
+    on: choice === "mine" && login !== undefined && view.with === undefined,
+    order: view.order,
+    page,
+    routes: mine,
+    searching,
+    sort: view.sort,
+  });
+  const mineFiltered = useFilteredChoice({
+    mine: login,
+    on: choice === "mine" && login !== undefined && view.with !== undefined,
     order: view.order,
     page,
     person: view.with,
@@ -614,6 +616,7 @@ export function useThreadLists(
     searching,
     sort: view.sort,
   });
+  const minePages = view.with === undefined ? mineMerged : mineFiltered;
   const agentsPages = useMergedChoice({
     on: choice === "agents",
     order: view.order,
@@ -635,11 +638,12 @@ export function useThreadLists(
     page,
     rows: waiting,
   });
-  const waitingNarrowed = useWaitingNarrowed({
+  const waitingNarrowed = useFilteredChoice({
     on: choice === "waiting" && narrowed && login !== undefined,
     order: view.order,
     page,
     person: view.with,
+    ready: waiting !== undefined,
     routes: mine,
     searching,
     sort: view.sort,
@@ -973,7 +977,7 @@ export function ThreadList({
         <ThreadsBar
           choice={choice}
           onChange={onChange}
-          issueKey={issue.key}
+          issue={issue}
           onNewThread={onNewThread}
           people={lists.people}
           reader={lists.reader}

@@ -62,7 +62,6 @@ import {
   expectThreadsFill,
   type Fault,
   FILTER,
-  filterChip,
   filterTrigger,
   foldControl,
   footBox,
@@ -99,6 +98,7 @@ import {
   ORDER_REPLIES,
   OTHER,
   openedRecord,
+  openFilterChip,
   openSearch,
   PAGE_READS,
   PAGE_ROWS,
@@ -776,7 +776,10 @@ test("c-built: the list's filter narrows the list", async ({ browser, context, p
       await shutFilterPanel(on);
       await expectCount(on, kept.size, `Kind: ${word}`);
       await expectRowsAmong(on, kept, `Kind: ${word}`);
-      await expect(filterChip(on, `Kind: ${word}`), `the chip of Kind: ${word}`).toBeVisible();
+      await expect(
+        await openFilterChip(on, `Kind: ${word}`),
+        `the chip of Kind: ${word}`
+      ).toBeVisible();
       await expect(filterTrigger(on), "Filter counts one field").toHaveAccessibleName(
         `${FILTER} · 1`
       );
@@ -792,7 +795,7 @@ test("c-built: the list's filter narrows the list", async ({ browser, context, p
     await pickFilter(on, "Kind", [KIND_FILTER_WORDS.question, KIND_FILTER_WORDS.decision]);
     await shutFilterPanel(on);
     await expectCount(on, questionsAndDecisions.size, "Kind: Question, Decision");
-    const chip = filterChip(on, "Kind: Question, Decision");
+    const chip = await openFilterChip(on, "Kind: Question, Decision");
     await expect(chip, "one chip names the field and its values").toBeVisible();
     await chip.click();
     await expectCount(on, LARGEST_THREADS, "the rows after the chip's press");
@@ -807,7 +810,7 @@ test("c-built: the list's filter narrows the list", async ({ browser, context, p
       await expectCount(on, kept.size, `State: ${word}`);
       await expectRowsAmong(on, kept, `State: ${word}`);
       await expect(
-        filterChip(on, `State: ${word}, asks only`),
+        await openFilterChip(on, `State: ${word}, asks only`),
         `the chip of State: ${word}`
       ).toBeVisible();
       await expectAddress(on, listPath, { choice: "all", state: STATE_ADDRESS[state] });
@@ -840,7 +843,10 @@ test("c-built: the list's filter narrows the list", async ({ browser, context, p
     await gotoThreads(on, allList(seed.key, { kind: "question" }));
     await on.reload();
     await expectCount(on, questions.size, "Kind: Question after a reload");
-    await expect(filterChip(on, "Kind: Question"), "the chip after a reload").toBeVisible();
+    await expect(
+      await openFilterChip(on, "Kind: Question"),
+      "the chip after a reload"
+    ).toBeVisible();
     await expect(filterTrigger(on), "Filter's count after a reload").toHaveAccessibleName(
       `${FILTER} · 1`
     );
@@ -860,7 +866,7 @@ test("c-built: the list's filter narrows the list", async ({ browser, context, p
     const copied = await openCopied(on);
     await expectCount(copied, questions.size, "Kind: Question in the copied address");
     await expect(
-      filterChip(copied, "Kind: Question"),
+      await openFilterChip(copied, "Kind: Question"),
       "the chip in the copied address"
     ).toBeVisible();
     await copied.close();
@@ -871,7 +877,7 @@ test("c-built: the list's filter narrows the list", async ({ browser, context, p
     await pickFilter(on, "Kind", [KIND_FILTER_WORDS.note]);
     await shutFilterPanel(on);
     await expectAddress(on, listPath, { ...kept, kind: "note" });
-    await filterChip(on, "Kind: Note").click();
+    await (await openFilterChip(on, "Kind: Note")).click();
     await expectAddress(on, listPath, kept);
     await pickFilter(on, "Kind", [KIND_FILTER_WORDS.note]);
     await shutFilterPanel(on);
@@ -1855,8 +1861,8 @@ async function expectNewThread(
       .soft(Math.max(...middles) - Math.min(...middles), `${at}: the bar's controls on one line`)
       .toBeLessThanOrEqual(2);
 
-    // With a filter on: Filter's count, and where the wide line fits, its chip and its ×; View
-    // and New thread stand inside the list (SF-1, SF-4).
+    // With a filter on: Filter's count, the whole chip in the line or its more-chips panel, and
+    // the wide bar's ×; View and New thread stand inside the list (SF-1, SF-4).
     await gotoThreads(on, allList(seed.key, { kind: "question" }));
     await expect
       .soft(filterTrigger(on), `${at}: Filter counts one field`)
@@ -1864,7 +1870,9 @@ async function expectNewThread(
     if (width === 1024) {
       await expect.soft(clearFiltersButton(on), `${at}: the narrow bar draws no ×`).toHaveCount(0);
     } else {
-      await expect.soft(filterChip(on, "Kind: Question"), `${at}: the chip`).toBeVisible();
+      await expect
+        .soft(await openFilterChip(on, "Kind: Question"), `${at}: the chip`)
+        .toHaveAccessibleName("Remove Kind: Question filter");
       await expect.soft(clearFiltersButton(on), `${at}: the × beside Filter`).toBeVisible();
     }
     const list = await boxOf(threadsList(on), `the list at ${at}`);
@@ -1879,6 +1887,11 @@ async function expectNewThread(
           `${at}: ${name} stands inside the list`
         )
         .toBe(true);
+    }
+    if (width !== 1024) {
+      await (await openFilterChip(on, "Kind: Question")).click();
+      await expectAddress(on, threadsPath(seed.key), { choice: "all" });
+      await expectCount(on, LARGEST_THREADS, `${at}: the chip removes Kind's filter`);
     }
   } else {
     // The phone's one bar: the choice that is on in its name place, then Search threads, Thread

@@ -244,3 +244,31 @@ test("All draws no row while one of its three first pages has not answered", () 
   expect(merged.rows).toEqual([]);
   expect(merged.refill).toEqual([]);
 });
+
+test("both sorts keep timestamp microseconds and reverse the id tie with the cursor direction", () => {
+  const source = COMMENTS.threads?.[0];
+  if (source === undefined) throw new Error("The comment fixture holds no thread.");
+  const oldest = "2026-01-01T00:00:00.000100Z";
+  const newest = "2026-01-01T00:00:00.000900Z";
+  const threads = [
+    { id: "10000000-0000-4000-8000-000000000001", time: newest },
+    { id: "10000000-0000-4000-8000-000000000002", time: oldest },
+    { id: "10000000-0000-4000-8000-000000000003", time: newest },
+  ].map(({ id, time }) => ({
+    ...source,
+    comment: { ...source.comment, created_at: time, id },
+    last_activity_at: time,
+    replies: [],
+  }));
+  const routes = [[{ before: null, remaining: 0, threads }]];
+  for (const sort of ["activity", "started"] as const) {
+    expect(
+      mergeThreads({ order: "newest", routes, shown: 20, sort }).rows.map((row) => row.id),
+      sort
+    ).toEqual([threads[2]?.comment.id, threads[0]?.comment.id, threads[1]?.comment.id]);
+    expect(
+      mergeThreads({ order: "oldest", routes, shown: 20, sort }).rows.map((row) => row.id),
+      sort
+    ).toEqual([threads[1]?.comment.id, threads[0]?.comment.id, threads[2]?.comment.id]);
+  }
+});

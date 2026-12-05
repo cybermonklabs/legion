@@ -3,7 +3,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { issueCollaboratorsQuery } from "../../../api/queries";
-import type { Actor } from "../../../api/types";
+import type { Actor, IssueDetails } from "../../../api/types";
 import { badged, PLUS_GLYPH } from "../../../components/bar-look";
 import { ControlRow, type PhoneRowParts } from "../../../components/ControlRow";
 import type { DisplayMenuSection } from "../../../components/DisplayMenu";
@@ -26,7 +26,8 @@ import {
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../../threads/thread-order";
 import { authorText } from "../page-structure";
-import { EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import { FailedReadLine } from "../slots/failed-read-line";
 import { filterCount, type ListView, personActor } from "./thread-address";
 
 /** The choice that is on when Threads opens on an address that names none (content CH-2): All,
@@ -76,7 +77,7 @@ const VIEW_ROW_HEIGHT = "min-h-9 pointer-fine:min-h-7";
 export function ThreadsBar({
   choice,
   onChange,
-  issueKey,
+  issue,
   onNewThread,
   people,
   reader,
@@ -85,8 +86,8 @@ export function ThreadsBar({
 }: {
   /** The choice that is on. */
   readonly choice: ThreadChoice;
-  /** The issue, whose agents With offers once its list opens. */
-  readonly issueKey: string;
+  /** The issue's route and claim holders precede its other agents in With. */
+  readonly issue: IssueDetails;
   readonly onChange: (next: ListChange) => void;
   /** Opens New thread (content NEW-1, R10). */
   readonly onNewThread: () => void;
@@ -103,27 +104,46 @@ export function ThreadsBar({
   const [filterOpen, setFilterOpen] = useState(false);
   const [viewOpen, setViewOpen] = useState(false);
   const fieldPanel = useNestedPanels<FilterField>(filterOpen);
-  // The issue's agents, its claim's holders and its Legion roles among them, as New thread's
-  // chooser reads them (`GET /api/v1/issues/{key}/collaborators`): read once With's list first
-  // opens, so opening Threads sends no read of them (content SF-7, R15).
+  // Collaborators merges event authors with the issue's Legion registry, but does not inspect
+  // the issue's route (`issue_collaborators.go:issueCollaboratorsOf`). The current issue read
+  // already resolves route_holder, so no extra request is needed to include that session.
   const [agentsWanted, setAgentsWanted] = useState(false);
   const collaborators = useQuery({
-    ...issueCollaboratorsQuery(issueKey),
+    ...issueCollaboratorsQuery(issue.key),
     ...EVENT_FRESH,
     enabled: agentsWanted,
   });
-  // With's people and agents (content SF-7): the reader first, then the issue's agents, then
-  // each author of the rows read, each once.
-  const offered = new Map<string, Actor>();
-  if (reader !== undefined) offered.set(reader, { id: reader, kind: "user" });
+  const agentsFailed =
+    agentsWanted &&
+    (collaborators.isError || collaborators.data?.legion_registry === "unavailable");
+  const loadingAgents = agentsWanted && collaborators.isPending;
+  const known = new Map(people.map((person) => [person.id, person]));
   for (const agent of collaborators.data?.agents ?? []) {
-    if (!offered.has(agent.session_id)) {
-      offered.set(agent.session_id, {
+    if (agent.title !== null || !known.has(agent.session_id)) {
+      known.set(agent.session_id, {
         id: agent.session_id,
         kind: "session",
-        origin: { session_title: agent.title },
+        origin: { session_title: agent.title ?? undefined },
       });
     }
+  }
+  // With's order (SF-7): the reader, the route holder, the claim holder, the issue's other agents,
+  // then authors of the rows read. Session ids deduplicate the groups, not their displayed names.
+  const offered = new Map<string, Actor>();
+  if (reader !== undefined) offered.set(reader, { id: reader, kind: "user" });
+  if (issue.route_holder !== null && !offered.has(issue.route_holder)) {
+    offered.set(
+      issue.route_holder,
+      known.get(issue.route_holder) ?? { id: issue.route_holder, kind: "session" }
+    );
+  }
+  const claimant = issue.claim?.actor;
+  if (claimant?.kind === "session" && !offered.has(claimant.id)) {
+    offered.set(claimant.id, known.get(claimant.id) ?? claimant);
+  }
+  for (const agent of collaborators.data?.agents ?? []) {
+    const actor = known.get(agent.session_id);
+    if (actor !== undefined && !offered.has(actor.id)) offered.set(actor.id, actor);
   }
   for (const person of people) {
     if (!offered.has(person.id)) offered.set(person.id, person);
@@ -249,11 +269,14 @@ export function ThreadsBar({
       />
       <MultiSelect
         {...fieldPanel("with")}
+        open={fieldPanel("with").open && !agentsFailed}
         onOpenChange={(open) => {
           if (open) setAgentsWanted(true);
           fieldPanel("with").onOpenChange(open);
         }}
-        emptyMessage={EMPTY_STATE_LINES.threads_no_person}
+        emptyMessage={
+          loadingAgents ? THREADS_WORDS.loading_people : EMPTY_STATE_LINES.threads_no_person
+        }
         label={THREADS_WORDS.fields.with}
         // One pick: the value the reader ticks now takes the place of the one before it.
         onChange={(next) => {
@@ -261,11 +284,19 @@ export function ThreadsBar({
           filters({ with: picked === undefined ? [] : [picked] });
         }}
         optionLabel={nameOf}
-        options={withOptions}
+        options={loadingAgents ? [] : withOptions}
         searchLabel={THREADS_WORDS.field_search.with}
         selected={view.with === undefined ? [] : [view.with]}
         size="page"
       />
+      {agentsFailed ? (
+        <FailedReadLine
+          failure={collaborators.errorUpdateCount}
+          message={ANSWER_LINES.threads_people_unreadable}
+          onRetry={() => void collaborators.refetch()}
+          retrying={collaborators.isFetching}
+        />
+      ) : null}
     </>
   );
 

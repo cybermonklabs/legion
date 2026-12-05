@@ -117,6 +117,8 @@ export const THREADS_WORDS = freeze({
    *  record stands in while its thread reads (ST-2). */
   loading_list: "Loading threads…",
   loading_record: "Loading the thread…",
+  /** With waits for the issue's agents before it offers the complete list (SF-7). */
+  loading_people: "Loading people and agents…",
   /** The control a line that a search empties holds, which empties the search (content ST-13),
    *  and the one a line that the filters empty holds, which takes every filter off (ST-14). */
   clear_search: "Clear search",
@@ -204,6 +206,9 @@ export default {
       /** The read of the reader's login that failed, beside its Retry (ST-7b): Mine, the marks and
        *  whose turn an open ask is. */
       threads_login_unreadable: "Could not read who you are.",
+      /** With's issue-agents read failed or could not read the Legion registry (SF-7). Retry
+       *  reads the list again instead of silently offering an incomplete list. */
+      threads_people_unreadable: "Could not load the people and agents.",
       /** The reads of the reader's state and the issue's events that failed, beside its Retry
        *  (ST-7c): the rows stand with no mark. */
       threads_marks_unreadable: "Could not read which replies are new.",
