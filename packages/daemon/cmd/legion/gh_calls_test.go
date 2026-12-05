@@ -43,10 +43,15 @@ const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
 // stays the command's parent.
 const ghShimScript = `cd "$LEGION_TEST_SHIM_DIR" || exit 125
 [ -n "$LEGION_TEST_SHIM_UNNAMED" ] || { ` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `; }
-if [ -n "$LEGION_TEST_SHIM_MERGE" ]; then
-  (exec "$LEGION_TEST_SHIM_LEGION" gh "$@" >"$LEGION_TEST_SHIM_OUT" 2>&1)
+if [ "$LEGION_TEST_SHIM_PRE_PUSH" = 1 ]; then
+  set -- leak-check pre-push "$@"
 else
-  (exec "$LEGION_TEST_SHIM_LEGION" gh "$@" >"$LEGION_TEST_SHIM_OUT" 2>"$LEGION_TEST_SHIM_ERR")
+  set -- gh "$@"
+fi
+if [ -n "$LEGION_TEST_SHIM_MERGE" ]; then
+  (exec "$LEGION_TEST_SHIM_LEGION" "$@" >"$LEGION_TEST_SHIM_OUT" 2>&1)
+else
+  (exec "$LEGION_TEST_SHIM_LEGION" "$@" >"$LEGION_TEST_SHIM_OUT" 2>"$LEGION_TEST_SHIM_ERR")
 fi
 status=$?
 exit $status
