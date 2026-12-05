@@ -244,17 +244,18 @@ export default defineConfig({
     // adds no `sourceMappingURL` comment to the chunk, so a browser never fetches a map.
     sourcemap: "hidden",
     rollupOptions: { output: sourceMapOutput },
-    // The largest chunk is the entry (`index-*.js`, 1,236,176 bytes raw), past Vite's 500 kB
-    // default and past this limit, so every build warns about it. ECharts is in
-    // `echarts-parts-*.js` (541,778 bytes), the chunk of features/delivery/echarts-parts.ts,
-    // which registers only the parts the Delivery timeline draws and which only the Delivery page
-    // loads. `web/scripts/today-chunks.ts` (rule 4) holds the ECharts chunks to 600,000 bytes,
-    // and this limit matches it (Vite counts it in thousands of characters of a chunk's code), so
-    // the build also warns about any other chunk that grows past it.
+    // The largest chunk is the entry (`index-*.js`, 1,425,376 bytes raw where `__DISPATCH_BUILD__`
+    // is a 13-digit time, as in the image's build), past Vite's 500 kB default and past this
+    // limit, so every build warns about it. ECharts is in `echarts-parts-*.js` (541,778 bytes),
+    // the chunk of features/delivery/echarts-parts.ts, which registers only the parts the Delivery
+    // timeline draws and which only the Delivery page loads. `web/scripts/today-chunks.ts`
+    // (rule 4) holds the ECharts chunks to 600,000 bytes, and this limit matches it (Vite counts
+    // it in thousands of characters of a chunk's code), so the build also warns about any other
+    // chunk that grows past it.
     // beautiful-mermaid and ELK live only in the Mermaid worker's bundle
     // (features/refs/mermaid-render.worker.ts, 1,565,608 bytes), fetched once a body or a
     // document holds a mermaid block; Vite emits it as an asset and holds it to no chunk limit.
-    // The editor's lazy chunk (`lib-*.js`, 198,591 bytes) carries none of the renderer.
+    // The editor's lazy chunk (`lib-*.js`, 401,425 bytes) carries none of the renderer.
     chunkSizeWarningLimit: 600,
     emptyOutDir: true,
   },
