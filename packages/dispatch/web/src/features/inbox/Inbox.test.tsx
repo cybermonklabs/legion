@@ -6437,7 +6437,7 @@ test("a thread read that answers no rows at all (`rows: null`) still lets the co
 // read. A view whose rows are threads cannot say nothing needs the reader until it has: the next
 // commit would take that back. Here the asks read lands last, once the thread read is out and the
 // credential read has answered, so the first list the view draws over it is one that could say
-// so; its one ask is not a reply, so the view lists none of it.
+// so; its one ask is of a type the view's filter does not show, so the view lists none of it.
 async function landAsksWhileThreadsAreOut(
   asks: ReturnType<typeof Promise.withResolvers<InboxRow[]>>,
   rows: InboxRow[],
@@ -6493,6 +6493,30 @@ test("a view of thread rows whose thread read answers none says nothing needs th
     expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
 
     await threads.land([]);
+    const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
+    expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
+    expect(rowIds()).toEqual([]);
+  } finally {
+    unmount();
+    threads.restore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a view whose Type filter names only ask types says nothing needs the reader without waiting for the thread read", async () => {
+  // An approval request, which a view of questions does not list.
+  const rows = [approvalRow("ask-a", "CORE-1")];
+  const asks = Promise.withResolvers<InboxRow[]>();
+  const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
+  const getAsk = mockAskReads(rows);
+  const threads = holdThreadsRead();
+  const { queryClient, unmount } = renderInbox("/?type=question");
+
+  try {
+    // The thread read is out, and stays out to the end of the row.
+    await landAsksWhileThreadsAreOut(asks, rows, queryClient);
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
     expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();

@@ -197,6 +197,7 @@ import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
+import { scopeKinds } from "./write-scope";
 
 /** One of the **Filter** panel's five controls that opens a popover of its own: one of the four
  *  filter fields, or the assignee control beside them. */
@@ -3674,15 +3675,19 @@ function InboxBody({
     // there.
     //
     // Until the thread read has drawn every row it will (`threads.ready`, which the column waits
-    // on too), the list column holds the loading skeleton and no message: that read starts only
-    // once the sign-in read has answered, so it can answer after the asks read, and saying that
-    // nothing needs the reader before it does is a statement the next commit takes back.
+    // on too), a list whose Type filter can show a thread row holds the loading skeleton and no
+    // message: that read starts only once the sign-in read has answered, so it can answer after
+    // the asks read, and saying that nothing needs the reader before it does is a statement the
+    // next commit takes back. A Type filter naming only ask types lists no thread row whatever
+    // that read answers, so its message does not wait for a read that a refusing server can keep
+    // out for up to two minutes of retries.
     presented.current = [];
     presentedBands.current = { headings: [], layout };
+    const threadRowsPending = !threads.ready && scopeKinds(filters).length > 0;
     const empty = (
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
       <section aria-label="Inbox list" data-testid="inbox-list" ref={listScroller}>
-        {!threads.ready ? (
+        {threadRowsPending ? (
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
           <EmptyState
