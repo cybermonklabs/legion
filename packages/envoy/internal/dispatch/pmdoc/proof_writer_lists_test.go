@@ -1,0 +1,147 @@
+package pmdoc
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// The Proof editor writes each list item where the tree has it: Go and the browser editor's engine
+// both read what it writes back as the tree it wrote, each empty item an empty item at its level,
+// each sublist under its item and each item's words unchanged. The rows are the shape of R5 (an
+// item with words whose first sub-item holds an empty paragraph and then a sublist), under an item
+// with words and under an empty item, and the bare markers an empty item is written as: at the
+// first level after an item with words, as the last item, and as the first sub-item of an item
+// with words; each in a bullet, an ordered, a task and a quoted list. The tree is written by the
+// live editor (`createProofEditor`, gen.ts's `serialize`), the serializer a person's browser runs,
+// because the headless engine's writer has written an empty list item apart from it. Every list is
+// made tight, as the editor's Enter and Tab make it: a tight list writes no blank line between an
+// item's blocks, which is where a written marker can read back as words, a heading underline or a
+// rule.
+func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
+	rows := []struct{ name, markdown string }{
+		{"R5 under an item with words, bullet", "- P\n  - - B\n"},
+		{"R5 under an item with words, ordered", "1. P\n   1. 1. B\n"},
+		{"R5 under an item with words, task", "- [ ] P\n  - - B\n"},
+		{"R5 under an item with words, quoted", "> - P\n>   - - B\n"},
+		{"R5 under an empty item, bullet", "- A\n- - - B\n"},
+		{"R5 under an empty item, ordered", "1. A\n2. 1. 1. B\n"},
+		{"R5 under an empty item, task", "- [ ] A\n- - - B\n"},
+		{"R5 under an empty item, quoted", "> - A\n> - - - B\n"},
+		{"empty item after an item with words, bullet", "- A\n-\n- C\n"},
+		{"empty item after an item with words, ordered", "1. A\n2.\n3. C\n"},
+		{"empty item after an item with words, task", "- [ ] A\n-\n- [ ] C\n"},
+		{"empty item after an item with words, quoted", "> - A\n> -\n> - C\n"},
+		{"empty last item, bullet", "- A\n-\n"},
+		{"empty last item, ordered", "1. A\n2.\n"},
+		{"empty last item, task", "- [ ] A\n-\n"},
+		{"empty last item, quoted", "> - A\n> -\n"},
+		{"empty first sub-item under an item with words, bullet", "- A\n\n  -\n"},
+		{"empty first sub-item under an item with words, ordered", "1. A\n\n   1.\n"},
+		{"empty first sub-item under an item with words, task", "- [ ] A\n\n  -\n"},
+		{"empty first sub-item under an item with words, quoted", "> - A\n>\n>   -\n"},
+	}
+	trees := make([]itemTree, len(rows))
+	docs := make([]string, len(rows))
+	for index, row := range rows {
+		installCounterBlockIDs(t)
+		doc, err := Parse(row.markdown)
+		if err != nil {
+			t.Fatalf("%s: Parse(%q): %v", row.name, row.markdown, err)
+		}
+		Walk(doc, func(node *Node) bool {
+			switch node.Type {
+			case "bullet_list", "ordered_list", "list_item":
+				node.Attrs["spread"] = false
+			}
+			return true
+		})
+		encoded, err := doc.JSON()
+		if err != nil {
+			t.Fatalf("%s: the JSON of %q's tree: %v", row.name, row.markdown, err)
+		}
+		trees[index], docs[index] = itemTreeOf(doc), string(encoded)
+	}
+	written := proofEditorWritings(t, docs)
+	readings := engineReadings(t, written)
+	for index, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			want, markdown := trees[index], written[index]
+			if markdown == "" {
+				t.Fatalf("the Proof editor writes %q's tree %s as nothing", row.markdown, want)
+			}
+			if back, err := Parse(markdown); err != nil {
+				t.Errorf("the Proof editor writes %q's tree %s as %q, which Go does not read: %v", row.markdown, want, markdown, err)
+			} else if got := itemTreeOf(back); !reflect.DeepEqual(got, want) {
+				t.Errorf("the Proof editor writes %q's tree as %q, which Go reads back as\n\t%s\nwant\n\t%s", row.markdown, markdown, got, want)
+			}
+			if engine := readings[index]; engine == nil {
+				t.Errorf("the Proof editor writes %q's tree %s as %q, which the engine does not read", row.markdown, want, markdown)
+			} else if got := itemTreeOf(engine); !reflect.DeepEqual(got, want) {
+				t.Errorf("the Proof editor writes %q's tree as %q, which the engine reads back as\n\t%s\nwant\n\t%s", row.markdown, markdown, got, want)
+			}
+		})
+	}
+}
+
+// proofEditorWritings returns the markdown the live Proof editor writes for each document's JSON:
+// the engine's `serialize` answer.
+func proofEditorWritings(t *testing.T, docs []string) []string {
+	t.Helper()
+	const kind = "serialize"
+	answers := answerEngineQuestions(t, kind, docs...)
+	written := make([]string, len(docs))
+	for index, answer := range answers {
+		if err := json.Unmarshal(answer, &written[index]); err != nil {
+			t.Fatalf("engine %s answer for %.80q is no markdown: %s", kind, docs[index], answer)
+		}
+	}
+	return written
+}
+
+// itemTree is a node as the Proof writer's list test compares it: its type, which is a list's kind,
+// a list item's checked attribute, a text node's text, and its children. Spread, a list's start,
+// block ids and every other attribute are left out.
+type itemTree struct {
+	kind     string
+	checked  any
+	text     string
+	children []itemTree
+}
+
+func itemTreeOf(node *Node) itemTree {
+	tree := itemTree{kind: node.Type, text: node.Text}
+	if node.Type == "list_item" {
+		tree.checked = node.Attrs["checked"]
+	}
+	for _, child := range node.Children {
+		tree.children = append(tree.children, itemTreeOf(child))
+	}
+	return tree
+}
+
+// String writes the tree on one line: a text node as its quoted text, any other node as its type,
+// a checked attribute that is set in brackets, and its children in parentheses.
+func (tree itemTree) String() string {
+	if tree.kind == "text" {
+		return fmt.Sprintf("%q", tree.text)
+	}
+	var out strings.Builder
+	out.WriteString(tree.kind)
+	if tree.checked != nil {
+		fmt.Fprintf(&out, "[checked=%v]", tree.checked)
+	}
+	if len(tree.children) > 0 {
+		out.WriteByte('(')
+		for index, child := range tree.children {
+			if index > 0 {
+				out.WriteString(", ")
+			}
+			out.WriteString(child.String())
+		}
+		out.WriteByte(')')
+	}
+	return out.String()
+}
