@@ -3,7 +3,7 @@ import { type EditorState, Plugin, PluginKey, TextSelection } from "@milkdown/ki
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
-import { itemAt, type OutlineMove, outlineMoveKey } from "./outliner-structure";
+import { itemAt } from "./outliner-structure";
 
 interface FoldRange {
   from: number;
@@ -96,26 +96,14 @@ export const outlinerFoldsPlugin = $prose(
           if (previous.folded.size === 0 && !change) return previous;
           const restoring = change && "restore" in change ? change.restore : undefined;
           const folded = new Set<number>(restoring);
-          const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[] | undefined;
           const missing = new Set<string>();
           for (const pos of previous.folded) {
             if (restoring) break;
-            let at = pos;
-            let step = 0;
-            let relocated = false;
-            for (const move of moves ?? []) {
-              at = tr.mapping.slice(step, move.step).map(at, 1);
-              if (at >= move.from && at < move.to) {
-                at = move.at + at - move.from;
-                relocated = true;
-              } else at = tr.mapping.slice(move.step, move.step + 2).map(at, 1);
-              step = move.step + 2;
-            }
-            const mapped = tr.mapping.slice(step).mapResult(at, 1);
-            at = mapped.pos;
+            const mapped = tr.mapping.mapResult(pos, 1);
+            const at = mapped.pos;
             const id = oldState.doc.nodeAt(pos)?.attrs.blockId as string | null | undefined;
             if (id && tr.doc.nodeAt(at)?.attrs.blockId !== id) missing.add(id);
-            else if ((relocated || !mapped.deletedAcross) && foldRange(tr.doc, at)) folded.add(at);
+            else if (!mapped.deletedAcross && foldRange(tr.doc, at)) folded.add(at);
             else if (id) missing.add(id);
           }
           // Yjs can replace a whole parent for a remote edit. Stable block IDs, not that replace

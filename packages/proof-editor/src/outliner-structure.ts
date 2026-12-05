@@ -18,8 +18,9 @@ export interface OutlineNode {
 export interface OutlineMove {
   from: number;
   to: number;
-  at: number;
   step: number;
+  /** The source list this move takes every item of: its cut removes that list whole. */
+  emptiedList?: Node;
 }
 
 export const outlineMoveKey = new PluginKey<readonly OutlineMove[]>("outline-move");
@@ -30,26 +31,6 @@ function isList(node: Node): boolean {
 
 export function isOutlineContainer(node: Node): boolean {
   return node.type.name === "doc" || node.type.name === "blockquote" || isList(node);
-}
-
-/** Typed blocks and tables are deliberately opaque. Their chrome is not editable prose. */
-export function outlineNodes(doc: Node): OutlineNode[] {
-  const nodes: OutlineNode[] = [];
-  function visit(parent: Node, start: number): void {
-    parent.forEach((node, offset) => {
-      const pos = start + offset;
-      if (
-        node.type.name === "list_item" ||
-        node.type.name === "heading" ||
-        (node.type.name === "paragraph" && parent.type.name !== "list_item")
-      ) {
-        nodes.push({ node, pos });
-      }
-      if (isOutlineContainer(node) || node.type.name === "list_item") visit(node, pos + 1);
-    });
-  }
-  visit(doc, 0);
-  return nodes;
 }
 
 export function itemAt($pos: ResolvedPos): OutlineNode | undefined {
@@ -130,8 +111,10 @@ function fits(node: Node, depth: number): boolean {
   return true;
 }
 
-/** Sections are document structure, independent of the reader's folds. */
-function sectionEnd(doc: Node, pos: number): number {
+/** Where the section of the block at `pos` ends: a heading's runs to the next heading of the same
+ * or a higher level among its siblings, and any other block's is that block. Sections are
+ * document structure, independent of the reader's folds. */
+export function sectionEnd(doc: Node, pos: number): number {
   const $pos = doc.resolve(pos);
   const node = $pos.nodeAfter;
   if (!node) return pos;
@@ -164,6 +147,7 @@ export function moveOutlineRange(
   destination: number,
   options?: { wrapper?: Node; expandSections?: boolean }
 ): boolean {
+  if (from >= to) return false;
   const $from = tr.doc.resolve(from);
   if (!$from.sameParent(tr.doc.resolve(to))) return false;
   if (options?.expandSections !== false) to = rangeEnd(tr.doc, from, to);
@@ -198,7 +182,7 @@ export function moveOutlineRange(
   const at = insertion + (wrapper ? 1 : 0);
   tr.setMeta(outlineMoveKey, [
     ...(tr.getMeta(outlineMoveKey) ?? []),
-    { from, to, at, step: firstStep },
+    { from, to, step: firstStep, emptiedList: removeList ? $from.parent : undefined },
   ]);
   const relocate = (pos: number) =>
     pos >= from && pos <= to ? at + pos - from : tr.mapping.slice(firstStep).map(pos);

@@ -1,6 +1,12 @@
 import { closeHistory, isHistoryTransaction } from "@milkdown/kit/prose/history";
 import { Fragment, type Node } from "@milkdown/kit/prose/model";
-import { Plugin, PluginKey, Selection, type Transaction } from "@milkdown/kit/prose/state";
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  Selection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import {
@@ -50,12 +56,8 @@ function inverseMove(doc: Node, move: OutlineMove): MoveBack {
     blocks.push(id);
   }
   let wrapper: Node | undefined;
-  if (
-    ($from.parent.type.name === "bullet_list" || $from.parent.type.name === "ordered_list") &&
-    move.from === $from.start() &&
-    move.to === $from.end()
-  ) {
-    wrapper = $from.parent.copy(Fragment.empty);
+  if (move.emptiedList) {
+    wrapper = move.emptiedList.copy(Fragment.empty);
     const from = $from.before();
     const to = $from.after();
     $from = doc.resolve(from);
@@ -73,12 +75,47 @@ function inverseMove(doc: Node, move: OutlineMove): MoveBack {
   };
 }
 
+/** Step `index` of the move `tr` as a transaction of its own on `state`. */
+function movePart(
+  state: EditorState,
+  tr: Transaction,
+  index: number,
+  localHistory: boolean,
+  first: Transaction | undefined
+): Transaction {
+  const part = state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
+  if (first) part.setMeta("appendedTransaction", first);
+  else closeHistory(part);
+  if (index === tr.steps.length - 1) {
+    part.setSelection(Selection.fromJSON(part.doc, tr.selection.toJSON()));
+    // This is ProseMirror's moved-selection scroll, not the page's saved reading place.
+    if (tr.scrolledIntoView) part.scrollIntoView();
+  }
+  return part;
+}
+
 /** Cut and paste must reach Yjs separately. Its same-name diff otherwise rewrites the
  * paragraphs a move passes, giving their live text types to different block IDs.
  * The intermediate state never paints: both writes run in this same synchronous command.
  * A cut creates new Yjs types: concurrent edits to the not-yet-delivered old moved types do
- * not follow it. Undo/Redo instead read the moved blocks' current, post-delivery content. */
-function dispatchMove(view: EditorView, tr: Transaction, localHistory: boolean): MoveBack[] {
+ * not follow it. Undo/Redo instead read the moved blocks' current, post-delivery content.
+ * A host's filter, such as the issue page's row hold, may refuse any part. A refused cut makes
+ * the paste throw, and a refused paste loses the moved blocks, so every part first goes through
+ * a probe state; where one is refused, nothing is dispatched and the result is undefined. */
+function dispatchMove(
+  view: EditorView,
+  tr: Transaction,
+  localHistory: boolean
+): MoveBack[] | undefined {
+  let probe = view.state;
+  let probeFirst: Transaction | undefined;
+  for (let index = 0; index < tr.steps.length; index++) {
+    const part = movePart(probe, tr, index, localHistory, probeFirst);
+    const applied = probe.applyTransaction(part);
+    if (applied.transactions.length === 0) return undefined;
+    probe = applied.state;
+    probeFirst ??= part;
+  }
   const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
   const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
   const folded = new Set<string>();
@@ -87,16 +124,13 @@ function dispatchMove(view: EditorView, tr: Transaction, localHistory: boolean):
     const id = node && blockIdOf(node);
     if (id) folded.add(id);
   }
+  // Only a move that applies closes the shared typing group before its writes.
+  closeSharedUndoStep(view);
+  // Each part is built again on the editor's own state: a plugin view, such as the derived
+  // heading IDs, can dispatch between the cut and the paste.
   let first: Transaction | undefined;
   for (let index = 0; index < tr.steps.length; index++) {
-    const part = view.state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
-    if (first) part.setMeta("appendedTransaction", first);
-    else closeHistory(part);
-    if (index === tr.steps.length - 1) {
-      part.setSelection(Selection.fromJSON(part.doc, tr.selection.toJSON()));
-      // This is ProseMirror's moved-selection scroll, not the page's saved reading place.
-      if (tr.scrolledIntoView) part.scrollIntoView();
-    }
+    const part = movePart(view.state, tr, index, localHistory, first);
     view.dispatch(part);
     first ??= part;
   }
@@ -115,10 +149,11 @@ function dispatchMove(view: EditorView, tr: Transaction, localHistory: boolean):
   return inverse;
 }
 
-/** Resolve the inverse against today's blocks, not saved paragraph contents. Neighbour IDs
- * keep its insertion point through peer typing and insertions; a deleted parent stays deleted. */
-function replayMove(view: EditorView, back: MoveBack): MoveBack[] {
-  const { doc } = view.state;
+/** Add the inverse to `tr`, resolved against its current blocks, not saved paragraph contents.
+ * Neighbour IDs keep its insertion point through peer typing and insertions; a deleted parent
+ * stays deleted. False where the moved blocks are gone or no longer one run of siblings. */
+function replayMove(tr: Transaction, back: MoveBack): boolean {
+  const { doc } = tr;
   const needed = new Set(back.blocks);
   for (const id of [back.place.parent, back.place.before, back.place.after]) if (id) needed.add(id);
   const found = new Map<string, OutlineNode>();
@@ -132,13 +167,18 @@ function replayMove(view: EditorView, back: MoveBack): MoveBack[] {
     const block = found.get(id);
     if (block) blocks.push(block);
   }
-  if (blocks.length === 0) return [];
+  if (blocks.length === 0) return false;
+  // A peer may have reordered the blocks or put another block between them. The range from
+  // the first to the last then holds a block this move never moved, or runs backwards.
+  blocks.sort((a, b) => a.pos - b.pos);
+  for (let index = 1; index < blocks.length; index++) {
+    const previous = blocks[index - 1];
+    if (blocks[index].pos !== previous.pos + previous.node.nodeSize) return false;
+  }
   const first = blocks[0];
   const last = blocks[blocks.length - 1];
-  const $first = doc.resolve(first.pos);
-  if (!blocks.every(({ pos }) => $first.sameParent(doc.resolve(pos)))) return [];
   const parent = back.place.parent === null ? { node: doc, pos: -1 } : found.get(back.place.parent);
-  if (!parent) return [];
+  if (!parent) return false;
   const after = back.place.after && found.get(back.place.after);
   const before = back.place.before && found.get(back.place.before);
   let destination: number;
@@ -149,16 +189,11 @@ function replayMove(view: EditorView, back: MoveBack): MoveBack[] {
     destination = doc
       .resolve(parent.pos + 1)
       .posAtIndex(Math.min(back.place.index, parent.node.childCount));
-  const tr = view.state.tr;
-  if (
-    !moveOutlineRange(tr, first.pos, last.pos + last.node.nodeSize, destination, {
-      wrapper: back.place.wrapper,
-      // Passed paragraphs can now follow this heading. They were not part of the original cut.
-      expandSections: false,
-    })
-  )
-    return [];
-  return dispatchMove(view, tr, false);
+  return moveOutlineRange(tr, first.pos, last.pos + last.node.nodeSize, destination, {
+    wrapper: back.place.wrapper,
+    // Passed paragraphs can now follow this heading. They were not part of the original cut.
+    expandSections: false,
+  });
 }
 
 function moveItem(moves: readonly MoveBack[]): UndoItem {
@@ -279,13 +314,21 @@ export class EditorUndoManager extends Y.UndoManager {
         }
         continue;
       }
-      stack.pop();
+      const tr = this.view.state.tr;
+      // An entry whose blocks a peer removed or scattered is stale. Yjs skips an entry it
+      // cannot apply too. Every move of the entry goes in one transaction, or none does.
+      if (!moves.every((move) => replayMove(tr, move))) {
+        stack.pop();
+        continue;
+      }
       this.undoing = action === "undo";
       this.redoing = action === "redo";
-      const inverse: MoveBack[] = [];
       try {
-        for (const move of moves) inverse.unshift(...replayMove(this.view, move));
-        if (inverse.length === 0) continue;
+        const inverse = dispatchMove(this.view, tr, false);
+        // A host's filter refused the replay. That is the host's policy, not a stale entry:
+        // the entry stays on its stack, and this Undo or Redo does nothing.
+        if (!inverse) break;
+        stack.pop();
         const stackItem = moveItem(inverse);
         opposite.push(stackItem);
         this.emit("stack-item-added", [
@@ -352,15 +395,19 @@ export function separateUndoStep(view: EditorView): void {
   closeSharedUndoStep(view);
 }
 
-/** Record the action apart from typing on either side in both histories. */
+/** Record the action apart from typing on either side in both histories. A move a host's
+ * filter refuses changes nothing: no document, no undo entry, no redo stack, no history step. */
 export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
   if (view.isDestroyed || !view.editable) return;
-  closeSharedUndoStep(view);
   if (tr.getMeta(outlineMoveKey)) {
     const manager = liveUndoManagers.get(view);
     const inverse = dispatchMove(view, tr, !manager);
+    if (!inverse) return;
     manager?.recordMove(inverse);
-  } else view.dispatch(closeHistory(tr));
+  } else {
+    closeSharedUndoStep(view);
+    view.dispatch(closeHistory(tr));
+  }
   separateUndoStep(view);
 }
 
