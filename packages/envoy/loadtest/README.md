@@ -918,10 +918,10 @@ more for the references (2,232 s for the whole seed on 2026-10-29). It does thes
    (`document_block_versions` with a null version and `block_grammar_owed` both empty, at most
    900 s; a build older than migration 0121 has neither table and skips this wait). A seed that
    still owed the backfill would give every step about 100 s of it in its window: Dispatch indexes
-   20 documents every 2 s. Then it deletes the idempotency keys of the reference writes
+   20 documents every 2 s. Then it deletes the idempotency keys of the seed's and the reference writes
    (`request_keys`, a build older than migration 0137 has none), which protect retries during the
    seed only, and checks that none is left. Left in the template, Dispatch's sweep of keys older
-   than a day would delete about 19,800 rows inside the window of every step on a seed older than
+   than a day would delete about 28,800 rows inside the window of every step on a seed older than
    that. Then it runs `vacuum analyze` and installs the commit-time trigger (`commit-trigger.sql`,
    which `loadgen trigger-sql` prints). `cluster.sh seed` runs the same command.
 5. It stops Dispatch.
@@ -1095,8 +1095,8 @@ it left unwritable that the map does not already hold is counted as skipped — 
 reports as skipped is what the plan still lacks, and the run goes on. A write that landed with no
 answer to give (`409 KEY_COMMITTED`, or a replayed 2xx reading `ANSWER_NOT_KEPT`) is no refusal:
 the run reads what it made back from its route's own list (the project's issues, the issue's
-documents or comments) by its title, name or body, records it and counts it written. Only one
-that read finds nothing is counted, as `LANDED_UNREAD`.
+documents or comments) by its title, name or body, records it and counts it written. One whose
+read finds nothing, finds more than one element, or whose GET fails is counted as `LANDED_UNREAD`.
 
 **The map is a table of `public`, and every statement of this package names the schema of every
 Dispatch table it reads.** Postgres's default `search_path` is `"$user", public`, so a schema
@@ -3048,7 +3048,7 @@ and the step's name carries the mark `(set aside)` in every table.
 | `sessions` | count | The simulated sessions. | `config.sessions` |
 | `events/s target / offered / committed` | writes per second | The target rate, then the offered writes and the committed writes, each divided by the window. `0` when the target is 0. The target is `--events` times the schedule's time-weighted mean factor (1 without `--schedule`). Committed is `-` when the commit rows were not read. | `config.events_per_s`, `config.schedule`, `events.offered_per_s`, `events.committed_per_s` |
 | `write errors non-2xx / transport` | count | The offered writes that got a status outside 2xx, then the offered writes that ended with no complete response: a connection error, the 30 s client timeout, or a failed read of the spec before an upload. A 429 or 503 answer to that read is the upload's status outside 2xx, not a transport error (Connection failures, below). | `events.write_errors.non_2xx`, `events.write_errors.transport` |
-| `write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL` | count | The offered writes whose answer outside 2xx carried each refusal code in its JSON `code`: `429 OVERLOADED` (admission), `503 DATABASE_BUSY` (a pool's acquire bound), `503 REQUEST_TIMEOUT` (a read's deadline), `429 EDIT_QUEUE_FULL` (a document's writer gate). The other answers outside 2xx are `events.refusals.other_non_2xx`. | `events.refusals.codes` |
+| `write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL / SERVICE_BUSY / BODY_STALLED / BODY_TOO_SLOW / DOC_SERVICE_UNAVAILABLE` | count | The offered writes whose answer outside 2xx carried each refusal code in its JSON `code`: `429 OVERLOADED` (admission), `503 DATABASE_BUSY` (a pool's acquire bound), `503 REQUEST_TIMEOUT` (a read's deadline), `429 EDIT_QUEUE_FULL` (a document's writer gate), `503 SERVICE_BUSY` (no write slot of the API free, at a write's entry or for a transaction's wait), `503 BODY_STALLED` (a body that stopped arriving for 20 s), `503 BODY_TOO_SLOW` (a body still arriving 45 seconds after its request arrived), `503 DOC_SERVICE_UNAVAILABLE` (a document room or store that could not serve the call, or a call that its own context or the 45 s bound on a write's document work ended). The other answers outside 2xx are `events.refusals.other_non_2xx`. | `events.refusals.codes` |
 | `write connect timeout / refused / reset / response timeout` | count | The offered writes with no complete response, by connection failure (Connection failures, below). | `events.refusals.connection_failures` |
 | `write refusal ms p50 / p99` | ms | The write latency of the writes answered 429 or 503: from arrival to the end of the answer. | `events.refusals.refusal_ms` |
 | `delivery ms from arrival p50 / p99` | ms | Delivery latency from arrival, over every issue-topic receipt of a primary event. `-` when the commit rows were not read. | `events.delivery_ms_from_arrival` |
@@ -3057,12 +3057,12 @@ and the step's name carries the mark `(set aside)` in every table.
 | `req/s target / sent` | requests per second | The target rate, then the requests sent in the window divided by the window. `0` when the target is 0. The target is `--requests` times the schedule's time-weighted mean factor (1 without `--schedule`). The mark `(below 95%)` follows when the sent rate is below 95% of the target. | `config.requests_per_s`, `config.schedule`, `requests.target_per_s`, `requests.sent_per_s`, `requests.below_target` |
 | `req 2xx` | percent | The share of sent requests that got a 2xx status. | `requests.ok_2xx` ÷ `requests.sent` |
 | `req ms p50 / p99` | ms | Request latency, from arrival (as for a write) to the end of the response body, over every sent request, failures included. A failed request counts with the time it took to fail: about 30,000 for the client timeout, and about 5,000 for the 5 s connect timeout. A request that never connected has no arrival, so its time starts when the client began the request. | `requests.latency_ms` |
-| `req refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL` | count | The same as for writes, over the sent requests. | `requests.refusals.codes` |
+| `req refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL / SERVICE_BUSY / BODY_STALLED / BODY_TOO_SLOW / DOC_SERVICE_UNAVAILABLE` | count | The same as for writes, over the sent requests. | `requests.refusals.codes` |
 | `req connect timeout / refused / reset / response timeout` | count | The same as for writes, over the sent requests. | `requests.refusals.connection_failures` |
 | `req refusal ms p50 / p99` | ms | The request latency of the requests answered 429 or 503. | `requests.refusals.refusal_ms` |
 | `requests dropped at the in-flight cap` | count | The requests scheduled in the window that the generator did not send, because 25,000 were in flight. | `requests.dropped_inflight_cap` |
 
-A refusal column reads `-` for a `summary.json` from before refusals were counted.
+A refusal column reads `-` for a `summary.json` from before refusals were counted, and a code's count reads `-` for one from before that code was counted, which counted its answers in `other_non_2xx`.
 
 **Connection failures.** The request trace records whether the request got a connection
 (`httptrace` `GotConn`). A request that did not:

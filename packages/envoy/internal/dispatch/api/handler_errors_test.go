@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -47,6 +48,16 @@ func handlerErrorLines(logged *logBuffer) (closed, failures []string) {
 	return closed, failures
 }
 
+// boundEndedLine is the one line writeHandlerError writes for a call a bound of the server's
+// ended (endedWithACancelledContext): a WARN line naming the bound, and nothing of the error.
+const boundEndedLine = `level=WARN msg="dispatch: API call ended by a bound of the server's"`
+
+// boundEndedLines are the lines a buffer holds that writeHandlerError wrote for a call a bound of
+// the server's ended, in order.
+func boundEndedLines(logged *logBuffer) []string {
+	return strings.FieldsFunc(logged.Lines(boundEndedLine), func(r rune) bool { return r == '\n' })
+}
+
 func errorLines(logged *logBuffer) []string {
 	return errorLinesIn(logged.String())
 }
@@ -76,11 +87,13 @@ func routeLines(t *testing.T, logged *logBuffer, method, route string) []string 
 
 // A search whose client closes it while its meaning statement waits, as the web bar closes each
 // search it replaces while a person types, is no server fault: its request line reads 499, it
-// writes one debug line and no level=ERROR line, and it is still answered the 500 it met, which a
-// client still reading takes for the failure it is. The line names the search's key and shape,
-// noted before the statement ran. The statement waits on embeddings, which the test holds
-// (holdMeaningStatements), so the close lands while the statement runs, which is when the bar's
-// did.
+// writes one debug line and no level=ERROR line, nor the WARN line of a bound of the server's,
+// and it is answered 503 DOC_SERVICE_UNAVAILABLE, the refusal of a call the server could not serve
+// in time (endedWithACancelledContext), which a client still reading takes for the failure it is,
+// retryable as a 500 is not.
+// The line names the search's key and shape, noted before the statement ran. The statement waits
+// on embeddings, which the test holds (holdMeaningStatements), so the close lands while the
+// statement runs, which is when the bar's did.
 func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -132,45 +145,93 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	if closed, _ := handlerErrorLines(logged); len(closed) != 1 {
 		t.Errorf("logged %q, want one debug line for a request its client closed", closed)
 	}
-	if internal := apicode.InternalError.V1Name(); response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+internal+`"`) {
-		t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), internal)
+	if warned := boundEndedLines(logged); len(warned) != 0 {
+		t.Errorf("a search its client closed was logged as a call a bound of the server's ended:\n%s", strings.Join(warned, "\n"))
 	}
+	requireDocServiceUnavailable(t, "a search its own client closed", response)
 }
 
 // A cancel the client did not cause leaves the request's own context live, so writeHandlerError
 // still answers it 500 with its ERROR line and the request line reads 500: a handler's context
 // the server cancelled, a handler's own deadline, and a failure of the handler's own after its
-// client closed, which is no cancel at all. A request its own client closed, the last row, is the
-// one that reads 499 with the debug line in place of the ERROR line. Each request is served
-// through the line's recorder and the compression layer, as a route's error is, so the walk to
-// the recorder crosses a layer, with and without a body being compressed.
+// client closed, which is no cancel at all. A request its own client closed is the one that reads
+// 499 with the debug line in place of the ERROR line, and is answered 503
+// DOC_SERVICE_UNAVAILABLE, since its error is its own context's end (endedWithACancelledContext).
+// A call that a bound of the server's own ended - the shutdown, a keyed run's limit, the
+// whole-write bound - is answered that 503 too, and its request line reads 503, so its one WARN
+// line, naming the bound and nothing of the error, is what tells it from a failed room; the
+// request its client closed writes none.
+// Each request is served through the line's recorder and the compression layer, as a route's
+// error is, so the walk to the recorder crosses a layer, with and without a body being compressed.
 func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
+	shutDown, shut := context.WithCancel(context.Background())
+	shut()
 	for _, test := range []struct {
 		name string
 		// closed is whether the request's own context, the one net/http cancels when its client
 		// goes, has ended by the time the handler fails.
 		closed bool
 		err    error
-		// fault is whether the failure is a server fault: line 500 and its ERROR line, against
-		// line 499 and the debug line. Every row is answered 500 INTERNAL.
+		// fault is whether the failure is a server fault: line 500, its ERROR line and the answer
+		// 500 INTERNAL, against line 499, the debug line and the answer 503
+		// DOC_SERVICE_UNAVAILABLE.
 		fault bool
+		// served is the server that answers the failure; nil is one whose lifetime is live.
+		served *server
+		// call is the context the handler fails on, made from the request's; nil is the
+		// request's own.
+		call func(request context.Context) context.Context
+		// bound is the bound of the server's own that ended the call, which the WARN line names:
+		// line 503, that WARN line and the answer 503 DOC_SERVICE_UNAVAILABLE.
+		bound callEnd
 	}{
 		{name: "the server cancelled the handler's context", err: fmt.Errorf("list projects: %w", context.Canceled), fault: true},
 		{name: "the handler's own deadline passed", err: fmt.Errorf("list projects: %w", context.DeadlineExceeded), fault: true},
 		{name: "a failure of its own after its client closed it", closed: true, err: errors.New("list projects: connection refused"), fault: true},
 		{name: "its client closed it", closed: true, err: fmt.Errorf("list projects: %w", context.Canceled)},
+		{
+			name: "the server is shutting down", err: fmt.Errorf("list projects: %w", context.Canceled),
+			served: &server{lifetime: shutDown}, bound: callShutdown,
+		},
+		{
+			// The keyed layer hands its handler the request on the run's own context, which
+			// keeps the request's values, carries the run's claim and ends at the run's limit.
+			name: "a keyed run's limit passed", err: fmt.Errorf("list projects: %w", context.DeadlineExceeded),
+			call: func(request context.Context) context.Context {
+				run, stop := context.WithTimeout(context.WithoutCancel(request), 0)
+				t.Cleanup(stop)
+				return context.WithValue(run, requestKeyClaimKey{}, requestKeyClaim{})
+			},
+			bound: callKeyedRunLimit,
+		},
+		{
+			// Taken past the bound by its mark rather than by the clock, as the write-bound tests
+			// take theirs (docs.CallerRequestSinceForTest).
+			name: "the whole-write bound passed", err: fmt.Errorf("list projects: %w", context.DeadlineExceeded),
+			call: func(request context.Context) context.Context {
+				return docs.CallerRequestSinceForTest(request, docs.WriteRequestBound)
+			},
+			bound: callWriteBound,
+		},
 	} {
 		for _, encoding := range []string{"gzip", ""} {
 			t.Run(fmt.Sprintf("%s, Accept-Encoding %q", test.name, encoding), func(t *testing.T) {
 				logged := captureDebugLog(t)
 				ctx, closeRequest := context.WithCancel(context.Background())
 				defer closeRequest()
+				served := test.served
+				if served == nil {
+					served = &server{}
+				}
 				handler := accesslog.HandlerFunc("/api/v1/projects", compressAnswers(func(w http.ResponseWriter, r *http.Request) {
 					if test.closed {
 						closeRequest()
 					}
-					(&server{}).writeHandlerError(w, r, test.err)
+					if test.call != nil {
+						r = r.WithContext(test.call(r.Context()))
+					}
+					served.writeHandlerError(w, r, test.err)
 				}))
 				request := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil).WithContext(ctx)
 				if encoding != "" {
@@ -179,23 +240,37 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
 
-				want := http.StatusInternalServerError
-				if !test.fault {
-					want = accesslog.StatusClientClosed
+				want, answered, code := http.StatusInternalServerError, http.StatusInternalServerError, apicode.InternalError.V1Name()
+				switch {
+				case test.bound != callLive:
+					want, answered, code = http.StatusServiceUnavailable, http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()
+				case !test.fault:
+					want, answered, code = accesslog.StatusClientClosed, http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()
 				}
 				if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", want)) {
 					t.Errorf("request lines %q, want one with status=%d", lines, want)
 				}
-				if internal := apicode.InternalError.V1Name(); response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+internal+`"`) {
-					t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), internal)
+				if response.Code != answered || !strings.Contains(response.Body.String(), `"code":"`+code+`"`) {
+					t.Errorf("answered %d %q, want %d %s", response.Code, response.Body.String(), answered, code)
 				}
 				closed, failures := handlerErrorLines(logged)
-				if test.fault {
-					if len(failures) != 1 || len(closed) != 0 {
-						t.Errorf("logged %q and %q, want one ERROR line and no closed-request line", failures, closed)
+				warned := boundEndedLines(logged)
+				switch {
+				case test.bound != callLive:
+					if len(failures) != 0 || len(closed) != 0 || len(warned) != 1 || !strings.Contains(warned[0], fmt.Sprintf(" bound=%q", test.bound)) {
+						t.Errorf("logged %q, %q and %q, want no ERROR line, no closed-request line and one WARN line naming %q", failures, closed, warned, test.bound)
 					}
-				} else if len(failures) != 0 || len(closed) != 1 {
-					t.Errorf("logged %q and %q, want no ERROR line and one debug line for a request its client closed", failures, closed)
+					if len(warned) == 1 && strings.Contains(warned[0], "list projects") {
+						t.Errorf("the WARN line carries the error: %s", warned[0])
+					}
+				case test.fault:
+					if len(failures) != 1 || len(closed) != 0 || len(warned) != 0 {
+						t.Errorf("logged %q, %q and %q, want one ERROR line, no closed-request line and no WARN line", failures, closed, warned)
+					}
+				default:
+					if len(failures) != 0 || len(closed) != 1 || len(warned) != 0 {
+						t.Errorf("logged %q, %q and %q, want no ERROR line, one debug line for a request its client closed and no WARN line", failures, closed, warned)
+					}
 				}
 			})
 		}

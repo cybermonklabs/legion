@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -123,6 +124,15 @@ func (r callResult) landed() bool {
 	return r.replayed && r.status/100 == 2 && errorCode(r.body) == contracts.IdempotencyAnswerNotKept
 }
 
+// createStands says the object a keyed create makes is there: the create succeeded (ok), it
+// landed under its key (landed), or Dispatch answered existsCode, the code the create's route
+// refuses an object already there with (PROJECT_EXISTS for a project); "" names no such code. A
+// bare 409 is not enough: under a key it can also be KEY_IN_FLIGHT, a write that has not
+// finished, which callRetryKeyed still answers once its tries run out.
+func (r callResult) createStands(existsCode string) bool {
+	return r.ok() || r.landed() || (existsCode != "" && r.errorCode() == existsCode)
+}
+
 // transient is a failure worth retrying: a transport error or an outage status
 // (httpoutage.Is: a 408, a 429 or a 5xx).
 func (r callResult) transient() bool {
@@ -138,9 +148,12 @@ func (r callResult) arrival() int64 {
 	return r.start
 }
 
-// refusalCodes are the codes the generators count apart from other failed answers.
-// If Dispatch does not return a code, its count stays at 0.
-var refusalCodes = []string{"OVERLOADED", "DATABASE_BUSY", "REQUEST_TIMEOUT", "EDIT_QUEUE_FULL"}
+// refusalCodes are the codes the generators count apart from other failed answers, in the order
+// the tables show them. If Dispatch does not return a code, its count stays at 0.
+var refusalCodes = []string{
+	"OVERLOADED", "DATABASE_BUSY", "REQUEST_TIMEOUT", "EDIT_QUEUE_FULL",
+	"SERVICE_BUSY", "BODY_STALLED", "BODY_TOO_SLOW", "DOC_SERVICE_UNAVAILABLE",
+}
 
 // The classes of a request that got no complete response (connFailureOf), in the order the
 // tables show them.
@@ -368,6 +381,46 @@ func (a *api) callRetryKeyed(ctx context.Context, method, path string, w who, bo
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// findListed GETs path, a route that answers a JSON array of objects, and returns the strings
+// that fields name in the sole element whose field match is the string want when each of fields
+// decodes as a string, nil, nil when no element matches (or that sole element lacks a string
+// field), and an error when more than one element matches want, so an ambiguous list never names
+// an object of another run. A keyed write that landed with no answer to give (callResult.landed)
+// made its object all the same, and its route's own list holds it under a field the write set.
+func (a *api) findListed(ctx context.Context, path, match, want string, fields ...string) ([]string, error) {
+	res := a.callRetry(ctx, "GET", path, who{}, nil)
+	if !res.ok() {
+		return nil, fmt.Errorf("GET %s: %d %s", path, res.status, loopAnswerCode(res))
+	}
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(res.body, &rows); err != nil {
+		return nil, fmt.Errorf("GET %s: %w", path, err)
+	}
+	var matched map[string]json.RawMessage
+	matches := 0
+	for _, row := range rows {
+		var got string
+		if json.Unmarshal(row[match], &got) != nil || got != want {
+			continue
+		}
+		matches++
+		if matches > 1 {
+			return nil, fmt.Errorf("GET %s lists more than one element whose %s is %q", path, match, want)
+		}
+		matched = row
+	}
+	if matches == 0 {
+		return nil, nil
+	}
+	found := make([]string, len(fields))
+	for i, field := range fields {
+		if json.Unmarshal(matched[field], &found[i]) != nil {
+			return nil, nil
+		}
+	}
+	return found, nil
 }
 
 // sessionActor is a write's actor body field for a session id, the form a request body and

@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	crand "crypto/rand"
 	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -75,10 +78,27 @@ func readSeed(path string) (seedFile, error) {
 	return sf, nil
 }
 
-var seedProjects = []struct {
+// seedProject is one project a seed creates, and how many issues it creates in it.
+type seedProject struct {
 	key    string
 	issues int
-}{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
+}
+
+var seedProjects = []seedProject{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
+
+// seedKey is the idempotency key of one write of a seed run: the run's id (seedRun) and the
+// write's own path, the same on every repeat of that write, so Dispatch runs the write once and
+// answers a repeat from the key (api.go callRetryKeyed). callRetry repeats a 5xx, and a write sent
+// with no key that is repeated after it committed is stored twice: Dispatch can refuse a request
+// 503 SERVICE_BUSY in a later transaction after an earlier one has committed. The run id is fresh
+// for each run, so a second seed against the same Dispatch makes writes of its own rather than
+// being answered from the first run's keys. The parts are joined with '.' and never '/', which
+// contracts.IdempotencyKeyPattern does not hold; the longest key, a comment's, is about 50 bytes,
+// well under IdempotencyKeyMax.
+func seedKey(run, path string) string { return run + "." + path }
+
+// seedRun is a fresh id for one seed run, the first part of each of its keys (seedKey).
+func seedRun() string { return "seed." + crand.Text() }
 
 func runSeed(args []string) error {
 	fs := flag.NewFlagSet("seed", flag.ExitOnError)
@@ -107,7 +127,7 @@ func runSeed(args []string) error {
 	if err := checkStack(ctx, ep); err != nil {
 		return err
 	}
-	sf, err := seed(ctx, newAPI(ep.dispatch, ep.token, 64), *comments, *workers)
+	sf, err := seed(ctx, newAPI(ep.dispatch, ep.token, 64), seedProjects, *comments, *workers)
 	if err != nil {
 		return err
 	}
@@ -118,17 +138,21 @@ func runSeed(args []string) error {
 	return os.WriteFile(*out, b, 0o644)
 }
 
-// seed creates the projects, issues and comments, then routes issue i (in key order) to session
-// i. Content is deterministic: each issue's generator is seeded by its project and number, never
-// the clock, so which worker writes it does not change it.
+// seed creates projects (loadgen seed's are seedProjects), their issues and the issues' comments,
+// then routes issue i (in key order) to session i. Content is deterministic: each issue's
+// generator is seeded by its project and number, never the clock, so which worker writes it does
+// not change it. Each create is sent under a key of its own (seedKey), under an id fresh for this
+// call, so a create repeated after an outage is run once; an issue or comment create that landed
+// with no answer to give (callResult.landed) is read back from Dispatch (seedReadBack).
 //
 // The projects are created as seedPerson, who each of them then names as its default assignee;
 // everything else is written as a session, as it has always been.
-func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) {
+func seed(ctx context.Context, a *api, projects []seedProject, comments, workers int) (seedFile, error) {
 	var sf seedFile
-	for _, p := range seedProjects {
-		res := a.callRetry(ctx, "POST", "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": p.key, "name": "Load " + p.key})
-		if !res.ok() && res.status != 409 {
+	run := seedRun()
+	for _, p := range projects {
+		res := a.callRetryKeyed(ctx, "POST", "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": p.key, "name": "Load " + p.key}, seedKey(run, "project."+p.key))
+		if !res.createStands("PROJECT_EXISTS") {
 			return sf, fmt.Errorf("create project %s: %d %s %v", p.key, res.status, trunc(res.body), res.err)
 		}
 		sf.Projects = append(sf.Projects, p.key)
@@ -146,7 +170,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 		g.Go(func() error {
 			sess := fmt.Sprintf("ses-seed-%d", w)
 			for j := range jobs {
-				is, err := seedIssueWith(gctx, a, sess, seedProjects[j.project].key, j.project, j.n, comments)
+				is, err := seedIssueWith(gctx, a, run, sess, projects[j.project].key, j.project, j.n, comments)
 				if err != nil {
 					return err
 				}
@@ -162,7 +186,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	}
 	g.Go(func() error {
 		defer close(jobs)
-		for pi, p := range seedProjects {
+		for pi, p := range projects {
 			for n := range p.issues {
 				select {
 				case jobs <- job{pi, n}:
@@ -201,7 +225,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	return sf, nil
 }
 
-func seedIssueWith(ctx context.Context, a *api, sess, project string, projectIndex, n, comments int) (seedIssue, error) {
+func seedIssueWith(ctx context.Context, a *api, run, sess, project string, projectIndex, n, comments int) (seedIssue, error) {
 	r := rand.New(rand.NewPCG(uint64(projectIndex)<<32|uint64(n), 42))
 	big := n%5 == 0 // 20%: 40-50 KB table-heavy specs
 	size := 4000 + r.IntN(8000)
@@ -210,32 +234,49 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 	}
 	placeholder := fmt.Sprintf("%s-%d", project, n)
 	spec, quotes := specMarkdown(r, placeholder, size, big)
-	res := a.callRetry(ctx, "POST", "/api/v1/issues", who{}, map[string]any{
-		"project": project, "title": fmt.Sprintf("Load issue %s %s", placeholder, sentence(r, 5)),
+	title := fmt.Sprintf("Load issue %s (%s) %s", placeholder, run, sentence(r, 5))
+	res := a.callRetryKeyed(ctx, "POST", "/api/v1/issues", who{}, map[string]any{
+		"project": project, "title": title,
 		"spec": spec, "force": true, "actor": sessionActor(sess),
-	})
-	if !res.ok() {
+	}, seedKey(run, "issue."+placeholder))
+	if !res.createStands("") {
 		return seedIssue{}, fmt.Errorf("create issue %s: %d %s %v", placeholder, res.status, trunc(res.body), res.err)
 	}
 	var created struct {
 		Key               string `json:"key"`
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
-	if err := json.Unmarshal(res.body, &created); err != nil || created.Key == "" || created.PrimaryArtifactID == "" {
+	if res.landed() {
+		found, err := seedReadBack(ctx, a, "create issue "+placeholder+": POST /api/v1/issues", res,
+			"/api/v1/issues?project="+url.QueryEscape(project), "title", title, "key", "primary_artifact_id")
+		if err != nil {
+			return seedIssue{}, err
+		}
+		created.Key, created.PrimaryArtifactID = found[0], found[1]
+	} else if err := json.Unmarshal(res.body, &created); err != nil || created.Key == "" || created.PrimaryArtifactID == "" {
 		return seedIssue{}, fmt.Errorf("decode issue %s: %v %s", placeholder, err, trunc(res.body))
 	}
 	is := seedIssue{Key: created.Key, Project: project, ArtifactID: created.PrimaryArtifactID, SpecName: specName, SpecBytes: len(spec), Quotes: quotes}
+	commentsURL := "/api/v1/issues/" + is.Key + "/comments"
 	for c := range comments {
 		anchored := c%2 == 1
-		payload := map[string]any{"body": fmt.Sprintf("Seed comment %d: %s", c, sentence(r, 25)), "actor": sessionActor(sess)}
+		body := fmt.Sprintf("Seed comment %d (%s): %s", c, run, sentence(r, 25))
+		payload := map[string]any{"body": body, "actor": sessionActor(sess)}
 		if anchored {
 			payload["anchor"] = map[string]any{"artifact": "spec", "quote": quotes[r.IntN(len(quotes))]}
 		}
-		res := a.callRetry(ctx, "POST", "/api/v1/issues/"+is.Key+"/comments", who{}, payload)
+		res := a.callRetryKeyed(ctx, "POST", commentsURL, who{}, payload, seedKey(run, fmt.Sprintf("comment.%s.%d", placeholder, c)))
 		var comment struct {
 			ID string `json:"id"`
 		}
-		if res.ok() {
+		switch {
+		case res.landed():
+			found, err := seedReadBack(ctx, a, fmt.Sprintf("seed comment %d on %s: POST %s", c, is.Key, commentsURL), res, commentsURL, "body", body, "id")
+			if err != nil {
+				return seedIssue{}, err
+			}
+			comment.ID = found[0]
+		case res.ok():
 			_ = json.Unmarshal(res.body, &comment)
 		}
 		if comment.ID == "" {
@@ -248,6 +289,24 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 		}
 	}
 	return is, nil
+}
+
+// seedReadBack reads back what a seed create that landed with no answer to give made
+// (callResult.landed): Dispatch ran it and kept no copy of its answer, so the fields the seed
+// records of it (fields) come from its route's own list at path, in the sole element whose field
+// match holds want. Each create's matched value carries this run's fresh id (seedRun) beside its
+// placeholder or comment index, so an earlier run onto the same project does not share it, and
+// findListed refuses a list with more than one match. The create is there, so a read that fails,
+// finds no such element, or finds more than one stops the seed: it cannot name what it made.
+func seedReadBack(ctx context.Context, a *api, create string, res callResult, path, match, want string, fields ...string) ([]string, error) {
+	found, err := a.findListed(ctx, path, match, want, fields...)
+	if err == nil && (found == nil || slices.Contains(found, "")) {
+		err = fmt.Errorf("GET %s lists no element whose %s is %q, with its %s", path, match, want, strings.Join(fields, " and "))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s landed (%d %s), and what it made was not read back: %w", create, res.status, errorCode(res.body), err)
+	}
+	return found, nil
 }
 
 // --- spec generation -------------------------------------------------------------------------

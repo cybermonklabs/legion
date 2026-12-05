@@ -19,6 +19,13 @@ Every Dispatch setting the server and its subcommands read is a row of one table
 those are where every setting is listed.
 The items below add only what a setting's one line cannot say.
 
+The Go runtime's own variables and those of the libraries Dispatch links are no rows of the table (the doc comment of `setting` in `cmd/dispatch/settings.go` names them), and one of those libraries sets the Go soft memory limit.
+Each start of `envoy-dispatch`, a subcommand's included, first sets that limit to 90% of its container's memory limit (automemlimit, `setGoMemoryLimit` in `cmd/dispatch/main.go`), so the collector works harder as the heap nears it rather than letting garbage pile up until the container is killed.
+A `GOMEMLIMIT` in the environment is used as it is, and the container's limit is not read;
+`AUTOMEMLIMIT=off` turns the setting off, and any other `AUTOMEMLIMIT` replaces the 0.9 ratio.
+Dispatch reads and sets no `GOGC`.
+The start logs one line of it: `dispatch: go memory limit set from the container's` with `container_limit_bytes` and `go_memory_limit_bytes`, or a line saying why no limit was set, or that `GOMEMLIMIT` gave it.
+
 Each item below names a variable, then its purpose.
 
 - `DATABASE_URL`
@@ -172,6 +179,21 @@ Each item below names a variable, then its purpose.
   `DISPATCH_AZURE_CHAT_SCOPE` is configuration because one Azure AI Foundry resource serves two inference families:
   the models inference endpoint (`/models`, an `api-version`, scope `https://cognitiveservices.azure.com/.default`) and the Azure OpenAI endpoint (`/openai/v1`, no `api-version`, scope `https://ai.azure.com/.default`), and which of the two a deployment serves is named by that deployment.
 
+- `DISPATCH_MEMORY_TRACE`
+
+  Path of a file the server writes one line of memory figures to every 50 ms, for telling a pod that is near its memory limit from one the Go runtime is holding comfortably inside it.
+  Each line is `key=value` pairs: the time it was taken;
+  every class `total` is the sum of (`heap_objects`, `heap_unused`, `heap_free`, `heap_released`, `heap_stacks`, `os_stacks`, the `metadata_*` classes, `profiling_buckets` and `other`);
+  `go_memory_limit` and `heap_goal`;
+  `gc_cycles` and `gc_limiter_last_enabled_cycle`, which names the cycle the collector last spent more than half the processor on;
+  `goroutines`;
+  the process's `vmrss`, `rssanon`, `rssfile` and `vmhwm` from `/proc/self/status`, each `-1` where the kernel keeps no such line;
+  and the container's `cgroup_memory_current`.
+  The limit the boot sets bounds `total - heap_released`, so that is the figure to compare with the container's:
+  a `vmrss` past the limit while `total - heap_released` is under it is memory the runtime has handed back that this kernel still counts (gVisor does: it drops a page only where the `madvise(MADV_DONTNEED)` that released it covered 2 MiB or more, and the scavenger releases in smaller pieces).
+  A sample costs two small file reads and one `runtime/metrics` read, and an hour of tracing is some 70,000 lines and 35 MB;
+  unset, nothing is sampled and no file is written.
+
 - `DISPATCH_MAX_LIVE_ROOMS`, `DISPATCH_MAX_DOC_CONNECTIONS`
 
   Each process's own caps on the document rooms it holds in memory and the browser connections to them, so two processes of one deployment hold up to twice each;
@@ -180,7 +202,7 @@ Each item below names a variable, then its purpose.
   the room cap counts the rooms held and the rooms sockets being admitted reserved, each room once, and the connection cap the browsers connected and the sockets being admitted.
   The caps are counts kept as rooms load and unload and as sockets come and go, so admission walks no rooms.
   Boot logs both with the cold reads' cache budget, `dispatch: document rooms' limits` with `max_live_rooms`, `max_doc_connections` and `read_budget_bytes`;
-  that budget is no setting but one sixteenth of the Go memory limit, at least 64 MiB and at most 1 GiB, and 256 MiB when no limit is set.
+  that budget is no setting and does not follow the Go memory limit: it is a fixed 256 MiB in every process.
   `/debug/vars` (Profiling, below) shows how near each cap a running process is.
 
 A project's default repository belongs to the project, and no setting holds it:
@@ -1785,6 +1807,9 @@ What the two processes share, and what each keeps to itself:
 
 - A delivery a process left behind is sent by another.
   A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
+  A send that a bound of the server's ends while its caller waits - its wait for a write slot past 15 seconds, the 45-second write-request bound, a keyed run's ten minutes or the shutdown - is answered `201` with the message as it is stored, rather than a `503` that would have the caller store the message again.
+  An attempt that the bound ended before its frame went out stays pending, and the delivery sweep sends it once it is owed.
+  An attempt whose settle the bound ended, after its frame went out, is settled by the server in the background once it can take its owner's lock, so it records what the send did, and it carries its one receipt even where the session replied in the meantime.
   An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the maintenance loop below, once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
   An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
   When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing.
@@ -3103,7 +3128,7 @@ A close by a release before the withdrawal left its issue's asks open, and a reo
 No migration writes the withdrawals, since the census refuses one that rewrites rows (Pre-deploy census, below);
 code repairs them instead (`api.RepairIssueAsks`).
 Every boot runs a pass, bounded at 30 s, and then every 10 minutes (`api.IssueAskRepairInterval`) one process runs another under the lease `issue-ask-repair`, bounded at 5 minutes, for the life of the process.
-Each issue is repaired in its own transaction holding the issue's row:
+Each issue is repaired in its own transaction holding the issue's row (one still running 45 seconds after it began, `docs.WriteRequestBound`, rolls back, and the next pass repairs that issue):
 a closed issue holding open asks gets them withdrawn exactly as a close withdraws them, attributed to the actor of its latest `issue.closed` (an issue with no such event is logged and skipped), so the asks left open on issues closed before the release are withdrawn naming each issue's earlier closer;
 an open issue holding `withdrawn` asks gets them restored, attributed to the actor of the event that reopened it;
 and a closed issue that holds open asks, or whose documents owe a settlement marked since the last pass (at boot, the last 10 minutes;
@@ -5740,8 +5765,10 @@ The delete of a comment or an issue message whose text a run gave its model ends
 ## Keyed writes
 
 Every `POST` and `PATCH` route, and on `/api/v2` `PUT` and `DELETE` routes too, takes an optional `Idempotency-Key` request header naming the intent behind the write, the same on every retry of it and new for every new one (the IETF `Idempotency-Key` draft; Google AIP-155).
-The dashboard mints one per press and the `dispatch` CLI one per command's write, and both retry under it by one rule (`retriesUnderKey` in `@legion/contracts`):
+The dashboard mints one per press and the `dispatch` CLI one per command's write.
+The CLI retries under it by `retriesUnderKey` in `@legion/contracts`:
 a failed fetch, an attempt silent too long, a 5xx, a 408, a 429 and a `409 KEY_IN_FLIGHT`.
+The dashboard retries by `pageRetriesUnderKey` beside it, the same rule except that it also ends a write refused `503 BODY_TOO_SLOW`, since the page has no deadline of its own and would send without end a body the same link sends no faster.
 No route requires the header: a write without one runs as it always did, unkeyed, so a script or the Legion daemon's outbox keeps working.
 On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already;
 on `/api/v2` they are keyed, so a repeated `PUT` or `DELETE` is answered as its first was, and the routes of the INFRA-979 tree (`/api/v2/delivery/…`, `/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`), which keep their `/api/v1` shape, and the test hooks keep `/api/v1`'s rule.
@@ -5757,7 +5784,9 @@ Its handler runs with the client's cancellation taken off, bounded at ten minute
 one still running past that dies with the process, and the lease handover below takes its key over once its lease lapses.
 While it runs it renews its key's 60 s lease every 20 s, until its ten minutes are up, so a client that gave up and asks again is answered `409 KEY_IN_FLIGHT` for as long as the first run lives, then that run's stored answer;
 only a run whose process died is taken over, once its lease lapses.
-A write Dispatch takes longer to finish than its client waits still lands once.
+A write Dispatch takes longer to finish than its client waits still lands once, within one bound the run keeps:
+its document work, what the write does through the document service, and its waits for owners' locks and its project's document lock before that work still end 45 seconds after its request arrived (`docs.WriteRequestBound`), and a retry's 45 seconds after the retry arrived, since the run keeps its request's start.
+That bound is the caller's, so the work a run hands on as the server's own, or shares with other callers, takes it off where that work starts (`store.WithoutCallerWriteDeadline`), and a broadcast's delivery, a question's answering run, the store of display trees, the finish of a delivery settle that a bound of the server's cut (`finishCutSettle`), an architecture sync, the record of a write's related-item checks, the refresh of a person's lapsed sign-in, the record of a GitHub rate limit and a close's ask sweep wait on bounds of their own alone, the sweep's transaction ending 45 seconds after it begins.
 A repeat while the first still runs is never spooled, so a retried upload is never written to disk while its first attempt runs:
 its body is read off the connection and discarded, hashed on the way, and once it has arrived the key is read again and judged by that digest.
 The first still running is `KEY_IN_FLIGHT`;
@@ -5772,7 +5801,12 @@ Every other answer Dispatch gives before it has read a request's body - `KEY_INV
 A browser that sends a whole upload before it reads the answer (WebKit, Firefox) otherwise met the connection's close as a reset and never saw the answer.
 A body past the limit is answered `413 CAP_EXCEEDED` (the upload routes and the handoff write) or `413 REQUEST_TOO_LARGE` in that answer's place, and the connection closes;
 a `401` is the one early answer that stands, since a caller nobody resolves is refused before any limit is judged.
-Both reads wait at most a minute for a body: one that stops arriving is given its answer with `Connection: close`.
+An early answer's drain waits at most a minute for the rest of a body, counted from when the drain begins.
+The key layer's read of a repeat's body, its spool of a first request's body, the body decoder's read and a handler's read wait, for a caller Dispatch resolves, at most 20 seconds for the body's next bytes and no later than the caller's write-request bound, 45 seconds after the request arrived (`docs.WriteRequestBound`).
+A body that stops arriving, or is still arriving at that bound, is given its answer with `Connection: close`:
+a repeat's answer is `409 KEY_IN_FLIGHT`, what the key said;
+and where a spool, a decoder's or a handler's read was cut, the `400` answered for a body it never had whole becomes `503 BODY_STALLED` for a body that stopped arriving for 20 seconds and `503 BODY_TOO_SLOW` for one still arriving at that bound.
+A caller retries a `BODY_STALLED`, and a `BODY_TOO_SLOW` only over a faster link or in smaller writes.
 An `Expect: 100-continue` request answered early is never asked for its body: Dispatch sends no `100 Continue`, sends the answer and closes the connection.
 
 Each item below names a status and code, then its meaning.
@@ -5820,7 +5854,8 @@ Each item below names a status and code, then its meaning.
 
 - `400 REQUEST_BODY_UNREADABLE`
 
-  The client did not finish sending the body the layer reads before the handler; nothing ran and the key was not claimed, so the same key may be sent again.
+  The body the layer reads before the handler broke off before its end, for a reason other than that read's deadline: nothing ran and the key was not claimed, so the same key may be sent again.
+  For a caller Dispatch resolves, a body that read's idle deadline or its ceiling cut is `503 BODY_STALLED` or `503 BODY_TOO_SLOW` instead (Input errors, below).
 
 A 5xx, a 401, a 408 and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write, which makes that next attempt `409 KEY_COMMITTED` at once.
@@ -5831,6 +5866,9 @@ Neither send route takes a body `idempotency_key` any more.
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (Routes, below).
 A repeat of one that finished answers its `200` from the point, with each entry's `issue`, and the answer's `issue`, as its step's write answered it.
 A repeat that claims the key of one that stopped before it marked the point finished runs only the writes that the point does not hold, and its `changed` lists the point's entries first.
+A `2xx` that a status change answered beside a point with no mark, a call whose finish a bound of the server's ended (`unwritten`), is taken over by its next repeat too, which makes none of the call's writes again: it writes only the comment and the mark, and answers that `2xx` again, its `issue` and its `changed`, so a write made since, such as another writer's event on the issue past the call's `expected_sequence` or a new child that `include_children` would now move, changes neither what it writes nor what it answers.
+The take-over marks the point with that answer (`answered`), so every repeat after it finishes the call the same way, one after a repeat that died or answered a `5xx` before it finished included.
+A `2xx` beside a finished point or with no point is replayed as before.
 
 A delivery a dead process left owed is made whether anyone asks again or not.
 Every write that delivers to sessions claims each attempt before its send and settles it after, on a context its client's cancellation does not reach.
@@ -5844,11 +5882,13 @@ and the first attempt of a keyed send whose process died between committing its 
 An attempt that cannot be sent never takes a place in a send batch.
 A send to one session answers once its own attempt has settled, which keeps a person's sends to one session in the order they pressed them;
 a broadcast answers once its messages are committed, with its deliveries behind the answer.
+A send whose message is stored and that a bound of the server's ends while its caller waits answers the message as it is stored:
+an attempt that the bound ended before its frame went out stays pending, for the delivery sweep to send, and one whose settle the bound ended is settled by the server in the background.
 
 The layer reads a keyed body before its handler runs, spooling at most the route's own limit:
 26 MiB for the upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts`, `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`), 1,576,960 bytes for the handoff write (`POST /api/v1/issues/{key}/handoffs/{phase}`, `POST /api/v2/issues/{key}/handoffs`), 1 MiB for every other.
 A body past it is answered its route's `413` by the layer itself, and the handler does not run.
-A body the client did not finish sending is `400 REQUEST_BODY_UNREADABLE`;
+For a caller Dispatch resolves, a body the spool's idle deadline or its ceiling cut is `503 BODY_STALLED` or `503 BODY_TOO_SLOW`, and a body that broke off in any other way is still `400 REQUEST_BODY_UNREADABLE`;
 one Dispatch cannot spool to its temporary directory is Dispatch's own failure, a 5xx with the key echoed, which the client asks again.
 
 Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID`, the refusal of a caller it could not resolve, or the `413` of a body past its route's limit, each of which it answers before it judges the key and none of which runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
@@ -5936,8 +5976,10 @@ Each item below names a field of the line, then what it holds.
   A handler that panicked before writing is logged as `500`; the client gets a closed connection, not a status.
   A request that its client closed before the answer (a page that navigated away, a search the bar replaced) and that failed for that reason is logged as `499`, nginx's status for it, and no `ERROR` line calls it a server fault; it is still answered the error it met, which reaches the client only where the client half-closed and still reads.
   A client that gave up waiting closes the same way, so a `499` also covers a request the web page abandoned at its 30-second deadline, one a proxy timed out, and one whose commit the close interrupted with its outcome unknown: its `elapsed_ms` tells a slow request (about `30000` for the page) from a page that moved on.
-  A cancel that Dispatch made itself (a handler's own deadline or context) is still a `500` with its `msg="dispatch: API handler failed"` line.
-  A keyed write (`Idempotency-Key`, Keyed writes above) runs to its end whatever its client does, so its line keeps the status the write answered.
+  A cancel that Dispatch made itself (a handler's own deadline or context) is still a `500` with its `msg="dispatch: API handler failed"` line, unless one of the server's own bounds on the call made it: the shutdown, a keyed run's ten minutes, or the 45 seconds a caller's write has from its request's arrival for the owners' locks and its project's document lock it waits for and its document work (`docs.WriteRequestBound`).
+  Such a call is answered `503 DOC_SERVICE_UNAVAILABLE` and logged `503`, with one `WARN` line, `msg="dispatch: API call ended by a bound of the server's"`, whose `bound` names which: `the shutdown`, `the keyed run's limit` or `the whole-write bound`, and `the request's end` for a deadline's error on a request that its client also ended.
+  A keyed write (`Idempotency-Key`, Keyed writes above) runs on whatever its client does, so its line keeps the status the write answered, but its waits for owners' locks and its project's document lock, and its document work, still end 45 seconds after its request arrived (`docs.WriteRequestBound`).
+  The waits and the document work an unkeyed write goes on with once its client has gone, such as the comment a status change writes last on the issue it names, end at the same 45 seconds: that work is still the caller's write.
 
 - `elapsed_ms`
 
@@ -5954,7 +5996,7 @@ Each item below names a field of the line, then what it holds.
   The milliseconds the request spent in database statements made on its own context: each statement from its send to its end, as the store's pgx tracer sees it (`store.requestTimer`).
   A query ends when its rows close, so the time the handler spends reading and scanning its rows is inside its time; a batch runs from its send to the close of its results.
   Statements the request runs side by side each add their own time, so `db_ms` can pass `elapsed_ms`.
-  Work Dispatch runs on a context of its own adds nothing: the listener fetch behind `roster_wait_ms` and its write of the stored copy, the work a request hands to the background (a broadcast's delivery, a question's answering run and the store of display trees, each on a context that masks the request's line, `api.detachedFrom`), and a websocket's heartbeat checks of its caller.
+  Work Dispatch runs on a context of its own adds nothing: the listener fetch behind `roster_wait_ms` and its write of the stored copy, the work a request hands to the background (a broadcast's delivery, a question's answering run, the store of display trees and the finish of a delivery settle that a bound of the server's cut, each on a context that masks the request's line, `api.detachedFrom`), and a websocket's heartbeat checks of its caller.
 
 - `db_calls`
 
@@ -7554,6 +7596,8 @@ Each item below names a path with its method and identity, then its purpose.
     So the stored `last_seq` can be past the answer's, and a client that sends the answer's `last_seq` as `expected_sequence` can get `409 ISSUE_CHANGED`: it reads the issue again before a write that the sequence fences.
     `changed` has one entry `{key, status, parent, previous_last_seq, issue}` for each issue whose status or parent the call changed, the issue itself included, in the order of the writes.
     `status` and `parent` are what the call left, `previous_last_seq` is the issue's `last_seq` as its own write read it under its lock, and `issue` is that issue as its write answered it.
+    A call whose finish, the comment on the issue it names and for a keyed call its recovery point's mark, a bound of the server's ended after every write committed (the 45-second write-request bound on its owner's lock or its document work, its wait for a write slot, a keyed run's ten minutes or the shutdown) is answered `200` with what its writes stored and `unwritten`, each part it did not write: `comment` and, keyed, `recovery_mark`.
+    A repeat under the same key writes both, and an uncut call's answer carries no `unwritten`.
     With `dry_run` the call writes no issue, event or comment, and answers the same shape: each entry holds the status and the parent that the call would leave and the issue's `last_seq` now, and no `issue`.
 
   A keyed call keeps its progress in its request key's recovery point, so a repeat finishes what its first attempt left (Keyed writes, above).
@@ -9111,6 +9155,34 @@ Each item below names a status and code, then its meaning.
   The ids this covers are an ask's, a comment's, a message's, a document's and a document block's;
   an id in a request body (`reply_to`, `ask_id`, `in_reply_to`) and the `artifact=` filters are read whole, since the programs that write them hold the whole id.
 
+- `503 SERVICE_BUSY`
+
+  The request found none of the API's write slots free: at most 48 of the write transactions the serving API's requests open are open at once, of the shared pool's 64 connections, so the other 16 stay free for the reads and for the work that takes a connection without such a transaction, the document rooms' appends among it.
+  The slot is taken at the connection pool itself, the limit's one door: every transaction that may write which a write (a request on any route but a `GET`) or a websocket opens on the pool holds one, whatever code opens it, a close's settlement of its issue's documents among them, and so does every connection a request takes from the pool with `Acquire`, until its release; a request holds one slot at a time.
+  A read-only transaction holds none on any route, since the 16 are kept for the reads, the search's scan among them, which a write's related-item check opens too, and nor does a transaction a `GET`'s handler opens outside the API's `server.begin`.
+  The server's own work takes the limit off its context where it starts, the work a request hands on and the bookkeeping it shares with other callers alike, such as the record of a write's related-item checks, the refresh of a person's lapsed sign-in and the record of a GitHub rate limit, so it holds a slot only for a transaction it opens through the API's `server.begin`, which holds one for every transaction it opens.
+  No transaction of a pass that runs on a server of its own, such as the ask repair or the boot's parent-status fix, holds one of the serving API's slots: its 48 slots are its own.
+  A write (a request on any route but a `GET`) whose caller Dispatch resolves is refused at its entry, before its body is read or anything is opened, when no slot is free;
+  a request whose caller does not resolve takes nothing and is answered its own refusal.
+  A transaction a request opens while every slot is held, a write's or a `GET`'s whose handler opens it through the API's `server.begin`, waits for one at most 15 seconds from the request's arrival (`docs.WriteWaitBound`), and is answered this code past that, unless a deadline of the handler's own ends the wait first, which the handler answers as its own (the reference closure's `503 REFERENCES_TIMEOUT`); a free slot is taken without a wait however long the request has run.
+  A caller's write waits under that bound wherever it runs, its work once its client has gone included, while the server's own work a request hands on, such as a broadcast's delivery or a close's ask sweep, waits for a slot on bounds of its own alone.
+  A caller that closes its request while it waits is answered this code too, and its line reads `499`, as for any request its client closed.
+  Refused at its entry, the request wrote nothing.
+  Refused at one of its transactions, it keeps what its earlier transactions committed: a status change runs each step in a transaction of its own and lists the steps that committed in its refusal's `changed`.
+  A message's send that finds no slot by that bound after its message was stored is answered `201` with the message instead: an attempt that found none before its frame went out stays pending for the delivery sweep to send, and one whose settle found none is settled by the server in the background.
+  The caller sends the request again.
+
+- `503 BODY_STALLED`
+
+  A write's body, from a caller Dispatch resolves, stopped arriving for 20 seconds while the key layer's spool, the body decoder or the route's handler read it, so the read was cut, and this is answered in place of the `400` a read that never had the whole body makes; the connection closes after it.
+  Send the write again with the whole of its body.
+
+- `503 BODY_TOO_SLOW`
+
+  A write's body, from a caller Dispatch resolves, was still arriving at the caller's write-request bound, 45 seconds after its request arrived (`docs.WriteRequestBound`), however steadily, so the read was cut as for `BODY_STALLED`.
+  A body that stops arriving in that bound's last 20 seconds meets the bound first and is answered this code too.
+  Send it over a faster link, or in smaller writes.
+
 ## Document errors
 
 Each item below names a status and code, then its meaning.
@@ -9259,6 +9331,15 @@ Each item below names a status and code, then its meaning.
   Nothing was deleted.
   The message names the latest saved version, says that Dispatch rebuilds only a document whose stored history cannot load, and tells the caller to stop and ask a person what to do with the document;
   it offers no repair.
+
+- `503 DOC_SERVICE_UNAVAILABLE`
+
+  The document service could not serve the call in time: a room or store that could not serve the document, whatever failed it, so a retry once the room is evicted meets the document itself.
+  A call whose own context ended is answered it too - its client gone, the server shutting down, or a keyed write's run past its ten minutes - and so is a caller's write still waiting for an owner's lock or its project's document lock before its document work, or still running its document operations, 45 seconds after its request arrived (`docs.WriteRequestBound`), which ends that wait or those operations there, so the transaction they run in commits nothing; a request that committed an earlier transaction keeps it.
+  A message stored before its send is not refused when one of these bounds ends that send: it is answered `201` with the message as it is stored, and a Retry of a delivery (`POST /api/v1/messages/{id}/deliveries`, `POST /api/v1/comments/{id}/deliveries`) follows the same rule - one ended before its attempt commits stores nothing and is answered this code, while one ended after its attempt commits is answered `201` with the stored attempt.
+  Either way, an attempt that the bound ended before its frame went out stays pending, and the delivery sweep sends it once it is owed, while one whose settle the bound ended is settled by the server in the background once it can take its owner's lock.
+  None of these is a fault of the server's, which `500 INTERNAL` would name.
+  The call is sent again, never rebuilt.
 
 ## Comment errors
 

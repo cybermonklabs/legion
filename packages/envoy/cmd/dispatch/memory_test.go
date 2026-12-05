@@ -33,8 +33,8 @@ const (
 	requestMemoryBound    = 256 << 20
 	concurrentMemoryBound = 512 << 20
 	documentCap           = 1 << 20
-	// documentReadBudgetForTest mirrors docs.documentReadBudget, the cold reads' cache budget of a
-	// process with no Go memory limit, which the server this test starts runs under and reports
+	// documentReadBudgetForTest mirrors docs.documentReadBudget, the cold reads' cache budget, a
+	// fixed 256 MiB in every process, which the server this test starts runs under and reports
 	// (TestColdReadCacheEvictionPlateaus reads it back). The cache's test hook supplies each
 	// entry's real accounting weight, so this process can build two complete cache fills.
 	documentReadBudgetForTest = 256 << 20
@@ -906,6 +906,9 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 				if err != nil {
 					t.Fatalf("encode the suggestion: %v", err)
 				}
+				// A pass of the writer's own that indexes a document of the issue holds the issue's
+				// owner lock, which this suggestion would otherwise wait on.
+				memory.waitForBlockIndex(t)
 				answer := writer.send(t, http.MethodPost, "/api/v1/issues/"+memory.issue+"/comments", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
 				if answer.status == http.StatusCreated && taken < 8 {
 					taken++

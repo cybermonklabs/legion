@@ -451,3 +451,15 @@ func countDocumentRender(markdown string) {
 func (s *Service) RoomCapsForTest() (rooms, connections int) {
 	return s.roomCap, s.connectionCap
 }
+
+// CallerRequestSinceForTest marks ctx as the context of an HTTP caller's request that began ago,
+// as WithCallerRequest marks one that begins now, so a test - this package's or api's - can run a
+// request's transaction past the server's bound on its waits or on its whole write
+// (WriteWaitBound, BoundWriteWait, WriteRequestBound), which are measured from that mark, without
+// waiting the bound out in real time: the rule under test is the arithmetic, and a request that
+// began the bound ago has none of it left. The owner locks its write waits for are marked from
+// the same start (markCallerRequest), so the bound ends them at the instant it ends its document
+// work.
+func CallerRequestSinceForTest(ctx context.Context, ago time.Duration) context.Context {
+	return markCallerRequest(ctx, time.Now().Add(-ago))
+}

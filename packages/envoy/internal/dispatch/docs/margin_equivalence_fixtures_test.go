@@ -204,7 +204,7 @@ type seedAnchor struct {
 	suggestion bool
 }
 
-// record is the anchor's margin record as the seed holds it (commentMarkRecord).
+// record is the anchor's margin record as the seed holds it (CommentMarkRecord).
 func (a seedAnchor) record() MarkRecord {
 	record := MarkRecord{
 		Kind:      "comment",

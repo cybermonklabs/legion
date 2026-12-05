@@ -173,6 +173,7 @@ var (
 	AuthorSessionOrProjectConflict     = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest)
 	AuthorSessionOrProjectRequired     = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
 	BlockedByInput                     = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
+	BodyStalled                        = both("BODY_STALLED", http.StatusServiceUnavailable)
 	BroadcastEmpty                     = both("BROADCAST_EMPTY", http.StatusBadRequest)
 	BroadcastInput                     = both("BROADCAST_INPUT", http.StatusBadRequest)
 	BroadcastNotFound                  = both("BROADCAST_NOT_FOUND", http.StatusNotFound)
@@ -404,6 +405,7 @@ var (
 	SearchCoverageTimeout          = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy                     = both("SEARCH_BUSY", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	ServiceBusy                    = both("SERVICE_BUSY", http.StatusServiceUnavailable)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
 	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
 	SessionGroupNameIsSessionTitle = both("SESSION_GROUP_NAME_IS_SESSION_TITLE", http.StatusConflict)
@@ -482,6 +484,9 @@ var (
 	IDAmbiguous    = both(contracts.IDAmbiguous, http.StatusConflict)
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
+	// BodyTooSlow is a write whose body was still arriving at its caller's write-request bound
+	// (deadlinedBody): the page ends its write on this code (pageRetriesUnderKey).
+	BodyTooSlow = both(contracts.DispatchBodyTooSlow, http.StatusServiceUnavailable)
 	// ReadOnlyToken is a read-only token's call of a route outside the read class
 	// (refuseLimitedToken).
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)

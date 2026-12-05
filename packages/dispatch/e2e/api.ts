@@ -245,6 +245,44 @@ export async function userHeaders(
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
+/** How many of this process's harness calls that are not a `GET` may be in flight at once, half
+ *  of the server's write limit. The server refuses a route that is not a GET 503 SERVICE_BUSY at
+ *  its entry when none of its 48 write slots is free (`apiWriteLimit`,
+ *  packages/envoy/internal/dispatch/api/write_limit.go). Every run of more than one worker gives
+ *  each worker a stack of its own (e2e/global-setup.ts, and `refuseStackConflicts` in
+ *  e2e/harness-ports.ts, which also refuses a deployed run of more than one worker), so this
+ *  worker's harness calls are the only ones its server takes, and the other 24 slots are left to
+ *  the row's own pages and live sockets, which write beside the harness. It is a bound and not a
+ *  retry: a write sent with no `Idempotency-Key` that a later transaction of its request refused
+ *  SERVICE_BUSY can follow one that committed, so a retry could store it twice. A write takes its
+ *  place before its fetch and gives it back once its answer is read or the call has failed
+ *  (`heldToWriteBound`); a `GET` takes none. */
+export const harnessWriteBound = 24;
+
+/** The places of `harnessWriteBound` that writes hold now, and the writes waiting for one, oldest
+ *  first. A place a write gives back goes straight to the oldest waiting, so none is overtaken. */
+let writePlacesHeld = 0;
+const writesWaiting: (() => void)[] = [];
+
+/** Runs `write` once it holds a place of `harnessWriteBound`, and gives the place back once
+ *  `write` has settled, its answer read or its failure thrown. */
+async function heldToWriteBound<T>(write: () => Promise<T>): Promise<T> {
+  if (writePlacesHeld < harnessWriteBound) {
+    writePlacesHeld += 1;
+  } else {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    writesWaiting.push(resolve);
+    await promise;
+  }
+  try {
+    return await write();
+  } finally {
+    const next = writesWaiting.shift();
+    if (next === undefined) writePlacesHeld -= 1;
+    else next();
+  }
+}
+
 async function request<T>(
   path: string,
   method: string,
@@ -271,17 +309,20 @@ async function request<T>(
   if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
   if (options.headers !== undefined) Object.assign(headers, options.headers);
 
-  const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
-    body: payload === undefined ? undefined : JSON.stringify(payload),
-    headers,
-    method,
-  });
+  const exchange = async (): Promise<T> => {
+    const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+      headers,
+      method,
+    });
 
-  if (!response.ok) {
-    throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
-  }
+    if (!response.ok) {
+      throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
+    }
 
-  return (response.status === 204 ? undefined : await response.json()) as T;
+    return (response.status === 204 ? undefined : await response.json()) as T;
+  };
+  return method === "GET" ? exchange() : heldToWriteBound(exchange);
 }
 
 // Every wrapper below names its route's own path pattern, and reads that route's path
@@ -720,7 +761,8 @@ interface FileUpload {
 
 /** Posts `input` to the route `pattern` names, as `login`, as the multipart form the dashboard
  *  sends a file in. The route's path parameters and its answer are the generated document's, as
- *  `post`'s are; `request` sends JSON alone, so the form goes out as its own fetch. */
+ *  `post`'s are; `request` sends JSON alone, so the form goes out as its own fetch, held to
+ *  `harnessWriteBound` as `request`'s writes are. */
 async function postFile<P extends PathsOf<"post">>(
   pattern: P,
   params: PathParams<Op<P, "post">> & object,
@@ -731,16 +773,19 @@ async function postFile<P extends PathsOf<"post">>(
   const form = new FormData();
   form.append("name", input.name);
   form.append("file", new Blob([input.bytes], { type: input.contentType }), input.name);
-  const response = await fetch(new URL(address, baseUrl), {
-    body: form,
-    headers: await userHeaders(login),
-    method: "POST",
+  const headers = await userHeaders(login);
+  return heldToWriteBound(async () => {
+    const response = await fetch(new URL(address, baseUrl), {
+      body: form,
+      headers,
+      method: "POST",
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(`upload ${input.name} to ${address} failed: ${response.status} ${text}`);
+    }
+    return (await response.json()) as Result<P, "post">;
   });
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`upload ${input.name} to ${address} failed: ${response.status} ${text}`);
-  }
-  return (await response.json()) as Result<P, "post">;
 }
 
 /** Uploads bytes as an issue artifact through the multipart form the file picker posts. The JSON

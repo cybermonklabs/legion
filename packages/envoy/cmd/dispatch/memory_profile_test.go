@@ -158,6 +158,9 @@ func TestProfileTheColdEditOfTheHeaviestDocuments(t *testing.T) {
 		if len(only) > 0 && !only[document.name] {
 			continue
 		}
+		// The writer indexes the document it stored before this one in a pass of its own, under
+		// the issue's owner lock, which this upload would otherwise wait on.
+		memory.waitForBlockIndex(t)
 		upload := writer.upload(t, "json", memory.issue, document.markdown)
 		if upload.status != http.StatusCreated {
 			t.Logf("%s: upload answered %d %.300s; not profiled", document.name, upload.status, upload.body)

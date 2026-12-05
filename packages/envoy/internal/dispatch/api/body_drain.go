@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,35 +25,68 @@ import (
 // first request still running, and judges the repeat once that body has arrived
 // (answerDrainedRepeat).
 
-// bodyDrainLimit is the longest a drain waits for the rest of a request's body, counted from when
-// the drain begins: a minute carries a whole upload (routeBody) over a link of 450 KB/s or
-// more. A body still arriving then is not waited for: its answer goes out as it stood, and the
-// connection closes after it, so a client that stopped sending does not hold its request open - nor
-// whatever the layer that answered it holds - for as long as it cares to.
+// bodyDrainLimit is the longest the server reads one request's body for: a drain waits for the
+// rest of a body for at most this, counted from when the drain begins (readFor), and a handler's
+// read of a body is cut this long after its first read at the latest, however steadily the body is
+// still arriving, and at the caller's write-request bound where that comes first, as it does for
+// every request the route table serves (deadlinedBody's ceiling). That minute carries a whole
+// upload (routeBody) over a link of 450 KB/s or more during a drain; see deadlinedBody for a
+// handler's read under the write-request bound. A body still arriving at its bound is not waited
+// for: a drain's answer goes out as it stood, a handler's cut read is answered BODY_TOO_SLOW, and
+// the connection closes after either, so a client that stopped sending does not hold its request
+// open - nor whatever the layer that answered it holds - for as long as it cares to.
 const bodyDrainLimit = time.Minute
 
-// readFor bounds a drain of the body of the request w answers to bodyDrainLimit past the drain's
-// clock (Deps.BodyDrainClock) as the drain begins, a read deadline on its connection
-// (http.ResponseController.SetReadDeadline), past which a read fails and the drain ends; it
-// answers what lifts the bound, which the drain calls only once the body has reached its end.
-// Lifted, the connection has no read deadline, which is what it has between requests on this
-// server, whose http.Server sets no ReadTimeout (cmd/dispatch): a deadline left in place there
-// would end the read net/http keeps on an idle connection once the body has ended, and cancel the
-// request's context under its answer. A drain that ends short of the body's end - its read failed,
-// or the body ran past the route's limit - leaves the deadline in place, since net/http reads on
-// after the answer itself: it discards up to 256 KiB more of a body whose Content-Length leaves
-// that little unread before it writes the answer's header, and again when it closes the body once
-// the handler returns. With the deadline those reads end where the drain's did and the connection
-// closes; lifted, a client that stopped sending would hold the connection open after its answer,
-// and withhold the answer itself where its body ran past the limit. A writer with no connection of
-// its own (a test's recorder) bounds nothing.
+// bodyClock is the clock a read of a request's body reads its deadlines from, the drain's
+// (readFor) and a handler's (deadlinedBody) alike: Deps.BodyDrainClock, and clock.Real() where a
+// deployment leaves that nil. The connection judges each deadline on the wall clock.
+func (s *server) bodyClock() clock.Clock {
+	return cmp.Or[clock.Clock](s.deps.BodyDrainClock, clock.Real())
+}
+
+// readDeadline is the read deadline of the connection a request arrived over
+// (http.ResponseController.SetReadDeadline), which is the only bound a read of its body has: this
+// server's http.Server sets no ReadTimeout (cmd/dispatch), deliberately, because its event stream
+// is long-lived. A writer with no connection of its own (a test's recorder) takes no deadline,
+// which set reports, and such a request's reads are bounded by nothing. The drain holds one
+// (readFor) and so does the body a handler reads (deadlinedBody), which resets it as the body
+// arrives.
+type readDeadline struct {
+	controller *http.ResponseController
+}
+
+func newReadDeadline(w http.ResponseWriter) readDeadline {
+	return readDeadline{controller: http.NewResponseController(w)}
+}
+
+// set bounds the reads that follow at at, and reports whether the connection took the bound.
+func (d readDeadline) set(at time.Time) bool {
+	return d.controller.SetReadDeadline(at) == nil
+}
+
+// lift leaves the connection with no read deadline, which is what it has between requests: a
+// deadline left there would end the read net/http keeps on an idle connection once the body has
+// ended, and cancel the request's context under its answer.
+func (d readDeadline) lift() {
+	_ = d.controller.SetReadDeadline(time.Time{})
+}
+
+// readFor bounds a drain of the body of the request w answers to bodyDrainLimit past the body's
+// clock (bodyClock) as the drain begins, past which a read fails and the drain ends; it answers
+// what lifts the bound, which the drain calls only once the body has reached its end. A drain
+// that ends short of the body's end - its read failed, or the body ran past the route's limit -
+// leaves the deadline in place, since net/http reads on after the answer itself: it discards up to
+// 256 KiB more of a body whose Content-Length leaves that little unread before it writes the
+// answer's header, and again when it closes the body once the handler returns. With the deadline
+// those reads end where the drain's did and the connection closes; lifted, a client that stopped
+// sending would hold the connection open after its answer, and withhold the answer itself where
+// its body ran past the limit.
 func (s *server) readFor(w http.ResponseWriter) (lift func()) {
-	controller := http.NewResponseController(w)
-	drains := cmp.Or[clock.Clock](s.deps.BodyDrainClock, clock.Real())
-	if err := controller.SetReadDeadline(drains.Now().Add(bodyDrainLimit)); err != nil {
+	deadline := newReadDeadline(w)
+	if !deadline.set(s.bodyClock().Now().Add(bodyDrainLimit)) {
 		return func() {}
 	}
-	return func() { _ = controller.SetReadDeadline(time.Time{}) }
+	return deadline.lift
 }
 
 // expectsContinue reports whether r's client asked to be told to continue before it sends its body
@@ -71,10 +105,10 @@ var (
 )
 
 // versionHeaders are the headers a /api/v1 answer carries whichever layer writes it, and that the
-// drain keeps on the 413 it writes in place of a layer's answer: Deprecation, and Sunset while the
-// end is ahead, which the router sets before any route runs (routes/router.go, endAPIV1), and the
-// Link to the successor, which linkSuccessor sets again when the 413's status is written (R3.1,
-// R3.4 of dispatch://INFRA-4071/spec). A /api/v2 answer carries none of them.
+// drain keeps on an answer it puts in place of a layer's (keepOnlyEveryAnswersHeaders):
+// Deprecation, and Sunset while the end is ahead, which the router sets before any route runs
+// (routes/router.go, endAPIV1), and the Link to the successor, which linkSuccessor sets again when
+// the replacement's status is written. A /api/v2 answer carries none of them.
 var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 
 // drainBeforeAnswer serves a route whose requests carry a body - every route but a GET - so that
@@ -133,8 +167,43 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// keepOnlyEveryAnswersHeaders deletes from header, the header of an answer a handler began and a
+// writer is replacing, every header but the ones every answer of this server carries:
+// X-Content-Type-Options: nosniff and Vary: Accept-Encoding (compressAnswers), and Vary:
+// Dispatch-Trees (varyOnDisplayTrees), which those layers set before any handler runs, and the
+// headers of the version the answer is in (versionHeaders). The replaced answer's own headers go -
+// its media type, its Idempotency-Key, its Retry-After - because they describe an answer the
+// caller is not given. The kept ones describe the replacement as much as what it replaces, and
+// Vary keeps every value it holds. The drain calls it for every answer it puts in place of the one
+// a handler began (drainingWriter.replace).
+func keepOnlyEveryAnswersHeaders(header http.Header) {
+	for name := range header {
+		if name != "Vary" && name != "X-Content-Type-Options" && !slices.Contains(versionHeaders[:], name) {
+			delete(header, name)
+		}
+	}
+}
+
 // drainingWriter is the answer's writer: its first header, write or flush drains the body first
-// (drainBeforeAnswer).
+// (drainBeforeAnswer), and answers a body that a deadline cut (deadlinedBody) with the refusal
+// naming that deadline.
+//
+// The cut's refusal stands in place of the 400 the request is otherwise answered: a decode that
+// meets the cut answers 400 INVALID_JSON and the multipart parser 400 ARTIFACT_INPUT, each blaming
+// the caller's input for bytes the server stopped reading, and neither leaving the caller anything
+// to act on. The refusal is a 503, which the caller retries, as it retries every other refusal the
+// pod makes of a write it could not take. A 400 is the only answer the cut makes untrue, so it is
+// the only one replaced. Every other answer was reached for a reason of its own and stands,
+// whatever became of the body: the 401 of a session that lapsed under the write, which a page
+// reads as the cue to sign in again (the limit's replacement spares it too); the 409 the keyed
+// layer answers a repeat whose first request still holds its key, which it judges whether or not
+// the repeat's body ever arrives (answerDrainedRepeat); and the 413 this writer puts in place of
+// any answer to a body past its route's limit.
+//
+// The cut is answered by this writer rather than by a second one around it. A second writer would
+// forward every byte of the handler's answer as this one does, and CodeQL reads each such forward
+// as go/reflected-xss: a false positive, as its alert on this writer's own forward is. One writer
+// leaves one forward.
 type drainingWriter struct {
 	http.ResponseWriter
 	version       apiVersion
@@ -145,18 +214,29 @@ type drainingWriter struct {
 	readFor       func(http.ResponseWriter) (lift func())
 	begun         bool
 	replaced      bool
+	// deadlined is the body as the handler reads it, under the deadline the write limit put on it
+	// (holdWriteLimit), whose cut this writer answers; nil where that layer put none.
+	deadlined *deadlinedBody
 }
 
-// begin drains what is left of the body, once, before the first byte of the answer, whose status
-// is status. A read that fails - the drain's time up, the client gone, a connection that broke -
-// leaves the answer to be written as it was, and the connection to close after it, the rest of the
-// body unread. Only a body that ended lifts the drain's deadline (readFor); one that failed or ran
-// past the limit keeps it for net/http's own reads after the answer.
+// begin answers, once, before the first byte of the answer the handler began, whose status is
+// status. A body a deadline cut, answered 400, is answered with the cut's refusal instead, and
+// nothing more of it is read: the cut ended it. Any other body begin drains first. A read that
+// fails - the drain's time up, the client gone, a connection that broke - leaves the answer to be
+// written as it was, and the connection to close after it, the rest of the body unread. Only a
+// body that ended lifts the drain's deadline (readFor); one that failed or ran past the limit
+// keeps it for net/http's own reads after the answer.
 func (w *drainingWriter) begin(status int) {
 	if w.begun {
 		return
 	}
 	w.begun = true
+	if w.deadlined != nil && status == http.StatusBadRequest {
+		if cut := w.deadlined.cutBy(); cut != nil {
+			w.replace(cut)
+			return
+		}
+	}
 	body := w.body
 	if body.ended || body.read > w.limit || (w.askedContinue && !body.touched) {
 		return
@@ -174,20 +254,16 @@ func (w *drainingWriter) begin(status int) {
 	case status == http.StatusUnauthorized:
 		return
 	}
-	// The body runs past the limit: the answer is the limit's, which carries none of the headers
-	// the layer that answered set, but those of the version it answers in (versionHeaders).
-	header := w.ResponseWriter.Header()
-	var kept [len(versionHeaders)][]string
-	for index, name := range versionHeaders {
-		kept[index] = header[name]
-	}
-	clear(header)
-	for index, name := range versionHeaders {
-		if kept[index] != nil {
-			header[name] = kept[index]
-		}
-	}
-	writeVersionedError(w.ResponseWriter, w.version, w.tooLarge.code, 0, w.tooLarge.message)
+	// The body runs past the limit: the answer is the limit's.
+	w.replace(w.tooLarge)
+}
+
+// replace answers refusal in the version the route serves, in place of the answer the handler
+// began, with the headers every answer carries and none of the handler's own
+// (keepOnlyEveryAnswersHeaders).
+func (w *drainingWriter) replace(refusal *apiError) {
+	keepOnlyEveryAnswersHeaders(w.ResponseWriter.Header())
+	writeVersionedError(w.ResponseWriter, w.version, refusal.code, 0, refusal.message)
 	w.replaced = true
 }
 

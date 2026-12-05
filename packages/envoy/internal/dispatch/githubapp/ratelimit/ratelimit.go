@@ -107,7 +107,10 @@ func (s *Store) Get(ctx context.Context, scope string) (limit Limit, found bool,
 // request makes is: a request whose GitHub call meets a limit is one, and the transaction's
 // commit step marks that request's Idempotency-Key committed with the write.
 func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) error {
-	tx, err := s.pool.Begin(ctx)
+	// The record is the server's own bookkeeping, so its begin takes the caller's mark and write
+	// limiter off (store.WithoutCallerWriteDeadline) and holds no slot of the caller's write limit.
+	// The commit step stays on (store.WithBeforeCommit): a keyed request's key is marked with it.
+	tx, err := s.pool.Begin(store.WithoutCallerWriteDeadline(ctx))
 	if err != nil {
 		return fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}

@@ -4,7 +4,13 @@ import {
   IDEMPOTENCY_KEY_IN_FLIGHT,
   retriesUnderKey,
 } from "./dispatch-api-constants";
-import { IDEMPOTENCY_KEY_REUSED } from "./dispatch-api-limits";
+import {
+  DISPATCH_BODY_TOO_SLOW,
+  IDEMPOTENCY_KEY_REUSED,
+  pageRetriesUnderKey,
+  statusChangeHasUnwritten,
+  unwrittenPartsText,
+} from "./dispatch-api-limits";
 import { mayHaveReachedServer, outage, retryAfterMs } from "./http-status";
 
 /** Every status from 100 to 599. */
@@ -48,6 +54,27 @@ test("retriesUnderKey reads every status from 100 to 599 as outage does, but a 4
   expect(parts).toEqual([`409 ${IDEMPOTENCY_KEY_IN_FLIGHT}`]);
 });
 
+// The page asks again after exactly what the `dispatch` command asks again after, but for a
+// `503 BODY_TOO_SLOW`, which ends the page's write: so that answer under that code is the one
+// place, at any status and any code, where the two rules part, and there the page's reads false.
+test("pageRetriesUnderKey reads every status from 100 to 599 as retriesUnderKey does, but a 503 BODY_TOO_SLOW", () => {
+  const codes = [
+    undefined,
+    DISPATCH_BODY_TOO_SLOW,
+    "BODY_STALLED",
+    IDEMPOTENCY_KEY_IN_FLIGHT,
+    IDEMPOTENCY_KEY_COMMITTED,
+    "UNAVAILABLE",
+  ];
+  const parts = STATUSES.flatMap((status) =>
+    codes
+      .filter((code) => pageRetriesUnderKey(status, code) !== retriesUnderKey(status, code))
+      .map((code) => `${status} ${code}`)
+  );
+  expect(parts).toEqual([`503 ${DISPATCH_BODY_TOO_SLOW}`]);
+  expect(pageRetriesUnderKey(503, DISPATCH_BODY_TOO_SLOW)).toBe(false);
+});
+
 // `Retry-After` is delay-seconds or an HTTP-date (RFC 9110 section 10.2.3); anything else, or no
 // header, asks for no wait.
 test("Retry-After is read as delay-seconds or as the time left until its date", () => {
@@ -61,4 +88,29 @@ test("Retry-After is read as delay-seconds or as the time left until its date", 
   expect(asked("soon")).toBe(0);
   expect(asked("-5")).toBe(0);
   expect(asked()).toBe(0);
+});
+
+// `statusChangeHasUnwritten` triggers one repeat under the same key when Dispatch's 2xx answer
+// names any unwritten finish part, and `unwrittenPartsText` names each part in plain words.
+test("statusChangeHasUnwritten reads only an object whose unwritten list is non-empty", () => {
+  expect(statusChangeHasUnwritten({ unwritten: ["comment"] })).toBe(true);
+  expect(statusChangeHasUnwritten({ unwritten: ["comment", "recovery_mark"] })).toBe(true);
+  expect(statusChangeHasUnwritten({ unwritten: [] })).toBe(false);
+  expect(statusChangeHasUnwritten({ unwritten: undefined })).toBe(false);
+  expect(statusChangeHasUnwritten({})).toBe(false);
+  expect(statusChangeHasUnwritten(null)).toBe(false);
+  expect(statusChangeHasUnwritten(undefined)).toBe(false);
+  expect(statusChangeHasUnwritten("unwritten")).toBe(false);
+});
+
+test("unwrittenPartsText names each unwritten finish part in plain words", () => {
+  expect(unwrittenPartsText("CORE-2", undefined)).toBeUndefined();
+  expect(unwrittenPartsText("CORE-2", [])).toBeUndefined();
+  expect(unwrittenPartsText("CORE-2", ["comment"])).toBe(
+    "post its comment on CORE-2 that lists the issues the change moved"
+  );
+  expect(unwrittenPartsText("CORE-2", ["recovery_mark"])).toBe("record that the change finished");
+  expect(unwrittenPartsText("CORE-2", ["comment", "recovery_mark"])).toBe(
+    "post its comment on CORE-2 that lists the issues the change moved or record that the change finished"
+  );
 });

@@ -97,11 +97,13 @@ import (
 //     made in its own transaction - the ids of its events and of the asks it withdrew to the head
 //     on the key's row, and its entry, with its issue as the step answered it, and what a step of
 //     an option changed, as a row of request_key_steps - and once the last step has run the write
-//     marks the point finished, with the answer's issue. A repeat that finds the point finished, or
-//     beside a stored success, is answered from it by the route's keyedReplay. A repeat that finds
-//     no answer and no mark, its holder gone, takes the key over as a new attempt, whatever the
-//     holder committed, and that attempt runs only the steps the point does not hold
-//     (keyedRoute.resumes). A stored answer that is not a success is replayed as it was stored.
+//     marks the point finished, with the answer's issue. A repeat that finds the point finished
+//     is answered from it by the route's keyedReplay. A repeat that finds no answer and no mark,
+//     its holder gone, or a success beside a point with no mark - a call whose finish a bound of
+//     the server's ended after its steps committed - takes the key over as a new attempt,
+//     whatever the holder committed, and that attempt runs only the steps the point does not hold
+//     and finishes the call (keyedRoute.resumes). A success beside no point, and a stored answer
+//     that is not a success, are replayed as they were stored.
 //     Every reader of a point reads it with the steps' entries and their moves (recoveryPointRead).
 //   - Every answer to a keyed request the layer judged carries the key back in the Idempotency-Key
 //     response header, a 5xx included: an earlier Dispatch ignores the header and answers without
@@ -364,9 +366,9 @@ type requestKeyClaimKey struct{}
 // them (broker_token.go).
 type resolvedCallerKey struct{}
 
-// resolvedCaller is that decision. err is the refusal where the credential did not resolve,
-// which only a decision made before the request's own layers carries: a caller refused once is
-// told why rather than told its spent proof did not verify.
+// resolvedCaller is that decision. err is the refusal where the credential did not resolve, which
+// the decision carries as it carries a caller: a caller refused once is told why rather than told
+// its spent proof did not verify, and is not looked up again (holdWriteLimit, withResolvedCaller).
 type resolvedCaller struct {
 	actor model.Actor
 	human bool
@@ -411,6 +413,16 @@ func readOnlyCredential(ctx context.Context) *model.Credential {
 // died is taken over, once its lease lapses. A handler cut off with its client would roll its
 // transactions back and leave the next attempt to start again from nothing, so a write that takes
 // the server longer than the client waits could never land.
+//
+// One bound of the request's own still holds the run: the owner locks and the project documents'
+// lock its write waits for and its document work, what Docs.Join runs, end at
+// docs.WriteRequestBound, 45 s after the request arrived, and a retry's 45 s after the retry
+// arrived. The run is the caller's write, so its context keeps the request's mark
+// (docs.WithCallerRequest, which carries the caller's write deadline,
+// store.WithCallerWriteDeadline), and the store and docs bound it as they bound any caller's write,
+// whatever its keyedHandlerLimit deadline. Work the run hands on as the server's own takes the mark
+// off where it starts (store.WithoutCallerWriteDeadline): a delivery (detachedFrom) and a close's
+// ask sweep (sweepClosedIssueAsksTx).
 func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := patternWildcards(pattern)
@@ -934,7 +946,7 @@ const (
 	keyReused
 	// keyRecovered is a write that committed a recovery point its route replays, answered or
 	// abandoned by its holder: answered by the route's keyedReplay. On a route that resumes, it
-	// is a point beside a stored success, or a point that carries the mark with its holder gone.
+	// is a point that carries the mark, beside a stored success or with its holder gone.
 	keyRecovered
 	// keyAnswered is a key that holds its first answer: status is set.
 	keyAnswered
@@ -945,7 +957,10 @@ const (
 	keyCommitted
 	// keyAbandoned is a key whose holder is gone with nothing committed: taken over. On a route
 	// that resumes, it is a key whose holder is gone with no answer and no mark, whatever the
-	// holder committed: taken over as a new attempt, which runs what the point does not hold.
+	// holder committed, or one that answered a success beside a point with no mark: taken over as
+	// a new attempt, which finishes the call. It runs what the point does not hold first, unless
+	// the point carries the mark that an attempt answered the call (pointAnswered), which the
+	// take-over of such a success writes: then it plans no step and answers that success again.
 	keyAbandoned
 )
 
@@ -973,17 +988,31 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 }
 
 // resumedState is state on a route that resumes (keyedRoute.resumes), whose write is made of steps
-// that each commit. A success beside a recovery point is answered from the point, and any other
-// stored answer, a refusal midway among them, as it was stored: a refusal hands a keyedReplay
-// nothing (storedSuccess). A holder still inside its lease is in flight. A holder gone after its
-// point's mark, which follows the last step, is answered from the point too. A holder gone with no
-// answer and no mark, whatever it committed, leaves its key to be taken over: the new attempt runs
-// the steps the point does not hold, since each step decides its write under its own lock and no
-// step's write is made twice.
+// that each commit. A success beside a recovery point that carries the mark is answered from the
+// point, and any other stored answer, a refusal midway among them, as it was stored: a refusal
+// hands a keyedReplay nothing (storedSuccess). A success beside a point with no mark is a call
+// whose finish a bound of the server's ended after its steps committed, answered with what they
+// stored and with the comment and the mark it did not write named (statusChangeRun.answer): its
+// key is taken over, and the take-over marks the point answered (pointAnswered). From then on
+// each attempt writes only those two and answers that success again, with its issue and the
+// entries the point holds: the attempt that took the success over, and any attempt that takes the
+// key over after it, from a holder that died or answered a 5xx. None plans a step again, since
+// every step that success named committed: a write another writer made since, an event on the
+// named issue past the call's expected_sequence or an issue the call's options would reach now,
+// neither stores a refusal over the success nor makes a repeat write a step the success did not
+// name. A success beside no point is replayed as it was stored. A holder still inside its lease is
+// in flight. A holder gone after its point's mark, which follows the last step, is answered from
+// the point too. A holder gone with no answer and no mark, whatever it committed, leaves its key
+// to be taken over: the new attempt runs the steps the point does not hold, where the point is not
+// marked answered (above), since each step decides its write under its own lock and no step's
+// write is made twice.
 func (held heldRequestKey) resumedState() keyState {
+	success := held.status != nil && *held.status >= 200 && *held.status <= 299
 	switch {
-	case held.status != nil && held.recovery != nil && *held.status >= 200 && *held.status <= 299:
+	case success && held.recovery != nil && held.finished:
 		return keyRecovered
+	case success && held.recovery != nil:
+		return keyAbandoned
 	case held.status != nil:
 		return keyAnswered
 	case !held.lapsed:
@@ -1106,18 +1135,25 @@ func (s *server) claimRequestKey(
 			continue
 		}
 		// The holder's lease lapsed with nothing committed: its process died before its write did,
-		// so this attempt takes the key over and runs the request. On a route that resumes, the
-		// holder's lease lapsed with no answer and no mark, whatever it committed: this attempt
-		// takes the key over and runs the steps its point does not hold. The update requires the
-		// point to carry no mark still, so a slow holder that wrote the mark since the read leaves
-		// it no row, and the next round answers the key from its point. The row's digest is this
-		// request's, since a row of another request's was answered KEY_REUSED above.
+		// so this attempt takes the key over and runs the request. On a route that resumes, either
+		// the holder's lease lapsed with no answer and no mark, whatever it committed, and this
+		// attempt takes the key over and finishes the call from its point; or the holder answered a
+		// success beside a point with no mark, a call whose finish a bound of the server's ended
+		// (resumedState), and this attempt takes the key over, clearing that answer. The statement
+		// marks the point answered (pointAnswered) where the row holds a success when it runs, a
+		// slow holder's answered since the read included, so the mark stands exactly when a success
+		// is cleared, for this attempt and every one after it. The update requires the point to
+		// carry no finish mark still, so a slow holder that wrote it since the read leaves it no row,
+		// and the next round answers the key from its point. The row's digest is this request's,
+		// since a row of another request's was answered KEY_REUSED above.
 		recovery = held.recovery
 		var tag pgconn.CommandTag
 		if route.resumes {
 			tag, err = pool.Exec(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
-				where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+				update request_keys set attempt = attempt + 1, leased_at = now(), status = null, headers = null, response = null,
+				  recovery = case when status is null then recovery else recovery || jsonb_build_object('`+pointAnswered+`', true) end
+				where login = $1 and idempotency_key = $2 and attempt = $3
+				  and (status is null or (status between 200 and 299 and recovery is not null))
 				  and (recovery is null or not coalesce((recovery->>'`+pointFinished+`')::boolean, false))
 			`, login, key, held.attempt)
 		} else {
@@ -1239,13 +1275,15 @@ func (s *server) answerHeldKey(
 // answered 409 KEY_IN_FLIGHT at once, with nothing read: it has sent nothing, so the answer is as
 // fresh as the key, and a read would ask it for its whole body only to judge it.
 //
-// The body is read for at most bodyDrainLimit on Deps.BodyDrainClock (readFor): one that stops
-// arriving is answered 409 KEY_IN_FLIGHT, which is what the key said, and the connection closes
-// after it. Neither of those two answers reads the key again to judge the repeat; each names the
-// recovery point the key holds when it is answered (writeUnjudgedKeyInFlight). A body past the
-// route's limit is answered the route's 413 (routeRow.BodyLimit), as a first request's body past
-// it is. Either keeps the read's deadline for net/http's own reads after the answer; only a body
-// read to its end lifts it.
+// The body is read under a deadline on Deps.BodyDrainClock (bodyClock): the write limit's own
+// where that layer put one on the body (deadlinedBody, which each read that brings bytes sets
+// again), and otherwise the drain's (readFor, bodyDrainLimit from the read's start). One that
+// stops arriving is answered 409 KEY_IN_FLIGHT, which is what the key said, and the connection
+// closes after it. Neither of those two answers reads the key again to judge the repeat; each
+// names the recovery point the key holds when it is answered (writeUnjudgedKeyInFlight). A body
+// past the route's limit is answered the route's 413 (routeRow.BodyLimit), as a first request's
+// body past it is. Either keeps the read's deadline for net/http's own reads after the answer;
+// only a body read to its end lifts it.
 func (s *server) answerDrainedRepeat(
 	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
 ) {
@@ -1679,9 +1717,13 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 // outlivingTheClient is the context for work a handler does before it answers that must finish
 // even if its client goes away. A keyed request already runs on such a context, with the keyed
 // run's bound (keyedRunLimit), and context.WithoutCancel would drop that bound, so it is used as
-// it is. An unkeyed request's context has the client's cancellation taken off, as before. Work
-// that runs after the handler returns still takes context.WithoutCancel: the keyed run's context
-// ends with the handler.
+// it is. An unkeyed request's context has the client's cancellation taken off, as before. Both
+// forms are the caller's write and keep its mark (docs.WithCallerRequest), so that work's waits
+// for owner locks and a write slot, and its document work, end at the caller's bounds from its
+// request's start (store.CallerWriteDeadline), whether or not its context has a Done. The
+// server's own work handed this context, the close's ask sweep, takes the mark off where it
+// starts (store.WithoutCallerWriteDeadline). Work that runs after the handler returns still takes
+// context.WithoutCancel: the keyed run's context ends with the handler.
 func outlivingTheClient(r *http.Request) context.Context {
 	if _, keyed := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); keyed {
 		return r.Context()
@@ -1694,7 +1736,8 @@ func outlivingTheClient(r *http.Request) context.Context {
 // it, and the progress of a status change. A route binds one (bindRequestKeyRecovery) and its
 // keyedReplay reads the same type back (replayRecovered), so the two cannot disagree about the
 // point's shape. A status change's point is a head on the key's row - the ids of the events and
-// the asks its steps made, then the mark and the answer's issue - and one row per step in
+// the asks its steps made, then the mark and the answer's issue, and the mark that an attempt
+// answered the call's 200 before the point was finished - and one row per step in
 // request_key_steps holding the step's entry and what a step of an option changed, which every
 // reader reads back under changed and moved (recoveryPointRead); status_change_recovery.go
 // names each member once (pointChanged and the others). Each step writes its part in its own
@@ -1702,7 +1745,8 @@ func outlivingTheClient(r *http.Request) context.Context {
 // queues through docs.Ledger.AfterWrites), since the step's issue as its write answered it is
 // known only once that batch has run, and the call marks the point finished in the transaction
 // that ends it, with the comment on the named issue where it owes one (statusChangeRun.finish,
-// markStatusChangeFinished).
+// markStatusChangeFinished). The take-over of a key from such a 200 marks the point answered in
+// the statement that takes the key over (claimRequestKey).
 type recoveryPoint interface {
 	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery
 }

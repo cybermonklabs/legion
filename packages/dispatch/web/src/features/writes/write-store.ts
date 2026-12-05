@@ -1,4 +1,5 @@
 import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
+import { statusChangeHasUnwritten } from "@legion/contracts/dispatch-api-limits";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useRef, useSyncExternalStore } from "react";
 
@@ -276,8 +277,11 @@ export const plainWrite = defineWriteKind<null>({
 /** One write to make: its kind and record, what the indicator names it, where it shows, the
  *  target it is ordered on, and how it is made - from its request alone, or by an attempt of its
  *  own. */
-export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
-  (
+export type WriteSpec<T, D, K> = WriteSpecBase<D, K> & {
+  /** Whether a 2xx answer asks for the same request to be sent once more under the same key
+   *  (`KeyedWriteOptions.repeatOnce`). */
+  readonly repeatOnce?: (answer: T) => boolean;
+} & (
     | {
         /** The request the write makes, as its press names it: every attempt of the write is
          *  `api.send(request)`, so the request a reload makes again and the one that goes out are
@@ -406,6 +410,7 @@ interface Entry {
   write: Write;
   attempt: Attempt<unknown>;
   request: WriteRequest | null;
+  readonly repeatOnce: ((answer: unknown) => boolean) | undefined;
   stop: AbortController;
   readonly file: File | undefined;
   /** The press waiting for it, until it settles; none for a Retry or a reload. */
@@ -630,6 +635,7 @@ export class Writes {
       outdated: false,
       press,
       request: request ?? null,
+      repeatOnce: spec.repeatOnce as ((answer: unknown) => boolean) | undefined,
       stop: new AbortController(),
       turn: undefined,
       unkept: false,
@@ -844,6 +850,7 @@ export class Writes {
       outdated: false,
       press: undefined,
       request,
+      repeatOnce: undefined,
       stop: new AbortController(),
       turn: undefined,
       unkept: false,
@@ -1151,6 +1158,10 @@ export class Writes {
       outdated: false,
       press: undefined,
       request,
+      repeatOnce:
+        request !== null && request.method === "POST" && request.path.endsWith("/status-change")
+          ? statusChangeHasUnwritten
+          : undefined,
       stop: new AbortController(),
       turn: undefined,
       unkept: false,
@@ -1305,6 +1316,7 @@ export class Writes {
         carried: this.#carried.get(entry.write.key) ?? null,
         login: entry.write.login,
         planned: entry.request ?? undefined,
+        repeatOnce: entry.repeatOnce,
         sent: (request) => {
           // The request is going out under this key now, whatever becomes of this entry.
           this.#carried.set(entry.write.key, request.method);

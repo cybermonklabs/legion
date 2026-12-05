@@ -2888,3 +2888,36 @@ test("a write its kind makes in place of one refused while a lapse held it waits
     }
   });
 });
+
+// A status change resumed after a reload keeps its repeat rule from its stored request, so an
+// answer naming `unwritten` is sent once more under the same key.
+test("a resumed status-change write answered with unwritten is sent once more under its key", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const statusChange: WriteRequest = {
+      body: { include_children: true, status: "done" },
+      method: "POST",
+      path: "/api/v1/issues/CORE-1/status-change",
+    };
+    let attempts = 0;
+    const send = spyOn(api, "send").mockImplementation(async () => {
+      attempts += 1;
+      return (
+        attempts === 1
+          ? { changed: [], issue: { key: "CORE-1", status: "done" }, unwritten: ["comment"] }
+          : { changed: [], issue: { key: "CORE-1", status: "done" } }
+      ) as never;
+    });
+    try {
+      const key = keyMinted(Date.now());
+      const writes = resuming(tab, key, { status: "sending" }, statusChange);
+      await settle();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls.map(([, bounds]) => bounds?.key)).toEqual([key, key]);
+      expect(writes.rows()).toEqual([]);
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});

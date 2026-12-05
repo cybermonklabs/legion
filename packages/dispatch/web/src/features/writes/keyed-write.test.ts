@@ -1,8 +1,12 @@
 import { expect, jest, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_TTL_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+} from "@legion/contracts/dispatch-api-constants";
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
-import { ApiError, NetworkError, type WriteMethod } from "../../api/client";
+import { ApiError, NetworkError, type WriteMethod, type WriteRequest } from "../../api/client";
 import {
   keyExpired,
   keySpent,
@@ -193,6 +197,105 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
   expect(await verdictAfter([lapsed(), lapsed()], "PUT")).toBe(false);
 });
 
+/** How a write ends whose first attempt Dispatch answers `first` and whose second it answers with
+ *  a 2xx, on a held clock moved past the longest wait between the two: the attempts it made, and
+ *  what it resolved or rejected with. */
+async function endAfterFirst(first: ApiError): Promise<{ attempts: number; ended: unknown }> {
+  jest.useFakeTimers();
+  try {
+    let attempts = 0;
+    const ending = writeUnderKey(
+      () => {
+        attempts += 1;
+        return attempts === 1 ? Promise.reject(first) : Promise.resolve({ key: "CORE-1" });
+      },
+      keyMinted(Date.now()),
+      { carried: null }
+    ).catch((error: unknown) => error);
+    await settle();
+    jest.advanceTimersByTime(MAX_BACKOFF_MS);
+    const ended = await ending;
+    return { attempts, ended };
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+// A `503 BODY_TOO_SLOW` is Dispatch's verdict on that send: the body had not arrived whole by the
+// caller's write-request bound, 45 s after the request arrived, nothing of the request ran, and
+// the same send over the same link meets the same bound. So the write ends with it after one send,
+// as Dispatch's refusal rather than a write that may have landed. A `503 BODY_STALLED` is no
+// verdict: the body stopped arriving, which the next attempt can get past, so the write is sent
+// again under its key.
+test("a 503 BODY_TOO_SLOW ends the write after one send, and a 503 BODY_STALLED is sent again", async () => {
+  const tooSlow = new ApiError(503, { code: "BODY_TOO_SLOW", error: "send it over a faster link" });
+  expect(await verdictAfter([tooSlow])).toBe(true);
+
+  const stalled = await endAfterFirst(
+    new ApiError(503, { code: "BODY_STALLED", error: "the body stopped arriving" })
+  );
+  expect(stalled.attempts).toBe(2);
+  expect(stalled.ended).toEqual({ key: "CORE-1" });
+});
+
+/** The `DELETE` of `write-store.test.ts`'s resent removal of an architecture source. */
+const removeSource: WriteRequest = {
+  method: "DELETE",
+  path: "/api/v1/projects/CORE/architecture-sources/legion/arch",
+};
+
+/** How `removeSource` ends where the page has no answer to its first attempt - the fetch failed -
+ *  and Dispatch answers its second `repeat`, on a held clock moved past the wait between the two:
+ *  the attempts it made, and what it resolved or rejected with. */
+async function removalAfterLost(repeat: ApiError): Promise<{ attempts: number; ended: unknown }> {
+  jest.useFakeTimers();
+  try {
+    let attempts = 0;
+    const ending = writeUnderKey(
+      (bounds) => {
+        attempts += 1;
+        bounds.sent?.(removeSource);
+        return Promise.reject(
+          attempts === 1
+            ? new NetworkError(removeSource.path, new TypeError("Failed to fetch"))
+            : repeat
+        );
+      },
+      keyMinted(Date.now()),
+      { carried: null }
+    ).catch((error: unknown) => error);
+    await settle();
+    jest.advanceTimersByTime(MAX_BACKOFF_MS);
+    const ended = await ending;
+    return { attempts, ended };
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+// A `DELETE` whose answer was lost and that Dispatch answers `404 NOT_FOUND` on the next attempt
+// was made: the thing it removes is gone either way, so it lands. A `404` that names no route is
+// not that answer: while a release rolls out, an older build that serves no such route gave it,
+// so nothing ran there, and the lost attempt may have run on the newer build or not at all. The
+// write then ends as one that may have landed, whether the build's own answer reaches the loop or
+// the client's, once its attempts at the route are spent.
+test("a resent DELETE answered 404 NOT_FOUND lands, and one answered no route is not landed", async () => {
+  const gone = await removalAfterLost(
+    new ApiError(404, { code: "NOT_FOUND", error: "architecture source not found" })
+  );
+  expect(gone).toEqual({ attempts: 2, ended: null });
+
+  for (const noRoute of [
+    new ApiError(404, { code: "NOT_FOUND", error: `no route for DELETE ${removeSource.path}` }),
+    new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE }),
+  ]) {
+    const ended = await removalAfterLost(noRoute);
+    expect(ended.attempts).toBe(2);
+    expect(ended.ended).toBe(noRoute);
+    expect(refusedByDispatch(ended.ended)).toBe(false);
+  }
+});
+
 // The key stops only the write that sends it. A `PUT` or a `DELETE` sends none, so Dispatch
 // keeps nothing under one for it and making it again is the same change: a tab that slept past
 // the key's lifetime still makes it. A key a `POST` went out under is the write the guard is
@@ -297,4 +400,112 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       "Its key is 24 hours old or more, so Dispatch no longer holds it: a Retry is a new write, " +
       "which can be saved a second time if the first one was.",
   });
+});
+
+// `repeatOnce` sends the same request once more under the same key when a 2xx answer asks for it,
+// and resolves with the repeat's answer without sending a third time.
+const statusChangeSent: WriteRequest = {
+  body: { status: "done" },
+  method: "POST",
+  path: "/api/v1/issues/CORE-1/status-change",
+};
+const hasUnwritten = (answer: { unwritten?: readonly string[] }): boolean =>
+  (answer.unwritten?.length ?? 0) > 0;
+
+test("repeatOnce sends the same request once more under the same key and returns the repeat's answer", async () => {
+  const key = keyMinted(Date.now());
+  const keys: string[] = [];
+  let attempts = 0;
+  const answered = await writeUnderKey(
+    (bounds) => {
+      attempts += 1;
+      keys.push(bounds.key);
+      bounds.sent?.(statusChangeSent);
+      return Promise.resolve({
+        attempt: attempts,
+        unwritten: attempts === 1 ? ["comment"] : undefined,
+      });
+    },
+    key,
+    { carried: null, repeatOnce: hasUnwritten }
+  );
+  expect(attempts).toBe(2);
+  expect(keys).toEqual([key, key]);
+  expect(answered).toEqual({ attempt: 2, unwritten: undefined });
+
+  // Still asking to repeat on the second answer sends no third request.
+  let cappedAttempts = 0;
+  const capped = await writeUnderKey(
+    (bounds) => {
+      cappedAttempts += 1;
+      bounds.sent?.(statusChangeSent);
+      return Promise.resolve({ attempt: cappedAttempts, unwritten: ["comment"] });
+    },
+    key,
+    { carried: null, repeatOnce: hasUnwritten }
+  );
+  expect(cappedAttempts).toBe(2);
+  expect(capped).toEqual({ attempt: 2, unwritten: ["comment"] });
+});
+
+// A repeat that ends without a 2xx (refused, stopped by signal, or answered KEY_COMMITTED) leaves
+// the first 2xx answer standing, since its steps already committed.
+test("repeatOnce for an unwritten answer resolves with the first answer when the repeat is refused, stopped, or answered KEY_COMMITTED", async () => {
+  const key = keyMinted(Date.now());
+  const first = { status: "done", unwritten: ["comment", "recovery_mark"] };
+
+  // Repeat refused by Dispatch (422): first answer stands.
+  let refusedAttempts = 0;
+  const afterRefusal = await writeUnderKey(
+    (bounds) => {
+      refusedAttempts += 1;
+      bounds.sent?.(statusChangeSent);
+      if (refusedAttempts === 1) return Promise.resolve(first);
+      return Promise.reject(new ApiError(422, { code: "KEY_REUSED", error: "reused" }));
+    },
+    key,
+    { carried: null, repeatOnce: hasUnwritten }
+  );
+  expect(refusedAttempts).toBe(2);
+  expect(afterRefusal).toEqual(first);
+
+  // Repeat answered 409 KEY_COMMITTED (unanswered landing): first answer stands.
+  let committedAttempts = 0;
+  const afterCommitted = await writeUnderKey(
+    (bounds) => {
+      committedAttempts += 1;
+      bounds.sent?.(statusChangeSent);
+      if (committedAttempts === 1) return Promise.resolve(first);
+      return Promise.reject(
+        new ApiError(409, { code: IDEMPOTENCY_KEY_COMMITTED, error: "committed" })
+      );
+    },
+    key,
+    { carried: null, repeatOnce: hasUnwritten }
+  );
+  expect(committedAttempts).toBe(2);
+  expect(afterCommitted).toEqual(first);
+
+  // Repeat stopped by the signal while waiting to retry a transient 503: first answer stands.
+  jest.useFakeTimers();
+  try {
+    const stop = new AbortController();
+    let stoppedAttempts = 0;
+    const pending = writeUnderKey(
+      (bounds) => {
+        stoppedAttempts += 1;
+        bounds.sent?.(statusChangeSent);
+        if (stoppedAttempts === 1) return Promise.resolve(first);
+        return Promise.reject(new ApiError(503, { code: "SERVICE_BUSY", error: "busy" }));
+      },
+      key,
+      { carried: null, repeatOnce: hasUnwritten, signal: stop.signal }
+    );
+    await settle();
+    expect(stoppedAttempts).toBe(2);
+    stop.abort();
+    expect(await pending).toEqual(first);
+  } finally {
+    jest.useRealTimers();
+  }
 });

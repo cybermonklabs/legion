@@ -1,4 +1,8 @@
-import { IDEMPOTENCY_KEY_TTL_MS, retriesUnderKey } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_TTL_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+} from "@legion/contracts/dispatch-api-constants";
+import { pageRetriesUnderKey } from "@legion/contracts/dispatch-api-limits";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 
 import {
@@ -8,6 +12,7 @@ import {
   goesUnderKey,
   isKeyCommitted,
   isKeyInFlight,
+  isNoRoute,
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
@@ -172,21 +177,21 @@ export function retriesUnderItsKey(refusal: Error | undefined): boolean {
 const refusedAfterUnanswered = new WeakSet<ApiError>();
 
 /**
- * Whether `refusal`, which ended a write, is Dispatch's verdict that it made nothing: a 4xx it
- * answered with no earlier attempt of the write that may have landed unseen, since
- * `writeUnderKey` makes the write again after every other answer. Dispatch commits nothing of such
- * a write, so it publishes no live event for it (`EndReadHold`). An attempt may have landed unseen
- * where the page had no answer to it in this try of the write, or an answer that can come after
- * Dispatch acted on it (a 5xx or a 408, `mayHaveReachedServer`: a proxy in front of Dispatch can
- * time a request out after it forwarded it), and where an earlier try sent anything under the
- * write's key (`carried`): a lapse stops a try, and the page takes the write up in a try of its own
- * once the person signs in again. A refusal after such an attempt is no
- * verdict: that attempt may have landed, and the retry Dispatch refused says nothing of it - a
- * snooze is a `PUT`, which sends no key, so its retry runs Dispatch's handler again, which refuses
- * a moment that has passed meanwhile - and its event may still come. An earlier try counts however
- * its attempts were answered, since this try is not told, which errs only toward waiting. So may
- * the event of a write that ended any other way - stopped, interrupted by a reload, its key run
- * out, or an error of the page's own.
+ * Whether `refusal`, which ended a write, is Dispatch's verdict that it made nothing: a 4xx,
+ * or a `503 BODY_TOO_SLOW` (`pageRetriesUnderKey`), it answered with no earlier attempt of the
+ * write that may have landed unseen, since `writeUnderKey` makes the write again after every
+ * other answer. Dispatch commits nothing of such a write, so it publishes no live event for
+ * it (`EndReadHold`). An attempt may have landed unseen where the page had no answer to it in
+ * this try of the write, or an answer that can come after Dispatch acted on it (a 5xx or a 408,
+ * `mayHaveReachedServer`: a proxy in front of Dispatch can time a request out after it forwarded
+ * it), and where an earlier try sent anything under the write's key (`carried`): a lapse stops
+ * a try, and the page takes the write up in a try of its own once the person signs in again. A
+ * refusal after such an attempt is no verdict: that attempt may have landed, and the retry
+ * Dispatch refused says nothing of it - a snooze is a `PUT`, which sends no key, so its retry runs
+ * Dispatch's handler again, which refuses a moment that has passed meanwhile - and its event may
+ * still come. An earlier try counts however its attempts were answered, since this try is not
+ * told, which errs only toward waiting. So may the event of a write that ended any other way -
+ * stopped, interrupted by a reload, its key run out, or an error of the page's own.
  */
 export function refusedByDispatch(refusal: unknown): boolean {
   return refusal instanceof ApiError && !refusedAfterUnanswered.has(refusal);
@@ -261,7 +266,15 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
  *  wait short. `undefined` for an answer that is Dispatch's verdict, or an error of the page's
  *  own, which ends the write at once. A `401` is no verdict either: the person's session lapsed,
  *  Dispatch ran nothing and keeps nothing under the key, and the write waits for them to sign in
- *  again (`Writes.signedIn`), asked again meanwhile in case the page is still signed in. */
+ *  again (`Writes.signedIn`), asked again meanwhile in case the page is still signed in. Which
+ *  answers of Dispatch's are no verdict is the page's rule, `pageRetriesUnderKey`: the `dispatch`
+ *  command's (`retriesUnderKey`), but for a `503 BODY_TOO_SLOW`, which is a verdict, on this send:
+ *  the body was still arriving at the caller's write-request bound, 45 s after the request arrived,
+ *  so Dispatch cut the read and nothing of the request ran, and the same send over the same link
+ *  meets the same bound - Dispatch asks for a faster link or smaller writes, which no attempt again
+ *  can give. A `503 BODY_STALLED` is no
+ *  verdict: the body stopped arriving, which the next attempt can get past, and the page cuts an
+ *  attempt's silence (`KEYED_SEND_ATTEMPT_MS`) before Dispatch does. */
 function retryAfter(
   error: unknown,
   backoff: number
@@ -274,7 +287,9 @@ function retryAfter(
     return { grows: true, ms: backoff, wakes: true };
   }
   if (isUnauthorized(error)) return { grows: true, ms: backoff, wakes: false };
-  if (!(error instanceof ApiError) || !retriesUnderKey(error.status, error.code)) return undefined;
+  if (!(error instanceof ApiError) || !pageRetriesUnderKey(error.status, error.code)) {
+    return undefined;
+  }
   // Dispatch said when to come back: the first request under the key is still running, it is
   // turning requests away for now (`429`), or it was too busy for this one (`503 DATABASE_BUSY`,
   // `503 REQUEST_TIMEOUT`, `busyRetryAfterMs`). Nothing the page learns elsewhere changes that,
@@ -339,12 +354,15 @@ function pause(
  *  it goes out; `uploading` is told how much of an upload's body each attempt has sent;
  *  `failed` is told each attempt that ended without Dispatch's verdict; `unauthorized` is told
  *  each attempt Dispatch answers `401`, and answers whether the page's sign-in check, read
- *  again, still names the person who pressed it. */
-export interface KeyedWriteOptions {
+ *  again, still names the person who pressed it; `repeatOnce` says whether a 2xx answer asks for
+ *  the same request to be sent once more under the same key (a status change whose last comment
+ *  or recovery mark a bound ended), at most once, returning the repeat's answer. */
+export interface KeyedWriteOptions<T = unknown> {
   readonly carried: WriteMethod | null;
   readonly failed?: () => void;
   readonly login?: string;
   readonly planned?: WriteRequest;
+  readonly repeatOnce?: (answer: T) => boolean;
   readonly sent?: (request: WriteRequest) => void;
   readonly signal?: AbortSignal;
   readonly unauthorized?: () => Promise<boolean>;
@@ -365,39 +383,55 @@ export class OneRequestPerWriteError extends Error {
 
 /**
  * Makes `attempt` under `key`, the person's action's name, until Dispatch decides it. Each attempt
- * is held to `KEYED_SEND_ATTEMPT_MS` of silence, and one that ends without Dispatch's verdict - the
- * connection failed (`NetworkError`), the attempt went silent (`RequestTimeoutError`), a 2xx was
- * not JSON (`UnreadableAnswerError`), the person's session lapsed (`401`, told to `unauthorized`),
- * or Dispatch answered a 5xx, a 408, a 429 or `409 KEY_IN_FLIGHT` (`retriesUnderKey`) - is made
- * again after 1 s, 2 s, 4 s … never more than 30 s apart, or after Dispatch's `Retry-After`. A
- * `401` is a lapse only while the page's sign-in check does not contradict it: a second `401` in a
- * row, each after the check said the person is still signed in, is Dispatch's verdict and refuses
- * the write (the first may be a session that rotated between the two). Only the page learning
- * Dispatch can be reached again on the write's own route - the browser coming
- * back online, the live socket reopening after it was lost, or an answer on this write's route
- * after a request there failed at the connection or went silent - starts that backoff over and ends
- * a wait early: the write's own transport failure followed by another route's answer resets
- * nothing, nor does an answer while it was reachable all along. However many attempts reach
- * Dispatch, the key makes it act once. Resolves with the 2xx, or `null` for a write that landed
- * with no answer to give - `409 KEY_COMMITTED`, or a replay that did not keep the first answer -
- * and for a `DELETE` an earlier attempt of which may have landed and which Dispatch now answers
- * `404` (the thing is gone either way). Rejects with anything else at once: a 4xx, its refusal; an
- * error of the page's own. Every attempt must make the same request, the one the write was
- * `planned` as if it was (`OneRequestPerWriteError`). `signal` stops the trying between attempts -
- * a wait ends at once, an attempt in flight is let finish, since it may already have reached
- * Dispatch and its answer is still the write's - and the write then rejects with
- * `SendStoppedError`. A write whose key is spent (`keySpent`) ends with `SendExpiredError`
- * before the attempt that would go under it - its first, or the one after a wait - since that
- * attempt would be a new write to Dispatch rather than a repeat of the first. The key is spent
- * by what it has carried: `carried`, the method that went out under it before this call, and
- * then the request of this call's own first attempt, told as it goes out. A key that has
- * carried nothing stops nothing, however old it is, and neither does one a `PUT` or a `DELETE`
- * went under, since those send no key at all.
+ * is held to `KEYED_SEND_ATTEMPT_MS` of silence, and one that ends without Dispatch's verdict -
+ * the connection failed (`NetworkError`), the attempt went silent (`RequestTimeoutError`),
+ * a 2xx was not JSON (`UnreadableAnswerError`), the person's session lapsed (`401`, told
+ * to `unauthorized`), or Dispatch answered a 5xx but `503 BODY_TOO_SLOW`, a 408, a 429 or
+ * `409 KEY_IN_FLIGHT` (`pageRetriesUnderKey`, `retryAfter`) - is made again after 1 s, 2 s,
+ * 4 s … never more than 30 s apart, or after Dispatch's `Retry-After`. A `401` is a lapse only
+ * while the page's sign-in check does not contradict it: a second `401` in a row, each after the
+ * check said the person is still signed in, is Dispatch's verdict and refuses the write (the first
+ * may be a session that rotated between the two). Only the page learning Dispatch can be reached
+ * again on the write's own route - the browser coming back online, the live socket reopening after
+ * it was lost, or an answer on this write's route after a request there failed at the connection
+ * or went silent - starts that backoff over and ends a wait early: the write's own transport
+ * failure followed by another route's answer resets nothing, nor does an answer while it was
+ * reachable all along. However many attempts reach Dispatch, the key makes it act once. Resolves
+ * with the 2xx, or `null` for a write that landed with no answer to give - `409 KEY_COMMITTED`,
+ * or a replay that did not keep the first answer - and for a `DELETE` an earlier attempt of which
+ * may have landed and which Dispatch now answers `404` (the thing is gone either way), but for a
+ * `404` that names no route, which no handler gave (`isNoRoute`, or the client's
+ * `NO_ROUTE_ROLLING_RELEASE_MESSAGE` once its own attempts at the route are spent). Rejects
+ * with anything else at once: a 4xx or a `503 BODY_TOO_SLOW`, its refusal; an error of the page's
+ * own. Every attempt must make the same request, the one the write was `planned` as if it was
+ * (`OneRequestPerWriteError`). `signal` stops the trying between attempts - a wait ends at once,
+ * an attempt in flight is let finish, since it may already have reached Dispatch and its answer
+ * is still the write's - and the write then rejects with `SendStoppedError`. A write whose key is
+ * spent (`keySpent`) ends with `SendExpiredError` before the attempt that would go under it - its
+ * first, or the one after a wait - since that attempt would be a new write to Dispatch rather than
+ * a repeat of the first. The key is spent by what it has carried: `carried`, the method that went
+ * out under it before this call, and then the request of this call's own first attempt, told as it
+ * goes out. A key that has carried nothing stops nothing, however old it is, and neither does one
+ * a `PUT` or a `DELETE` went under, since those send no key at all. When `repeatOnce` returns true
+ * for a 2xx answer and `signal` has not stopped the trying, the same request is tried once more
+ * under the same key, as any attempt is, and the repeat's 2xx answer replaces the first; on any
+ * other end of the repeat (a refusal, a stop, a spent key or an unanswered landing) the first
+ * answer stands, while `OneRequestPerWriteError` still rejects.
  */
 export async function writeUnderKey<T>(
   attempt: (bounds: WriteBounds) => Promise<T>,
   key: string,
-  { carried, failed, login, planned, sent, signal, unauthorized, uploading }: KeyedWriteOptions
+  {
+    carried,
+    failed,
+    login,
+    planned,
+    repeatOnce,
+    sent,
+    signal,
+    unauthorized,
+    uploading,
+  }: KeyedWriteOptions<T>
 ): Promise<T | null> {
   let backoff = FIRST_BACKOFF_MS;
   let first: WriteRequest | undefined = planned;
@@ -434,6 +468,9 @@ export async function writeUnderKey<T>(
   // Whether the last attempt was answered `401` although the sign-in check, read again, still
   // named the person: a second such answer is Dispatch's refusal, not a lapse.
   let unauthorizedWhileSignedIn = false;
+  // The first 2xx answer, once `repeatOnce` asked for its request again: what the write resolves
+  // with on every end of the repeat but the repeat's own 2xx and `OneRequestPerWriteError`.
+  let standing: { readonly value: T } | undefined;
   try {
     for (;;) {
       // Dispatch keeps a key a day from its first request: once it has forgotten a key something
@@ -441,17 +478,39 @@ export async function writeUnderKey<T>(
       // person's action rather than a repeat (`keySpent`).
       if (keySpent(underKey, key, Date.now())) throw new SendExpiredError();
       try {
-        return await attempt({
+        const answer = await attempt({
           deadlineMs: KEYED_SEND_ATTEMPT_MS,
           key,
           login,
           progress: uploading,
           sent: told,
         });
+        if (standing !== undefined || repeatOnce?.(answer) !== true || signal?.aborted === true) {
+          return answer;
+        }
+        // The repeat starts as the write's first attempt did, under the same key.
+        standing = { value: answer };
+        backoff = FIRST_BACKOFF_MS;
+        unauthorizedWhileSignedIn = false;
       } catch (error) {
-        if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
-        const gone = error instanceof ApiError && error.status === 404;
-        if (gone && unanswered && first?.method === "DELETE") return null;
+        // A `404` that names no route is not the thing gone: while a release rolls out, an older
+        // build that serves no such route answered (`isNoRoute`, or the client's
+        // `NO_ROUTE_ROLLING_RELEASE_MESSAGE` once its attempts at the route are spent), so nothing
+        // ran there, and the unanswered attempt may have run on the other build or not at all.
+        const gone =
+          error instanceof ApiError &&
+          error.status === 404 &&
+          !isNoRoute(error) &&
+          error.message !== NO_ROUTE_ROLLING_RELEASE_MESSAGE;
+        // A write that landed with no answer to give: nothing to resolve with, or, in a repeat,
+        // the first answer.
+        if (
+          isKeyCommitted(error) ||
+          error instanceof AnswerNotKeptError ||
+          (gone && unanswered && first?.method === "DELETE")
+        ) {
+          return standing === undefined ? null : standing.value;
+        }
         if (regained) {
           regained = false;
           backoff = FIRST_BACKOFF_MS;
@@ -473,6 +532,9 @@ export async function writeUnderKey<T>(
         if (wait.grows) backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }
     }
+  } catch (error) {
+    if (standing === undefined || error instanceof OneRequestPerWriteError) throw error;
+    return standing.value;
   } finally {
     stopListening();
   }

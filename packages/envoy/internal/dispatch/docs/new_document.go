@@ -74,7 +74,14 @@ type NewArtifact struct {
 // documents that one reference names. The API also takes this lock before rereading the row for
 // a title correction or removal of a project document (beginArtifactWrite). These writes take
 // the project lock before any row lock, room lock or document owner lock.
+//
+// A caller's wait for the lock ends at its write-request bound (boundWriteRequest), the same
+// deadline its owner locks and its document operations meet, and the transaction it waited in then
+// commits nothing: the API answers it 503 DOC_SERVICE_UNAVAILABLE (api's
+// endedWithACancelledContext). The server's own work waits on its own context alone.
 func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error {
+	ctx, cancel := boundWriteRequest(ctx)
+	defer cancel()
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`, project); err != nil {
 		return fmt.Errorf("lock the project's documents: %w", err)
 	}

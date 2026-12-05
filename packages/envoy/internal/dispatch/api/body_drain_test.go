@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -76,12 +77,18 @@ func sendPartOfBody(t *testing.T, address, target string, header http.Header, si
 	return &heldBackBody{t: t, connection: connection, reader: bufio.NewReader(connection), sent: head.Len() + len(first)}
 }
 
+// send is the next part of a body that is still arriving, as a client on a slow link sends it.
+func (b *heldBackBody) send(part []byte) {
+	b.t.Helper()
+	if _, err := b.connection.Write(part); err != nil {
+		b.t.Fatalf("send %d more bytes of the body: %v", len(part), err)
+	}
+}
+
 // finish sends the rest of the body and reads the answer.
 func (b *heldBackBody) finish(rest []byte) (*http.Response, []byte) {
 	b.t.Helper()
-	if _, err := b.connection.Write(rest); err != nil {
-		b.t.Fatalf("send the rest of the body: %v", err)
-	}
+	b.send(rest)
 	return b.answer()
 }
 
@@ -152,12 +159,13 @@ func (l *deadlineListener) of(t *testing.T, local net.Addr) *deadlineConn {
 var netHTTPAbort = time.Unix(1, 0)
 
 // deadlineConn is a server connection whose read deadlines the test decides. The server computes
-// each from the drain's clock (Deps.BodyDrainClock), a fake that stands at the moment the test
-// judges the deadline from, while a socket judges a deadline on the wall clock, which no test
-// moves: so the connection keeps every deadline the server sets off the socket, which reads with
-// none, until the test says the drain's clock has reached it (reach), and from then puts each on
-// the socket as one already passed. No deadline, and net/http's abort of a read (netHTTPAbort), go
-// on the socket as they are set.
+// each from the body's clock (Deps.BodyDrainClock), which every read of a request's body takes its
+// deadlines from, the drain's (readFor) and a handler's (deadlinedBody): a fake that stands at the
+// moment the test judges the deadline from, while a socket judges a deadline on the wall clock,
+// which no test moves. So the connection keeps every deadline the server sets off the socket, which
+// reads with none, until the test says the body's clock has reached it (reach), and from then puts
+// each on the socket as one already passed. No deadline, and net/http's abort of a read
+// (netHTTPAbort), go on the socket as they are set.
 //
 // It records the deadline in effect each time a read ends at its deadline - whatever was set
 // before the read, and whatever replaced it before the read ended, the deadline that ended the
@@ -237,7 +245,7 @@ func (c *deadlineConn) onSocketLocked() time.Time {
 	}
 }
 
-// reach is the drain's clock reaching the read deadline in effect: the socket takes it as one
+// reach is the body's clock reaching the read deadline in effect: the socket takes it as one
 // already passed, so a read waiting at it ends at once, as does every later read under a deadline
 // the server sets.
 func (c *deadlineConn) reach() {
@@ -541,6 +549,75 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	}
 }
 
+// The values servedAsV1 puts on every request's answer, as the router's endAPIV1 puts the version's
+// own (routes/router.go): Deprecation, and Sunset while an end is set and ahead.
+const (
+	servedAsV1Deprecation = "@1767225600"
+	servedAsV1Sunset      = "Fri, 01 Jan 2027 00:00:00 GMT"
+)
+
+// servedAsV1 is handler with the two headers the router sets on a /api/v1 answer before the mux
+// runs (routes/router.go, endAPIV1), so a test of the api package reads the headers of the
+// version an answer is in as a deployment's caller reads them; the Link to the successor is the
+// mount's own (linkSuccessor).
+func servedAsV1(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Deprecation", servedAsV1Deprecation)
+		w.Header().Set("Sunset", servedAsV1Sunset)
+		handler.ServeHTTP(w, r)
+	})
+}
+
+// requireEveryAnswersHeaders fails unless header carries what every answer of this server carries,
+// whichever writer wrote it: X-Content-Type-Options: nosniff and Vary: Accept-Encoding
+// (compressAnswers), and Vary: Dispatch-Trees (varyOnDisplayTrees); and, for an answer of /api/v1
+// served as the router serves it (servedAsV1), the headers of that version (versionHeaders).
+func requireEveryAnswersHeaders(t *testing.T, header http.Header, what string) {
+	t.Helper()
+	if got := header.Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("%s: X-Content-Type-Options = %q, want nosniff", what, got)
+	}
+	if got := slices.Sorted(slices.Values(header.Values("Vary"))); !slices.Equal(got, []string{"Accept-Encoding", displayTreesHeader}) {
+		t.Errorf("%s: Vary = %q, want Accept-Encoding and %s", what, got, displayTreesHeader)
+	}
+	if got := header.Get("Deprecation"); got != servedAsV1Deprecation {
+		t.Errorf("%s: Deprecation = %q, want the router's %q", what, got, servedAsV1Deprecation)
+	}
+	if got := header.Get("Sunset"); got != servedAsV1Sunset {
+		t.Errorf("%s: Sunset = %q, want the router's %q", what, got, servedAsV1Sunset)
+	}
+	if got := header.Get("Link"); !strings.Contains(got, `rel="successor-version"`) {
+		t.Errorf("%s: Link = %q, want the successor's", what, got)
+	}
+}
+
+// The limit's 413, put in place of an early answer to a body that runs past
+// its route's limit (drainingWriter), keeps the headers every answer of this server carries: the
+// nosniff, both Vary values and the version's own. A replacement that emptied the header of all
+// but the version's would answer a caller whose body ran past the limit with neither the sniffing
+// protection nor the Vary a cache between it and Dispatch needs. The answer is read over a real
+// connection, as net/http writes it: the client sends the limit and one byte more of a body twice
+// the limit's length - what the drain reads before it answers - and holds back the rest, which is
+// more than net/http discards on its own after an answer, so nothing waits for it.
+func TestTheLimitsAnswerToABodyPastItKeepsTheHeadersEveryAnswerCarries(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	server := httptest.NewServer(servedAsV1(handler))
+	t.Cleanup(server.Close)
+	issue := createArtifactIssue(t, handler)
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	header.Set("X-Dispatch-User", "alice")
+	header.Set(contracts.DispatchLoginHeader, "bob")
+	drained := bytes.Repeat([]byte("a"), int(maxJSONRequestBytes)+1)
+	held := sendPartOfBody(t, server.Listener.Addr().String(), "/api/v1/issues/"+issue.Key+"/messages", header, 2*int(maxJSONRequestBytes), drained)
+	response, answer := held.answer()
+	if response.StatusCode != http.StatusRequestEntityTooLarge || refusalCode(answer) != apicode.RequestTooLarge.V1Name() {
+		t.Fatalf("a message pressed by another login, past the JSON limit, was answered %d %s, want 413 %s", response.StatusCode, answer, apicode.RequestTooLarge.V1Name())
+	}
+	requireEveryAnswersHeaders(t, response.Header, "the 413 of a body past the JSON limit")
+}
+
 // holdKeyInFlight leaves login's key held by a first request to path that is still running: a row
 // in flight, inside its lease, judged by digest.
 func holdKeyInFlight(t *testing.T, database *store.Store, login, key, path, digest string) {
@@ -736,7 +813,14 @@ func TestAKeyedPostBegunPastItsBoundEndsAtOnce(t *testing.T) {
 // for at most bodyDrainLimit, and then the answer goes out as it stood, with the connection closed
 // after it, rather than the request held open for as long as its client cares to. Both drains: the
 // one every early answer waits behind (drainBeforeAnswer), here an upload to a closed issue and a
-// message pressed by another login, and the keyed layer's reading of a repeat found in flight.
+// message pressed by another login, and the keyed layer's reading of a repeat found in flight,
+// which reads under the write limit's idle deadline on the body (deadlinedBody), where that layer
+// put one, as it does for every caller it resolves. Both read their deadlines off the body's clock
+// (Deps.BodyDrainClock), and here the idle deadline is a minute (readIdleLimit), so it stands at
+// the ceiling, bodyDrainLimit past the first read, and every read of a row is bounded at the one
+// deadline a drain sets. The ceiling is that minute and not the caller's write-request bound, which
+// every row's request carries: the bound is marked on the wall clock (docs.WithCallerRequest), and
+// under the body's clock, a fake standing months before now, it lies past the fake's minute.
 //
 // The drain's deadline stays on the connection once a drain ends short of the body's end, whether
 // its read failed or the body ran past the route's limit: net/http itself reads on after the
@@ -747,22 +831,24 @@ func TestAKeyedPostBegunPastItsBoundEndsAtOnce(t *testing.T) {
 // soon as its answer is out, and a body that stalls just past the limit is answered 413 within the
 // deadline and closed after it, as a 4 MiB body, of which net/http reads nothing more, always was.
 //
-// The drain's bound is judged by value, not by how long the answer took. The drain's clock is a
-// fake that stands at start, so a drain sets its read deadline bodyDrainLimit past start, and the
-// connection keeps that deadline off its socket until the test reaches it (deadlineConn). Before
-// the test does, a read of the server's must wait on the socket under exactly that deadline, with
-// every byte the client sent read and none of the answer written (awaitWaitingAt): an answer that
-// did not wait for the drain's deadline, a drain that chose another bound or read another clock,
-// and a deadline replaced after the drain set it each fail however loaded the machine is, and a
-// right drain passes however long the machine took. Reached, the deadline goes on the socket as
-// one already passed and the waiting read ends at once; every read that ended at a deadline must
-// have ended under the drain's (judge). Since the socket reads with no deadline until then, a row
-// that sends a megabyte past the JSON limit is answered 413 however slowly the drain reads it.
+// The bound is judged by value, not by how long the answer took. The body's clock is a fake that
+// stands at start, so a drain sets its read deadline bodyDrainLimit past start, and so does the
+// write limit's body, and the connection keeps that deadline off its socket until the test
+// reaches it (deadlineConn). Before the test does, a read of the server's must wait on the socket
+// under exactly that deadline, with every byte the client sent read and none of the answer
+// written (awaitWaitingAt): an answer that did not wait for the deadline, a read that chose
+// another bound or read another clock, and a deadline replaced after the server set it each fail
+// however loaded the machine is, and a right read passes however long the machine took. Reached,
+// the deadline goes on the socket as one already passed and the waiting read ends at once; every
+// read that ended at a deadline must have ended under that one (judge). Since the socket reads
+// with no deadline until then, a row that sends a megabyte past the JSON limit is answered 413
+// however slowly the drain reads it.
 func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	drainDeadline := start.Add(bodyDrainLimit)
-	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), bodyDrainClock: clocktest.New(start)})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{files: filestest.NewMemory(), bodyDrainClock: clocktest.New(start)})
+	served.readIdleLimit = bodyDrainLimit
 	server := httptest.NewUnstartedServer(handler)
 	listener := &deadlineListener{Listener: server.Listener}
 	server.Listener = listener
