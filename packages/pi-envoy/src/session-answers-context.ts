@@ -246,7 +246,7 @@ export interface CarriedAnswers {
   readonly since?: string | undefined;
   readonly reason?: string | undefined;
   readonly answered?: boolean | undefined;
-  readonly omitted?: boolean | undefined;
+  readonly omittedAtCut?: boolean | undefined;
   readonly snapshot?: SessionAnswersSnapshot;
 }
 
@@ -260,9 +260,9 @@ type ShownAnswers = CarriedAnswers & { readonly text: string };
  * sent left it (`SESSION_ANSWERS_NO_ITEM`), the `reason` of a read that gave the cached list
  * (`source: "cache"`) or the failure line (`source: "failure"`), which the log names, and whether
  * Dispatch answered the read (`source: "fresh"`, or `"omitted"`: an explicit omission at a cut is
- * Dispatch's answer too), and whether it was that omission (`omitted`). A snapshot is retained
- * even when neither text nor words is present, so Stop can rebuild legacy lists from an empty or
- * expired structured cache. Without a snapshot, a read with neither text nor words gives
+ * Dispatch's answer too), and whether it was that omission (`omittedAtCut`). A snapshot is
+ * retained even when neither text nor words is present, so Stop can rebuild legacy lists from an
+ * empty or expired structured cache. Without a snapshot, a read with neither text nor words gives
  * undefined. The extension's `sessionAnswersText` calls it, and so does
  * `session-answers-read.test.ts`, whose cases check on reads through the real
  * `readSessionAnswers` the rules by which `withSessionAnswers` keeps every list sent, so those
@@ -280,7 +280,7 @@ export function carriedAnswers(read: SessionAnswersRead): CarriedAnswers | undef
     since: read.since,
     reason,
     answered,
-    omitted: read.source === "omitted",
+    omittedAtCut: read.source === "omitted",
     ...(read.snapshot === undefined ? {} : { snapshot: read.snapshot }),
   };
 }
@@ -521,6 +521,14 @@ function hasWithdrawnWord(sent: AnswersSent, withdrawn: ReadonlySet<string>): bo
   );
 }
 
+/** Whether `carried` is a structured source for a legacy list a Stop affected: it has a snapshot,
+ *  and is no explicit omission at a cut (`omittedAtCut`), whose empty snapshot shows no list. */
+function hasStructuredSource(
+  carried: CarriedAnswers | undefined
+): carried is CarriedAnswers & { readonly snapshot: SessionAnswersSnapshot } {
+  return carried?.snapshot !== undefined && carried.omittedAtCut !== true;
+}
+
 /** A recorded list safe to rebuild. Structured records retain every unrelated item. Legacy
  *  records cannot be split safely, so an affected one uses this request's safe structured list;
  *  an explicit omission at a cut is no such list, so without one the record is left out. */
@@ -532,7 +540,7 @@ function safeSent(
   if (!isList(sent.blocks[0]) || withdrawn.size === 0) return sent;
   if (sent.snapshot === undefined) {
     if (sent.words !== undefined && !hasWithdrawnWord(sent, withdrawn)) return sent;
-    if (carried?.snapshot === undefined || carried.omitted === true) return undefined;
+    if (!hasStructuredSource(carried)) return undefined;
     return {
       after: sent.after,
       blocks:
@@ -997,7 +1005,7 @@ async function decidedInTurn(
     read.value,
     request,
     compacting,
-    unsafeLegacy && (read.value?.snapshot === undefined || read.value.omitted === true)
+    unsafeLegacy && !hasStructuredSource(read.value)
   );
 }
 

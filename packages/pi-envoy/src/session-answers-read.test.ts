@@ -83,24 +83,14 @@ function listMessage(text: string | undefined): unknown {
 }
 
 let dispatchCount = 0;
-/** A read through `readSessionAnswers` at `now()`, from a Dispatch of its own that answers
- *  `items()` whole, handed on by `carriedAnswers`. */
-function readingDispatch(items: () => readonly SessionAnswer[], now: () => number) {
+/** A read through `readSessionAnswers` at `now()`, with its snapshot, from a Dispatch of its own
+ *  that gives `respond(session)` to every read, handed on by `carriedAnswers`. */
+function dispatchReading(respond: (session: string) => Response, now: () => number) {
   dispatchCount += 1;
   const session = `ses_answers_dispatch_${dispatchCount}`;
   const url = `http://answers-dispatch-${dispatchCount}.test`;
   const env = { DISPATCH_STATE_DIR: stateDir() };
-  const { fetchImpl } = fakeDispatchFetch({
-    handler: () => {
-      const answered = items();
-      return Response.json({
-        session_id: session,
-        since: new Date(now() - 72 * 3_600_000).toISOString(),
-        total: answered.length,
-        items: answered,
-      });
-    },
-  });
+  const { fetchImpl } = fakeDispatchFetch({ handler: () => respond(session) });
   return async () =>
     carriedAnswers(
       await readSessionAnswers({
@@ -112,6 +102,20 @@ function readingDispatch(items: () => readonly SessionAnswer[], now: () => numbe
         includeSnapshot: true,
       })
     );
+}
+
+/** A read through `readSessionAnswers` at `now()`, from a Dispatch of its own that answers
+ *  `items()` whole, handed on by `carriedAnswers`. */
+function readingDispatch(items: () => readonly SessionAnswer[], now: () => number) {
+  return dispatchReading((session) => {
+    const answered = items();
+    return Response.json({
+      session_id: session,
+      since: new Date(now() - 72 * 3_600_000).toISOString(),
+      total: answered.length,
+      items: answered,
+    });
+  }, now);
 }
 
 // The character cap leaves out the first item that does not fit, and every item older than it.
@@ -345,6 +349,25 @@ test("a window the clock emptied keeps the list's place and bytes", async () => 
   ]);
 });
 
+/** The cut Dispatch leaves the list out at in the cases below, and the notice a read of that
+ *  omission gives. */
+const CUT = "2026-10-27T11:30:00.000000Z";
+const OMITTED_AT_CUT = `${SESSION_ANSWERS_MARKER}\n\nThe list was left out at ${CUT}. Do not use an earlier list as the answer at this cut.`;
+
+/** Dispatch's answer to a read of `session`'s answers that leaves the list out at `CUT`: no
+ *  `items` or `total`, and the headers that name the cut and the fields it left out. */
+function omissionAtCut(session: string): Response {
+  return Response.json(
+    { session_id: session, since: "2026-10-24T11:30:00Z" },
+    {
+      headers: {
+        [DISPATCH_AS_OF_HEADER]: CUT,
+        [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
+      },
+    }
+  );
+}
+
 // Dispatch's explicit omission of the list at a cut is its answer to the read, as a list is: it
 // ends the session's failure episode, so the next failed read is told again.
 test("an explicit omission at a cut ends the failure episode, so the next failed read is told again", async () => {
@@ -352,16 +375,10 @@ test("an explicit omission at a cut ends the failure episode, so the next failed
   const session = `ses_answers_dispatch_${dispatchCount}`;
   const url = `http://answers-dispatch-${dispatchCount}.test`;
   const env = { DISPATCH_STATE_DIR: stateDir() };
-  const cut = "2026-10-27T11:30:00.000000Z";
-  const missing = { session_id: session, since: "2026-10-24T11:30:00Z" };
-  const omission = {
-    [DISPATCH_AS_OF_HEADER]: cut,
-    [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
-  };
   let omitting = false;
   const { fetchImpl } = fakeDispatchFetch({
     handler: () => {
-      if (omitting) return Response.json(missing, { headers: omission });
+      if (omitting) return omissionAtCut(session);
       return Response.json({ code: "INTERNAL", error: "database is down" }, { status: 500 });
     },
   });
@@ -383,13 +400,14 @@ test("an explicit omission at a cut ends the failure episode, so the next failed
     },
   };
   const down = "INTERNAL: database is down";
-  const omitted = `${SESSION_ANSWERS_MARKER}\n\nThe list was left out at ${cut}. Do not use an earlier list as the answer at this cut.`;
   const turn = [skill, ask, readCall, readResult];
 
   await withSessionAnswers([skill, ask], request);
   expect(told).toStrictEqual([[down, true]]);
   omitting = true;
-  expect((await withSessionAnswers([...turn], request))?.at(-1)).toEqual(listMessage(omitted));
+  expect((await withSessionAnswers([...turn], request))?.at(-1)).toEqual(
+    listMessage(OMITTED_AT_CUT)
+  );
   omitting = false;
   await withSessionAnswers([...turn, grepCall, grepResult], request);
   expect(told).toStrictEqual([
@@ -418,20 +436,11 @@ test("an actual omitted read records an empty snapshot and keeps its bytes after
   dispatchCount += 1;
   const id = `ses_answers_dispatch_${dispatchCount}`;
   const url = `http://answers-dispatch-${dispatchCount}.test`;
-  const cut = "2026-10-27T11:30:00.000000Z";
   let omitting = true;
   const { fetchImpl } = fakeDispatchFetch({
     handler: () =>
       omitting
-        ? Response.json(
-            { session_id: id, since: "2026-10-24T11:30:00Z" },
-            {
-              headers: {
-                [DISPATCH_AS_OF_HEADER]: cut,
-                [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
-              },
-            }
-          )
+        ? omissionAtCut(id)
         : Response.json({ session_id: id, total: RETAINED.length, items: RETAINED }),
   });
   const options = {
@@ -457,17 +466,16 @@ test("an actual omitted read records an empty snapshot and keeps its bytes after
     },
     readFailed: (reason: string, shown: boolean) => failures.push([reason, shown]),
   };
-  const omitted = `${SESSION_ANSWERS_MARKER}\n\nThe list was left out at ${cut}. Do not use an earlier list as the answer at this cut.`;
   expect(await withSessionAnswers([skill, ask], request)).toEqual([
     skill,
     ask,
-    listMessage(omitted),
+    listMessage(OMITTED_AT_CUT),
   ]);
   expect(recordedFor(session)).toMatchObject([
     {
       snapshot: {
         items: [],
-        options: { now: Date.parse(cut), asOf: cut },
+        options: { now: Date.parse(CUT), asOf: CUT },
         shown: [],
       },
     },
@@ -485,53 +493,23 @@ test("an actual omitted read records an empty snapshot and keeps its bytes after
   expect(messages).toEqual([
     skill,
     ask,
-    listMessage(omitted),
+    listMessage(OMITTED_AT_CUT),
     readCall,
     readResult,
     unrelated,
     grepCall,
     grepResult,
   ]);
-  expect(JSON.stringify(messages?.[2])).toBe(JSON.stringify(listMessage(omitted)));
+  expect(JSON.stringify(messages?.[2])).toBe(JSON.stringify(listMessage(OMITTED_AT_CUT)));
   expect(JSON.stringify(recordedFor(session))).toBe(saved);
   expect(notices).toBe(0);
   expect(failures).toEqual([]);
 });
 
-/** The cut every read of `omittingDispatch` is answered at, and the notice its read gives. */
-const CUT = "2026-10-27T11:30:00.000000Z";
-const OMITTED_AT_CUT = `${SESSION_ANSWERS_MARKER}\n\nThe list was left out at ${CUT}. Do not use an earlier list as the answer at this cut.`;
-
 /** A read through `readSessionAnswers`, with its snapshot, from a Dispatch of its own that leaves
  *  the list out at `CUT` on every read, handed on by `carriedAnswers`. */
 function omittingDispatch() {
-  dispatchCount += 1;
-  const session = `ses_answers_dispatch_${dispatchCount}`;
-  const url = `http://answers-dispatch-${dispatchCount}.test`;
-  const env = { DISPATCH_STATE_DIR: stateDir() };
-  const { fetchImpl } = fakeDispatchFetch({
-    handler: () =>
-      Response.json(
-        { session_id: session, since: "2026-10-24T11:30:00Z" },
-        {
-          headers: {
-            [DISPATCH_AS_OF_HEADER]: CUT,
-            [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
-          },
-        }
-      ),
-  });
-  return async () =>
-    carriedAnswers(
-      await readSessionAnswers({
-        session,
-        dispatch: { enabled: true, url, credential: bearerCredential("token") },
-        env,
-        fetchImpl,
-        now: () => NOW,
-        includeSnapshot: true,
-      })
-    );
+  return dispatchReading(omissionAtCut, () => NOW);
 }
 
 // An omission at a cut carries an empty snapshot, but Dispatch left the list out rather than
