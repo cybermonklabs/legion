@@ -47,6 +47,7 @@ type ghRelays struct {
 	ctx    context.Context
 	stderr io.Writer
 	cache  *ghRelayCache
+	budget *ghBudget
 
 	mu       sync.Mutex
 	dir      string
@@ -244,8 +245,21 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
 	upstream.Close = false
 	ghRelayStripHopHeaders(upstream.Header)
+	reservation, err := r.owner.budget.reserve(upstream)
+	if err != nil {
+		if r.owner.refuse != nil {
+			r.owner.refuse(r.kind, upstream)
+		}
+		ghBudgetResponse(w, err)
+		return
+	}
 	cache := r.owner.cache.request(upstream, r.owner.cacheError)
 	response, err := r.transport.RoundTrip(upstream)
+	status := 0
+	if response != nil {
+		status = response.StatusCode
+	}
+	reservation.finish(status)
 	if r.owner.observe != nil {
 		r.owner.observe(r.kind, upstream, response, err)
 	}

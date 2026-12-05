@@ -43,7 +43,9 @@ const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
 // stays the command's parent.
 const ghShimScript = `cd "$LEGION_TEST_SHIM_DIR" || exit 125
 [ -n "$LEGION_TEST_SHIM_UNNAMED" ] || { ` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `; }
-if [ "$LEGION_TEST_SHIM_PRE_PUSH" = 1 ]; then
+if [ "$LEGION_TEST_SHIM_CREDENTIAL" = 1 ]; then
+  set -- git-credential "$@"
+elif [ "$LEGION_TEST_SHIM_PRE_PUSH" = 1 ]; then
   set -- leak-check pre-push "$@"
 else
   set -- gh "$@"

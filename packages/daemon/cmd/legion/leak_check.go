@@ -124,6 +124,10 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (
 		call.owner = ghCallOwner(env, dir, owner)
 	}
 	defer func() { call.end(status) }()
+	if err := call.configureBudget(stderr); err != nil {
+		fmt.Fprintln(stderr, "legion leak-check: "+err.Error())
+		return 2
+	}
 	relays := newGhRelays(ctx, stderr)
 	relays.countWith(call)
 	defer relays.close()

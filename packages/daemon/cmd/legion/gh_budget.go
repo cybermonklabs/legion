@@ -1,0 +1,247 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+)
+
+var errGhBudgetState = errors.New("the session REST budget state could not be read or safely written; refusing the request rather than assuming free allowance (" + ghconfig.SessionRESTBudgetVariable + ")")
+
+// ghBudget shares one allowance between relay and direct curl requests. The clock is immutable
+// once requests start; tests inject it to exercise hour boundaries without waiting.
+type ghBudget struct {
+	dir, session string
+	uid, limit   int
+	now          func() time.Time
+	stderr       io.Writer
+	told         sync.Once
+}
+
+type ghBudgetState struct {
+	Hour  time.Time `json:"hour"`
+	Count int       `json:"count"`
+}
+
+type ghBudgetReservation struct {
+	budget *ghBudget
+	hour   time.Time
+}
+
+type ghBudgetSpent struct {
+	limit, count int
+	hour         time.Time
+}
+
+func (e *ghBudgetSpent) Error() string {
+	return fmt.Sprintf("this session's budget of %d REST calls to api.github.com an hour is spent: %d calls since %s; it renews at %s (%s)",
+		e.limit, e.count, e.hour.Format("15:04Z"), e.hour.Add(time.Hour).Format("15:04Z"), ghconfig.SessionRESTBudgetVariable)
+}
+
+func newGhBudget(env map[string]string, stderr io.Writer) (*ghBudget, error) {
+	limit := ghconfig.DefaultSessionRESTBudget
+	if value, set := env[ghconfig.SessionRESTBudgetVariable]; set {
+		var err error
+		limit, err = strconv.Atoi(value)
+		if err != nil || limit <= 0 {
+			return nil, fmt.Errorf("%s must be a positive integer", ghconfig.SessionRESTBudgetVariable)
+		}
+	}
+	session := agentSession(env)
+	if session == "" {
+		return nil, nil
+	}
+	base := env["XDG_STATE_HOME"]
+	if base == "" && env["HOME"] != "" {
+		base = filepath.Join(env["HOME"], ".local", "state")
+	}
+	dir := ""
+	if filepath.IsAbs(base) {
+		dir = filepath.Join(base, "legion-gh", "budget")
+	}
+	return &ghBudget{dir: dir, session: session, uid: os.Getuid(), limit: limit, now: time.Now, stderr: stderr}, nil
+}
+
+func (c *ghCallRecord) configureBudget(stderr io.Writer) error {
+	var err error
+	c.budget, err = newGhBudget(c.env, stderr)
+	return err
+}
+
+func ghBudgetCounts(request *http.Request) bool {
+	return strings.EqualFold(request.URL.Hostname(), "api.github.com") && request.URL.Path != "/graphql" &&
+		(request.Method != http.MethodGet || request.URL.Path != "/rate_limit")
+}
+
+func (b *ghBudget) report(err error) {
+	if b != nil && err != nil && b.stderr != nil {
+		b.told.Do(func() { fmt.Fprintln(b.stderr, "legion gh: "+err.Error()) })
+	}
+}
+
+// reserve persists the charge before any request can leave the process. A crash after this
+// point can cost an allowance, never create one. Only a known 304 or no answer refunds it.
+func (b *ghBudget) reserve(request *http.Request) (*ghBudgetReservation, error) {
+	if b == nil || !ghBudgetCounts(request) {
+		return nil, nil
+	}
+	var hour time.Time
+	err := b.withLock(func() error {
+		hour = b.now().UTC().Truncate(time.Hour)
+		state, exists, err := b.read()
+		if err != nil {
+			return err
+		}
+		if !exists || state.Hour.Before(hour) {
+			state = ghBudgetState{Hour: hour}
+		} else if state.Hour.After(hour) {
+			// A backwards clock must not reopen an hour whose requests were already sent.
+			return errGhBudgetState
+		}
+		if state.Count >= b.limit {
+			return &ghBudgetSpent{limit: b.limit, count: state.Count, hour: hour}
+		}
+		state.Count++
+		return b.store(state)
+	})
+	if err != nil {
+		b.report(err)
+		return nil, err
+	}
+	return &ghBudgetReservation{budget: b, hour: hour}, nil
+}
+
+func (r *ghBudgetReservation) finish(status int) {
+	if r == nil || (status != 0 && status != http.StatusNotModified) {
+		return
+	}
+	b := r.budget
+	err := b.withLock(func() error {
+		state, exists, err := b.read()
+		if err != nil || !exists {
+			return errGhBudgetState
+		}
+		if !state.Hour.Equal(r.hour) {
+			return nil
+		}
+		if state.Count <= 0 {
+			return errGhBudgetState
+		}
+		state.Count--
+		return b.store(state)
+	})
+	b.report(err)
+}
+
+// The directory-wide lock has a stable inode, independent of the atomically replaced JSON.
+// Cleanup holds this same lock, so it cannot remove a session another process is updating.
+// Like the cache, both opens check the descriptor against Lstat, including under gVisor.
+func (b *ghBudget) withLock(work func() error) error {
+	if b.dir == "" || !ghStateDir(b.dir, b.uid) {
+		return errGhBudgetState
+	}
+	path := filepath.Join(b.dir, ".lock")
+	created, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0o600)
+	if err == nil {
+		if err := created.Close(); err != nil {
+			return errGhBudgetState
+		}
+	} else if !os.IsExist(err) {
+		return errGhBudgetState
+	}
+	lock, ok := ghOpenPrivate(b.dir, ".lock", b.uid)
+	if !ok {
+		return errGhBudgetState
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return errGhBudgetState
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+	if !ghOpenedAs(lock, path, 0, b.uid) {
+		return errGhBudgetState
+	}
+	return work()
+}
+
+func (b *ghBudget) read() (ghBudgetState, bool, error) {
+	name := b.session + ".json"
+	if _, err := os.Lstat(filepath.Join(b.dir, name)); os.IsNotExist(err) {
+		return ghBudgetState{}, false, nil
+	} else if err != nil {
+		return ghBudgetState{}, false, errGhBudgetState
+	}
+	file, ok := ghOpenPrivate(b.dir, name, b.uid)
+	if !ok {
+		return ghBudgetState{}, false, errGhBudgetState
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 4097))
+	var stored struct {
+		Hour  *time.Time `json:"hour"`
+		Count *int       `json:"count"`
+	}
+	if err != nil || len(data) > 4096 || json.Unmarshal(data, &stored) != nil || stored.Hour == nil || stored.Count == nil ||
+		stored.Hour.IsZero() || !stored.Hour.Equal(stored.Hour.UTC().Truncate(time.Hour)) || *stored.Count < 0 {
+		return ghBudgetState{}, false, errGhBudgetState
+	}
+	return ghBudgetState{Hour: stored.Hour.UTC(), Count: *stored.Count}, true, nil
+}
+
+func (b *ghBudget) store(state ghBudgetState) error {
+	data, err := json.Marshal(state)
+	if err != nil || ghReplaceFile(filepath.Join(b.dir, b.session+".json"), ".budget-", data) != nil {
+		return errGhBudgetState
+	}
+	// A cleanup failure cannot undo the reservation already persisted above.
+	entries, err := os.ReadDir(b.dir)
+	if err != nil {
+		return errGhBudgetState
+	}
+	oldest := b.now().Add(-24 * time.Hour)
+	for _, entry := range entries {
+		session, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || session == b.session || !sessionIDRule.MatchString(session) {
+			continue
+		}
+		file, ok := ghOpenPrivate(b.dir, entry.Name(), b.uid)
+		if !ok {
+			continue
+		}
+		info, err := file.Stat()
+		file.Close()
+		if err == nil && !info.ModTime().After(oldest) {
+			if err := os.Remove(filepath.Join(b.dir, entry.Name())); err != nil && !os.IsNotExist(err) {
+				return errGhBudgetState
+			}
+		}
+	}
+	return nil
+}
+
+func ghBudgetResponse(w http.ResponseWriter, err error) {
+	status := http.StatusServiceUnavailable
+	var spent *ghBudgetSpent
+	if errors.As(err, &spent) {
+		status = http.StatusTooManyRequests
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(spent.hour.Add(time.Hour).Unix(), 10))
+		w.Header().Set("X-RateLimit-Resource", "legion-session")
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(struct {
+		Message string `json:"message"`
+	}{err.Error()})
+}

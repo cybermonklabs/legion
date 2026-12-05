@@ -82,9 +82,10 @@ const (
 // ghCallRecord is the one record of a call. The caller sets its facts before reporting starts;
 // relay observations and handed-over counts change under mu.
 type ghCallRecord struct {
-	env   map[string]string
-	start time.Time
-	kind  ghCallKind
+	env    map[string]string
+	start  time.Time
+	kind   ghCallKind
+	budget *ghBudget
 
 	command, owner, repository, appSlug string
 	// guard is how much of the leak guard ran, and guardSource where its visibility answer came
@@ -241,6 +242,7 @@ func newGhCallRecord(env map[string]string) *ghCallRecord {
 // cacheError/refuse only for local events; observe is only for an actual upstream round trip.
 func (r *ghRelays) countWith(c *ghCallRecord) {
 	r.observe, r.refuse, r.cacheError = c.observe, c.refuse, c.cacheError
+	r.budget = c.budget
 }
 
 func (c *ghCallRecord) observe(kind ghCallKind, request *http.Request, response *http.Response, err error) {
@@ -293,11 +295,27 @@ func (c *ghCallRecord) curlRead(kind ghCallKind) func(context.Context, string) (
 		if kind == ghKindPrePush && c.guardSource == "" {
 			requestKind = ghKindGuardRead
 		}
+		var reservation *ghBudgetReservation
+		if c.budget != nil {
+			request, err := http.NewRequest(http.MethodGet, "https://api.github.com/"+path, nil)
+			if err != nil {
+				return nil, err
+			}
+			reservation, err = c.budget.reserve(request)
+			if err != nil {
+				c.refuse(requestKind, request)
+				return nil, err
+			}
+		}
 		return func(response leakguard.CurlResponse, _ error) {
+			status, _ := response.Status()
+			if response.Exit < 0 {
+				status = 0
+			}
+			reservation.finish(status)
 			if response.Exit < 0 {
 				return
 			}
-			status, _ := response.Status()
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			c.observeREST(requestKind, http.MethodGet, "/"+path, status)
@@ -361,7 +379,7 @@ func (c *ghCallRecord) forkReads(ctx context.Context) context.Context {
 // ghForkReadKey is the context key of ghCallRecord.forkReads.
 type ghForkReadKey struct{}
 
-// ghNoteForkRead identifies the fork being read by a `legion gh auth git-credential` call.
+// ghNoteForkRead identifies the fork being read by a direct or wrapped credential helper.
 // Actual attempts and answers must be observed separately; this note guesses neither.
 func ghNoteForkRead(ctx context.Context, repo ghrepo.Repository) {
 	if c, ok := ctx.Value(ghForkReadKey{}).(*ghCallRecord); ok {

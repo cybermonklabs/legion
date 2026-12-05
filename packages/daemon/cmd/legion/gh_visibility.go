@@ -236,6 +236,10 @@ func answerVisibilityRead(ctx context.Context, env map[string]string, repo ghrep
 	call := newGhCallRecord(env)
 	call.guardReads(repo, environ)
 	defer func() { call.end(status) }()
+	if err := call.configureBudget(stderr); err != nil {
+		ghroute.PrintRefusal(stderr, err)
+		return 2
+	}
 	relays := newGhRelays(ctx, stderr)
 	relays.countWith(call)
 	defer relays.close()

@@ -170,6 +170,10 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	steps.write(ghStepConfig)
 	call := newGhCallRecord(env)
 	defer func() { call.end(status) }()
+	if err := call.configureBudget(stderr); err != nil {
+		ghroute.PrintRefusal(stderr, err)
+		return 2
+	}
 	if env["LEGION_GH_PATH"] == "" && len(args) == 1 && helpRequested(args[0]) {
 		fmt.Fprintln(stderr, ghUsage)
 		return 0
