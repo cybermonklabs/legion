@@ -2784,10 +2784,16 @@ func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
 	})
 }
 
-// sameIssues says whether two lists of issue keys name the same issues, in whatever order: a wait
-// whose blockers Dispatch lists in another order has not changed.
+// sameIssues says whether two lists of issue keys name the same set of issues, whatever the order
+// and however often either list names a key: a wait whose blockers Dispatch lists in another
+// order, or with a key repeated (blockers.UnfinishedOf keeps the repeats of Dispatch's
+// blocked_by), has not changed, and one that names an issue the other does not has. Each list is
+// read against the other, since a repeat lets two lists of one length name two sets.
 func sameIssues(left, right []string) bool {
-	return len(left) == len(right) && !slices.ContainsFunc(left, func(key string) bool { return !slices.Contains(right, key) })
+	within := func(keys, set []string) bool {
+		return !slices.ContainsFunc(keys, func(key string) bool { return !slices.Contains(set, key) })
+	}
+	return within(left, right) && within(right, left)
 }
 
 // logSlot logs a slot released or taken once the fact commits: the issue, the slots the project
