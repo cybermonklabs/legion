@@ -12693,11 +12693,11 @@ function DismissedDrawer() {
 
 function openDismissed(
   pages: () => readonly (readonly MyReplyRow[])[],
-  where: "page" | "narrow page" | "drawer" = "page"
+  where: "page" | "narrow page" | "phone page" | "drawer" = "page"
 ) {
-  const pageScroll = where === "narrow page";
+  const pageScroll = where === "narrow page" || where === "phone page";
   const restoreViewport = pageScroll
-    ? setInboxViewport({ height: DISMISSED_BOX_PX, width: 1000 })
+    ? setInboxViewport({ height: DISMISSED_BOX_PX, width: where === "phone page" ? 390 : 1000 })
     : where === "page"
       ? widenToReadingPane()
       : undefined;
@@ -12749,9 +12749,10 @@ function openDismissed(
 }
 
 describe("the Dismissed window", () => {
-  test.each(["page", "narrow page"] as const)(
-    "%s: Select all redraws an undrawn last mark wholly above the bar that stays",
+  test.each(["page", "narrow page", "phone page"] as const)(
+    "%s: Select all redraws an undrawn last mark wholly clear of the bar that stays",
     async (where) => {
+      const phone = where === "phone page";
       const view = openDismissed(() => [dismissedThreads(80)], where);
       const user = userEvent.setup();
       try {
@@ -12767,11 +12768,18 @@ describe("the Dismissed window", () => {
         await scrollDismissed(scroller, 40 * DISMISSED_STRIDE_PX - 400);
         await user.click(markOf(marked));
         await screen.findByText("1 selected");
+        expect(markOf(marked)).toBeChecked();
         const bar = screen.getByRole("toolbar", { name: "Selected rows" });
-        // happy-dom draws no boxes: the bar covers the last 60 px of this 600 px list.
-        bar.getBoundingClientRect = () => new DOMRect(0, DISMISSED_BOX_PX - 60, 800, 60);
+        // The phone bar extends below the page's header clearance, as a wrapped bar does.
+        bar.getBoundingClientRect = () =>
+          phone
+            ? new DOMRect(0, 56, 800, 450)
+            : new DOMRect(0, DISMISSED_BOX_PX - 60, 800, 60);
         await scrollDismissed(scroller, 0);
         expect(rowIds()).not.toContain(marked);
+        if (phone) {
+          await user.click(within(bar).getByRole("button", { name: "More selection actions" }));
+        }
 
         const selectAll = screen.getByRole("button", { name: "Select all" });
         act(() => selectAll.focus());
@@ -12787,11 +12795,17 @@ describe("the Dismissed window", () => {
           scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY
         );
         await waitFor(() => expect(markOf(marked)).toHaveFocus());
+        // Include the landing's microtask and the anchor's next pass in the final reading.
+        await afterFrameAndTasks();
+        expect(markOf(marked)).toHaveFocus();
+        expect(markOf(marked)).toBeChecked();
+        expect(within(bar).getByText("Every row selected")).toBeInTheDocument();
         expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBe(bar);
         expect(screen.queryByRole("button", { name: "Select all" })).not.toBeInTheDocument();
         const mark = markOf(marked).getBoundingClientRect();
         expect(mark.top).toBeGreaterThanOrEqual(0);
-        expect(mark.bottom).toBeLessThanOrEqual(bar.getBoundingClientRect().top);
+        if (phone) expect(mark.top).toBeGreaterThanOrEqual(bar.getBoundingClientRect().bottom);
+        else expect(mark.bottom).toBeLessThanOrEqual(bar.getBoundingClientRect().top);
       } finally {
         view.close();
       }
