@@ -587,3 +587,11 @@ go_srcs(
         "//packages/envoy/cmd/cipherd",
     ],
 )
+
+# This BUILD file, which //.github/scripts:go_cpu_record_test reads for the target
+# go_cpu_record.py names here (BACKEND_COUNT_TARGETS).
+# keep
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//.github/scripts:__pkg__"],
+)

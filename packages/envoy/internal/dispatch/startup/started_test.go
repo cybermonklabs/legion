@@ -2,9 +2,9 @@ package startup
 
 // The server.started envelope packages/daemon's intake decodes, which this package's
 // TestTheBuiltEnvelopeIsTheSharedFixture holds its own build to: the one read here of a file
-// of another module, and the one the envoy_go filter had to grow a pattern for, since it
-// matched no file under packages/daemon and a change to that fixture alone therefore ran the
-// daemon's jobs and not this one (dispatch://INFRA-1413).
+// of another module, which this package's test data names
+// (//packages/daemon/internal/intake:testdata/dispatch/server-started.json in BUILD.bazel), so a
+// change to that fixture alone reaches this test.
 
 import (
 	"context"

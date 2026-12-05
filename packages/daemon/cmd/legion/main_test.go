@@ -2722,11 +2722,11 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 // The operator's guide prints this line as its sample, with the `P0:` line under `admission:`, and
 // says what the count is, so the sample is built here from the state the guide describes and read
 // back out of awaiting_summary_extract.txt, the copy of those lines committed beside this package.
-// It is read there and never in the guide itself: a test that reads the guide puts the guide in
-// this job's filter — a declared read applies to every compiled source file of a run — and a
-// documentation edit would then start the whole daemon Go lane. What holds the copy to the guide
-// is internal/textcheck's TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample, in the job
-// whose subject is a file's words (INFRA-1413). That the guide also names the words of the wait
+// It is read there and never in the guide itself: a test that reads the guide needs the guide in
+// its Bazel target's data, and a documentation edit would then rerun every test of that target.
+// What holds the copy to the guide is internal/textcheck's
+// TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample, in textcheck_test, whose data holds
+// the copy and the guide. That the guide also names the words of the wait
 // itself is one rule held in one place, workflow's TestTheShippedWordsNameTheWaitingLineBand,
 // which reads each out of the source that declares it. (INFRA-1100.)
 func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
@@ -2799,11 +2799,11 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 // two lines the block takes instead — nothing waiting, and a daemon that served this caller no
 // sentence at all. A reader of the guide meets all four.
 //
-// They are read there and never in the guide itself: a test that reads the guide puts the guide
-// in this job's filter — a declared read applies to every compiled source file of a run — and a
-// documentation edit would then start the whole daemon Go lane. What holds the copy to the
-// guide is internal/textcheck's TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock, in
-// the job whose subject is a file's words (INFRA-1413). That copy is its own file rather than
+// They are read there and never in the guide itself: a test that reads the guide needs the guide
+// in its Bazel target's data, and a documentation edit would then rerun every test of that
+// target. What holds the copy to the guide is internal/textcheck's
+// TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock, in textcheck_test, whose data holds
+// the copy and the guide. That copy is its own file rather than
 // more lines of awaiting_summary_extract.txt, which quotes the same sample, because the guide
 // keeps these two passages thirty lines apart and one quotation of one contiguous passage
 // cannot hold both; its header says the rest.

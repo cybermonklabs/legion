@@ -23,11 +23,11 @@ import (
 // product halves read a copy of their regions committed beside each of the two packages
 // (eviction_doc_extract.txt in internal/runtime/sandbox, and testpg_disk_doc_extract.txt in
 // internal/launcher) through internal/testdoc; this half holds each region of every copy to the
-// guide itself. textcheck_test's data holds the guide (//:docs/kubernetes.md), the launcher's copy
-// (//packages/daemon/internal/launcher:testpg_disk_doc_extract.txt) and, through
-// //packages/daemon:tree, the sandbox's copy, all in BUILD.bazel, so a change to one of them
-// reaches this test. Neither half alone is the guarantee: together they hold each region to the
-// guide and to the code.
+// guide itself. textcheck_test's data holds the guide and both copies (//:docs/kubernetes.md,
+// //packages/daemon/internal/launcher:testpg_disk_doc_extract.txt and
+// //packages/daemon/internal/runtime/sandbox:eviction_doc_extract.txt in BUILD.bazel), so a change
+// to one of them reaches this test. Neither half alone is the guarantee: together they hold each
+// region to the guide and to the code.
 //
 // What it proves: each region of any copy is the run of the guide's lines, byte for byte, that the
 // region's own two markers bound, and those are the markers its product test reads it by, since

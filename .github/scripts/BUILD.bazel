@@ -116,7 +116,12 @@ harness_test(
         "test-lib.sh",
         "//:.github/workflows/ci-job-envoy-go.yaml",
         "//:.github/workflows/ci-job-envoy-go-race.yaml",
+        "//:.github/workflows/ci-job-lint.yaml",
         "//:.github/workflows/ci-job-test.yaml",
+        "//.github/actions/bazel-test:action.yml",
+        "//packages/envoy/cmd/cipher:BUILD.bazel",
+        "//packages/envoy/internal/cipher/api:BUILD.bazel",
+        "//packages/envoy/scripts:BUILD.bazel",
     ],
 )
 

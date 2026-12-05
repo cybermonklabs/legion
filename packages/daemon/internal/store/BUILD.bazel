@@ -310,6 +310,7 @@ go_test(
 # keep
 exports_files(
     [
+        "followed_topic_way_back_extract.txt",
         "owner_does_a_step_way_back_extract.txt",
         "plan_needs_way_back_extract.txt",
         "step_variant_way_back_extract.txt",

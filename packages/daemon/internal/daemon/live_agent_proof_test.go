@@ -28,13 +28,12 @@
 // late-completion and busy-relaunch proofs make (streamAnthropicToolUse).
 package daemon
 
-// The harness main's #2780 added under the e2e tag for the two agent proofs it brought
-// (claim_compaction_live_test.go and provider_error_retry_live_test.go): it builds the
-// `legion` their panes run and packs both Oh My Pi plugins into the run's own profile. No job
-// of ci.yaml applies this row today - the daemon's e2e tag is vetted (ci-job-typecheck.yaml's
-// `go vet -tags e2e ./...`) and never tested, and a vet run compiles a test file without
-// applying its rules - so it is what a `go test -tags e2e ./internal/daemon/` reads the day a
-// job runs one.
+// The harness under the e2e tag for the two agent proofs (claim_compaction_live_test.go and
+// provider_error_retry_live_test.go): it builds the `legion` their panes run and packs both Oh My
+// Pi plugins into the run's own profile. daemon_step_models_chain_test, which runs under
+// --config=e2e, calls installProofPlugins, and its data in BUILD.bazel holds what the harness
+// reads: the plugin packages, skills, the root package.json, bun.lock and patches, the pack
+// scripts and the Go sources it builds `legion` from (:commands_go_srcs).
 
 import (
 	"context"
