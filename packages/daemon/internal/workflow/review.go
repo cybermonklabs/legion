@@ -678,14 +678,14 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
 // on, and the worker that holds the phase decides whether to re-run, wait or fix. The settlement
 // reaches the task whose branch the pull request is on, read on the copy of the issue for that
-// task (settlementReach), and no step of another task:
+// task (settlementReachOn), and no step of another task:
 // every step of an issue of one task, of a run with no plan rows, and of an issue whose plan holds
 // no one task on that branch, as before tasks held branches of their own. One message goes to each
 // role told - the worker of each running step of that task where its copy stands (ownSteps) and, for
 // a copy held for its stopped task, the worker of the step the stop ended, which is no running step
 // (record.Store.StoppedStep of record.StandsAt), the agent of the step of the pull request's task
 // that does its implementation work where the task stands (implementationAgent, on the task's
-// walk, pullRequestScope: the implementer of today's steps, or a role of the type implementation
+// walk, pullRequestScopeIn: the implementer of today's steps, or a role of the type implementation
 // under another name), whose code the checks ran on, and the architect that owns the issue
 // (owningArchitect) - each on its own role topic (record.RoleMessage), the way the daemon reaches
 // a role holder with a message. In merging the agent of the implementation step is not told: the
@@ -743,6 +743,11 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
+//
+// The plan of the issue's run is read at most once, where the first reader of it needs it: the
+// reach of a pull request on a task's branch (settlementReachOn), else the scope of the agent of
+// the implementation step outside merging (pullRequestScopeIn). The reads between the two write
+// nothing.
 func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
@@ -753,9 +758,15 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil || recorded == nil {
 		return err
 	}
-	issue, task, err := e.settlementReach(ctx, tx, *recorded, *pr)
-	if err != nil || issue.Phase == phase.AwaitingChildren {
-		return err
+	var stored *record.StoredPlan
+	if pr.Task != "" {
+		if stored, err = e.store.Plan(ctx, tx, recorded.Key, recorded.Generation); err != nil {
+			return err
+		}
+	}
+	issue, task := settlementReachOn(*recorded, stored, *pr)
+	if issue.Phase == phase.AwaitingChildren {
+		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
@@ -784,12 +795,17 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		roles = append(roles, stopped.Role)
 	}
 	if !record.StandsIn(issue, phase.Merging) {
-		s, err := e.pullRequestScope(ctx, tx, *recorded, *pr)
+		if pr.Task == "" {
+			if stored, err = e.store.Plan(ctx, tx, recorded.Key, recorded.Generation); err != nil {
+				return err
+			}
+		}
+		s, err := pullRequestScopeIn(*recorded, stored, *pr)
 		if err != nil {
 			return err
 		}
-		if agent, named := implementationAgent(s.issue, s.walk, record.StandsAt(s.issue)); named {
-			roles = append(roles, agent.role)
+		if role, named := implementationAgent(s.walk, record.StandsAt(s.issue)); named {
+			roles = append(roles, role)
 		}
 	}
 	for _, role := range roles {

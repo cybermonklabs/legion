@@ -1958,8 +1958,8 @@ func asksWhereItStands(t *testing.T, pool *pgxpool.Pool, why record.ConflictWhy)
 // entry), asks the last of them, whose agent made the head: `checker implementer linter` back at
 // the checker's step asks the implementer and holds the checker, since a merge forward stands at
 // any step once the run has reached its implementation step (classify.MergeForwardStands). The
-// same task at the checker's step before its run reached the implementer asks nothing and tells
-// nobody. The control is Legion's implementer in `implementer checker`, asked while the checker is
+// same task at the checker's step before its run reached the implementer queues no merge-forward
+// message. The control is Legion's implementer in `implementer checker`, asked while the checker is
 // held, as before. No conflict interrupts a tester's round (classify.ConflictDefersForRound), so
 // each case stands at a step of a role of the deployment, where a confirmed conflict is acted on.
 func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {

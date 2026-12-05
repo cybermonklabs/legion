@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -218,7 +219,7 @@ func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
 // task sent back to a step before every step of that type, or a place its line does not hold - the
 // task's last step of that type, whose agent made the head the task stands on. That agent runs the
 // retro (stepAt), is asked to merge the base forward (mergeForward) and is told what CI said of its
-// head (tellChecks), each as the role of its step (Engine.implementationAgent). A walk with no plan
+// head (tellChecks), each as the role of its step (implementationAgent). A walk with no plan
 // rows names its implementer's step. ok is false for a task with no step of that type.
 func (w Walk) implementationPlace(place record.TaskPlace) (record.TaskPlace, bool) {
 	reached := len(w.Steps)
@@ -245,7 +246,7 @@ func (w Walk) implementationPlace(place record.TaskPlace) (record.TaskPlace, boo
 
 // atImplementation says whether w's task, while its issue stands in at, stands at the step whose
 // agent does its implementation work there (implementationPlace from placeIn, as
-// Engine.implementationAgent reads it): implementing on today's steps, or a step of the type
+// implementationAgent reads it): implementing on today's steps, or a step of the type
 // implementation under another role's name, which runs as step. There the work a merge forward
 // needs is already where the issue stands (mergeForward), and a move in drops the merge forward
 // the record holds (mergeForwardOnEntry). The retro, which that agent also runs (stepAt), is not
@@ -379,17 +380,21 @@ func (w Walk) implementationStart() record.TaskPlace {
 	return record.TaskPlace{}
 }
 
-// mergeForwardStands is where a merge forward stands for issue's task on w at place, the place it
-// stands at (classify.MergeForwardStands): at its implementation step (implementationStart) or a
-// place after it, and, once the task's run has reached that step (implementationReached), at any
+// mergeForwardStands says whether a merge forward stands for issue's task on w at place, the place
+// it stands at (classify.MergeForwardStands): at its implementation step (implementationStart) or
+// a place after it, and, once the task's run has reached that step (implementationReached), at any
 // place, so a move back to a step before it keeps the merge forward. It reads the issue's phases
 // rows only for a place before that step, where the place alone does not decide.
-func (e *Engine) mergeForwardStands(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, place record.TaskPlace) (start record.TaskPlace, reached bool, err error) {
-	start = w.implementationStart()
+func (e *Engine) mergeForwardStands(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, place record.TaskPlace) (bool, error) {
+	start := w.implementationStart()
+	var reached bool
 	if place.Started() && start.Started() && place.Rank() < start.Rank() {
-		reached, err = e.implementationReached(ctx, tx, issue, w, start)
+		var err error
+		if reached, err = e.implementationReached(ctx, tx, issue, w, start); err != nil {
+			return false, err
+		}
 	}
-	return start, reached, err
+	return classify.MergeForwardStands(start, place, reached), nil
 }
 
 // implementationReached says whether issue's run of w's task has reached the task's first step of

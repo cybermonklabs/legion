@@ -300,7 +300,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "github_apps", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `projects` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod's workspace is cloned with the implement App's token",
-			Description: "The implement App (the identity of the implementer, the merger and each role of an issue's plan of the type implementation) and the review App (every other role's), each with its id and its private key, from which the daemon mints every agent's GitHub token, which carries that App's permissions over every repository its installation holds (INFRA-2543).",
+			Description: "The implement App (the identity of the implementer, the merger, each role of `roles` whose `github_app` is `implement` and each role of an issue's plan of the type implementation) and the review App (every other role's), each with its id and its private key, from which the daemon mints every agent's GitHub token, which carries that App's permissions over every repository its installation holds (INFRA-2543).",
 			Read:        reads(readGitHubApps, func(f *fileConfig, v *GitHubApps) { f.GitHubApps = v }),
 		},
 		{
@@ -593,9 +593,9 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: "github_apps", Members: []member{
 		{Name: "implement", Default: "none: a file that names no implement App is refused", RequiredBy: "yes",
-			Description: "The App the implementer, the merger and each role of an issue's plan of the type implementation work as, whose token clones every pod's workspace and pushes and lands the change; no review ever comes from it."},
+			Description: "The App the implementer, the merger, each role of `roles` whose `github_app` is `implement` and each role of an issue's plan of the type implementation work as, whose token clones every pod's workspace and pushes and lands the change; no review ever comes from it."},
 		{Name: "review", Default: "none: a file that names no review App is refused", RequiredBy: "yes",
-			Description: "The App every other role works as — architect, planner, tester, reviewer and each role of an issue's plan of another type or of none — whose token writes the reviews and the check runs the implement App may not."},
+			Description: "The App every other role works as — architect, planner, tester, reviewer, each role of `roles` whose `github_app` is `review` (its default) and each role of an issue's plan of another type or of none — whose token writes the reviews and the check runs the implement App may not."},
 		{Name: "one_app_for_both_roles", Default: "false: the boot refuses one App for both roles", RequiredBy: "no",
 			Description: "For a test deployment alone, which runs every role as one App: the Claude Code test deployment (`scripts/e2e/claude-backend-tmux.sh`) in a Legion pod, whose secrets broker serves no review App. Set true, the loader refuses two different `app_id`s, the boot takes one bot login for both roles, and the engine reads that App's pushes and reviews as the review App's (`byReviewApp`), which a deployment with a reviewer step must not do."},
 	}},

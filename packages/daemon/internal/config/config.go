@@ -322,8 +322,9 @@ type Config struct {
 	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
 	// leaves out names those alone. Nil while the file names none.
 	RoleConfigFiles map[claim.Role][]string
-	// Models is `models`: the models a role an owner's plan defines may name, in the file's order.
-	// Nil while the file names none.
+	// Models is `models`: the models the file lists, in the file's order; nil while the file names
+	// none. The models a role an owner's plan defines may name are ListedModels: these, then the
+	// model of each role of `roles` that they do not name.
 	Models []string
 	// WorkerStallBackstops is `worker_stall_backstop_hours`: how long after a role's recorded
 	// last step the daemon ends the turn that step belongs to itself, by role, 0 being the

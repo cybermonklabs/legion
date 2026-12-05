@@ -100,9 +100,7 @@ type Config struct {
 	// plan.RolesOf gives its role, the plan's own role's before the deployment's (planSteps), and a
 	// task with a step of a role neither it nor the plan in force defines, or of a role of the plan
 	// on a model it does not list, stops (Walk.lostAt). A Config that sets no roles takes Legion's
-	// own (plan.BuiltinRoles). The daemon gives its engine none yet, so that engine holds Legion's
-	// own roles alone until a later step of dispatch://INFRA-4333 gives it the settings' deployment
-	// (config.Config.Deployment), with each role of `roles`.
+	// own (plan.BuiltinRoles).
 	Deployment plan.Deployment
 	Clock      func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
@@ -4369,20 +4367,16 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		// The plan in force is one for each task of the issue, so its roles are read off the first
-		// task's walk. A role of that plan whose name the deployment holds too, and that is none of
-		// Legion's, is the plan's (plan.Overrides of a planned name), which is what makes the
-		// deployment's role a shadowed one on this issue.
-		if len(scopes) > 0 {
-			for _, role := range scopes[0].walk.Roles {
-				if _, deployed := e.cfg.Deployment.Roles[role.Role]; !deployed || plan.IsLegionName(role.Role) {
-					continue
-				}
-				if _, seen := shadowed[role.Role]; !seen {
-					names = append(names, role.Role)
-				}
-				shadowed[role.Role] = append(shadowed[role.Role], issue.Key)
+		// A plan's role shadows the deployment's role of the same name on this issue
+		// (plan.Overrides), except for Legion's own names.
+		for _, role := range plannedRoles(scopes) {
+			if !e.cfg.Deployment.Defines(role.Role) || !plan.Overrides(role.Role, true) {
+				continue
 			}
+			if _, seen := shadowed[role.Role]; !seen {
+				names = append(names, role.Role)
+			}
+			shadowed[role.Role] = append(shadowed[role.Role], issue.Key)
 		}
 		stopped := false
 		for _, s := range scopes {
@@ -4414,6 +4408,15 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 			"role", name, "issues", shadowed[name])
 	}
 	return nil
+}
+
+// plannedRoles is the roles the issue's plan defines, in the plan's order. Each task scope has
+// the same plan, so the first task's walk supplies its roles. An issue with no task scope has none.
+func plannedRoles(scopes []TaskScope) []record.PlanRole {
+	if len(scopes) == 0 {
+		return nil
+	}
+	return scopes[0].walk.Roles
 }
 
 // everyClaim enqueues op for every claim of issue but except, the claims whose work goes on after

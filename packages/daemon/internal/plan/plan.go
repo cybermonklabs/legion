@@ -224,10 +224,11 @@ type Plan struct {
 	Roles []PlanRole
 }
 
-// Deployment is what the deployment gives a plan: the roles a step can name, by name, which in
-// this release are BuiltinRoles alone, and the models a role may name. The owner of a task runs on
-// the default model, as every role of Legion's does, so a step of the key owner is held to that
-// model (agentReasons).
+// Deployment is what the deployment gives a plan: the roles a step can name, by name, Legion's own
+// (BuiltinRoles) and each role the settings define (config.Config.Deployment), with each role an
+// issue's plan defines where a reader of that issue adds them (RolesOf), and the models a role may
+// name. The owner of a task runs on the default model, as every role of Legion's does, so a step
+// of the key owner is held to that model (agentReasons).
 type Deployment struct {
 	Roles map[string]RoleDef
 	// Models are the models the deployment lists.
@@ -306,26 +307,27 @@ func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
 // role the stored plan of its issue defines. The answer is a fresh map, so a caller that changes
 // it leaves d's roles whole.
 func RolesOf(p Plan, d Deployment) map[string]RoleDef {
-	roles := make(map[string]RoleDef, len(d.Roles)+len(p.Roles))
-	for name := range d.Roles {
-		roles[name], _ = RoleOf(name, p.role(name), d)
+	planned := rolesByName(p)
+	of := func(name string) RoleDef {
+		var defined *PlanRole
+		if role, ok := planned[name]; ok {
+			defined = &role
+		}
+		def, _ := RoleOf(name, defined, d)
+		return def
 	}
-	for _, role := range p.Roles {
-		roles[role.Name], _ = RoleOf(role.Name, p.role(role.Name), d)
+	roles := make(map[string]RoleDef, len(d.Roles)+len(planned))
+	for name := range d.Roles {
+		roles[name] = of(name)
+	}
+	for name := range planned {
+		roles[name] = of(name)
 	}
 	return roles
 }
 
-// role is the role p defines named name, nil where it defines none.
-func (p Plan) role(name string) *PlanRole {
-	if at := slices.IndexFunc(p.Roles, func(role PlanRole) bool { return role.Name == name }); at >= 0 {
-		return &p.Roles[at]
-	}
-	return nil
-}
-
 // Defines says whether a step of the deployment can name role: whether its table (Roles) holds
-// it, which in this release holds Legion's own step roles alone (BuiltinRoles).
+// it.
 func (d Deployment) Defines(role string) bool {
 	_, defined := d.Roles[role]
 	return defined
@@ -379,25 +381,24 @@ var builtinRoles = []RoleDef{
 }
 
 // IsLegionName is whether name is a name Legion holds already, which no role of a plan and no role
-// of the deployment takes: a role of a claim (claim.Roles: the architect, the merger and the four
-// roles of a step that are claims), the controller's role (claim.RoleController), the role of a
-// task's sub-owner (claim.RoleSubOwner), Legion's roles of a step (BuiltinRoles, acceptance among
-// them), and each name an issue pod uses for itself (claim.PodNames), which no claim can be on. It
-// reads those lists and keeps none of its own, so a name Legion adds to any of them is a name of
+// of the deployment takes: one of legionNames, the names LegionNames lists. It reads that one list,
+// built from the lists LegionNames reads, so a name Legion adds to any of them is a name of
 // Legion's from that release on. `owner` is none: it is the key of a task's owner, and a step's
 // role and its key are two words, so a role named owner collides with nothing.
 func IsLegionName(name string) bool {
-	if role := claim.Role(name); claim.IsBuiltin(role) || role == claim.RoleController || role == claim.RoleSubOwner ||
-		slices.Contains(claim.PodNames, role) {
-		return true
-	}
-	return slices.ContainsFunc(builtinRoles, func(def RoleDef) bool { return def.Name == name })
+	return slices.Contains(legionNames, name)
 }
 
-// LegionNames is every name IsLegionName holds, in this order: claim.Roles, the controller, the
-// sub-owner, each role of BuiltinRoles that is no role of a claim, then claim.PodNames. The
-// configuration loader refuses each of them under `roles` (config's readRoles), and Validate
-// refuses each as the name of a role of a plan. The answer is a fresh slice.
+// legionNames is LegionNames' answer, built once, which IsLegionName reads.
+var legionNames = LegionNames()
+
+// LegionNames is every name Legion holds already (IsLegionName), in this order: a role of a claim
+// (claim.Roles: the architect, the merger and the four roles of a step that are claims), the
+// controller's role (claim.RoleController), the role of a task's sub-owner (claim.RoleSubOwner),
+// each role of BuiltinRoles that is no role of a claim (acceptance), then each name an issue pod
+// uses for itself (claim.PodNames), which no claim can be on. The configuration loader refuses
+// each of them under `roles` (config's readRoles), and Validate refuses each as the name of a role
+// of a plan. The answer is a fresh slice.
 func LegionNames() []string {
 	var names []string
 	for _, role := range append(slices.Clone(claim.Roles), claim.RoleController, claim.RoleSubOwner) {

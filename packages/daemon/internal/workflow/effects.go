@@ -950,9 +950,9 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		// The resume task of the reviewer, and of a review step of a role of the deployment or of
 		// the plan, names its round from row, as the queue would name it from a read of its own
 		// (queuedRow, RoundTask): the role's row and the phase the issue stands in as the record
-		// holds it, and the issue's phases rows, read once, for another agent's commit. Each caller
-		// hands s's issue at the phase its step runs as (IssueAtStep), so the standing phase is read
-		// here.
+		// holds it, and the issue's phases rows, read once, for another agent's commit (roundRows).
+		// Each caller hands s's issue at the phase its step runs as (IssueAtStep), so the standing
+		// phase is read here.
 		if NamesTheRound(role) {
 			standing, err := e.store.Issue(ctx, tx, s.issue.Key)
 			if err != nil {
@@ -962,18 +962,28 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			if standing != nil {
 				at = standing.Phase
 			}
-			var rows []record.PhaseRow
-			if workers != nil {
-				rows = workers.rows
-			} else if role != claim.RoleReviewer {
-				if rows, err = e.store.Phases(ctx, tx, s.issue.Key); err != nil {
-					return err
-				}
+			rows, err := e.roundRows(ctx, tx, s.issue.Key, role, workers)
+			if err != nil {
+				return err
 			}
 			work, marks.roundNamed = namingTheReviewRound(work, role, at, row, rows), true
 		}
 	}
 	return e.started(ctx, tx, s, role, work, row.Entry, marks)
+}
+
+// roundRows is the issue's phases rows sendOwedEntry names role's round from
+// (namingTheReviewRound), for another agent's commit: workers' rows where the caller read them in
+// this fact, none for the reviewer, whose round names no other agent's commit, and issue's rows
+// read in tx for a role of the deployment or of the plan.
+func (e *Engine) roundRows(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, workers *stepWorkers) ([]record.PhaseRow, error) {
+	switch {
+	case workers != nil:
+		return workers.rows, nil
+	case role == claim.RoleReviewer:
+		return nil, nil
+	}
+	return e.store.Phases(ctx, tx, issue)
 }
 
 // entryWork is the task the worker of row's entry was given for it, as it was composed, before the

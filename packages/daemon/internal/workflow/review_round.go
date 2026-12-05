@@ -58,7 +58,7 @@ func namingTheReviewRound(task string, role claim.Role, at phase.Phase, row reco
 		case at != phase.Step || !claim.IsDeploymentRole(role):
 			return task
 		case row.ReviewedHead != "":
-			return task + " " + reviewround.CommitLabel + ": " + row.ReviewedHead + "."
+			return task + reviewround.CommitSentence(row.ReviewedHead)
 		}
 		return task + reviewround.AnotherAgentsSentence(record.AnotherAgentsReview(rows, row))
 	}

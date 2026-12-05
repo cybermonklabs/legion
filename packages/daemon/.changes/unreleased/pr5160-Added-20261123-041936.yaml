@@ -16,11 +16,9 @@ body: |-
   The new top-level `legion.yaml` key `models` lists the models a role of a plan may name; the
   model of each role of `roles` is listed after them. The loader refuses a value of `models` that
   is not a list, and an entry that is not one model's name, as a missing comma makes, or that
-  names a model again. A `default_steps` key that names one agent for roles of two models or two
-  harnesses is taken with a warning at boot and at `legion config check`, its later such step runs
-  as an agent of its own, and the next release refuses it. A model taken out of `models` stops, at
-  the next boot, each task whose remaining steps name a role of the issue's plan on that model,
-  with a `task-stopped` notice whose reason names the model.
+  names a model again. A model taken out of `models` stops, at the next boot, each task whose
+  remaining steps name a role of the issue's plan on that model, with a `task-stopped` notice
+  whose reason names the model.
 
   A merge forward asks the agent of the task's step of the type implementation, whatever its role
   is called. While the task stands at that step itself, a step of a role of the plan that runs as

@@ -802,6 +802,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `PLAN_RATINGS_EVIDENCE_DIR`
 
+- `PLAN_ROLES_EVIDENCE_DIR`
+
 - `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`
 
 - `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`
@@ -3973,8 +3975,8 @@ before them the script refuses a host with no `bun` or no `node_modules`, and ex
 | `proof` | the steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>`, or `FAIL <name>` |
 
 Nothing of a role's path is stood in for.
-The driver starts Dispatch as `handoff-records.sh`'s driver does (`startHandoffDispatch`), so the role block of each version is read by Dispatch's own parser, creates a project of the run's own (`DR<6 hex>`), maps `acme/widgets` to it, and creates three issues, each with a spec, in progress with the `legion` label.
-It seeds each issue in the daemon's store at `admitted` with no design gate and an open pull request at a clean head, and boots the whole daemon through `run`, the function `legion start` calls, with `dispatch_url` at that server, no role of the deployment and `models: [prober-model]`, so `register_plan` reads each version and its blocks with the daemon's own client and judges a role's model against that list.
+The driver starts Dispatch as `handoff-records.sh`'s driver does (`startHandoffDispatch`), so the role block of each version is read by Dispatch's own parser, creates a project of the run's own (`OS<6 hex>`), maps `acme/widgets` to it, and creates three issues, each with a spec, in progress with the `legion` label.
+It seeds each issue in the daemon's store at `admitted` with no design gate and no pull request, and boots the whole daemon through `run`, the function `legion start` calls, with `dispatch_url` at that server, no role of the deployment and `models: [prober-model]`, so `register_plan` reads each version and its blocks with the daemon's own client and judges a role's model against that list.
 The issues walk as the package's whole-daemon test of a role a plan defines walks them (`walkImplementerProber`, `internal/daemon/plan_roles_test.go`):
 the owner gives its plan before a person approves the spec and the architect registers the gate;
 each role over the daemon's worker stream and its own routes, each answer a `message_end` frame naming the model its launch's spec named;

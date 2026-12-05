@@ -66,8 +66,6 @@ its line under `modelRoles` in `overlay.yml` and run the same `apply.sh` command
 repository changes. Pods started after that read the new file.
 A running pod keeps the files it started with until it restarts, because `pod.yml` mounts both by
 `subPath`, which the kubelet never refreshes.
-A role whose settings or plan block name a `model` runs on that model, named in `legion.yaml` or
-the issue's plan, in place of the `default` line.
 A role of `roles` names its model as `docs/deployment.md` says ("Roles the deployment defines").
 
 `modelRoles.default` is the model of every role's session that names no model of its own, a resumed

@@ -131,8 +131,8 @@ admission to close. The architect:
 1. claims the issue in Dispatch, so no other session works it alongside Legion;
 2. extends your issue's spec in place, writing each open question as a decision block for you to
    answer;
-3. decides how many pull requests deliver the work best, files any child issues that takes, and releases them with their dependencies;
-4. asks you to approve the spec (the [design gate](#the-design-gate));
+3. decides how many pull requests deliver the work best, and files any child issues that takes;
+4. asks you to approve the spec (the [design gate](#the-design-gate)), and once you approve, releases the children with their dependencies;
 5. decides what to do when a phase gets stuck, a review round cap is reached, or CI keeps failing;
 6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back. After the merge, the issue closes when its checks pass ([the close](#the-close)). An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to retro without one.
 

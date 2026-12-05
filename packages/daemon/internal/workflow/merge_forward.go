@@ -75,7 +75,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if pr.State != record.PullRequestOpen {
 		return nil
 	}
-	if start, reached, err := e.mergeForwardStands(ctx, tx, issue, w, place); err != nil || !classify.MergeForwardStands(start, place, reached) {
+	if stands, err := e.mergeForwardStands(ctx, tx, issue, w, place); err != nil || !stands {
 		return err
 	}
 	if _, owed := record.OwedMergeForward(*pr, issue, at); owed {
@@ -85,26 +85,20 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return err
 	}
 	// The role asked: the merger in merging (record.MergeForwardAsker), and before merging the agent
-	// of the task's implementation step (implementationAgent), whom a task with no step of that type
-	// does not have.
+	// of the task's implementation step (implementationAgent), which the task has, since a merge
+	// forward stands only on a task with a step of that type (mergeForwardStands).
 	own := w.atImplementation(at)
-	asker, named := claim.RoleMerger, true
+	asker := claim.RoleMerger
 	if record.MergeForwardAsker(at) != claim.RoleMerger {
-		var agent roleRecipient
-		agent, named = implementationAgent(issue, w, at)
-		asker = agent.role
+		asker, _ = implementationAgent(w, at)
 	}
-	steps := map[claim.Role]record.MergeForwardStep{}
-	var recipients []roleRecipient
-	if named {
-		steps[asker] = record.MergeForwardAsk
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: asker, row: issue.Key})
-	}
+	steps := map[claim.Role]record.MergeForwardStep{asker: record.MergeForwardAsk}
+	recipients := []roleRecipient{{issue: issue.Key, role: asker, row: issue.Key}}
 	if worker, held := e.mergeForwardWorker(issue, at, record.MergeForwardHold, w.deployment(e.cfg.Deployment)); held && !own && worker != asker {
 		steps[worker] = record.MergeForwardHold
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key})
 	}
-	if before, withdrawn := withdrawnBy(*pr, asker); named && withdrawn {
+	if before, withdrawn := withdrawnBy(*pr, asker); withdrawn {
 		steps[before] = record.MergeForwardWithdrawn
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: before, row: issue.Key})
 	}
@@ -125,20 +119,13 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if issue.Phase == phase.Held {
 			stays = "stays held from " + string(at)
 		}
-		who := "agent of the task's implementation step"
-		if named {
-			who = string(asker)
-		}
 		reason := fmt.Sprintf("the head %s conflicts with %s (%s): the %s is asked to merge %s forward, and the issue %s",
-			pr.HeadSHA, pr.Base, why, who, pr.Base, stays)
+			pr.HeadSHA, pr.Base, why, asker, pr.Base, stays)
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: at, Reason: reason}); err != nil {
 			return err
 		}
 	}
-	next := &record.MergeForward{Head: pr.HeadSHA, Base: pr.Base, Phase: at, Own: own, Why: why, AskedAt: e.now()}
-	if named {
-		next.Role = asker
-	}
+	next := &record.MergeForward{Head: pr.HeadSHA, Base: pr.Base, Phase: at, Role: asker, Own: own, Why: why, AskedAt: e.now()}
 	if before := pr.MergeForward; before != nil {
 		next.Earlier = before.Earlier
 		if before.Landed != "" {
@@ -706,7 +693,7 @@ func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, issue record.Issue, pr r
 	if !held {
 		return mergeHold{}, workers, nil
 	}
-	if lost, err := lostOn(ctx, e.store, tx, issue, e.cfg.Deployment, func(d plan.Deployment) bool { return lostRole(worker, d) }); err != nil || lost {
+	if lost, err := lostOn(ctx, e.store, tx, issue, e.cfg.Deployment, worker); err != nil || lost {
 		return mergeHold{}, workers, err
 	}
 	if workers == nil {
@@ -909,11 +896,11 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 // rows). That agent was asked for the merge and pushed it, so the landed tells it nothing
 // (mergeForwardLanded). A run with no plan rows has one claim for each role.
 func (e *Engine) pushedMerge(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase, worker claim.Role) (bool, error) {
-	pusher, ok := implementationAgent(s.issue, s.walk, at)
+	pusher, ok := implementationAgent(s.walk, at)
 	switch {
 	case !ok:
 		return false, nil
-	case pusher.role == worker:
+	case pusher == worker:
 		return true, nil
 	case !s.walk.Stored:
 		return false, nil
@@ -922,7 +909,7 @@ func (e *Engine) pushedMerge(ctx context.Context, tx pgx.Tx, s TaskScope, at pha
 	if err != nil {
 		return false, err
 	}
-	return oneAgent(workers, worker, pusher.role)
+	return oneAgent(workers, worker, pusher)
 }
 
 // mergeForwardWorker is the worker of the phase issue stands at (at) that a merge forward's
@@ -982,19 +969,18 @@ func deploymentOfPlan(stored *record.StoredPlan, d plan.Deployment) plan.Deploym
 	return planDeployment(record.PlanRoles(stored.Roles), d)
 }
 
-// lostOn says whether lost, a test of a deployment by lostRole of the caller's role, holds of d as
-// issue reads it (deploymentOf). d is the deployment the caller holds: the engine's or the
-// executing daemon's own. The plan only adds roles to a deployment, and a role that d keeps every
-// deployment with more roles keeps too, so the plan is read only where d alone says lost.
-func lostOn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, d plan.Deployment, lost func(plan.Deployment) bool) (bool, error) {
-	if !lost(d) {
+// lostOn says whether d, as issue reads it (deploymentOf), lost role (lostRole). d is the engine's
+// deployment. The plan only adds roles to a deployment, and a role that d keeps every deployment
+// with more roles keeps too, so the plan is read only where d alone loses role.
+func lostOn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, d plan.Deployment, role claim.Role) (bool, error) {
+	if !lostRole(role, d) {
 		return false, nil
 	}
 	planned, err := deploymentOf(ctx, store, tx, issue, d)
 	if err != nil {
 		return false, err
 	}
-	return lost(planned), nil
+	return lostRole(role, planned), nil
 }
 
 // MergeForwardAt reads in tx what a merge-forward message (record.MergeForwardMessage) of issue
