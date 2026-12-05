@@ -149,8 +149,8 @@ func newFixture(t testing.TB) (m *Machine, enrollmentID string, requesterKey *ec
 
 // newAppFixture is newFixture whose deployment serves each of apps, a github-app secret the test
 // stores, through a profile of its own name (policytest.AppProfile), as the broker serves every
-// App it releases: one no profile names is refused (policy.ReasonGitHubAppNoProfile). With no apps
-// the deployment has no profiles file.
+// uppercase App it releases: one no profile names is refused (policy.ReasonGitHubAppByName). With
+// no apps the deployment has no profiles file.
 func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey, approver string) {
 	t.Helper()
 	st := storetest.Open(t)
@@ -603,17 +603,22 @@ func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 }
 
 // TestANameNoSecretCanCarrySpendsNoMissReread pins that a requested name no secret can carry -
-// free text, or one past Secrets Manager's name limit - is refused before it costs the
+// free text, one past Secrets Manager's name limit, or a dotted name that breaks the rules of one,
+// by a label that holds an underscore or by its 201 characters - is refused before it costs the
 // enrollment a miss-path token: after a request naming only such names, a secret created since
-// the last reload is still served by the enrollment's one reread.
+// the last reload is still served by the enrollment's one reread. The refusal is the unknown
+// secret's own, and no refusal the profiles file gives a name, each of which is an unknown secret
+// too.
 func TestANameNoSecretCanCarrySpendsNoMissReread(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	m.MissRereads = &ratelimit.Limit{Every: time.Hour, Burst: 1}
 	ctx := context.Background()
 	tooLong := "A" + strings.Repeat("B", 512-len(policytest.Prefix))
-	if _, err := m.Create(ctx, enr, signRequest(t, m, key, "free text", "not a secret name", tooLong), ""); !errors.Is(err, policy.ErrUnknownSecret) {
-		t.Fatalf("Create(names no secret can carry) = %v, want policy.ErrUnknownSecret", err)
+	dottedTooLong := "github.alice." + strings.Repeat("a", 188)
+	_, err := m.Create(ctx, enr, signRequest(t, m, key, "free text", "not a secret name", tooLong, "github.leg_ion", dottedTooLong), "")
+	if !errors.Is(err, policy.ErrUnknownSecret) || errors.Is(err, policy.ErrProfileRefused) || errors.Is(err, policy.ErrServedOnlyAsProfiles) {
+		t.Fatalf("Create(names no secret can carry) = %v, want policy.ErrUnknownSecret and no refusal of the profiles file's", err)
 	}
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")

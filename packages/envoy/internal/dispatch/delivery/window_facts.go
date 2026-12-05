@@ -3,7 +3,7 @@ package delivery
 // The merge window's facts: what the window reads beside pull_request_heads, recorded from
 // GitHub's events here and from the reconcile's reads (window_reconcile.go). Five tables hold
 // them, and each carries the statement triggers merge_window_notify, which notify
-// MergeWindowChannel for each statement that changes a row. A head's checks are reduced apart,
+// mergewindow.MergeWindowChannel for each statement that changes a row. A head's checks are reduced apart,
 // by head (window_checks.go).
 
 import (
@@ -24,15 +24,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MergeWindowChannel is the channel every statement that changes a row of the window's tables
-// notifies (the merge_window_notify triggers), which the window's evaluator listens on.
-const MergeWindowChannel = "dispatch_merge_window"
-
 // MergeWindowRefreshChannel wakes a GitHub read between complete passes. A queue move
 // requests queue membership. A submitted approval, or a read an event fenced off (writePull or
-// markUnread) while an unconfirmed approval is pending, requests a writers-only review read. The
+// markUnread) while an unconfirmed approval is pending, requests a writers-only review read. An
+// issue write that owes the window the read of an open pull request whose link it changed
+// (Attributor.QueueLinkedReads) requests that read, at its commit, and a read of those that took as
+// many as it may while more were due asks for the next (WindowReconcile.readLinkedHeads). The
 // payload names the repository.
-// MergeWindowChannel instead wakes the evaluator when stored facts change.
+// mergewindow.MergeWindowChannel instead wakes the evaluator when stored facts change.
 const MergeWindowRefreshChannel = "dispatch_merge_window_refresh"
 
 // PullRequestReview is one reviewer's latest opinion of a pull request (pull_request_reviews):
@@ -63,6 +62,7 @@ type WindowFacts struct {
 	HeadSHA              string
 	Draft                *bool
 	Queued               bool
+	queueStay            bool // unread place at this head on the repository's queue, with no pending move
 	FailedChecks         []string
 	ChecksHead           string
 	StackHead, StackBase string
@@ -81,19 +81,28 @@ type WindowRepository struct {
 }
 
 // WindowPullRequest is one open pull request as the window reads it: its head row, read whole in
-// one row, so its IssueKey and CheckedAt are of one write of it; its facts (nil while none is
-// recorded); and its reviewers' latest opinions. SelectedLayer is whether it is the one pull
-// request ReadWindow's chains step onto for its head branch (windowLayers): a stack layer is its
-// head branch, and of several open pull requests with that branch only the chosen one is that
-// layer, so a reader that walks chains of base branches walks onto this one alone. cross is
-// whether its head branch is a fork's, nil while no event or read has said, which only that
-// choice reads.
+// one row, so its IssueKey, CheckedAt and LinkReadOwed are of one write of it; its facts (nil while
+// none is recorded); and its reviewers' latest opinions. LinkReadOwed is whether an issue link
+// changed since the read that decided IssueKey and the read it owes the window has not answered it
+// (pull_request_link_reads, Attributor.QueueLinkedReads): IssueKey is
+// then the issue of a read the links have overtaken, which the results and the timeline keep and
+// the window takes as not read. SelectedLayer is whether it is the one pull request ReadWindow's
+// chains step onto for its head branch (windowLayers): a stack layer is its head branch, and of
+// several open pull requests with that branch only the chosen one is that layer, so a reader that
+// walks chains of base branches walks onto this one alone. cross is whether its head branch is a
+// fork's, nil while no event or read has said, which only that choice reads. closedRead is whether
+// the window's last read of GitHub answered it closed or merged at the head its facts hold
+// (pull_request_window_facts.closed_head), though its head row is open: a close event lost, and a
+// read through the App that has not closed the row (WindowReconcile.headRow). Only that choice
+// reads it too: no chain steps onto such a pull request.
 type WindowPullRequest struct {
 	Head          PullRequestHead
+	LinkReadOwed  bool
 	Facts         *WindowFacts
 	Reviews       []PullRequestReview
 	SelectedLayer bool
 	cross         *bool
+	closedRead    bool
 }
 
 // WindowRead is ReadWindow's answer: the repository's row (nil before the reconcile's first
@@ -185,12 +194,10 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p
 }
 
 // writeWindowFacts runs write in one transaction after creating a pull request's facts row at
-// head where none is, with its state unread. touch has an existing row's updated_at set to now
-// first, which orders the event against the reconcile's reads (WindowReconcile): a review always
-// touches, also one its write then keeps out (an older review). A pull_request event can be
-// refused as too old, so its write touches the row itself, and only when it applies; a refused
-// event leaves the reconcile's pass in flight free to write the row. write answers whether it
-// wrote.
+// head where none is, with its state unread. Stamp the row at the write, not at the start of the
+// transaction: a reconcile read can start while the event waits to write. A review always touches
+// the row, even when its opinion is older. A pull request event stamps the row itself only when
+// it applies. write answers whether it wrote.
 func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -199,10 +206,11 @@ func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number
 	defer rollbackOnItsOwnContext(ctx, tx)
 	onConflict := "do nothing"
 	if touch {
-		onConflict = "do update set updated_at = now()"
+		onConflict = "do update set updated_at = clock_timestamp()"
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha, unread) values ($1, $2, $3, $4)
+		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
+		values ($1, $2, $3, $4, clock_timestamp())
 		on conflict (repo, number) `+onConflict,
 		repo, number, head, windowNames(mergewindow.UnreadState)); err != nil {
 		return false, err
@@ -231,9 +239,18 @@ func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number
 // which wakes that read. A push (synchronize) is such a move only for a row the window holds as
 // queued or waiting for a read of the queue, since GitHub takes a pushed pull request out of the
 // queue: a push to any other row leaves what the window holds of the queue as true as it was.
+// A current observation of a changed base also requires a new read. The first event carrying
+// that base can arrive before the edit event. It cannot preserve the old queue place.
 //
-// The queue request and the facts are two statements of one transaction, since only the facts
-// are fenced by the event's time.
+// Moves and pushes request a read even when their event is late. Only current base
+// observations request a read for a retarget.
+//
+// An envelope that says the pull request is open, and is newer than the newest event or read
+// applied, clears the head a read answered it closed at (closed_head, WindowReconcile.writePull):
+// GitHub reopened it after that read. One of the read's own second, or with no time, cannot be
+// ordered after the read, and one that says closed or no state (an older listener's) says nothing
+// of a reopen, so each of those keeps closed_head, and the pull request stays out of every chain
+// (windowLayers) until a read or a later event says it is open.
 func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
 	number, err := e.number()
 	if err != nil {
@@ -251,10 +268,13 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 		draft = new(true)
 	}
 	move, push := action == "enqueued" || action == "dequeued", action == "synchronize"
+	base := e.p["base_ref"]
+	eventAt := envelopeTime(e.p["updated_at"])
 	if headRepo := e.p["head_repo"]; headRepo != "" {
 		cross = new(!headInOwnRepository(e.p["repo"], headRepo))
 	}
 	stackRead := e.p["stack_read"] == "true"
+	canObserveBase := base != "" && (stackRead || action == "edited")
 	var stack *int
 	var trunk *string
 	if value, err := strconv.Atoi(e.p["stack_number"]); err == nil && value > 0 {
@@ -270,11 +290,14 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 	head := e.p["head_sha"]
 	return writeWindowFacts(ctx, pool, e.repo, number, head, false, func(tx pgx.Tx) (bool, error) {
 		requested := false
-		if move || push {
+		if move || push || canObserveBase {
 			tag, err := tx.Exec(ctx, `
 				update pull_request_window_facts set queue_request = nextval('merge_window_queue_requests')
-				where repo = $1 and number = $2 and ($3 or queued or queue_request is not null)`,
-				e.repo, number, move)
+				where repo = $1 and number = $2 and
+					($3 or ((queued or queue_request is not null) and
+						($4 or ($5 and stack_base <> '' and stack_base <> $6 and
+							($7::timestamptz is null or event_at is null or $7 >= event_at)))))`,
+				e.repo, number, move, push, canObserveBase, base, eventAt)
 			if err != nil {
 				return false, err
 			}
@@ -299,11 +322,12 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 				stack_number = case when $6 then $8 else f.stack_number end,
 				stack_base_ref = case when $6 then $9 else f.stack_base_ref end,
 				event_at = greatest(f.event_at, $10),
-				updated_at = now(),
+				closed_head = case when $12 and $10::timestamptz is not null and (f.event_at is null or $10 > f.event_at)
+					then null else f.closed_head end,
+				updated_at = clock_timestamp(),
 				unread = `+unreadEditOf("f.unread", "'{}'", "$11")+`
 			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`,
-			e.repo, number, head, draft, cross, stackRead, e.p["base_ref"], stack, trunk,
-			envelopeTime(e.p["updated_at"]), clear)
+			e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open")
 		if err != nil {
 			return false, err
 		}
@@ -537,12 +561,16 @@ func ReadWindow(ctx context.Context, q refs.Queryer, repo string) (WindowRead, e
 }
 
 // windowLayers indexes the open pull requests a chain can step onto by their head branch, one for
-// each branch: never a fork's (cross true), one whose branch is known to be the repository's own
-// before one not yet known (cross nil), and the lowest number first among equals.
+// each branch: never a fork's (cross true), nor one GitHub answered closed or merged though its
+// head row is open (closedRead), one whose branch is known to be the repository's own before one
+// not yet known (cross nil), and the lowest number first among equals. A chain that would step
+// onto a pull request read closed finds no layer there, and is broken: the window judges the pull
+// request above it Not judged, as it does once the head row is closed, never landing it through a
+// layer that can land nothing.
 func windowLayers(all []WindowPullRequest) map[string]int {
 	byHeadRef := make(map[string]int, len(all))
 	for i, p := range all {
-		if p.cross != nil && *p.cross {
+		if p.closedRead || p.cross != nil && *p.cross {
 			continue
 		}
 		if taken, ok := byHeadRef[p.Head.HeadRef]; ok && (all[taken].cross != nil || p.cross == nil) {
@@ -572,7 +600,8 @@ func windowSubject(p WindowPullRequest, repository *WindowRepository) bool {
 
 // readWindowPullRequests is every open head row of repo with its facts and its reviews. The head
 // row is read in one row, its issue link (IssueKey) beside when a read of GitHub last decided it
-// (CheckedAt). The facts are its current head's: the checks of the head row's head
+// (CheckedAt) and whether a link's read of it is owed (LinkReadOwed). The facts are its current
+// head's: the checks of the head row's head
 // (pull_request_window_checks), with that head's checks unread while its last CI read failed or
 // found none, and the queue place unread while a queue move waits for a read of the queue. The
 // reviews leave out every approval no writers-only read returned (pull_request_reviews.write_access),
@@ -582,14 +611,22 @@ func windowSubject(p WindowPullRequest, repository *WindowRepository) bool {
 func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([]WindowPullRequest, error) {
 	rows, err := q.Query(ctx, `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
-			h.checked_at, f.head_sha, f.draft, coalesce(f.queued, false),
+			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
+			f.head_sha, f.draft, coalesce(f.queued, false),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
+			coalesce(f.queued and f.queue_head = h.head_sha and f.queue_request is null
+				and $2 = any(f.unread)
+				and (h.base_ref = w.default_branch or
+					(f.stack_head = h.head_sha and f.stack_base = h.base_ref
+						and f.stack_number is not null and f.stack_base_ref = w.default_branch)), false),
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.cross_repository,
+			coalesce(f.closed_head = f.head_sha, false),
 			c.head_sha, c.failed_checks, coalesce(c.unread, true)
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
+		left join merge_window_repositories w on w.repo = f.repo
 		left join pull_request_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
-		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`, repo)
+		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`, repo, mergewindow.UnreadQueue)
 	if err != nil {
 		return nil, err
 	}
@@ -601,8 +638,9 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([
 		var failed []string
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
-			&p.Head.CheckedAt, &factsHead, &f.Draft, &f.Queued, &queueWaits,
-			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross,
+			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &queueWaits,
+			&f.queueStay,
+			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead,
 			&checksHead, &failed, &checksUnread); err != nil {
 			return p, err
 		}

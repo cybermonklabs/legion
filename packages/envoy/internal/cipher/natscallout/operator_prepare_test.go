@@ -23,6 +23,7 @@ import (
 // control, the first update, made under released before the row turns prepare), or when prepare's
 // admits a delete or the stream list.
 func TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	_, js := r.admin(t)
@@ -63,6 +64,7 @@ func TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort(t *testing.T) {
 // Run by hand, the control is prepare's grant without them, as it was before they were added: the
 // info of KV_legion_agents is refused under prepare, and the test fails naming the stream.
 func TestThePrepareOperatorReadsEveryProtectedStream(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	r.makeStreams(t, 1, 16, 0)

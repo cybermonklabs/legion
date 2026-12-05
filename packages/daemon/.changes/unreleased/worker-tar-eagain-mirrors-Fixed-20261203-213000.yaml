@@ -6,8 +6,9 @@ body: >-
   the image build runs GNU tar's `extrac31` case 2000 times under concurrent renames to verify it.
   The `tar` stage's source downloads also no longer depend on a single host each: musl's release
   falls back to Alpine's distfiles, and Ubuntu's two tar source files fall back to Ubuntu's snapshot
-  archive and the archive's pool. Each `curl` call is bounded at 15 seconds to connect and 60
-  seconds in all, and every downloaded file is still checked against its pinned SHA-256.
+  archive and the archive's pool. Each `curl` attempt is bounded at 15 seconds to connect and 60
+  seconds in all, each address gets one more attempt as every download of the image does, and every
+  downloaded file is still checked against its pinned SHA-256.
 time: 2026-12-03T21:30:00Z
 custom:
     Issue: worker-tar-eagain-mirrors

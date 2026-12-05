@@ -1397,6 +1397,64 @@ func headRepos(t *testing.T, ctx context.Context, pool *store.Pool, number int) 
 	return repos
 }
 
+func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		pullStatus   int
+		commitStatus int
+		answered     bool
+		pending      bool
+	}{
+		{"complete attribution", http.StatusOK, http.StatusOK, true, false},
+		{"unread commit messages", http.StatusOK, http.StatusForbidden, true, true},
+		{"refused head read", http.StatusNotFound, http.StatusOK, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedGadgetsIssue(t, ctx, pool, 26)
+			attributor := unrenamed().WithMergeWindow([]string{gadgetsRepo})
+			const number = 533
+			const sha = "2626262626262626262626262626262626262626"
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: gadgetsRepo, Number: number, HeadSHA: sha, HeadRef: "topic", BaseRef: "main", State: "open",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/gadgets/pulls/533", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(row.pullStatus)
+				mustEncode(t, w, gadgetsPullPayload(number, "the work", sha))
+			})
+			fake.handle("GET /repos/acme/gadgets/pulls/533/commits", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(row.commitStatus)
+				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": issue + ": the work"}}})
+			})
+			now := time.Now().Truncate(time.Microsecond)
+			head, answered, err := attributor.FreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, number, now)
+			if err != nil || answered != row.answered {
+				t.Fatalf("fresh head: answered = %v, error = %v; want %v and no error", answered, err, row.answered)
+			}
+			if answered && head.AttributionComplete != !row.pending {
+				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, !row.pending)
+			}
+			var pending bool
+			var checkedAt *time.Time
+			if err := pool.QueryRow(ctx, `
+				select checked_at, exists (select from pull_request_link_reads where repo = $1 and number = $2)
+				from pull_request_heads where repo = $1 and number = $2
+			`, gadgetsRepo, number).Scan(&checkedAt, &pending); err != nil {
+				t.Fatal(err)
+			}
+			if checkedAt == nil || !checkedAt.Equal(now) || pending != row.pending {
+				t.Fatalf("stored head: checked_at = %v, window read pending = %v; want %v and %v",
+					checkedAt, pending, now, row.pending)
+			}
+		})
+	}
+}
+
 func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

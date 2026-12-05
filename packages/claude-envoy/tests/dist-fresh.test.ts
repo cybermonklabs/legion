@@ -128,7 +128,6 @@ test("with Envoy off the bundle still writes the session title the dispatch comm
         CLAUDE_CODE_SESSION_ID: "ses-off",
         CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
         DISPATCH_STATE_DIR: join(scratch, "dispatch-state"),
-        // Dispatch on, with no Envoy section: Envoy is off.
         DISPATCH_URL: "http://127.0.0.1:9",
         DISPATCH_TOKEN,
         ENVOY_SESSION_TITLE: "off but named",
@@ -166,7 +165,6 @@ test("the bundle stamps nothing with Dispatch off, or under the QA override ENVO
         stdout: "pipe",
         stderr: "pipe",
       }).exited
-    // No envoy.json: Dispatch and Envoy are off.
     expect(await start({ CLAUDE_CODE_SESSION_ID: "ses-dispatch-off" })).toBe(0)
     expect(
       await start({

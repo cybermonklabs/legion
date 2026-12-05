@@ -9,11 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -62,6 +65,27 @@ func steppedWaits(capacity int) (chan chan time.Time, func(time.Duration) <-chan
 	}
 }
 
+// releaseHeld releases a wait renewLoop is held on, a channel its injected wait handed back that
+// holds no value, and returns once the loop has taken the release. It fails the test at once when
+// a renewal reaches the stand-in first (arrived carries the stand-in's count of renewals): the
+// loop sent it while the wait was held, before the test released it. As awaitRetry does, it fails
+// the test when the loop exits instead, and when neither has come by the moment the waits of these
+// tests give up (waitsGaveUp).
+func releaseHeld(t *testing.T, held chan<- time.Time, arrived, result <-chan int, what string) {
+	t.Helper()
+	giveUp := time.NewTimer(testwait.UntilGiveUp(t))
+	defer giveUp.Stop()
+	select {
+	case held <- time.Now():
+	case n := <-arrived:
+		t.Fatalf("renewal %d reached the stand-in while renew was held on %s, before the test released it", n, what)
+	case code := <-result:
+		t.Fatalf("renew loop exited %d while held on %s, want it to wait for the test's release", code, what)
+	case <-giveUp.C:
+		t.Fatalf("renew loop never took the release of %s, %s before the test binary's deadline", what, waitMargin)
+	}
+}
+
 func renewalSession(t *testing.T, broker string) (*client, Signer, string, string) {
 	t.Helper()
 	dir := newKeyDir(t)
@@ -80,7 +104,7 @@ func renewalSession(t *testing.T, broker string) (*client, Signer, string, strin
 // refusal are steps, not wall-clock delays. ENROLLMENT_NOT_LIVE exits exitRenewRefused so the
 // worker shim can stop instead of restarting a renewer whose enrollment has ended.
 func TestRenewSendsThePodsCurrentToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:92).
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("first-token\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -144,7 +168,7 @@ func TestRenewSendsThePodsCurrentToken(t *testing.T) {
 // TestRenewWithoutAPodTokenFileSendsNoBody: a box renewal posts no body, and a refusal outside the
 // terminal set (here an iat-skewed PROOF_INVALID) reaches the retry wait rather than exit 76.
 func TestRenewWithoutAPodTokenFileSendsNoBody(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:92).
 	var mu sync.Mutex
 	var bodies [][]byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -186,7 +210,7 @@ func TestRenewWithoutAPodTokenFileSendsNoBody(t *testing.T) {
 // handler's and its proof check's wording), since that broker has no ENROLLMENT_NOT_LIVE to send.
 // The injected wait fails the test, so a terminal code that regresses to a retry fails at once.
 func TestRenewStopsOnlyForTerminalBrokerCodes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:92).
 	for _, tc := range []struct {
 		code, message string
 		status        int
@@ -219,13 +243,13 @@ func TestRenewStopsOnlyForTerminalBrokerCodes(t *testing.T) {
 }
 
 // TestRenewRetriesEveryOtherRefusal: a refusal outside the terminal set keeps the retry backoff.
-// POD_IDENTITY_MISMATCH is among them because the broker also answers it for a token it could not
-// verify while its issuer or key set was unreachable; a real mismatch is bounded by the lease,
-// after which the next renewal is ENROLLMENT_NOT_LIVE. POD_TOKEN_EXPIRED is retried with the token
-// the file holds next, and PROOF_INVALID that does not say "not live" (clock skew, key, URL) can
-// clear on its own.
+// POD_IDENTITY_MISMATCH is among them because an older broker answers it for a token it could not
+// verify while its issuer or key set was unreachable (a current one answers 503 ISSUER_UNAVAILABLE,
+// whose Retry-After renew waits out); a real mismatch is bounded by the lease, after which the next
+// renewal is ENROLLMENT_NOT_LIVE. POD_TOKEN_EXPIRED is retried with the token the file holds next,
+// and PROOF_INVALID that does not say "not live" (clock skew, key, URL) can clear on its own.
 func TestRenewRetriesEveryOtherRefusal(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:92).
 	for _, tc := range []struct {
 		code, message string
 		status        int
@@ -324,7 +348,7 @@ func TestRenewRefusesAnUnreadableOrBlankPodTokenFile(t *testing.T) {
 // is a local transient error and starts the retry wait, printed as an ERROR naming the enrollment;
 // it never makes a second, bodyless request.
 func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:92).
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("first-token\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -396,5 +420,124 @@ func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
 	}
 	if strings.Contains(summary, "POD_IDENTITY_MISMATCH") {
 		t.Errorf("renew help %q names POD_IDENTITY_MISMATCH, which retries", summary)
+	}
+}
+
+// TestRenewWaitsOutA503sRetryAfter: a renewal the broker answers 503 with Retry-After, its answer
+// when it could not check the pod's token because the issuer's key set could not be read, is tried
+// again after the larger of renew's own backoff (2 s, doubling to 10 s) and that wait, a wait
+// above a minute read as a minute. Each answer is the broker's own (unreadablekeysettest) with its
+// Retry-After alone changed per row, and each of the loop's waits is held by the test: the
+// injected wait sends how long the loop asked on asked, where the row reads it, and releaseHeld
+// releases it. "5 s at 2 s": the first retry waits the 5 s over the 2 s backoff. "5 s at 10 s":
+// the backoff passes the 5 s at its third step, 8 s, and the fourth waits the backoff's 10 s.
+// "90 s": 60 s. "a front door's 503": a 503 that is not the broker's ISSUER_UNAVAILABLE, such as
+// a front door's with no broker behind it, keeps the 2 s backoff whatever wait it names, the
+// schedule the broker's lease bound walks.
+//
+// The stand-in answers a row's 503s, one for each wait the row names, then the 200 a renewal gets
+// in this file's other tests, a lease of an hour, and counts the renewals it is sent. None reaches
+// it while the loop is held on a wait: each wait is a channel that holds no value, so the test's
+// release of it completes only when the loop takes it, and a renewal that reaches the stand-in
+// before then fails the row (releaseHeld). The next renewal arrives only once the test has
+// released the wait. The run ends on the stand-in's 200, which the loop takes as a renewal: the
+// wait it asks for next is the lease's renewal step, a third of the hour left, and no retry wait,
+// which is a minute at most, and no renewal reaches the stand-in while it holds that one.
+func TestRenewWaitsOutA503sRetryAfter(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv in renewalSession).
+	fixture := unreadablekeysettest.Read(t).JSONRoute
+	for _, row := range []struct {
+		name       string
+		retryAfter string
+		frontDoor  bool
+		want       []time.Duration
+	}{
+		{"5 s at 2 s", "5", false, []time.Duration{5 * time.Second}},
+		{"5 s at 10 s", "5", false, []time.Duration{5 * time.Second, 5 * time.Second, 8 * time.Second, 10 * time.Second}},
+		{"90 s", "90", false, []time.Duration{time.Minute}},
+		{"a front door's 503", "30", true, []time.Duration{2 * time.Second}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tokenFile := filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(tokenFile, []byte("a-pod-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			answer := fixture.Asking(row.retryAfter)
+			// renewals counts the renewals the stand-in is sent, and arrived carries that count at
+			// each. Its send never blocks, so a loop that stopped waiting cannot hold the stand-in,
+			// and renewals still counts every renewal arrived dropped.
+			var mu sync.Mutex
+			renewals := 0
+			arrived := make(chan int, len(row.want)+1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				renewals++
+				n := renewals
+				mu.Unlock()
+				select {
+				case arrived <- n:
+				default:
+				}
+				if n > len(row.want) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"lease_expires_at": time.Now().Add(time.Hour)})
+					return
+				}
+				if row.frontDoor {
+					w.Header().Set("Retry-After", row.retryAfter)
+					http.Error(w, "no healthy upstream", http.StatusServiceUnavailable)
+					return
+				}
+				answer.Write(w)
+			}))
+			defer srv.Close()
+			client, signer, enrollmentID, _ := renewalSession(t, srv.URL)
+			// Each wait the loop asks for is handed to the test (waits), with how long it asked
+			// (asked), as steppedWaits hands it. Its channel holds no value, unlike steppedWaits',
+			// so the test's release completes only when the loop takes it (releaseHeld).
+			waits := make(chan chan time.Time, 1)
+			asked := make(chan time.Duration, len(row.want)+1)
+			after := func(d time.Duration) <-chan time.Time {
+				asked <- d
+				held := make(chan time.Time)
+				waits <- held
+				return held
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := make(chan int, 1)
+			go func() {
+				result <- renewLoop(ctx, client, signer, enrollmentID, tokenFile, io.Discard, after)
+			}()
+			var got []time.Duration
+			for i := range row.want {
+				if n := receive(t, arrived, "renewal for the stand-in to answer 503"); n != i+1 {
+					t.Fatalf("the stand-in counted renewal %d after renew had waited %d times, want renewal %d", n, i, i+1)
+				}
+				wait := awaitRetry(t, waits, result, "a 503 asking "+row.retryAfter+" s")
+				got = append(got, <-asked)
+				releaseHeld(t, wait, arrived, result, "its "+got[i].String()+" wait after a 503 asking "+row.retryAfter+" s")
+			}
+			if !slices.Equal(got, row.want) {
+				t.Fatalf("renew waited %v after renewals answered 503 asking %s s, want %v", got, row.retryAfter, row.want)
+			}
+			if n := receive(t, arrived, "renewal after the last wait"); n != len(row.want)+1 {
+				t.Fatalf("the stand-in counted renewal %d after renew had waited %d times, want renewal %d", n, len(row.want), len(row.want)+1)
+			}
+			awaitRetry(t, waits, result, "the renewal the stand-in answered 200")
+			if step, most := <-asked, leasetime.RenewAfter(time.Hour); step <= time.Minute || step > most {
+				t.Fatalf("after the stand-in answered the renewal 200 with a lease of an hour, renew waited %s, want the lease's renewal step, a third of what is left of the hour (at most %s), and no retry wait (a minute at most)", step, most)
+			}
+			cancel()
+			if code := receive(t, result, "renew loop exit after cancellation"); code != 0 {
+				t.Fatalf("renew loop exit after cancellation = %d, want 0", code)
+			}
+			mu.Lock()
+			sent := renewals
+			mu.Unlock()
+			if want := len(row.want) + 1; sent != want {
+				t.Fatalf("the stand-in was sent %d renewals, want %d: one for each 503, then the one it answered 200, and none while renew waited for the lease's renewal step", sent, want)
+			}
+		})
 	}
 }
