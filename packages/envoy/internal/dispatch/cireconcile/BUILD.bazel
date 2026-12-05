@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "apps.go",
         "cireconcile.go",
+        "ciresults.go",
         "counts.go",
         "heads.go",
         "pacing.go",
@@ -21,11 +22,13 @@ go_library(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -34,6 +37,7 @@ go_library(
 go_test(
     name = "cireconcile_test",
     srcs = [
+        "ciresults_test.go",
         "github_test.go",
         "harness_test.go",
         "listener_rollback_test.go",
@@ -64,6 +68,8 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",

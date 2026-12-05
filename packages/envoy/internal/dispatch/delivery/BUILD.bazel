@@ -119,6 +119,7 @@ go_test(
         "github_runs_test.go",
         "groups_test.go",
         "intake_burst_test.go",
+        "intake_ci_results_test.go",
         "intake_consumer_test.go",
         "intake_first_connect_test.go",
         "intake_handback_natural_test.go",
