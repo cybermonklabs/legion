@@ -22,6 +22,7 @@ import type {
 } from "../web/src/api/types";
 import { ASK_FORM_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
+import { FILTER_ROW_ATTRIBUTE } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { shortDay } from "../web/src/features/issue-page/node-time";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -758,65 +759,133 @@ interface DrawnControl {
   readonly covered: readonly string[];
 }
 
-/** Where `control` is drawn over by another element: at its left edge, its centre and its right
- *  edge, 2 px in, on its middle line, the element the page draws topmost there, unless that
- *  element is the control's own. A press there would reach that element. */
-function coveredPoints(control: Locator): Promise<string[]> {
-  return control.evaluate((element) => {
-    const box = element.getBoundingClientRect();
-    const y = box.top + box.height / 2;
-    const points = [
-      ["left edge", box.left + 2],
-      ["centre", box.left + box.width / 2],
-      ["right edge", box.right - 2],
-    ] as const;
-    const covered: string[] = [];
-    for (const [where, x] of points) {
-      const hit = document.elementFromPoint(x, y);
-      if (hit !== null && element.contains(hit)) continue;
-      const named = hit?.closest("button, a, label, [role]") ?? hit;
-      const words = (named?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 30);
-      covered.push(
-        `its ${where} (x ${Math.round(x)}) is under ${
-          named === null ? "nothing the page draws" : `${named.tagName.toLowerCase()} "${words}"`
-        }`
-      );
-    }
-    return covered;
-  });
-}
-
 /** The view row's small control named `name` at its end: Version, Filter or Keys. */
 function rowTool(page: Page, name: string): Locator {
   return filterRow(page).getByRole("button", { exact: true, name });
 }
 
-/** Each control the view row draws on its line from 1280 px up, in the row's order - each of
- *  `PRESET_ORDER`'s controls, its toggle with the label that holds its signal, then each small
- *  control at its end, Filter as its open words box where it is open, and More - with its box
- *  and the points of it another element covers. A control in More is not drawn on the row. */
-async function drawnRowControls(page: Page): Promise<DrawnControl[]> {
-  const controls: (readonly [string, Locator])[] = [
+/** The view row as `drawnRowLine` reads it: its box and its toolbar's, each null where the page
+ *  lays it out as no box, and each control it draws on its line, in the row's order. */
+interface DrawnRowLine {
+  readonly controls: DrawnControl[];
+  readonly row: DrawnBox | null;
+  readonly toolbar: DrawnBox | null;
+}
+
+/**
+ * Reads the view row from 1280 px up: the box of the row and of its toolbar, and each control
+ * the row draws on its line, in the row's order - each of `PRESET_ORDER`'s controls, its toggle
+ * with the label that holds its signal, then each small control at its end, Filter as its open
+ * words box where it is open, and More - with its box and the points of it another element
+ * covers: at its left edge, its centre and its right edge, 2 px in, on its middle line, the
+ * element the page draws topmost there, unless that element is the control's own. A press there
+ * would reach that element. A control in More is not drawn on the row.
+ *
+ * It reads them all in one round trip, one `evaluateAll` on the union of the locators a reader
+ * finds them by, in place of a call for each, because on a page of thousands of rows each call
+ * lays the page out again: in the trace of builds Job `e2e-rows-ctt42`, the row "the view row
+ * draws every control whole with a view on and long counts > with no view on, at 1440 px", alone
+ * at one worker, took 2.3 to 3.5 s a call, and the about forty calls of each reading - each
+ * control's `isVisible`, `boundingBox` and covered points - were most of its time.
+ *
+ * In the page each element is told by the mark the row's own code gives it: the row by
+ * `FILTER_ROW_ATTRIBUTE`, the toolbar by its role, a control by the `ROW_CONTROL_ATTRIBUTE` it or
+ * its nearest element that carries one holds, and More by its box's `ROW_MORE_ATTRIBUTE`. Two
+ * elements of one part fail the reading, as Playwright's strict mode failed that locator's own
+ * call. A control is drawn as Playwright 1.64.1's `isVisible` reads it: `checkVisibility()`,
+ * computed `visibility: visible` and a box of some width and height. A box is
+ * `getBoundingClientRect`'s, as `boundingBox` answers it in the main frame; the row or the
+ * toolbar has none where it is laid out as no box (no `getClientRects`), where `boundingBox`
+ * answers null.
+ */
+async function drawnRowLine(page: Page): Promise<DrawnRowLine> {
+  const controls: (readonly [string | null, Locator])[] = [
     ...PRESET_ORDER.map(
-      (preset) => [PRESET_NAMES[preset], presetToggle(page, preset).locator("xpath=..")] as const
+      (preset) => [preset, presetToggle(page, preset).locator("xpath=..")] as const
     ),
-    [CONTROL_LABELS.version, rowTool(page, CONTROL_LABELS.version)],
-    [CONTROL_LABELS.filter, rowTool(page, CONTROL_LABELS.filter).or(filterBox(page))],
-    [CONTROL_LABELS.keys, rowTool(page, CONTROL_LABELS.keys)],
-    [CONTROL_LABELS.more, moreControl(page)],
+    ["version", rowTool(page, CONTROL_LABELS.version)],
+    ["filter", rowTool(page, CONTROL_LABELS.filter).or(filterBox(page))],
+    ["keys", rowTool(page, CONTROL_LABELS.keys)],
+    [null, moreControl(page)],
   ];
+  const union = controls.reduce(
+    (all, [, control]) => all.or(control),
+    filterRow(page).or(presetToolbar(page))
+  );
+  // One instant's answer is the reading: the caller waits for the counts and the face first, so
+  // the row stands still and each box is its settled one; and a tool the row does not draw in
+  // this state (Version, Filter), a control in More and More where nothing is in it are no
+  // control of the row's line.
+  const read = await union.evaluateAll(
+    (elements, marks) =>
+      elements.map((element) => {
+        const rect = element.getBoundingClientRect();
+        const box = { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
+        const part = element.hasAttribute(marks.row)
+          ? "row"
+          : element.getAttribute("role") === "toolbar"
+            ? "toolbar"
+            : undefined;
+        if (part !== undefined) {
+          const laidOut = element.getClientRects().length > 0;
+          return { box: laidOut ? box : null, covered: [], part, token: null };
+        }
+        const holder = element.closest(`[${marks.control}], [${marks.more}]`);
+        if (holder === null) {
+          throw new Error(
+            `the view row's reading found a ${element.tagName.toLowerCase()} that is no part of the row`
+          );
+        }
+        const token = holder.getAttribute(marks.control);
+        const visible =
+          element.checkVisibility() &&
+          getComputedStyle(element).visibility === "visible" &&
+          rect.width > 0 &&
+          rect.height > 0;
+        if (!visible) return { box: null, covered: [], part: "control", token };
+        const y = rect.top + rect.height / 2;
+        const points = [
+          ["left edge", rect.left + 2],
+          ["centre", rect.left + rect.width / 2],
+          ["right edge", rect.right - 2],
+        ] as const;
+        const covered: string[] = [];
+        for (const [where, x] of points) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit !== null && element.contains(hit)) continue;
+          const named = hit?.closest("button, a, label, [role]") ?? hit;
+          const words = (named?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 30);
+          covered.push(
+            `its ${where} (x ${Math.round(x)}) is under ${
+              named === null
+                ? "nothing the page draws"
+                : `${named.tagName.toLowerCase()} "${words}"`
+            }`
+          );
+        }
+        return { box, covered, part: "control", token };
+      }),
+    { control: ROW_CONTROL_ATTRIBUTE, more: ROW_MORE_ATTRIBUTE, row: FILTER_ROW_ATTRIBUTE }
+  );
+  const only = (part: string, token: string | null) => {
+    const found = read.filter((one) => one.part === part && one.token === token);
+    if (found.length > 1) {
+      const name = part === "control" ? rowControlName(token) : `the ${part}`;
+      throw new Error(`${found.length} elements are the view row's ${name}`);
+    }
+    return found[0];
+  };
   const drawn: DrawnControl[] = [];
-  for (const [name, control] of controls) {
-    // One instant's answer is the reading: the caller waits for the counts and the face first,
-    // and a tool the row does not draw in this state (Version, Filter), a control in More and
-    // More where nothing is in it are no control of the row's line.
-    if (!(await control.isVisible())) continue;
-    // The row stands still once the caller's waits have answered, so this box is its settled box.
-    const box = await control.boundingBox();
-    if (box === null) continue;
-    drawn.push({ box, covered: await coveredPoints(control), name });
+  for (const [token] of controls) {
+    const control = only("control", token);
+    if (control === undefined || control.box === null) continue;
+    drawn.push({ box: control.box, covered: control.covered, name: rowControlName(token) });
   }
-  return drawn;
+  return {
+    controls: drawn,
+    row: only("row", null)?.box ?? null,
+    toolbar: only("toolbar", null)?.box ?? null,
+  };
 }
 
 /** What keeps a control of `controls` from being whole: a control that stands past the row's
@@ -928,12 +997,10 @@ function viewRowReadings(page: Page): {
     await filterRow(page).scrollIntoViewIfNeeded();
     await nextFrames(page);
     // The caller waited for every count, each tool and the face, and the frames above for the
-    // scroll, so this box is the row's settled one.
-    const row = await filterRow(page).boundingBox();
-    // The toolbar is settled for the same reason: nothing it holds waits for a read any more.
-    const toolbar = await presetToolbar(page).boundingBox();
+    // scroll, so the boxes read here are the row's, the toolbar's and each control's settled
+    // ones: nothing the row holds waits for a read any more.
+    const { controls, row, toolbar } = await drawnRowLine(page);
     if (row === null || toolbar === null) throw new Error(`${where}: the view row draws no box`);
-    const controls = await drawnRowControls(page);
     const boxes = controls.map((control) => `${control.name} ${spanOf(control.box)}`).join(", ");
     const measured = `row ${spanOf(row)}, toolbar ${spanOf(toolbar)}: ${boxes}`;
     console.log(`view row ${where}: ${measured}`);
@@ -1257,13 +1324,11 @@ test("the view row draws no More where every control fits", async ({ browser }) 
       .toEqual(["loaded"]);
     await nextFrames(page);
     await expect(moreControl(page), "More is drawn where every control fits").toBeHidden();
-    // The counts, the tools and the face have answered above, so this box is the row's settled
-    // one; at 1920 px the load leaves the row on the screen.
-    const row = await filterRow(page).boundingBox();
-    // The toolbar is settled for the same reason: nothing it holds waits for a read any more.
-    const toolbar = await presetToolbar(page).boundingBox();
+    // The counts, the tools and the face have answered above, so the boxes read here are the
+    // row's, the toolbar's and each control's settled ones; at 1920 px the load leaves the row on
+    // the screen.
+    const { controls, row, toolbar } = await drawnRowLine(page);
     if (row === null || toolbar === null) throw new Error("the view row draws no box");
-    const controls = await drawnRowControls(page);
     expect(
       controls.map(({ name }) => name),
       "a control of the view row is not drawn on it at 1920 px"
