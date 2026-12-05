@@ -147,6 +147,7 @@ import {
   setReferencePicker as applyReferencePicker,
 } from './reference-picker';
 import type { EditorReferencePicker, ReferenceInsertion } from './reference-picker';
+import { configureListTab, listTabPlugin } from './list-tab';
 import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
 import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 
@@ -679,6 +680,7 @@ async function theConstruction(
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, '');
       configureDispatchLinks(ctx);
+      configureListTab(ctx);
       if (opts.blockSchema) ctx.set(pasteDefaultAttrsCtx.key, serverAttributes(opts.blockSchema));
     })
     .config(nord)
@@ -796,6 +798,7 @@ async function theConstruction(
     .use(editorChangeDecorationsPlugin)
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
+    .use(listTabPlugin)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content.ts)
     .config((ctx) => {

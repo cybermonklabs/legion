@@ -1281,9 +1281,9 @@ every recording no row writes any more.
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs, the
-three the `-alone` projects below take (`aloneProjects` in `e2e/playwright.config.ts`), the one
-`chromium-bus` takes (below) and the stubbed layer's own ("The stubbed layer" above), which the
+The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
+the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
+takes (below) and the stubbed layer's own ("The stubbed layer" above), which the
 last two projects of the list run.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
@@ -1345,22 +1345,21 @@ and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary con
 back inside half a second on the fastest of up to five fresh wakes, a sleeping view at the
 stream's worst case comes back inside 1.2 seconds on the fastest of up to eight fresh wakes, and
 the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
-thread under 150 ms, the first load inside both of those bounds of up to twenty taken), and
+thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
+`chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
+subscription budget and times a sleeping conversation's wake.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
-Each sets `default: false`, so a run that names no project holds none of their 51 rows, and each
-caps its own workers at one.
-What holds a reading to a quiet machine is the run being one worker wide, and the three files
-reach that in two ways: `e2e/main-thread-hold.ts` fails a measuring row of
-`e2e/heavy-bodies.e2e.ts` or `e2e/nested-directive.e2e.ts` in a run of more than one worker,
-since four workers on one machine make a second of wall clock unmeasurable, and the rows of
-`e2e/agent-workspace-timing.e2e.ts`, which read a clock of their own, take that one worker from
-the command that runs them.
-`bun run e2e:clock` is the command that runs all three projects, and it names `--workers=1`
-beside them; one file in one engine is
-`bun run e2e -- --project=chromium-alone e2e/heavy-bodies.e2e.ts --workers=1`, which names that
-worker count itself rather than taking the configuration's default, and which writes the project
-as `--project=<name>`, since the option is variadic and would read the file after a space as a
-second project name.
+Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
+its own workers at one.
+Run wall-clock tests with one worker so that other rows do not affect the readings.
+`e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
+`e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs
+read their own clocks and take the one worker from the command that runs them.
+Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
+workspace budget check, use
+`bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
+Use `--project=<name>` because the option takes multiple values and would read the file after
+a space as a second project name.
 `chromium-bus` runs `e2e/answer-parties.bus.e2e.ts`, the rows whose claim is a delivery the
 server's outbox makes, which runs only for a server that has NATS: an answer reaching each agent
 its text names, an agent the answer named getting the next reply in the ask's thread, and the

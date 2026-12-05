@@ -348,9 +348,6 @@ check "the package mode exits 0" "$(is "$status" 0)"
 check "says what the package holds" "$(contains "$out" 'holds 4 row(s), 4 of them in the package')"
 
 echo "case: each mode runs its own half"
-# The tree mode's refusals read files, and the package mode's one refusal reads ghcr.io. This
-# tree carries a refusal of the tree half (a Go string on another registry, rule 4) and a package
-# that holds every row, so each mode answers for its half alone.
 root=$(fixture mode-halves)
 cat > "$root/packages/envoy/internal/testpg/testpg.go" <<'YAML'
 package testpg
@@ -743,7 +740,6 @@ check "names the row and the Go it copies" \
 check "and the ARG it disagrees with" "$(contains "$out" 'pins ARG GO_VERSION=1.25.0')"
 check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile${colon}1:")"
 
-# The second commit of a bump: the ARG and every golang FROM move to the new row together.
 root=$(fixture golang-from-moved-with-the-arg)
 golang_next_row "$root"
 sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile"

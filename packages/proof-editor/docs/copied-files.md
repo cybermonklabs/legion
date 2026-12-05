@@ -99,15 +99,17 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
-33. `src/lib.ts` installs `keepLineBreakTags` right after the commonmark preset: in `remarkPluginsCtx` it puts in the place of the reader of the preset's `remarkPreserveEmptyLinePlugin`, which stays registered, one that drops a `<br>` only where it is its paragraph's only child (`dropEmptyLineTags`), so a `<br>` inside a line reads in a paste, an accepted suggestion and `setMarkdown` as the headless engine and Go's reader read it; `setMarkdown`'s comment says so.
+33. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
 
-34. `src/lib.ts` installs the clipboard patch's `pasteDefaultAttrsCtx` after `clipboard` and, with a block schema, sets it to the attributes that schema marks `server` (`serverAttributes`), so a paste of text holds each at its default, as an upload of the same text stores it.
+34. `src/lib.ts` installs `keepLineBreakTags` right after the commonmark preset: in `remarkPluginsCtx` it puts in the place of the reader of the preset's `remarkPreserveEmptyLinePlugin`, which stays registered, one that drops a `<br>` only where it is its paragraph's only child (`dropEmptyLineTags`), so a `<br>` inside a line reads in a paste, an accepted suggestion and `setMarkdown` as the headless engine and Go's reader read it; `setMarkdown`'s comment says so.
 
-35. The editor's property of a person's transaction (INFRA-4848, R1).
-    `src/lib.ts` installs `typedEmailLinksPlugin` from `./typed-email-links` after `keepLineBreakTags` (right after `typedLeafMarksPlugin`, item 36), after the link schema and `configureDispatchLinks`, with a comment saying why, so the live editor keeps the links on email addresses in the textblocks each person's transaction touches; `src/lib-headless.ts` does not, since the headless engine takes no person's transaction.
+35. `src/lib.ts` installs the clipboard patch's `pasteDefaultAttrsCtx` after `clipboard` and, with a block schema, sets it to the attributes that schema marks `server` (`serverAttributes`), so a paste of text holds each at its default, as an upload of the same text stores it.
+
+36. The editor's property of a person's transaction (INFRA-4848, R1).
+    `src/lib.ts` installs `typedEmailLinksPlugin` from `./typed-email-links` after `keepLineBreakTags` (right after `typedLeafMarksPlugin`, item 37), after the link schema and `configureDispatchLinks`, with a comment saying why, so the live editor keeps the links on email addresses in the textblocks each person's transaction touches; `src/lib-headless.ts` does not, since the headless engine takes no person's transaction.
     `setMarkdown` and `setDocumentJSON` put that module's load meta (`typedEmailLinksKey`, `LOAD`) on the transaction they dispatch, each with a comment saying why, so a load changes no word.
 
-36. A person's marks and redo key (INFRA-4848, R4).
+37. A person's marks and redo key (INFRA-4848, R4).
     `src/lib.ts` installs `typedLeafMarksPlugin` from `./typed-leaf-marks` right after `keepLineBreakTags` and before `typedEmailLinksPlugin`, which reads each transaction's words in the document with those marks taken off, and `redoKey` from `./redo-key` right after `history`, each with a comment saying why, so a person's transaction marks text alone, never an inline node that is not text, the redo key redoes the last undo, whichever undo history took it, and a press of the redo key with nothing left to redo changes nothing.
     `src/dispatch-action-bar.ts`'s `offersActions` offers nothing for a range that holds no text (`holdsText`, imported from `./typed-leaf-marks`), and `ActionBarController.act` asks it for every view, editable or not, so a comment, suggestion or ask over an image or a footnote reference alone is refused as over an empty range; the comments of `offersActions`, `act` and `commentOnSelection` say so.
     `src/tests/dispatch-action-bar-position.test.ts`'s view double's document declares `nodesBetween`, which reports text, with a comment saying why.

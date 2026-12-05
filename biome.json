@@ -122,6 +122,7 @@
         "!packages/proof-editor/src/document-reading.ts",
         "!packages/proof-editor/src/reference-decorations.ts",
         "!packages/proof-editor/src/reference-picker.ts",
+        "!packages/proof-editor/src/list-tab.ts",
         "!packages/proof-editor/src/whole-email-links.ts",
         "!packages/proof-editor/src/typed-email-links.ts",
         "!packages/proof-editor/src/typed-leaf-marks.ts",
