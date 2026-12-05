@@ -1687,3 +1687,92 @@ test("the list route names the sort it applied, Done draws nothing of an unsorte
     await daemon.close();
   }
 });
+
+// R11 and the Design's Loading rule: an hourly read is a later listing read, not a change
+// of the reader's view. A failed read keeps the table, its rows and the reader's place.
+// SLOW(>=2s): a project and sixty closed issues written, then an hourly read fails its retries.
+test("a failed hourly Closed-window read keeps the table and the reader's scroll", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const project = "HFAIL";
+  await createProject({ key: project, name: "Hourly read failure" });
+  const start = Math.floor(Date.now() / HOUR) * HOUR + 50 * MINUTE;
+  const keys: string[] = [];
+  for (let n = 0; n < 60; n += 1) {
+    const issue = await createIssue({ project, title: `Closed issue ${n}` });
+    await patchIssue(issue.key, { status: "done" });
+    keys.push(issue.key);
+    await sql(
+      `UPDATE issues SET closed_at = '${iso(start - (n + 1) * HOUR)}' WHERE key = '${issue.key}'`
+    );
+  }
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.clock.install({ time: start });
+    let first: string | null = null;
+    let refused = 0;
+    let fail = true;
+    await page.route(/\/api\/v1\/issues\?/, async (route) => {
+      const since = new URL(route.request().url()).searchParams.get("closed_since");
+      if (since !== null) {
+        first ??= since;
+        if (since !== first && fail) {
+          refused += 1;
+          await route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            body: JSON.stringify({
+              code: "INTERNAL",
+              error: "The next hour's listing did not answer.",
+            }),
+          });
+          return;
+        }
+      }
+      await route.continue();
+    });
+    await page.goto(`/projects/${project}/issues?view=done&f.closed=7d`);
+    const table = issuesTable(page);
+    await expect.poll(async () => (await rowKeys(table))[0]).toBe(keys[0]);
+    const box = page.getByTestId("issues-table-scroll");
+    await box.evaluate((node) => {
+      node.scrollTop = 600;
+    });
+    await expect.poll(() => box.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+    const scroll = await box.evaluate((node) => node.scrollTop);
+    const drawn = await settledValue("the scrolled rows before the hour moves", () =>
+      rowKeys(table)
+    );
+    await table.evaluate((node) => node.setAttribute("data-hour-fail-mark", ""));
+    await page.clock.fastForward("15:00");
+    await expect
+      .poll(() => refused, { message: "the hourly read exhausted its retries" })
+      .toBeGreaterThanOrEqual(3);
+    const retry = page.getByRole("button", { name: /^Retry/ });
+    await expect(retry).toBeVisible();
+    const marked = await page.locator("table[data-hour-fail-mark]").count();
+    console.log(
+      `Hourly failure: refused=${refused}, same table=${marked}, table count=${await table.count()}, row count=${await rowKeys(table).then((rows) => rows.length)}`
+    );
+    expect(marked, "the failed hourly read removed the existing table").toBe(1);
+    expect(await rowKeys(table), "the failed hourly read removed the existing rows").toEqual(
+      drawn
+    );
+    expect(
+      await box.evaluate((node) => node.scrollTop),
+      "the failed hourly read lost the reader's scroll"
+    ).toBe(scroll);
+    fail = false;
+    await retry.click();
+    await expect.poll(() => rowKeys(table)).toEqual(drawn);
+    expect(
+      await page.locator("table[data-hour-fail-mark]").count(),
+      "Retry replaced the table"
+    ).toBe(1);
+  } finally {
+    await context.close();
+  }
+});
