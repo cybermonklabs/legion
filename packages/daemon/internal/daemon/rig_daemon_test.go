@@ -209,8 +209,8 @@ type rigDaemonWorld struct {
 	head, base   string
 	steps        []string
 	// basePull is the open pull request of another issue of the world whose head branch is base,
-	// which the store records (seedAt) and GitHub holds (rigDaemonOver) before the boot, nil
-	// where the world records no pull request on base.
+	// which the store records (seedAt) and GitHub holds (rigDaemonOver, configureMoment) before the
+	// boot, nil where the world records no pull request on base.
 	basePull *record.PullRequest
 }
 
@@ -447,7 +447,10 @@ func (r *rigDaemon) wantStackedMerge(commit string) {
 // its gate open on spec, which the person approved at version 1 in the rig's Dispatch, and its
 // lifecycle under the workflow. Its pull request is open and clean at the world's head, in the
 // same repository as the issue. The world's base pull request (basePull), another issue's, is
-// recorded as the world gives it. Its architect's claim is a launch a previous daemon began and
+// recorded as the world gives it, before the issue's own, and its issue with it where the seed
+// holds no row of that issue: a sibling a rebuilt case names by its key alone, which stands done
+// in a tree of its own, handed to no one, so the boot starts no work for it and it holds up no
+// tree of the world. Its architect's claim is a launch a previous daemon began and
 // never recorded, which the boot relaunches. It writes no role prompt of its own (writePrompt),
 // so each launch carries the label's own prompt.
 func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
@@ -494,6 +497,19 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			return err
 		}
 		if base := r.world.basePull; base != nil {
+			held, err := r.records.Issue(ctx, tx, base.Issue)
+			if err != nil {
+				return err
+			}
+			if held == nil {
+				// pull_requests.issue references issues(key).
+				if err := r.records.PutIssue(ctx, tx, record.Issue{
+					Key: base.Issue, Tree: base.Issue, Project: r.cfg.Project, Repo: issue.Repo, DefaultBranch: "main", GitHubRepo: issue.GitHubRepo,
+					Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
+				}); err != nil {
+					return err
+				}
+			}
 			if err := r.records.PutPullRequest(ctx, tx, *base); err != nil {
 				return err
 			}

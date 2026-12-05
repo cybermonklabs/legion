@@ -1473,7 +1473,7 @@ func (g *doneByChecksGitHub) openOn(number int, branch, head, base string) {
 		g.refs[base] = g.refs["main"]
 	}
 	parent, held := g.refs[branch]
-	if !held {
+	if !held || parent == head {
 		parent = g.refs[base]
 	}
 	g.parents[head] = []string{parent}

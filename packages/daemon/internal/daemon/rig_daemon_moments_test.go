@@ -131,7 +131,22 @@ func (r *rigDaemon) setRigIssueNumber(key string) {
 	}
 }
 
+// configureMoment readies o and the rig for file's moment before the boot. A world that records a
+// base pull request (caseBasePull) and whose rig the caller readied without it has it opened on
+// GitHub's stand-in now and recorded by the boot's seed (seedAt), after the issue's own pull
+// request, so the base's head follows the case's base commit.
 func (r *rigDaemon) configureMoment(o *overrides, file rigWorldFile) {
+	r.t.Helper()
+	if r.world.basePull == nil {
+		base, err := caseBasePull(file)
+		if err != nil {
+			r.t.Fatalf("the world's base pull request: %v", err)
+		}
+		if base != nil {
+			r.world.basePull = base
+			r.standIn.openOn(base.Number, base.Branch, base.HeadSHA, base.Base)
+		}
+	}
 	if file.Moment != "retro-closed" {
 		return
 	}
@@ -229,10 +244,26 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 	return replaced
 }
 
+// freshRigMoment is the controller's fresh session of role's claim, once the daemon holds it out of
+// any turn: ready, as an architect that has had no prompt yet is, or idle, both as its machine
+// publishes the claim and as its store holds it (stepClaimant.waitState). With no switchMoment, the
+// fresh launch is a fake pane of the rig's own, which registers and says ready (worker) as the real
+// pane does in TestRigDaemonLive, so the claim's ready follows the earlier launch's turn. It answers
+// the session the fresh one replaced.
 func (r *rigDaemon) freshRigMoment(role claim.Role, switchMoment func()) string {
 	r.t.Helper()
 	old := r.worker(role)
-	old.waitState(supervise.StateIdle)
+	var published string
+	var stored supervise.ClaimState
+	outOfTurn := func(state supervise.ClaimState) bool {
+		return state == supervise.StateReady || state == supervise.StateIdle
+	}
+	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+		published, stored = r.d.claim(old.token).State, storedClaimState(r.t, r.st.Pool(), old.token)
+		return outOfTurn(supervise.ClaimState(published)) && outOfTurn(stored)
+	}) {
+		r.t.Fatalf("%s is %s, and %s in the store, want ready or idle in both before its fresh session", old.token, published, stored)
+	}
 	before := len(launchesSince(r.rt, old.token, 0))
 	if switchMoment != nil {
 		switchMoment()
@@ -247,6 +278,7 @@ func (r *rigDaemon) freshRigMoment(role claim.Role, switchMoment func()) string 
 	delete(r.claims, old.token)
 	if switchMoment == nil {
 		r.awaitNewLaunch(old.token, before, old.bootToken)
+		r.worker(role)
 	}
 	return old.session
 }

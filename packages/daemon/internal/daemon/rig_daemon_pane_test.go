@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -372,6 +374,68 @@ type rigWorldCase struct {
 	BaseCommit string `json:"baseCommit"`
 	BaseBranch string `json:"baseBranch"`
 	HeadBranch string `json:"headBranch"`
+	// BaseIssue, BaseNumber and BaseHead are the open pull request of another issue whose head
+	// branch is BaseBranch, as the case recorded it at its cut, and BaseSource the record they were
+	// read from: what a merge-stacked case's daemon records before its boot (caseBasePull).
+	BaseIssue  string `json:"baseIssue"`
+	BaseNumber int    `json:"baseNumber"`
+	BaseHead   string `json:"baseHead"`
+	BaseSource string `json:"baseSource"`
+}
+
+// rigCaseCommit is the form of a commit a case records: a full commit id, 40 lowercase hex.
+var rigCaseCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// caseBasePull is the open pull request of another issue whose head branch is the base branch of
+// the case's pull request, as world.json's case records it (BaseIssue, BaseNumber, BaseHead) in
+// the case's repository, into main, with no check failing that the case knows of: the label
+// daemon reads a merge into another issue's branch as no merge of the issue only when its store
+// records the pull request whose head that branch is (workflow's Engine.OtherIssueBase). It is
+// nil for a world that records none, which only a world other than merge-stacked may be. It
+// refuses a record as packages/pi-legion/scripts/skill-scenarios/forward-world.ts's
+// caseBaseProblem does: one that is partial, that names the case's own issue or pull request, a
+// number below 1, a head that is no full commit id or no source, or whose base branch is empty or
+// main. Nothing of it is read from the branch's name.
+func caseBasePull(world rigWorldFile) (*record.PullRequest, error) {
+	var kase rigWorldCase
+	if world.Case != nil {
+		kase = *world.Case
+	}
+	var missing []string
+	for _, field := range []struct {
+		name  string
+		given bool
+	}{
+		{"baseIssue", kase.BaseIssue != ""}, {"baseNumber", kase.BaseNumber != 0}, {"baseHead", kase.BaseHead != ""}, {"baseSource", kase.BaseSource != ""},
+	} {
+		if !field.given {
+			missing = append(missing, field.name)
+		}
+	}
+	switch {
+	case len(missing) == 4 && world.World != "merge-stacked":
+		return nil, nil
+	case len(missing) == 4:
+		return nil, errors.New("merge-stacked needs the open pull request of another issue that its base branch heads: give case.baseIssue, case.baseNumber, case.baseHead and case.baseSource")
+	case len(missing) > 0:
+		return nil, fmt.Errorf("case.baseIssue, case.baseNumber, case.baseHead and case.baseSource come together, and the record lacks %s", strings.Join(missing, ", "))
+	case !claim.IsIssueKey(kase.BaseIssue):
+		return nil, fmt.Errorf("case.baseIssue %q is no issue key", kase.BaseIssue)
+	case kase.BaseIssue == world.Issue:
+		return nil, fmt.Errorf("case.baseIssue %s is the case's own issue, and the base pull request is another issue's", kase.BaseIssue)
+	case kase.BaseNumber < 1:
+		return nil, fmt.Errorf("case.baseNumber %d is no pull request number", kase.BaseNumber)
+	case kase.BaseNumber == world.Pull:
+		return nil, fmt.Errorf("case.baseNumber %d is the case's own pull request", kase.BaseNumber)
+	case !rigCaseCommit.MatchString(kase.BaseHead):
+		return nil, fmt.Errorf("case.baseHead %q is no full commit id", kase.BaseHead)
+	case strings.TrimSpace(kase.BaseSource) == "":
+		return nil, errors.New("case.baseSource names no record the base pull request was read from")
+	case kase.BaseBranch == "" || kase.BaseBranch == "main":
+		return nil, fmt.Errorf("the base branch %q is no branch of another issue's pull request: it is empty or the default branch main", kase.BaseBranch)
+	}
+	return &record.PullRequest{Issue: kase.BaseIssue, Repo: world.Repository, Number: kase.BaseNumber, Branch: kase.BaseBranch,
+		HeadSHA: kase.BaseHead, Base: "main", State: record.PullRequestOpen, Failing: []string{}}, nil
 }
 
 // buildRigCaseHead builds the origin by borrowing the Job's local Git object store through
@@ -580,7 +644,9 @@ func TestRigLogReadsOnlyCompleteAppendedLines(t *testing.T) {
 	read(offset, "")
 }
 
-// readRigWorld reads the label daemon's fields from world.json in the world's directory.
+// readRigWorld reads the label daemon's fields from world.json in the world's directory, and
+// refuses a case whose record of its base pull request the daemon cannot seed (caseBasePull)
+// before anything starts.
 func readRigWorld(dir string) (rigWorldFile, error) {
 	path := filepath.Join(dir, "world.json")
 	data, err := os.ReadFile(path)
@@ -611,6 +677,9 @@ func readRigWorld(dir string) (rigWorldFile, error) {
 	case world.Moment == "child-status" && (world.Child == nil || world.Child.Issue == "" || world.Child.Title == "" ||
 		(world.RootPhase != phase.Retro && world.RootPhase != phase.Merging)):
 		return rigWorldFile{}, fmt.Errorf("%s must give child-status a child issue and title and a rootPhase of retro or merging", path)
+	}
+	if _, err := caseBasePull(world); err != nil {
+		return rigWorldFile{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return world, nil
 }
