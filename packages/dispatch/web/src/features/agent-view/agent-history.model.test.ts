@@ -31,6 +31,7 @@ type Turn = Extract<AgentStreamFrame, { kind: "message" }>;
 // Reads settle in one event; auto and manual reads race for the same slot as in the hook.
 const MAX_TURNS = 6;
 const MAX_EVENTS = 8;
+const MAX_WALK_EVENTS = 30;
 const turns: Turn[] = Array.from({ length: MAX_TURNS }, (_, index) => {
   const at = index + 1;
   const id = `t${at}`;
@@ -43,7 +44,8 @@ const turns: Turn[] = Array.from({ length: MAX_TURNS }, (_, index) => {
 });
 // Processes number frames in disjoint ranges; the attachment itself takes the first number.
 const sequence = (epoch: number, turn: number) => epoch * (MAX_TURNS + 1) + turn;
-const streamTurns = Array.from({ length: MAX_EVENTS + 2 }, (_, epoch) =>
+// Epoch 1 is the initial publisher. Every event in a walk can restart it.
+const streamTurns = Array.from({ length: MAX_WALK_EVENTS + 2 }, (_, epoch) =>
   turns.map((turn, index) => ({ ...turn, seq: sequence(epoch, index + 1) }))
 );
 const bit = (turn: number) => 1 << (turn - 1);
@@ -970,5 +972,94 @@ for (const [pageable, pageSize, count] of [
     console.log(
       `Checked prefixes by depth, with identical suffixes reused (pageable=${pageable}, page size=${pageSize}, initial turns=${count}): ${checked.join(", ")}`
     );
-  }, 30_000);
+  });
+}
+
+const seededPaths = [
+  [17, 20],
+  [113, 22],
+  [271, 24],
+  [577, 26],
+  [1021, 27],
+  [1747, 28],
+  [2713, 29],
+  [4093, MAX_WALK_EVENTS],
+  [346946, MAX_WALK_EVENTS], // Reaches an inline page when the host starts empty.
+] as const;
+
+function seededIndex(seed: number): (length: number) => number {
+  let bits = seed;
+  return (length) => {
+    // xorshift32: the action choices do not depend on Bun's test-order seed.
+    bits ^= bits << 13;
+    bits ^= bits >>> 17;
+    bits ^= bits << 5;
+    return (bits >>> 0) % length;
+  };
+}
+
+for (const [pageable, pageSize, count] of [
+  [true, 1, 2],
+  [true, MAX_TURNS, 2],
+  [true, MAX_TURNS, 0],
+  [false, 1, 2],
+  [false, 1, 0],
+] as const) {
+  const profile = `pageable=${pageable}, page size=${pageSize}, initial turns=${count}`;
+  test(`seeded history walks (${profile})`, () => {
+    const coverage = new Set<string>();
+    const traces: string[] = [];
+    const reads: string[] = [];
+    for (const [seed, length] of seededPaths) {
+      const choose = seededIndex(seed);
+      const trace: string[] = [];
+      const traceText = () =>
+        `${profile}, seed=${seed}, ${length} events\n${trace.map((event, i) => `${i + 1}. ${event}`).join("\n")}`;
+      const run: Run = {
+        coverage: new Set(),
+        fail: (reason) => {
+          throw new Error(reason);
+        },
+      };
+      const requested: string[] = [];
+      try {
+        let state = start(pageable, pageSize, count);
+        let view = inspect(state, run);
+        for (let i = 0; i < length; i += 1) {
+          const enabled = [...actions(state, view)];
+          const action = enabled[choose(enabled.length)];
+          let event = actionName(action);
+          const control =
+            action.kind === "read" && view !== undefined ? select(view, action.target) : undefined;
+          if (control?.kind === "page" || control?.kind === "gap") {
+            event += ` [${control.read.cursor.before}]`;
+            requested.push(event);
+          }
+          trace.push(event);
+          state = step(state, action, view, run);
+          view = inspect(state, run);
+        }
+      } catch (error) {
+        throw new Error(`${traceText()}\n${error}`, { cause: error });
+      }
+      traces.push(traceText());
+      if (requested.length > 0) reads.push(`${seed}: ${requested.join(", ")}`);
+      for (const dimension of run.coverage) coverage.add(dimension);
+    }
+    const requireCoverage = (...dimensions: string[]) => {
+      if (!dimensions.some((dimension) => coverage.has(dimension))) {
+        throw new Error(`Missing ${dimensions.join(" or ")}\n${traces.join("\n\n")}`);
+      }
+    };
+    if (pageable) {
+      requireCoverage("press top page");
+      requireCoverage("auto inline page", "press inline page", "auto proved adjacency");
+      requireCoverage("replay requested by notice");
+    } else {
+      requireCoverage("nonempty absent");
+      requireCoverage("ordinary re-arm");
+      if (reads.length > 0) throw new Error(`Cursorless host read a page\n${traces.join("\n\n")}`);
+    }
+    console.log(`Seeded reads (${profile}): ${reads.join("; ") || "none"}`);
+  });
 }

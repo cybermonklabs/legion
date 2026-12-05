@@ -4,6 +4,7 @@
  */
 import {
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_TRANSCRIPT_SEQ,
   type AgentStreamConversationFrame,
   type AgentStreamFrame,
 } from "@legion/contracts";
@@ -657,6 +658,107 @@ test("a cursorless reconnect with no replayed turns marks the gap before the fir
         '[data-message-id="turn-1"] + [data-testid="agent-history-gap"] + [data-message-id="turn-8"]'
       )
     ).toHaveText("First live turn after reconnect.");
+  } finally {
+    await context.close();
+  }
+});
+
+// The top control must remain usable after both inline attempts fail, even on the phone.
+test("a top history page proves adjacency before the reconnect gap @phone", async ({
+  browser,
+}, testInfo) => {
+  const id = crypto.randomUUID();
+  const stale = "before turn 2 on old publisher";
+  const beforeThree = "before turn 3";
+  const beforeFour = "before turn 4";
+  const t2 = turn(2, "Retained turn.");
+  const t3 = turn(3, "Turn replayed after restart.");
+  const t4 = turn(4, "Turn replayed after reconnect.");
+  const replay = (earlier: string, frame: AgentStreamFrame) => ({
+    earlier,
+    frames: [frame],
+    session_id: id,
+    v: AGENT_STREAM_PROTOCOL,
+  });
+  await setLiveSessions([{ ...session, session_id: id }]);
+  await publishAgentStreamFrame(id, replay(stale, t2), "replay");
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
+    const historyPath = `/api/v1/agents/${id}/stream/history`;
+    const cursorFrom = (rawUrl: string) => {
+      const url = new URL(rawUrl);
+      return url.pathname === historyPath ? url.searchParams.get("before") : null;
+    };
+    let topPageReady = false;
+    await page.route(
+      (url) => url.pathname === historyPath,
+      async (route) => {
+        const before = cursorFrom(route.request().url());
+        if (before === beforeFour || (before === beforeThree && !topPageReady)) {
+          await route.fulfill({ json: { error: "History temporarily unavailable" }, status: 503 });
+        } else {
+          await route.continue();
+        }
+      }
+    );
+    await page.goto(`/agents/${id}/live`);
+    const thread = frontLiveView(page).getByTestId("agent-thread");
+    const turns = thread.locator("[data-message-id]");
+    const load = thread.getByRole("button", { exact: true, name: "Load earlier turns" });
+    const gapBefore = (index: number) =>
+      thread.locator(`[data-testid="agent-history-gap"]:has(+ [data-message-id="turn-${index}"])`);
+    const retry = (index: number) =>
+      gapBefore(index).getByRole("button", { exact: true, name: "Retry missing turns" });
+    await expect(turns).toHaveText(["Retained turn."]);
+    await expect(load).toBeEnabled();
+
+    // The old cursor has no page on the restarted publisher. The refusal requests a replay.
+    await publishAgentStreamFrame(id, replay(beforeThree, t3), "replay");
+    const [expired, firstInline] = await Promise.all([
+      page.waitForResponse((response) => cursorFrom(response.url()) === stale),
+      page.waitForResponse((response) => cursorFrom(response.url()) === beforeThree),
+      load.click(),
+    ]);
+    expect(expired.status()).toBe(409);
+    expect(firstInline.status()).toBe(503);
+    await expect(turns).toHaveText(["Retained turn.", "Turn replayed after restart."]);
+    await expect(retry(3)).toBeEnabled();
+
+    // The fresh replay moves the failed gap's cursor to before turn 4, but not the top's.
+    const [relocatedInline] = await Promise.all([
+      page.waitForResponse((response) => cursorFrom(response.url()) === beforeFour),
+      rebuildThroughResubscribe(id, replay(beforeFour, t4)),
+    ]);
+    expect(relocatedInline.status()).toBe(503);
+    const orderedIds = ["turn-2", "turn-3", "turn-4"];
+    const drawnIds = () =>
+      turns.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-message-id")));
+    await expect.poll(drawnIds).toEqual(orderedIds);
+    await expect(retry(3)).toBeEnabled();
+    await expect(retry(4)).toBeEnabled();
+    await expect(load).toBeEnabled();
+
+    // Serve turn 2 only after the automatic attempts settle. That duplicate proves the edge
+    // before turn 3 without showing turn 1 or proving the separate edge before turn 4.
+    await publishAgentStreamHistory(
+      id,
+      beforeThree,
+      [{ ...t2, seq: AGENT_STREAM_TRANSCRIPT_SEQ }],
+      "before turn 2"
+    );
+    topPageReady = true;
+    await thread.evaluate((box) => box.scrollTo(0, 0));
+    const [topPage] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === historyPath),
+      load.click(),
+    ]);
+    expect(cursorFrom(topPage.url())).toBe(beforeThree);
+    expect(topPage.status()).toBe(200);
+    await expect(gapBefore(3)).toHaveCount(0);
+    await expect.poll(drawnIds).toEqual(orderedIds);
   } finally {
     await context.close();
   }

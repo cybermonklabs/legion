@@ -478,7 +478,8 @@ If a different row holds focus, it keeps focus.
   If a live turn arrives before the first replay, **Load earlier turns** waits for the session's reply.
   If a replay has no turns, the next live turn or page can reveal a gap.
   If a page fails, choose **Retry missing turns** at the gap, just above the first turn after it.
-  The view removes the notice when a page shows there are no more missing turns there.
+  The view removes the notice as soon as any page shows there are no more missing turns there,
+  even a page you read with **Load earlier turns** at the top.
   If the reconnecting session cannot send those turns, the view marks the possible gap in the
   same place without a load button.
   If Oh My Pi clears the conversation or switches branches, the view replaces the old streamed turns.
