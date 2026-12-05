@@ -1,13 +1,13 @@
-// INFRA-3786 tester (plan v14 T17) red test, never committed: a DISPATCH_URL that carries user
-// info, beside the token files, on DISPATCH_PUBLIC_URL's own origin (R10's first case) and with
-// DISPATCH_PUBLIC_URL unset. Each proof's htu must be the request's target URI: its origin and
-// path, with no query, no fragment and no user info (RFC 9449 section 4.2; an http(s) URI carries
-// no userinfo, RFC 9110 section 4.2.4). The Service-name case drops the user info (proofOrigin is
-// URL.origin); these two cases put the URL's password in every proof.
+// A DISPATCH_URL that carries a user name and a password, beside the token files, with
+// DISPATCH_PUBLIC_URL on the same origin and with it unset. Each proof's htu must be the request's
+// target URI: its origin and path, with no query, no fragment and no user info (RFC 9449 Section
+// 4.2; an http(s) URI carries no userinfo, RFC 9110 Section 4.2.4).
 import { afterAll, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
@@ -34,10 +34,11 @@ const server = Bun.serve({
 });
 afterAll(() => server.stop(true));
 const origin = `http://127.0.0.1:${server.port}`;
+const makeDirectory = temporaryDirectories("proof-user-info");
 
 function scene(): Record<string, string> {
-  const dir = mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "userinfo-htu-"));
-  writeFileSync(path.join(dir, "token"), `brk-${crypto.randomUUID()}\n`);
+  const dir = makeDirectory();
+  writeFileSync(path.join(dir, "token"), `${fixtureSecret("brk")}\n`);
   writeFileSync(
     path.join(dir, "key.pem"),
     generateKeyPairSync("ec", { namedCurve: "P-256" })
@@ -57,7 +58,7 @@ function scene(): Record<string, string> {
 }
 
 describe("a DISPATCH_URL with user info beside the token files", () => {
-  const password = `pw${crypto.randomUUID().slice(0, 12)}`;
+  const password = fixtureSecret("pw");
   for (const [label, publicUrl] of [
     ["on DISPATCH_PUBLIC_URL's own origin", origin],
     ["with DISPATCH_PUBLIC_URL unset", undefined],
