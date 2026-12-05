@@ -3067,26 +3067,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // A delivery whose post that read, made as the session the frame names, found deleted since
       // its event. The render still names the delivery the frame names (`renderInbound`), but none
       // of the post is left to show, the part the event carried included, and no work is left for
-      // the agent, so the attempt is neither accepted nor answered here, and the inbox lists no
-      // summary of it. The attempt stays as Dispatch recorded it, as a card's attempt does: Dispatch
-      // records it `sent` or `queued` once the listener takes the frame, before this session reads
-      // it (`completeMessageDelivery`, `completeCommentDelivery`), and a delete fails only an attempt
-      // still `pending` (`queueDeletedPostSettlement`,
-      // `packages/envoy/internal/dispatch/api/post_history.go`), so it failed this one only where it
-      // caught the send in flight.
+      // the agent, so nothing is answered here, and the inbox lists no summary of it. A direct
+      // Send or Aside reaches the read only once Dispatch refused its accept, which `deliver` asks
+      // before any read (`acceptForHandoff`): an accepted one is the turn of Dispatch's stored body
+      // and reads nothing. The attempt stays as Dispatch recorded it, as a card's attempt does:
+      // Dispatch records it `sent` or `queued` once the listener takes the frame, before this
+      // session reads it (`completeMessageDelivery`, `completeCommentDelivery`), and a delete fails
+      // only an attempt still `pending` (`queueDeletedPostSettlement`,
+      // `packages/envoy/internal/dispatch/api/post_history.go`), so it failed this one only where
+      // it caught the send in flight, and the accept of a failed attempt is refused.
       // Any other frame of a post deleted since is a card that names the delete (`deleted_at`,
       // `deleted_by`) with no body.
       const deletedDelivery = deletedSince ? rendered.delivery : undefined;
-      if (returnBtw?.() === true) return;
-      if (envelope !== undefined && accepted === undefined && deletedDelivery === undefined) {
-        noteInbox(envelope);
-      }
       if (deletedDelivery !== undefined) {
         // No card and no turn of any mode, in the session the frame names or in one the host
         // moved to during the read: the frame is settled on the session it names (`taken`), whose
         // ledger records it while that session is the one open here, and the relay answers `done`,
-        // so the listener does not send it again.
-        owner.waitingHandoffs.delete(held);
+        // so the listener does not send it again. This comes before a BTW's return to a relay that
+        // closed (`returnBtw`), so a BTW whose read found its post deleted is not refused as moved;
+        // one the relay's close took during the read was answered and settled by that close.
+        if (!owner.waitingHandoffs.delete(held) && returnBtw !== undefined) return;
         logger.warn(
           "envoy: a delivery's post was deleted before this session read it whole; nothing is shown",
           {
@@ -3098,7 +3098,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
         );
         await taken();
-      } else if (rendered.rejectedDelivery !== undefined) {
+        return;
+      }
+      if (returnBtw?.() === true) return;
+      if (envelope !== undefined && accepted === undefined) {
+        noteInbox(envelope);
+      }
+      if (rendered.rejectedDelivery !== undefined) {
         logger.warn(
           `envoy: rejecting malformed Dispatch targeted delivery ${rendered.rejectedDelivery.id}`
         );
