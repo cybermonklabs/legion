@@ -2,10 +2,25 @@
 """The stand-in GitHub and the fake clock of .github/scripts/wait-in-place.test.sh.
 
     python3 .github/scripts/wait-in-place-stand-in.py <case dir>
+    python3 .github/scripts/wait-in-place-stand-in.py --launch <case dir> <command>...
+    python3 .github/scripts/wait-in-place-stand-in.py --report-consumer <tree> <case dir>
+        <source case dir> <shard|fallback> <variant>
 
-One process per case. It reads <case dir>/scenario, binds two listeners on 127.0.0.1 port 0 (the
-HTTP one, which gh and curl reach as GitHub through HTTP_PROXY, and the clock's), writes their
-ports to <case dir>/http-port and <case dir>/clock-port, and serves until it is killed.
+Without a mode, one process per case. It reads <case dir>/scenario, binds two listeners on
+127.0.0.1 port 0 (the HTTP one, which gh and curl reach as GitHub through HTTP_PROXY, and the
+clock's), writes their ports to <case dir>/http-port and <case dir>/clock-port, and serves until
+it is killed.
+
+--launch is the step parent that the harness's launcher execs: it writes its session to <case
+dir>/sid and says HELLO with it to the case's clock, runs the command into <case dir>/stdout and
+stderr, and the moment the command returns writes request-snapshot.json and pids-alive (the state
+and sockets of each process the wrappers logged to <case dir>/pids) and exit-at; it then stops the
+clock and writes survivors (the processes of its session still alive) and status.
+
+--report-consumer builds a report row's case from <source case dir>, the case of a real wait that
+printed the marker. It writes the completed consumer job that ran that wait into <case dir>
+(jobs.json, consumer-annotations.json, consumer-log, and lines appended to its scenario), makes the
+variant's edit in <tree>, a copy of .github, and prints the consumer's name.
 
 The fake clock
 --------------
@@ -69,8 +84,10 @@ until the connection sends its next command or closes (above).
 
 The scenario
 ------------
-One directive a line, words split as a shell splits them; a line starting with `#` is a comment. A time T is fake
-seconds from entry (a float, negative before it); `>T` means strictly after T.
+One directive a line, words split as a shell splits them; a line starting with `#` is a comment. A
+directive takes the options its line below shows and no other word: any other stops the stand-in,
+naming the line. A time T is fake seconds from entry (a float, negative before it); `>T` means
+strictly after T.
   entry <epoch>            second 0 (default 1796464800, 2026-12-05T10:00:00Z)
   repo <owner/name>        default cybermonklabs/legion
   run <run id>
@@ -78,34 +95,33 @@ seconds from entry (a float, negative before it); `>T` means strictly after T.
       A job of the run's list, in directive order. Its record is the fixture's job (a job object,
       or the job of that id in a list), else a bare one; id, name and run_id are set. end= or
       start= moves every time of the record and its steps by one offset, so completed_at (or
-      started_at) falls at T. listed= is when the list starts to hold it (default: always).
+      started_at) falls at T; a record without that time refuses it. listed= is when the list
+      starts to hold it (default: always).
   set <key> <T> <field>=<value>...
       From T the record holds these fields. A field ending in _at takes T (or null, or an ISO
       time); any other takes a JSON value, or else the word as a string.
   step <key> <T> <step name> <field>=<value>...
       From T the step of that name holds these fields (a step not there yet is added, pending);
       `remove=true` takes the step out of the record instead.
-  nosteps <key> <T>        from T the record's steps are []
   filler <file> [exclude=<regex>] [count=<n>]
       Adds the jobs of a jobs fixture whose name does not match the regex, at most n of them.
-  artifact <id> <name> <T> [visible=T] [expired=true] [digest=<d>] [size=<n>] [zip=<file>]
-           [fixture=<file>]
+  artifact <id> <name> <T> [visible=T] [expired=true] [zip=<file>] [fixture=<file>]
       An artifact of the run created at T and listed from visible= (default T); fixture= takes
       the rest of its record from that artifact list. zip= is the bytes its download serves.
   annotations <job key|id> <file>  the check run's annotations
   log <job key|id> <file>|404      the job's log, or a log GitHub has lost (its blob answers 404)
   rule <route> [job=<key|id>] [page=<n>] [call=<n>] [from=T] [until=T] [name=<artifact name>]
-       [cost=<seconds>|never|hold] [status=<code>] [ratelimit] [stall=<bytes>]
+       [cost=<seconds>|never|hold] [status=<code>] [ratelimit]
       How a request of that route is answered, the first rule that matches it deciding: call= is
-      the n-th request of that route (and job), from= and until= bound its start. cost= delays
-      the answer (never: no answer, ever). status= answers that status: with `ratelimit`, a 403
-      or 429 carries x-ratelimit-remaining: 0, its reset a minute off, and Retry-After: 60.
-      stall= (zip downloads) sends that many bytes of the body and then holds the connection.
-      Routes: list, job, artifacts, artifact, zip, annotations, logs, rate_limit.
+      the n-th request of that route, counted for the rule's job= where it names one, else for
+      its page= where it names one, else over the route; from= and until= bound its start. cost=
+      delays the answer (never: no answer, ever). status= answers that status: with `ratelimit`, a
+      403 or 429 carries x-ratelimit-remaining: 0, its reset a minute off, and Retry-After: 60.
+      Routes: list, job, artifacts, artifact, zip, blob, annotations, logs, logblob, rate_limit.
   response <method> <path> <file> [status=<code>]
       A route needed by the real reporter/verdict. The file is read afresh on each request;
       bodies are not verdicts or precomputed classifier answers. A request body is recorded.
-      For zip downloads use rule route `blob` to delay or stall the redirected byte response.
+      For zip downloads use rule route `blob` to delay the redirected byte response.
 
 What it serves (GitHub's REST answers, for the scenario's repo and run):
   GET /repos/<repo>/actions/runs/<run>/jobs (and /attempts/<n>/jobs): the jobs listed at the
@@ -117,18 +133,21 @@ What it serves (GitHub's REST answers, for the scenario's repo and run):
       answered 200.
   GET /repos/<repo>/actions/runs/<run>/artifacts: the artifacts visible at the start, name=
       filtering, per_page and page as above.
-  GET /repos/<repo>/actions/artifacts/<id>, and its /zip, which redirects to the bytes (with
-      Range).
+  GET /repos/<repo>/actions/artifacts/<id>, and its /zip, which redirects to the bytes at
+      /_blob/<id> (route blob, with Range).
   GET /repos/<repo>/check-runs/<id>/annotations and /actions/jobs/<id>/logs (which redirects to
-      the log's blob, as GitHub's does).
+      the log's blob at /_log/<id>, route logblob, as GitHub's does).
   GET /rate_limit.
-Any other request answers 404.
+Any other GET, a GET of another repo or run, and a POST that no `response` names answer 404; any
+other method, 501 (http.server's answer to a method it has no handler for).
 
 <case dir>/requests gets JSON lines: at each request's start {"seq", "event": "start", "t" (fake
-seconds from entry), "method", "path", "query", "route", "job", "page", "name", "inm" (its
-If-None-Match), "auth", "client"}, at its answer {"seq", "event": "end", "t", "status", "etag"},
-and when its client closes it unanswered {"seq", "event": "closed", "t"}. The body of each 200 of
-the list and job routes is kept in <case dir>/bodies/<seq>.json.
+seconds from entry), "method", "path", "route", "job", "page", "name", "inm" (its If-None-Match),
+"auth" (whether it carried an Authorization header)}, or for a `response` route {"seq", "event":
+"start", "t", "method", "path", "route": "response", "request_body"}; at its answer {"seq",
+"event": "end", "t", "status", "etag"}, and when its client closes it unanswered {"seq", "event":
+"closed", "t"}. The body of each 200 of the list and job routes is kept in
+<case dir>/bodies/<seq>.json.
 """
 import calendar
 import copy
@@ -152,6 +171,11 @@ import time
 import urllib.parse
 
 
+def stat_fields(stat):
+    """The fields of a /proc/<pid>/stat text after the command's name: state, ppid, pgrp, session..."""
+    return stat[stat.rindex(")") + 2:].split()
+
+
 def snapshot_requests(case):
     """Freeze the cleanup verdict on return, before session cleanup or a server's EOF observer.
 
@@ -169,7 +193,7 @@ def snapshot_requests(case):
             try:
                 with open(f"/proc/{pid}/stat") as handle:
                     stat = handle.read()
-                state = stat[stat.rindex(")") + 2:].split()[0]
+                state = stat_fields(stat)[0]
                 for fd in os.listdir(f"/proc/{pid}/fd"):
                     try:
                         target = os.readlink(f"/proc/{pid}/fd/{fd}")
@@ -186,8 +210,6 @@ def snapshot_requests(case):
         for record in records:
             if record["state"] not in (None, "Z") or record["sockets"]:
                 handle.write(f'{record["pid"]} {record["command"]} state={record["state"]} sockets={record["sockets"]}\n')
-
-
 
 
 def launch_case(case, command):
@@ -209,7 +231,6 @@ def launch_case(case, command):
         with open(os.path.join(case, name), "w") as handle:
             handle.write(f"{now:.6f}\n")
 
-    stamp("entry-at")
     with open(os.path.join(case, "stdout"), "wb") as out, open(os.path.join(case, "stderr"), "wb") as err:
         status = subprocess.call(command, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
     # No date command, server-thread observation, sleep or cleanup precedes this snapshot.
@@ -226,7 +247,7 @@ def launch_case(case, command):
                     stat = record.read()
             except OSError:  # an exited process: FileNotFoundError, or gVisor's ProcessLookupError
                 continue
-            fields = stat[stat.rindex(")") + 2:].split()
+            fields = stat_fields(stat)
             if int(fields[3]) == sid and fields[0] != "Z":
                 handle.write(f"{pid} {stat[stat.index('(') + 1:stat.rindex(')')]}\n")
     with open(os.path.join(case, "status"), "w") as handle:
@@ -277,8 +298,8 @@ def duration(word):
 
 
 class Timer:
-    def __init__(self, when, cls, fire, owner, what):
-        self.when, self.cls, self.fire, self.owner, self.what = when, cls, fire, owner, what
+    def __init__(self, fire, what):
+        self.fire, self.what = fire, what
         self.alive = True
 
 
@@ -317,9 +338,9 @@ class Clock:
         os.replace(tmp, path_in_case("now"))
 
     # -- timers (callers hold cv)
-    def add(self, seconds, cls, fire, owner, what):
+    def add(self, seconds, cls, fire, what):
         when = self.now() + seconds if seconds != NEVER else NEVER
-        timer = Timer(when, cls, fire, owner, what)
+        timer = Timer(fire, what)
         if when != NEVER:
             heapq.heappush(self.timers, (when, cls, next(self.seq), timer))
         self.events += 1
@@ -397,7 +418,7 @@ class Clock:
                     return None
                 except OSError:
                     continue
-                sid = int(stat[stat.rindex(")") + 2:].split()[3])
+                sid = int(stat_fields(stat)[3])
                 self.sid_cache[pid] = sid
             if sid != self.sid:
                 continue
@@ -405,7 +426,7 @@ class Clock:
                 for tid in os.listdir(f"/proc/{pid}/task"):
                     with open(f"/proc/{pid}/task/{tid}/stat") as handle:
                         stat = handle.read()
-                    state = stat[stat.rindex(")") + 2]
+                    state = stat_fields(stat)[0]
                     if state not in IDLE_STATES:
                         return None
                     states[(pid, int(tid))] = state
@@ -527,7 +548,7 @@ class Clock:
 
             if seconds == 0 and verb in ("CAP", "KILLAFTER"):
                 seconds = NEVER  # GNU timeout: a duration of 0 disables that timeout
-            timer = self.add(seconds, CLASSES[verb], fire, conn, f"{verb.lower()} {' '.join(args)}")
+            timer = self.add(seconds, CLASSES[verb], fire, f"{verb.lower()} {' '.join(args)}")
             state["timers"].append(timer)
             return f"OK {ident}"
 
@@ -612,7 +633,7 @@ class Clock:
 
 
 def iso(epoch):
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(math.floor(epoch)))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
 def parse_iso(text):
@@ -626,7 +647,7 @@ def at_time(word):
 
 def load_fixture(spec):
     name, _, ident = spec.partition("@")
-    path = name if os.path.isabs(name) else os.path.join(FIXTURES, name)
+    path = os.path.join(FIXTURES, name)
     with open(path) as handle:
         data = json.load(handle)
     return data, (int(ident) if ident else None)
@@ -668,17 +689,20 @@ class Scenario:
     def t(self, rel):
         return self.entry + rel
 
-    def options(self, words):
-        opts, rest = {}, []
+    @staticmethod
+    def options(words, keys):
+        """A directive's options: each word `key=value` with a key of `keys`, and the bare word
+        `ratelimit` where `keys` holds it. Any other word is a slip of the scenario's, and raises."""
+        opts = {}
         for word in words:
-            if "=" in word and re.match(r"^[a-z_]+=", word):
-                key, value = word.split("=", 1)
-                opts[key] = value
-            elif word in ("ratelimit", "strict"):
+            key, equals, value = word.partition("=")
+            if word == "ratelimit" and word in keys:
                 opts[word] = True
+            elif equals and key in keys and key != "ratelimit":
+                opts[key] = value
             else:
-                rest.append(word)
-        return opts, rest
+                raise ValueError(f"{word!r} is no option of this directive, whose options are {' '.join(keys)}")
+        return opts
 
     def value(self, field, text):
         if field.endswith("_at"):
@@ -703,7 +727,7 @@ class Scenario:
         self.run = int(run)
 
     def d_job(self, key, ident, name, *words):
-        opts, _ = self.options(words)
+        opts = self.options(words, ("fixture", "listed", "end", "start"))
         if "fixture" in opts:
             data, want = load_fixture(opts["fixture"])
             found = [j for j in jobs_of(data) if want is None or j.get("id") == want]
@@ -720,15 +744,18 @@ class Scenario:
         base["check_run_url"] = f"http://api.github.localhost/repos/{self.repo}/check-runs/{ident}"
         base["url"] = f"http://api.github.localhost/repos/{self.repo}/actions/jobs/{ident}"
         for which, field in (("end", "completed_at"), ("start", "started_at")):
-            if which in opts and base.get(field):
-                shift = self.t(float(opts[which])) - parse_iso(base[field])
-                for f in ("created_at", "started_at", "completed_at"):
-                    if base.get(f):
-                        base[f] = iso(parse_iso(base[f]) + shift)
-                for step in base.get("steps") or []:
-                    for f in ("started_at", "completed_at"):
-                        if step.get(f):
-                            step[f] = iso(parse_iso(step[f]) + shift)
+            if which not in opts:
+                continue
+            if not base.get(field):
+                raise ValueError(f"{which}= moves the record's {field}, which this record does not hold")
+            shift = self.t(float(opts[which])) - parse_iso(base[field])
+            for f in ("created_at", "started_at", "completed_at"):
+                if base.get(f):
+                    base[f] = iso(parse_iso(base[f]) + shift)
+            for step in base.get("steps") or []:
+                for f in ("started_at", "completed_at"):
+                    if step.get(f):
+                        step[f] = iso(parse_iso(step[f]) + shift)
         listed = None
         if "listed" in opts:
             listed = "never" if opts["listed"] == "never" else at_time(opts["listed"])
@@ -747,31 +774,24 @@ class Scenario:
                 return job
         raise KeyError(ref)
 
-    def d_set(self, key, when, *words):
+    def fields(self, words):
+        """The values of `field=value` words, each as value() reads it."""
+        return {field: self.value(field, text) for field, _, text in (word.partition("=") for word in words)}
+
+    def patch(self, key, when, change):
+        """From `when`, the job's record takes this change, after the job's earlier ones."""
         job = self.job(key)
         at, strict = at_time(when)
-        fields = {}
-        for word in words:
-            field, _, text = word.partition("=")
-            fields[field] = self.value(field, text)
-        job["patches"].append((at, strict, len(job["patches"]), ("set", fields)))
+        job["patches"].append((at, strict, len(job["patches"]), change))
+
+    def d_set(self, key, when, *words):
+        self.patch(key, when, ("set", self.fields(words)))
 
     def d_step(self, key, when, name, *words):
-        job = self.job(key)
-        at, strict = at_time(when)
-        fields = {}
-        for word in words:
-            field, _, text = word.partition("=")
-            fields[field] = self.value(field, text)
-        job["patches"].append((at, strict, len(job["patches"]), ("step", name, fields)))
-
-    def d_nosteps(self, key, when):
-        job = self.job(key)
-        at, strict = at_time(when)
-        job["patches"].append((at, strict, len(job["patches"]), ("nosteps",)))
+        self.patch(key, when, ("step", name, self.fields(words)))
 
     def d_filler(self, fixture, *words):
-        opts, _ = self.options(words)
+        opts = self.options(words, ("exclude", "count"))
         data, _ = load_fixture(fixture)
         exclude = re.compile(opts["exclude"]) if "exclude" in opts else None
         count = int(opts.get("count", "100000"))
@@ -786,7 +806,7 @@ class Scenario:
             count -= 1
 
     def d_artifact(self, ident, name, created, *words):
-        opts, _ = self.options(words)
+        opts = self.options(words, ("visible", "expired", "zip", "fixture"))
         record = {}
         if "fixture" in opts:
             data, _ = load_fixture(opts["fixture"])
@@ -802,7 +822,7 @@ class Scenario:
                 data = handle.read()
         record.update({
             "id": int(ident), "name": name,
-            "size_in_bytes": len(data) if data else int(opts.get("size", record.get("size_in_bytes", 1024))),
+            "size_in_bytes": len(data) if data else int(record.get("size_in_bytes", 1024)),
             "url": f"http://api.github.localhost/repos/{self.repo}/actions/artifacts/{ident}",
             "archive_download_url": f"http://api.github.localhost/repos/{self.repo}/actions/artifacts/{ident}/zip",
             "expired": opts.get("expired", "false") == "true",
@@ -813,11 +833,7 @@ class Scenario:
         record.setdefault("workflow_run", {"id": self.run, "repository_id": 1, "head_repository_id": 1,
                                            "head_branch": "main", "head_sha": "0" * 40})
         record["workflow_run"]["id"] = self.run
-        if opts.get("digest") == "none":
-            record.pop("digest", None)
-        elif "digest" in opts:
-            record["digest"] = opts["digest"]
-        elif data:
+        if data:
             record["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
         else:
             record.setdefault("digest", "sha256:" + hashlib.sha256(f"{ident}".encode()).hexdigest())
@@ -825,7 +841,7 @@ class Scenario:
         self.artifacts.append({"record": record, "visible": visible, "zip": data})
 
     def d_annotations(self, key, path):
-        with open(path if os.path.isabs(path) else os.path.join(FIXTURES, path)) as handle:
+        with open(os.path.join(FIXTURES, path)) as handle:
             self.annotations[str(self.job(key)["id"])] = json.load(handle)
 
     def d_log(self, key, path):
@@ -833,11 +849,11 @@ class Scenario:
         if path == "404":
             self.logs[ident] = None
             return
-        with open(path if os.path.isabs(path) else os.path.join(FIXTURES, path), "rb") as handle:
+        with open(os.path.join(FIXTURES, path), "rb") as handle:
             self.logs[ident] = handle.read()
 
     def d_rule(self, route, *words):
-        opts, _ = self.options(words)
+        opts = self.options(words, ("job", "page", "call", "from", "until", "name", "cost", "status", "ratelimit"))
         if "job" in opts:
             opts["job"] = self.job(opts["job"])["id"]
         for key in ("from", "until"):
@@ -846,7 +862,7 @@ class Scenario:
         self.rules.append({"route": route, **opts})
 
     def d_response(self, method, route, path, *words):
-        opts, _ = self.options(words)
+        opts = self.options(words, ("status",))
         self.responses[(method, route)] = (path, int(opts.get("status", "200")))
 
     # -- the scenario at a time
@@ -862,8 +878,6 @@ class Scenario:
                 continue
             if patch[0] == "set":
                 record.update(patch[1])
-            elif patch[0] == "nosteps":
-                record["steps"] = []
             else:
                 _, name, fields = patch
                 steps = record.setdefault("steps", [])
@@ -958,7 +972,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             event.set()
 
         with CLOCK.cv:
-            timer = CLOCK.add(seconds, ANSWER, fire, None, f"answer {self.seq}")
+            timer = CLOCK.add(seconds, ANSWER, fire, f"answer {self.seq}")
             CLOCK.inflight -= 1
             self.counted = False
         while not event.wait(0.02):
@@ -1010,8 +1024,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.note({"event": "end", "t": CLOCK.rel(), "status": status, "etag": etag})
         self.drain()
 
-    def send_json(self, status, obj, headers=(), etag=None):
-        self.send(status, json.dumps(obj, separators=(",", ":")).encode(), headers, etag=etag)
+    def send_json(self, status, obj, headers=()):
+        self.send(status, json.dumps(obj, separators=(",", ":")).encode(), headers)
 
     def keep(self, obj):
         os.makedirs(path_in_case("bodies"), exist_ok=True)
@@ -1065,13 +1079,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         start = CLOCK.now()
         rel = CLOCK.rel(start)
         self.seq = next(REQUESTS)
-        agent = self.headers.get("User-Agent", "")
-        self.note({"event": "start", "t": rel, "method": self.command, "path": url.path, "query": url.query,
+        self.note({"event": "start", "t": rel, "method": self.command, "path": url.path,
                    "route": route, "job": job, "page": page, "name": name,
-                   "inm": self.headers.get("If-None-Match"), "auth": bool(self.headers.get("Authorization")),
-                   "client": "curl" if agent.startswith("curl") else ("gh" if "GitHub CLI" in agent else agent)})
-        if route is None or (groups.get("repo") and groups["repo"] != SCENARIO.repo):
-            return self.send_json(404, {"message": "Not Found", "documentation_url": "https://docs.github.com/rest", "status": "404"})
+                   "inm": self.headers.get("If-None-Match"), "auth": bool(self.headers.get("Authorization"))})
+        if (route is None or (groups.get("repo") and groups["repo"] != SCENARIO.repo)
+                or (groups.get("run") and int(groups["run"]) != SCENARIO.run)):
+            return self.refuse(404, False)
         rule = self.rule_for(route, job, page, name, rel)
         cost = rule.get("cost", "0")
         if cost == "hold":
@@ -1081,7 +1094,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return None
         if "status" in rule:
             return self.refuse(int(rule["status"]), rule.get("ratelimit", False))
-        getattr(self, "r_" + route)(groups, query, rel, rule)
+        getattr(self, "r_" + route)(groups, query, rel)
         return None
 
     def custom_response(self, response):
@@ -1139,26 +1152,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
             parts += [f'{at(1)}; rel="first"', f'{at(page - 1)}; rel="prev"']
         return [("Link", ", ".join(parts))] if parts else []
 
-    def r_list(self, groups, query, rel, rule):
+    def r_list(self, groups, query, rel):
         listed = [SCENARIO.record(job, rel) for job in SCENARIO.jobs if SCENARIO.listed(job, rel)]
         items, per_page, page = self.window(listed, query)
         body = {"total_count": len(listed), "jobs": items}
         self.keep(body)
         self.send_json(200, body, self.link(query, per_page, page, len(listed)))
 
-    def r_job(self, groups, query, rel, rule):
+    def r_job(self, groups, query, rel):
         found = [job for job in SCENARIO.jobs if job["id"] == int(groups["id"])]
         if not found:
             return self.refuse(404, False)
-        body = json.dumps(SCENARIO.record(found[0], rel), separators=(",", ":")).encode()
+        record = SCENARIO.record(found[0], rel)
+        body = json.dumps(record, separators=(",", ":")).encode()
         digest = hashlib.sha256(body).hexdigest()
         asked = [tag.strip() for tag in (self.headers.get("If-None-Match") or "").split(",") if tag.strip()]
         if f'W/"{digest}"' in asked or f'"{digest}"' in asked:
             return self.send(304, b"", [("ETag", f'"{digest}"')], etag=f'"{digest}"')
-        self.keep(json.loads(body))
+        self.keep(record)
         return self.send(200, body, [("ETag", f'W/"{digest}"')], etag=f'W/"{digest}"')
 
-    def r_artifacts(self, groups, query, rel, rule):
+    def r_artifacts(self, groups, query, rel):
         name = query.get("name", [None])[0]
         held = [a["record"] for a in SCENARIO.artifacts if SCENARIO.visible(a, rel) and (name is None or a["record"]["name"] == name)]
         items, per_page, page = self.window(held, query)
@@ -1168,19 +1182,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         found = [a for a in SCENARIO.artifacts if a["record"]["id"] == int(ident) and SCENARIO.visible(a, rel)]
         return found[0] if found else None
 
-    def r_artifact(self, groups, query, rel, rule):
+    def r_artifact(self, groups, query, rel):
         found = self.artifact(groups["id"], rel)
         if found is None:
             return self.refuse(404, False)
         return self.send_json(200, found["record"])
 
-    def r_zip(self, groups, query, rel, rule):
+    def r_zip(self, groups, query, rel):
         if self.artifact(groups["id"], rel) is None:
             return self.refuse(404, False)
         host = self.headers.get("Host", "api.github.localhost")
         return self.send(302, b"", [("Location", f"http://{host}/_blob/{groups['id']}")])
 
-    def r_blob(self, groups, query, rel, rule):
+    def r_blob(self, groups, query, rel):
         found = self.artifact(groups["id"], rel)
         if found is None:
             return self.refuse(404, False)
@@ -1189,31 +1203,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ranged = re.match(r"bytes=(\d+)-", self.headers.get("Range", ""))
         if ranged:
             offset = int(ranged.group(1))
-        stall = rule.get("stall")
-        self.send_response(206 if offset else 200)
-        self.send_header("Content-Type", "application/zip")
-        self.send_header("Content-Length", str(len(data) - offset))
-        if offset:
-            self.send_header("Content-Range", f"bytes {offset}-{len(data) - 1}/{len(data)}")
-        self.end_headers()
-        if stall is not None:
-            self.wfile.write(data[offset:offset + int(stall)])
-            self.wfile.flush()
-            self.note({"event": "stalled", "t": CLOCK.rel(), "bytes": int(stall)})
-            return self.hold_open()
-        self.wfile.write(data[offset:])
-        self.note({"event": "end", "t": CLOCK.rel(), "status": 206 if offset else 200, "etag": None})
-        return self.drain()
+        headers = [("Content-Range", f"bytes {offset}-{len(data) - 1}/{len(data)}")] if offset else []
+        return self.send(206 if offset else 200, data[offset:], headers, content_type="application/zip")
 
-    def r_annotations(self, groups, query, rel, rule):
+    def r_annotations(self, groups, query, rel):
         items, _, _ = self.window(SCENARIO.annotations.get(groups["id"], []), query)
         return self.send_json(200, items)
 
-    def r_logs(self, groups, query, rel, rule):
+    def r_logs(self, groups, query, rel):
         host = self.headers.get("Host", "api.github.localhost")
         return self.send(302, b"", [("Location", f"http://{host}/_log/{groups['id']}")])
 
-    def r_logblob(self, groups, query, rel, rule):
+    def r_logblob(self, groups, query, rel):
         data = SCENARIO.logs.get(groups["id"])
         if data is None:
             body = (b'\xef\xbb\xbf<?xml version="1.0" encoding="utf-8"?><Error><Code>BlobNotFound</Code>'
@@ -1221,7 +1222,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(404, body, content_type="application/xml")
         return self.send(200, data, content_type="text/plain; charset=utf-8")
 
-    def r_rate_limit(self, groups, query, rel, rule):
+    def r_rate_limit(self, groups, query, rel):
         bucket = {"limit": 15000, "used": 0, "remaining": 15000, "reset": int(CLOCK.now()) + 3600}
         return self.send_json(200, {"resources": {"core": bucket, "graphql": dict(bucket, limit=5000)}, "rate": bucket})
 
@@ -1246,7 +1247,7 @@ class Server(socketserver.ThreadingTCPServer):
 
     def handle_error(self, request, client_address):
         # A client a timeout killed leaves a closed socket: no fault of the stand-in's.
-        if not isinstance(sys.exc_info()[1], (ConnectionError, BrokenPipeError)):
+        if not isinstance(sys.exc_info()[1], ConnectionError):
             super().handle_error(request, client_address)
 
 def report_consumer(repo, case, source, mode, variant):

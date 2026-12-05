@@ -1,15 +1,14 @@
 # The wait_in_place_test filter's gate: the harness and its dynamically loaded steps.
-GATE = harness("wait_in_place_test", "Test wait-in-place producer rule",
+GATE = harness("wait_in_place_test", "Test wait-in-place.sh and the steps around it",
         f"{SCRIPTS}/wait-in-place.test.sh", [
     (f"{SCRIPTS}/wait-in-place.sh", "the script under test"),
     (f"{SCRIPTS}/wait-in-place-stand-in.py", "the shell harness starts its local GitHub server"),
     (f"{SCRIPTS}/wait-in-place-workflow.test.py", "the workflows group runs the inventory and real workflow steps"),
     (f"{SCRIPTS}/testdata/wait-in-place/**", "the harness serves the captured producer, artifact and classification fixtures"),
-    (f"{SCRIPTS}/testdata/go-cpu/jobs-46040397906-p*.json", "S33 and S47 build their run of 111 jobs from these two captured pages"),
+    (f"{SCRIPTS}/testdata/go-cpu/jobs-46040397906-p*.json", "S20, S33 and S36 fill their runs with jobs from these two captured pages"),
     (f"{SCRIPTS}/ci_router_outputs.py", "the workflow helper reuses its expression evaluator"),
     (f"{SCRIPTS}/ci_ok_classes.py", "the expression evaluator imports this classifier"),
     (f"{SCRIPTS}/workflow_paths.py", "the helper reuses its duplicate-key-refusing YAML loader"),
-    (f"{SCRIPTS}/ci_job_reads.py", "the inventory reads the pinned BROWSER_CONNECTIONS_SCRIPT without changing it"),
     (".github/workflows/dispatch-browser.yaml", "the helper loads and executes its download, packaging, placement and suite steps"),
     (".github/workflows/ci.yaml", "the inventory checks producer needs, caller conditions and validated-replacement bindings"),
     (".github/workflows/ci-job-tool-fallback.yaml", "the inventory reads its wait, setup order, limits and guards"),

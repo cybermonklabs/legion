@@ -2993,8 +2993,8 @@ and acts on how that job ended:
   `::error::cancelled from outside, upstream: <producer>`. On any other run such a cancel fails
   the wait at once and names ci-images.
 
-Its `if:` keeps `!cancelled()`. With `changes` as its one need, that decides as the default
-`success()` would.
+Its `if:` keeps `!cancelled()`. With `changes` as its one need, it differs from the default
+`success()` only where `changes` failed after setting `tool_fallback`: the job still runs then.
 
 The file that can bring a new row in, .github/ci-tools.yaml, is in both filters, so the fill
 runs before this proof on every change that adds one. .github/wait-in-place-producers.yaml

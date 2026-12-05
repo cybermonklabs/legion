@@ -39,9 +39,9 @@
 #   * The first discovery reads the run's jobs (`jobs?filter=latest`, 30 to a page: page 1, then
 #     the other pages at once), under one deadline, entry + 29 s. Each producer is matched by its
 #     exact name: `<prefix><caller> / <producer>`, or for a ci.yaml producer `<prefix><id> / <id>`
-#     (a called workflow's job) or `<prefix><id>` (a skipped caller). The list, every job whole,
-#     is kept as the jobs file the classifier reads, and each later read of a producer replaces
-#     its record there.
+#     (a called workflow's job) or `<prefix><id>` (a skipped caller). On a run that can carry the
+#     marker (below), the list, every job whole, is kept as the jobs file the classifier reads,
+#     and each later read of a producer replaces its record there.
 #   * A producer that is listed and has not ended is primed at once: one conditional read
 #     (gh-read.sh's gh_read_conditional) of its job, which stores its ETag, bounded by
 #     min(5 s, S + 29 s, W) where S is the start of the list read that listed it. Then it is polled
@@ -187,6 +187,8 @@ rel() {
     rel_out=${rel_out%0}
   fi
 }
+# secs <ms>: the time in seconds, to the millisecond, in secs_out.
+secs() { printf -v secs_out '%d.%03d' $(($1 / 1000)) $(($1 % 1000)); }
 say() { printf 'wait-in-place: %s\n' "$1"; }
 
 entry=$(now_ms)
@@ -237,14 +239,14 @@ all_ended='' T0='' a_last='' a_end=''
 # spawn <kind> <cap ms> <GH_READ_DEADLINE or ''> <command>...: starts the call in the background,
 # in a process group of its own, its stdout and stderr in the scratch directory.
 spawn() {
-  local kind=$1 cap=$2 deadline=$3 capstr
+  local kind=$1 cap=$2 deadline=$3
   shift 3
   seq=$((seq + 1))
-  printf -v capstr '%d.%03d' $((cap / 1000)) $((cap % 1000))
+  secs "$cap"
   if [ -n "$deadline" ]; then
-    GH_READ_DEADLINE=$deadline timeout --kill-after=1 "$capstr" "$@" > "$work/$seq.out" 2> "$work/$seq.err" &
+    GH_READ_DEADLINE=$deadline timeout --kill-after=1 "$secs_out" "$@" > "$work/$seq.out" 2> "$work/$seq.err" &
   else
-    timeout --kill-after=1 "$capstr" "$@" > "$work/$seq.out" 2> "$work/$seq.err" &
+    timeout --kill-after=1 "$secs_out" "$@" > "$work/$seq.out" 2> "$work/$seq.err" &
   fi
   last_pid=$!
   rq_kind[$last_pid]=$kind rq_start[$last_pid]=$now rq_seq[$last_pid]=$seq rq_cap[$last_pid]=$cap
@@ -269,10 +271,16 @@ live_members() {
 }
 
 # clear_groups <pgid>...: sends KILL to each group until no live process is left in any, within
-# the second the wait keeps for it (counted on the clock, and by turns where the clock stands).
+# the second the wait keeps for it (counted on the clock, and by turns where the clock stands). A
+# group that kill -0 finds empty (a zombie counts as a member) needs neither the clock nor a scan
+# of /proc: once a call's leader is reaped, its group is most often empty.
 clear_groups() {
-  [ "$#" -gt 0 ] || return 0
-  local turns=0 started g
+  local turns=0 started g held=()
+  for g; do
+    if kill -0 -- "-$g" 2> /dev/null; then held+=("$g"); fi
+  done
+  [ "${#held[@]}" -gt 0 ] || return 0
+  set -- "${held[@]}"
   started=$(now_ms)
   while live_members "$@"; do
     for g; do
@@ -360,11 +368,13 @@ finish_ok() {
 }
 
 on_signal() { # on_signal <name> <number>
+  local names
   trap '' TERM INT HUP
   now=$(now_ms) || now=$entry
   cleanup_all
   rel "$now"
-  esc "the wait for $(printf '%s, ' "${p_name[@]}" | sed 's/, $//') was stopped by SIG$1 at +$rel_out s, before it decided"
+  printf -v names '%s, ' "${p_name[@]}"
+  esc "the wait for ${names%, } was stopped by SIG$1 at +$rel_out s, before it decided"
   printf '::error::%s\n' "$esc_out"
   exit $((128 + $2))
 }
@@ -528,10 +538,11 @@ judge() {
 # get <kind> <cap ms> <route>: one GET of the REST route as a call, by gh-read.sh's
 # gh_read_conditional: a single curl request that follows no redirect, sends If-None-Match where
 # a 200 of the route left an ETag (GitHub spends no rate-limit budget on its 304), and prints the
-# route's body. gh_read_conditional is a shell function, so a child shell runs it.
+# route's body. gh_read_conditional is a shell function, so a child shell runs it. The call's cap
+# alone bounds it: gh_read_conditional reads no GH_READ_DEADLINE.
 get() {
   # shellcheck disable=SC2016 # the child shell's arguments
-  spawn "$1" "$2" "$(((now + $2) / 1000))" bash -c '. "$1" && gh_read_conditional "$2" "$3"' _ \
+  spawn "$1" "$2" '' bash -c '. "$1" && gh_read_conditional "$2" "$3"' _ \
     "$script_dir/gh-read.sh" "$work/etag" "$3"
 }
 
@@ -662,7 +673,8 @@ start_classify() {
 refusal() {
   local line=''
   if [ "$2" -eq 124 ] || [ "$2" -eq 137 ]; then
-    printf -v refusal_out 'no answer within its %d.%03d s bound' $(($3 / 1000)) $(($3 % 1000))
+    secs "$3"
+    refusal_out="no answer within its $secs_out s bound"
     return 0
   fi
   [ ! -s "$work/$1.err" ] || line=$(grep -v '^[[:space:]]*$' "$work/$1.err" | tail -n 1 | head -c 400)
@@ -799,9 +811,9 @@ outer_prefix() {
   # This job is not listed by its id: the one prefix its producers' names share.
   # shellcheck disable=SC2016 # jq's variables
   if [ "$mode" = browser ]; then
-    tails=$(printf '%s\n' "${keys[@]}" | jq -R . | jq -sc --arg c "$caller" 'map($c + " / " + .)')
+    tails=$(jq -nc --arg c "$caller" '$ARGS.positional | map($c + " / " + .)' --args "${keys[@]}")
   else
-    tails=$(printf '%s\n' "${keys[@]}" | jq -R . | jq -sc 'map(., . + " / " + .)')
+    tails=$(jq -nc '$ARGS.positional | map(., . + " / " + .)' --args "${keys[@]}")
   fi
   # shellcheck disable=SC2016 # jq's variables
   mapfile -t prefixes < <(jq -r --argjson tails "$tails" '
@@ -842,8 +854,9 @@ on_discovery() {
     for ((i = 0; i < n_prod; i++)); do
       p_name[i]="$outer_out${p_name[i]}"
     done
-    cp -f "$list" "$work/jobs.json"
-  else
+    # Only the classifier reads the jobs file, and only a run that can carry the marker classifies.
+    [ -z "$eligible" ] || cp -f "$list" "$work/jobs.json"
+  elif [ -n "$eligible" ]; then
     # A newer list: the classifier's file takes it, with every newer read of a producer.
     cp -f "$list" "$work/jobs.json.list"
     mv -f "$work/jobs.json.list" "$work/jobs.json"
@@ -893,7 +906,9 @@ on_discovery() {
       rd_covered=$now
     fi
   fi
-  ended
+  # Nothing reads the discovery's pages, list or index after this. complete, which runs on_page,
+  # runs `ended` once it returns.
+  rm -f "$list" "$index" "${files[@]}"
 }
 
 any_unlisted() {
@@ -954,6 +969,10 @@ complete() {
     lookup) on_lookup "$i" "$n" "$st" "$start" "$cap" ;;
     classify) on_classify "$i" "$n" "$st" ;;
   esac
+  # Nothing reads the call's stderr any more, nor its stdout but a list page's, which its
+  # discovery reads once every page answered and then removes.
+  [ "$kind" = page ] || rm -f "$work/$n.out"
+  rm -f "$work/$n.err"
   ended
 }
 
@@ -1019,15 +1038,9 @@ due() {
 decide() {
   local i open=''
   [ "${#failures[@]}" -eq 0 ] || finish_fail
-  if [ -n "$marker" ]; then
-    for i in "${rq_kind[@]}"; do
-      [ "$i" != classify ] || open=1
-    done
-    if [ -z "$open" ] || ((now >= marker_D)); then
-      finish_marker
-    fi
+  if [ -n "$marker" ] && { ! in_flight classify || ((now >= marker_D)); }; then
+    finish_marker
   fi
-  open=''
   for ((i = 0; i < n_prod; i++)); do
     [ "${p_state[i]}" = ready ] || open=1
   done
@@ -1043,7 +1056,7 @@ decide() {
         fi
         ;;
       unlisted)
-        if ! paging && ((tick_next > limit)); then
+        if ! in_flight page && ((tick_next > limit)); then
           fail_prod "$i" "${p_name[i]} is not listed in this run's jobs after $(((now - entry) / 1000)) s, the wait limit (STEP_TIMEOUT_MINUTES=$STEP_TIMEOUT_MINUTES, less 10 s)"
         fi
         ;;
@@ -1095,10 +1108,10 @@ wake() {
   [ -z "$marker" ] || pick "$marker_D"
 }
 
-paging() { # paging: succeeds while a list read is out
+in_flight() { # in_flight <kind>: succeeds while a call of that kind is out
   local kind
   for kind in "${rq_kind[@]}"; do
-    [ "$kind" != page ] || return 0
+    [ "$kind" != "$1" ] || return 0
   done
   return 1
 }
@@ -1120,9 +1133,8 @@ block() {
       ((wake_out > now)) || return 0
       if [ -n "$timer_pid" ] && ((timer_at > wake_out)); then stop_timer; fi
       if [ -z "$timer_pid" ]; then
-        local d=$((wake_out - now)) s
-        printf -v s '%d.%03d' $((d / 1000)) $((d % 1000))
-        sleep "$s" &
+        secs $((wake_out - now))
+        sleep "$secs_out" &
         timer_pid=$! timer_at=$wake_out
       fi
     fi

@@ -83,7 +83,7 @@ Each redaction and each hand edit is a line of its own below.
 ## Read from another directory
 
 - `.github/scripts/testdata/go-cpu/jobs-46040397906-p1.json` and `-p2.json`: the 111 jobs of run 46040397906, where `ci-images / ci-images` was created at 17:17:40Z and completed at 17:21:31Z, and both fallbacks were created at 17:21:31Z.
-  The rows that need a run of 111 jobs read them from there.
+  Row S33 builds its run of 111 jobs from both pages, and rows S20 and S36 put 20 jobs of the first page ahead of their run's own, so that its producers are on the second page of the list.
 
 ## The fault script
 

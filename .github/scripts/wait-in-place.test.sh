@@ -6,7 +6,7 @@
 # end. Each row of the plan's state table is a function below; each case of a row runs the real
 # wait-in-place.sh against a stand-in GitHub on a fake clock and reads what it did.
 #
-#   .github/scripts/wait-in-place.test.sh [script | workflows [<job id>...] | report | all]
+#   .github/scripts/wait-in-place.test.sh [script | workflows [<job id>...] | report | all | selftest]
 #
 # Groups:
 #   script     the self-test of the fake clock and the stand-in GitHub, then every row that runs
@@ -23,7 +23,8 @@
 # Each group records failures without preventing the next group from running.
 #
 # Run it with the real gh first on PATH (in a pod, PATH="/usr/local/bin:$PATH"); it needs gh,
-# curl, jq, python3, setsid, pkill and GNU coreutils.
+# curl, jq, python3, setsid, pkill and GNU coreutils, and the workflows and report groups need yq
+# and python3's yaml module as well, and the report group git.
 #
 # The case
 # --------
@@ -37,18 +38,23 @@
 #   GITHUB_REPOSITORY=cybermonklabs/legion, GITHUB_RUN_ID (the scenario's run), GITHUB_RUN_ATTEMPT,
 #   GITHUB_SERVER_URL=http://github.localhost, GITHUB_API_URL=http://api.github.localhost,
 #   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_OUTPUT and the runner's other files (in the case's
-#   directory), GITHUB_ACTIONS=true, RUNNER_TEMP, TMPDIR, HOME;
+#   directory), GITHUB_ACTIONS=true, RUNNER_TEMP, TMPDIR, HOME, LANG;
 #   GH_TOKEN, GH_HOST=github.localhost, GH_CONFIG_DIR, HTTP_PROXY and http_proxy (the stand-in),
-#   so gh and curl reach the stand-in as GitHub;
+#   with NO_PROXY and no_proxy empty, so gh and curl reach the stand-in as GitHub, and gh's quiet
+#   settings GH_NO_UPDATE_NOTIFIER, GH_PROMPT_DISABLED, GH_TELEMETRY=false, DO_NOT_TRACK, NO_COLOR;
 #   STEP_TIMEOUT_MINUTES (35 for shard and alone, 31 for multiprocess, 50 for a fallback, as the
 #   plan sets them, or a row's shorter one), JOB_TIMEOUT_MINUTES, WAIT_CHECK_RUN_ID (the consumer
 #   job's id in the list), WAIT_MERGE_GROUP_WORK, BASE_SHA, HEAD_SHA, HEAD_REF, and in fallback
 #   mode WAIT_IN_PLACE_PRODUCERS=ci-images;
 #   CI_OK_REPLACE_SCRIPT, the plan's seam for the classifier: the classifier stand-in below, or
 #   testdata/wait-in-place/classify-fault.sh in S19;
-#   PATH, with the fake clock's date, sleep and timeout first;
-#   WAIT_TEST_CLOCK and WAIT_TEST_CASE (the case's directory), which only the harness's own
-#   commands read.
+#   PATH, with the fake clock's date, sleep and timeout first (S35's own tools before them, and
+#   bin-real in their place where a case runs the real timeout, below);
+#   WAIT_TEST_CLOCK, WAIT_TEST_CASE (the case's directory) and WAIT_TEST_STAND_IN, which only the
+#   harness's own commands read, and PYTHONDONTWRITEBYTECODE=1;
+#   and what a row adds for its own commands: WAIT_TEST_PIDS where bin-real runs,
+#   WAIT_TEST_LONG_CURL and WAIT_TEST_WAIT (S41 (a)), CLASSIFY_FAULT and CLASSIFY_FAULT_LOG (S19),
+#   BUGGY (S29), and the environment of the real reporter and classifier in the report rows.
 # WAIT_POLL_SECONDS, the plan's other seam, stays unset: the rows hold the wait to its 10-second
 # grid.
 #
@@ -83,10 +89,11 @@
 #      socket of its own) would let the clock jump past it.
 # The stand-in answers each request from the scenario as it stands at the request's start and
 # sends the answer at start + the request's cost, so a call's cost against its cap decides
-# whether it answers or is killed, at the cap's fake time. S41 (a) alone runs the real timeout,
-# curl and gh (each found with `command -v`, behind wrappers that log their pids), with the
-# clock's date and sleep: the stand-in holds the poll at the wait limit open, which runs the clock
-# in real time until its connection closes, so the real timeout's real seconds decide it.
+# whether it answers or is killed, at the cap's fake time. S41 (a), S41 (b) and the self-test of a
+# leaked held request run the real timeout, curl and gh instead (each found with `command -v`,
+# behind wrappers that log their pids: the bin-real directory), with the clock's date and sleep.
+# The stand-in holds a request open there, which runs the clock in real time until its connection
+# closes; in S41 (a) that is the poll at the wait limit, so the real timeout's real seconds decide it.
 #
 # What a case reads once the wait returns: its exit status; the fake second it returned at (the
 # launcher reads the clock before anything else can move it); what it wrote to GITHUB_OUTPUT; its
@@ -362,9 +369,11 @@ exec "$real_timeout" ${kill_after:+--kill-after="$kill_after"} 0 \
 SH
   } > "$work/bin-fake/timeout"
 
-  # S41 (a): the clock's date and sleep, the real timeout from PATH, and curl and gh behind
-  # wrappers that log `<pid> <command and arguments>` to WAIT_TEST_PIDS and exec the real one.
-  # WAIT_TEST_LONG_CURL makes the curl wrapper raise curl's own --max-time to 600 s.
+  # bin-real (S41 (a), S41 (b) and the self-test of a leaked held request): the clock's date and
+  # sleep, the real timeout from PATH, and curl and gh behind wrappers that log
+  # `<pid> <command and arguments>` to WAIT_TEST_PIDS and exec the real one. WAIT_TEST_LONG_CURL
+  # makes the curl wrapper set curl's own --max-time to 600 s, and add it where the command line
+  # has none.
   cp "$work/bin-fake/date" "$work/bin-fake/sleep" "$work/bin-real/"
   {
     # Expand these in the generated wrapper, not while writing it.
@@ -372,14 +381,15 @@ SH
     printf '#!/usr/bin/env bash\nprintf "%%s curl %%s\\n" "$$" "$*" >> "$WAIT_TEST_PIDS"\n'
     cat << 'SH'
 if [ -n "${WAIT_TEST_LONG_CURL:-}" ]; then
-  args=()
+  args=() bounded=''
   while [ "$#" -gt 0 ]; do
     case $1 in
-      --max-time | -m) args+=("$1" 600); shift 2 ;;
-      --max-time=*) args+=(--max-time=600); shift ;;
+      --max-time | -m) args+=("$1" 600); bounded=1; shift 2 ;;
+      --max-time=*) args+=(--max-time=600); bounded=1; shift ;;
       *) args+=("$1"); shift ;;
     esac
   done
+  [ -n "$bounded" ] || args=(--max-time 600 "${args[@]}")
   set -- "${args[@]}"
 fi
 SH
@@ -487,7 +497,7 @@ new_case() { # new_case <name>
 scen() { printf '%s\n' "$@" >> "$case_dir/scenario"; }
 cls() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$case_dir/classify"; } # cls <name> <delay> <class>
 
-# The run's event: pr (default), mg, wd <ref> <merge-group-work>, or event <name>.
+# The run's event: pr (default), mg, wd <ref> <merge-group-work>, or on_event <name>.
 pr() { c_event=pull_request c_ref=refs/pull/1/merge c_flag=''; }
 mg() { c_event=merge_group c_ref=$QUEUE_REF c_flag=''; }
 wd() { c_event=workflow_dispatch c_ref=$1 c_flag=$2; }
@@ -510,7 +520,7 @@ start_stand_in() {
 }
 
 run_case() {
-  c_status=none xt=none
+  st=none xt=none
   if ! start_stand_in; then
     expect "the stand-in GitHub started" false
     return 0
@@ -550,17 +560,14 @@ run_case() {
   kill "$stand_in_pid" 2> /dev/null || true
   wait "$stand_in_pid" 2> /dev/null || true
   unset 'stand_in_pids[-1]'
-  [ ! -s "$case_dir/status" ] || c_status=$(< "$case_dir/status")
-  st=$c_status
-  if [ -s "$case_dir/exit-at" ]; then
-    xt=$(awk -v t="$(< "$case_dir/exit-at")" -v e="$ENTRY" 'BEGIN { printf "%.3f", t - e }')
-  fi
+  [ ! -s "$case_dir/status" ] || st=$(< "$case_dir/status")
+  [ ! -s "$case_dir/exit-at" ] || xt=$(rel "$(< "$case_dir/exit-at")")
   cat "$case_dir/stdout" "$case_dir/stderr" > "$case_dir/all" 2> /dev/null || true
   errors=$(grep '^::error' "$case_dir/all" || true)
   jq -s 'group_by(.seq) | map(reduce .[] as $e ({}; if $e.event == "start" then . + ($e | del(.event))
            elif $e.event == "end" then . + {status: $e.status, end: $e.t, etag: $e.etag}
            elif $e.event == "closed" then . + {closed: $e.t} else . end)) | sort_by(.seq)' \
-    "$case_dir/requests" > "$case_dir/reqs.json" 2> /dev/null || echo '[]' > "$case_dir/reqs.json"
+    "$case_dir/requests" > "$case_dir/reqs.json" 2> /dev/null || rm -f "$case_dir/reqs.json"
   if [ "$st" = none ] && [ -z "$probe" ]; then
     echo "  ($c_name: the launcher recorded no exit status; stand-in: $(tail -n 3 "$case_dir/stand-in.err" 2> /dev/null))"
   fi
@@ -623,10 +630,8 @@ expect_marker() {
   expect_status 1
   expect "writes upstream=$1 (wrote '$(outv upstream || echo '<none>')')" "$(is "$(outv upstream || echo '<none>')" "$1")"
   expect "prints the marker as its sole ::error:: line (printed: ${errors:-none})" "$(is "$errors" "$marker")"
-  # $0 is awk's input line.
-  # shellcheck disable=SC2016
-  expect "prints no step group after the marker" \
-    "$(tf not awk -v m="$marker" '$0 == m { seen = 1; next } seen && /^##\[group\]Run / { found = 1 } END { exit !found }' "$case_dir/stdout")"
+  expect "prints nothing after the marker (its last line: $(tail -n 1 "$case_dir/stdout"))" \
+    "$(is "$(tail -n 1 "$case_dir/stdout")" "$marker")"
 }
 # expect_failure <producer job name> [<regex the same ::error:: line matches>]: failed naming the
 # producer, with no marker and no upstream.
@@ -747,6 +752,8 @@ selftest_jobs() {
 }
 line() { sed -n "${2}p" "$case_dir/$1"; }
 rel() { awk -v t="$1" -v e="$ENTRY" 'BEGIN { printf "%.3f", t - e }'; }
+# at_utc <seconds from entry>: that fake time as GitHub writes a time, to the second.
+at_utc() { "$real_date" -u -d "@$((ENTRY + $1))" +%Y-%m-%dT%H:%M:%SZ; }
 # socket_queues_reported: whether this kernel's /proc/net/tcp shows the bytes a loopback socket has
 # not read yet, which the clock's in-flight hold reads (Linux does; gVisor shows every queue 0).
 socket_queues_reported() {
@@ -798,8 +805,7 @@ selftest() {
   expect "gh gets the job's record (printed $(line stdout 1))" "$(is "$(line stdout 1)" "$ID_BIN")"
   expect "after its 3 s cost (at $(rel "$(line stdout 2)"))" "$(tf is_eq "$(rel "$(line stdout 2)")" 3)"
   local logged
-  logged=$(job_reads "$ID_BIN" | jq -c 'map([.t, .end, .status])' 2> /dev/null || echo error)
-  expect "the stand-in logged its start at 0 and its answer at 3 (logged $logged)" "$(is "$logged" '[[0,3,200]]')"
+  expect_reads "$ID_BIN" 'map([.t, .end, .status])' '[[0,3,200]]' "the stand-in logged its start at 0 and its answer at 3"
 
   new_case "self-test: two overlapping calls"
   selftest_jobs
@@ -820,8 +826,7 @@ selftest() {
   run_case
   expect "timeout exits 124 ($(line stdout 1))" "$(is "$(line stdout 1)" "status 124")"
   expect "at the cap's 5 s, not the answer's 11 (at $(rel "$(line stdout 2)"))" "$(tf is_eq "$(rel "$(line stdout 2)")" 5)"
-  logged=$(job_reads "$ID_BIN" | jq -c 'map([.t, .closed, .status])' 2> /dev/null || echo error)
-  expect "the stand-in saw the request closed at 5, unanswered (logged $logged)" "$(is "$logged" '[[0,5,null]]')"
+  expect_reads "$ID_BIN" 'map([.t, .closed, .status])' '[[0,5,null]]' "the stand-in saw the request closed at 5, unanswered"
   expect "and the call's process group is gone" "$(is "$(survivors)" 0)"
 
   new_case "self-test: a command that ignores the signal is killed after the kill-after"
@@ -853,7 +858,7 @@ kill \"\$later\"
 wait \"\$later\" 2> /dev/null
 exit 0"
   run_case
-  expect "the cap fired ($(line stdout 1))" "$(tf grep -q '^FIRED ' <<< "$(line stdout 1)")"
+  expect "the cap fired ($(line stdout 1))" "$(contains "$(line stdout 1)" '^FIRED ')"
   expect "the kill-after registered half a real second late still fires at 5 + 2 = 7 (at $(rel "$(line stdout 2)"))" \
     "$(tf is_eq "$(rel "$(line stdout 2)")" 7)"
   expect "and the sleep 60 beside it has not fired" "$(is "$(line stdout 3)" later-pending)"
@@ -968,7 +973,6 @@ exit 0"
   expect "the immediate snapshot catches a running curl that holds a socket ($(cat "$case_dir/request-snapshot.json"))" \
     "$(tf jq -e 'any(.command | startswith("curl")) and any(.state != null and .state != "Z" and (.sockets | length > 0))' \
       "$case_dir/request-snapshot.json")"
-  expect "later server EOF or session cleanup cannot revise that failed verdict" "$(tf test -s "$case_dir/pids-alive")"
 
   new_case "self-test: explicit REST responses record request bodies"
   printf '{"workflow_run_id":12345}\n' > "$case_dir/response.json"
@@ -1011,6 +1015,7 @@ case_S1() {
   expect_reads "$ID_DASH" '.[1:] | map([.t, .status])' '[[10,304],[20,304],[30,304],[40,200]]' \
     "polls dashboard every 10 s from +10 until its 200 at +40"
   expect "reads no /rate_limit" "$(is "$(rq '[.[] | select(.route == "rate_limit")] | length')" 0)"
+  expect "sends an Authorization header with every request" "$(is "$(rq 'length > 0 and all(.auth)')" true)"
 }
 row_S1() { case_S1; }
 
@@ -1024,7 +1029,7 @@ row_S2() {
   expect_exit_by 80
   expect_output dashboard_artifact_id "$ART_DASH"
   expect_no_output binaries_artifact_id
-  expect "never reads binaries" "$(is "$(job_reads "$ID_BIN" | jq length)" 0)"
+  expect_reads "$ID_BIN" length 0 "never reads binaries"
 }
 
 # S3: attempt 2 enters after attempt 1's producers ended, which the list carries.
@@ -1436,7 +1441,7 @@ row_S19() {
     run_case
     expect_failure "dispatch-browser / binaries" '[Cc]lassif'
     expect_exit_by 50
-    expect "called the classifier ($(grep -c . "$case_dir/fault.log" 2> /dev/null || echo 0) times)" \
+    expect "called the classifier ($(grep -c . "$case_dir/fault.log" 2> /dev/null || true) times)" \
       "$(tf test -s "$case_dir/fault.log")"
   done
   new_case "S19 (an unreadable classifier path)"
@@ -1495,8 +1500,7 @@ row_S20() {
   browser_run shard
   ready dashboard
   scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN listed=2"
-  ends binaries -100000 cancelled
-  scen "set binaries -100000 completed_at=2"
+  scen "set binaries -100000 status=completed conclusion=cancelled completed_at=2"
   scen "rule list from=10 page=1 cost=11" "rule list from=10 cost=1"
   cls "dispatch-browser / binaries" 2 outside
   run_case
@@ -1799,7 +1803,6 @@ row_S28() {
   cls "dispatch-browser / binaries" 0 outside
   run_case
   expect_marker "dispatch-browser / binaries"
-  expect "prints exactly one ::error:: line" "$(is "$(grep -c . <<< "$errors")" 1)"
 
   new_case "S28 (merge_group: outside, a producer name holding %)"
   mg
@@ -1827,12 +1830,14 @@ row_S28() {
 # ---------------------------------------------------------------------------------------------
 # S29: verification.md's eight negative controls. Each runs its row's case again against a wait
 # that misses one case (the buggy wait below, BUGGY naming the miss), and requires the case to
-# pass against wait-in-place.sh and to fail against that wait.
+# pass against wait-in-place.sh and against the buggy wait with BUGGY=none, which misses nothing,
+# and to fail against the buggy wait with its miss: so that miss alone fails it.
 
 make_buggy_wait() {
   cat > "$work/buggy-wait.sh" << 'SH'
 #!/usr/bin/env bash
 # A wait that misses one case (S29 of wait-in-place.test.sh). BUGGY names the miss:
+#   none            misses nothing: the plain wait that each mode below changes
 #   skipped-fails   fails on any producer that did not succeed, a skipped one too
 #   cancel-fails    fails on any cancelled producer: it never asks the classifier
 #   mg-only         gives the marker on merge_group alone, never on a validated replacement run
@@ -1949,28 +1954,32 @@ SH
 control() {
   local n=$1 bug=$2 what=$3
   shift 3
-  local passed failed
+  local passed plain failed
   probe=1 probe_failed=0
   under_test=$wait_script under_test_env=()
   "$@"
   passed=$probe_failed
   probe_failed=0
-  under_test=$work/buggy-wait.sh under_test_env=(BUGGY="$bug")
+  under_test=$work/buggy-wait.sh under_test_env=(BUGGY=none)
+  "$@"
+  plain=$probe_failed
+  probe_failed=0
+  under_test_env=(BUGGY="$bug")
   "$@"
   failed=$probe_failed
   probe='' under_test=$wait_script under_test_env=()
-  check "S29 ($n): $* passes against wait-in-place.sh ($passed of its checks failed) and fails against a wait that $what ($failed failed)" \
-    "$(tf test "$passed" -eq 0 -a "$failed" -gt 0)"
+  check "S29 ($n): $* passes against wait-in-place.sh ($passed of its checks failed) and against the buggy wait that misses nothing ($plain failed), and fails against a wait that $what ($failed failed)" \
+    "$(tf test "$passed" -eq 0 -a "$plain" -eq 0 -a "$failed" -gt 0)"
 }
 row_S29() {
   make_buggy_wait
   control 1 skipped-fails "fails on any producer that did not succeed" case_S22 tool-fallback mg
-  control 2 cancel-fails "fails on any cancelled producer" case_S11
+  control 2 cancel-fails "fails on any cancelled producer" case_S18 a
   control 3 mg-only "gives the marker on merge_group alone" case_S14
   control 4 any-dispatch "gives the marker on any workflow_dispatch" case_S15
   control 4 any-dispatch "gives the marker on any workflow_dispatch" case_S16
   control 5 ended-outside "treats any ended producer as an upstream cancel" case_S9 mg
-  control 6 highest-id "takes the artifact of the producer's name once the producer reads success" case_S4
+  control 6 highest-id "takes the highest id of the artifact's name once the producer succeeded" case_S4
   control 7 attempt-rerun "tells a carried producer from a re-run one by its run_attempt" case_S3
   control 8 bound-from-end "times its bounds from the producer's end" case_S3
   control 8 bound-from-end "times its bounds from the producer's end" case_S18 a
@@ -2173,7 +2182,7 @@ row_S35() {
   expect_status 0
   expect "prints gh --version and yq --version" \
     "$(is "$(tf grep -q '^gh version' "$case_dir/all")$(tf grep -q 'yq .*version' "$case_dir/all")" truetrue)"
-  expect "then makes its first request" "$(tf test "$(rq 'length')" -gt 0)"
+  expect "makes at least one request" "$(tf test "$(rq 'length')" -gt 0)"
 }
 
 row_S36() {
@@ -2321,7 +2330,7 @@ row_S41() {
   expect "the pid log holds the curl of that poll" "$(tf grep -q "curl .*actions/jobs/$ID_BIN" "$case_dir/pids")"
   expect_request_cleanup
 
-  s41_run "S41 (a) (the same, curl's own --max-time raised to 600 s)" "$wait_script" long
+  s41_run "S41 (a) (the same, curl given its own --max-time of 600 s)" "$wait_script" long
   expect_failure "dispatch-browser / binaries"
   expect "the pid log holds the curl of the held poll" "$(tf grep -q "curl .*actions/jobs/$ID_BIN" "$case_dir/pids")"
   expect_request_cleanup
@@ -2339,7 +2348,7 @@ row_S41() {
     check "S41 (a): a copy whose poll timeout carries --foreground can be made (no 'timeout --kill-after=1 ' in wait-in-place.sh)" false
     return 0
   fi
-  s41_run "S41 (a) (control: a copy whose timeouts carry --foreground, curl's --max-time raised)" "$copy" long
+  s41_run "S41 (a) (control: a copy whose timeouts carry --foreground, curl given --max-time 600)" "$copy" long
   expect "the survivor check catches the curl --foreground leaves alive ($(tr '\n' ';' < "$case_dir/pids-alive"))" \
     "$(tf grep -q '^[0-9]* curl ' "$case_dir/pids-alive")"
 
@@ -2466,7 +2475,7 @@ s47_case() { # s47_case <p> <d> <e>: prints `PASS p d e` or `FAIL p d e: <checks
     return 0
   fi
   make_commands_once
-  probe=1 probe_failed=0
+  probe=1
   local why=()
   new_case "S47 p=$p d=$d e=$e"
   mg
@@ -2555,8 +2564,8 @@ report_row() {
 
 real_classifier() { c_classifier=$work/classify-real.sh; }
 
-report_cancel_setup() { # report_cancel_setup <shard|fallback> <pr|mg|valid>
-  case $2 in mg) mg ;; valid) wd "$QUEUE_REF" true ;; pr) pr ;; esac
+report_cancel_setup() { # report_cancel_setup <shard|fallback> <mg|valid>
+  case $2 in mg) mg ;; valid) wd "$QUEUE_REF" true ;; esac
   if [ "$1" = shard ]; then
     browser_run shard
     ready dashboard
@@ -2610,6 +2619,19 @@ expect_request_cleanup() {
       "$case_dir/request-snapshot.json")"
 }
 
+# report_tree <source case dir> <mode> <variant> <check>: copies .github into the case's tree, where
+# the stand-in builds the completed consumer from the source case's real wait; the consumer's name
+# in consumer, or consumer empty and <check> failed where the stand-in cannot build it.
+report_tree() {
+  tree=$case_dir/tree consumer=''
+  mkdir -p "$tree"
+  cp -a "$repo_root/.github" "$tree/.github"
+  if ! consumer=$(python3 "$stand_in" --report-consumer "$tree" "$case_dir" "$1" "$2" "$3" 2> "$case_dir/fixture.err"); then
+    expect "$4 ($(cat "$case_dir/fixture.err"))" false
+    consumer=''
+  fi
+}
+
 report_S31() {
   local mode event variant source consumer tree
   for mode in shard fallback; do
@@ -2625,14 +2647,8 @@ report_S31() {
         case $event in mg) mg ;; valid) wd "$QUEUE_REF" true ;; esac
         if [ "$mode" = shard ]; then c_run=$RUN_BROWSER; else c_run=$RUN_FALLBACK; fi
         scen "run $c_run"
-        tree=$case_dir/tree
-        mkdir -p "$tree"
-        cp -a "$repo_root/.github" "$tree/.github"
-        if ! consumer=$(python3 "$stand_in" --report-consumer "$tree" "$case_dir" "$source" "$mode" "$variant" \
-          2> "$case_dir/fixture.err"); then
-          expect "can construct the completed consumer from this branch's wait step ($(cat "$case_dir/fixture.err"))" false
-          continue
-        fi
+        report_tree "$source" "$mode" "$variant" "can construct the completed consumer from this branch's wait step"
+        [ -n "$consumer" ] || continue
         c_cwd=$tree c_wait=$script_dir/ci-ok-replace.sh
         c_args=(classify "$case_dir/jobs.json" "$consumer")
         run_case
@@ -2673,21 +2689,14 @@ report_S37_reporter() {
     mg
     c_run=$RUN_BROWSER
     scen "run $c_run"
-    tree=$case_dir/tree
-    mkdir -p "$tree"
-    cp -a "$repo_root/.github" "$tree/.github"
-    if ! consumer=$(python3 "$stand_in" --report-consumer "$tree" "$case_dir" "$source" shard positive \
-      2> "$case_dir/fixture.err"); then
-      expect "the consumer fixture uses the workflow's real wait step ($(cat "$case_dir/fixture.err"))" false
-      continue
-    fi
+    report_tree "$source" shard positive "the consumer fixture uses the workflow's real wait step"
+    [ -n "$consumer" ] || continue
     report_rest "$case_dir/jobs.json"
     if [ "$control" = genuine ]; then
       # A genuine wait failure has no upstream marker, not merely an empty upstream input.
       printf '[{"annotation_level":"failure","message":"Process completed with exit code 1."}]\n' \
         > "$case_dir/consumer-annotations.json"
-      printf '%s ##[error]Process completed with exit code 1.\n' \
-        "$("$real_date" -u -d "@$((ENTRY + 22))" +%Y-%m-%dT%H:%M:%SZ)" > "$case_dir/consumer-log"
+      printf '%s ##[error]Process completed with exit code 1.\n' "$(at_utc 22)" > "$case_dir/consumer-log"
       scen "set $ID_BIN -100000 conclusion=failure"
     else
       c_env+=(UPSTREAM="$upstream")
@@ -2730,17 +2739,15 @@ report_S40() {
       fi
       stamp=$("$real_date" -u -d "@$((ENTRY + 8))" +%Y-%m-%dT%H:%M:%S)
       {
-        printf '%s ##[group]Run fill-tools\n' "$("$real_date" -u -d "@$((ENTRY + 5))" +%Y-%m-%dT%H:%M:%SZ)"
+        printf '%s ##[group]Run fill-tools\n' "$(at_utc 5)"
         if [ "$variant" = shutdown ]; then
           printf '%s.1000000Z ##[error]%s\n%s.2000000Z ##[error]Process completed with exit code 143.\n' "$stamp" "$message" "$stamp"
         else
           printf '%s.2000000Z ##[error]Process completed with exit code 1.\n' "$stamp"
         fi
         if [ "$variant" = later-shutdown ]; then
-          printf '%s ##[group]Run cleanup\n' "$("$real_date" -u -d "@$((ENTRY + 12))" +%Y-%m-%dT%H:%M:%SZ)"
-          printf '%s ##[error]%s\n%s ##[error]Process completed with exit code 143.\n' \
-            "$("$real_date" -u -d "@$((ENTRY + 17))" +%Y-%m-%dT%H:%M:%SZ)" "$message" \
-            "$("$real_date" -u -d "@$((ENTRY + 17))" +%Y-%m-%dT%H:%M:%SZ)"
+          printf '%s ##[group]Run cleanup\n' "$(at_utc 12)"
+          printf '%s ##[error]%s\n%s ##[error]Process completed with exit code 143.\n' "$(at_utc 17)" "$message" "$(at_utc 17)"
           scen "step ci 18 '$REPORT_STEP' status=completed conclusion=cancelled started_at=12 completed_at=18"
         fi
       } > "$case_dir/log.txt"

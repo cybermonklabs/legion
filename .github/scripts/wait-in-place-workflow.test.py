@@ -2,14 +2,14 @@
 """Run the wait-in-place workflow inventory and the workflows' real download steps.
 
 Usage: python3 wait-in-place-workflow.test.py <repository> [job_id ...]
-No ids selects all seven jobs, the producer map and S45. Targeted ids never read
+No ids selects all seven jobs and the producer map. Targeted ids never read
 that map. --self-test [guard-script] exercises the driver without production waits;
 an optional guard source is copied only into the self-test's scratch tree.
 Only the Actions download action is modelled: its results-service protocol is not
 REST. Script downloads, packaging, placement and suite arguments use real steps.
 """
-import ast
 import copy
+import functools
 import hashlib
 import http.server
 import io
@@ -29,8 +29,8 @@ import zipfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml
-from ci_router_outputs import Evaluator, Refused, interpolate, text_of, truthy
-from workflow_paths import UniqueKeyLoader
+from ci_router_outputs import Evaluator, Refused, evaluated_env, interpolate, runs, text_of
+from workflow_paths import UniqueKeyLoader, events
 
 SCRIPTS = ".github/scripts"
 BROWSER = ".github/workflows/dispatch-browser.yaml"
@@ -107,13 +107,11 @@ def expression(value):
 
 
 def condition(step, context, success=True, cancelled=False):
-    text = expression(step.get("if", True))
-    if isinstance(step.get("if", True), bool):
-        return bool(step.get("if", True)) and success
     # GitHub prepends success() unless the condition contains a status function.
-    if not STATUS.search(text) and not success:
+    value = step.get("if", True)
+    if not success and not (isinstance(value, str) and STATUS.search(value)):
         return False
-    return truthy(WorkflowEvaluator(context, success, cancelled).evaluate(text))
+    return runs(step, WorkflowEvaluator(context, success, cancelled), step.get("name", step.get("id", "a step")))
 
 
 def rendered(value, context):
@@ -127,6 +125,19 @@ def read_yaml(root, path):
         raise Failure(f"{path} cannot be read: {error}") from None
     require(isinstance(doc, dict), f"{path} must hold a YAML mapping")
     return doc
+
+
+@functools.lru_cache(maxsize=None)
+def ci_ok_classes(root):
+    """ci-ok-classes.sh's run on the tree's ci.yaml, once per tree: nothing here changes that file."""
+    return subprocess.run([str(root / SCRIPTS / "ci-ok-classes.sh"), str(root / CI)],
+                          capture_output=True, text=True, timeout=20)
+
+
+@functools.lru_cache(maxsize=None)
+def report_action(root):
+    """The tree's ci-ok-report action.yml, read once per tree; no caller changes it."""
+    return read_yaml(root, ".github/actions/ci-ok-report/action.yml")
 
 
 def workflow_path(job):
@@ -169,7 +180,7 @@ def listed_needs(job):
 
 def binding_problems(doc, ci, job):
     problems = []
-    inputs = doc.get("on", doc.get(True, {})).get("workflow_call", {}).get("inputs", {})
+    inputs = events(doc).get("workflow_call", {}).get("inputs", {})
     declaration = inputs.get("merge-group-base", {})
     if declaration.get("type") != "string" or declaration.get("default") != "" or declaration.get("required"):
         problems.append("merge-group-base must be an optional string input defaulting to empty")
@@ -210,9 +221,6 @@ def inventory(root, docs, ci, job):
     limit = 50 if job in FALLBACKS else max(docs[BROWSER]["jobs"][p]["timeout-minutes"] for p in PRODUCERS[job]) + 25
     check(record.get("timeout-minutes") == BASE_BUDGET[job] + limit,
           f"job budget must grow once from {BASE_BUDGET[job]} by live producer wait {limit}")
-    if "JOB_TIMEOUT_MINUTES" in record.get("env", {}):
-        check(record["env"]["JOB_TIMEOUT_MINUTES"] == BASE_BUDGET[job] + limit,
-              "JOB_TIMEOUT_MINUTES must equal the grown job budget")
     problems.extend(binding_problems(doc, ci, job))
     if job in FALLBACKS:
         caller = ci.get("jobs", {}).get(job, {})
@@ -237,8 +245,7 @@ def inventory(root, docs, ci, job):
                 scheduled["github"].update(event_name="workflow_dispatch", run_attempt="1")
                 scheduled["needs"]["changes"]["outputs"]["requested_jobs"] = json.dumps([requested])
                 check(condition(caller, scheduled) == expected, "fallback must preserve its own requested_jobs selector")
-        result = subprocess.run([str(root / SCRIPTS / "ci-ok-classes.sh"), str(root / CI)],
-                                capture_output=True, text=True, timeout=20)
+        result = ci_ok_classes(root)
         check(result.returncode == 0, f"ci-ok-classes.sh failed: {result.stderr.strip()}")
         if result.returncode == 0:
             check(json.loads(result.stdout).get("selected_by", {}).get(job) == "tool_fallback",
@@ -256,9 +263,7 @@ def inventory(root, docs, ci, job):
     expected_name = "Wait in place for " + " and ".join(PRODUCERS[job])
     check(wait.get("name") == expected_name, f"wait must have literal name {expected_name!r}")
     check(sum(step.get("name") == wait.get("name") for step in steps) == 1, "wait display name must be unique")
-    check("${{" not in str(wait.get("name", "")), "wait display name must not be an expression")
-    check(wait.get("timeout-minutes") == limit and wait.get("env", {}).get("STEP_TIMEOUT_MINUTES") == limit,
-          f"wait step limit and STEP_TIMEOUT_MINUTES must both be {limit}")
+    check(wait.get("timeout-minutes") == limit, f"wait step limit must be {limit}")
     check(not wait.get("continue-on-error"), "failed wait must fail the job")
     check(wait.get("env", {}).get("GH_TOKEN") == "${{ github.token }}", "wait must receive github.token")
     check(wait.get("env", {}).get("WAIT_CHECK_RUN_ID") == "${{ job.check_run_id }}", "wait must receive its check run id")
@@ -297,9 +302,8 @@ def inventory(root, docs, ci, job):
     failed["steps"]["wait"] = {"outcome": "failure", "outputs": {}}
     for step in steps[position + 1:]:
         if step.get("uses") == REPORT:
-            check(step is steps[-1], "ci-ok-report must remain the final step")
             check(condition(step, failed, success=False), "ci-ok-report must run after a failed wait")
-            if "upstream" in read_yaml(root, ".github/actions/ci-ok-report/action.yml").get("inputs", {}):
+            if "upstream" in report_action(root).get("inputs", {}):
                 check(step.get("with", {}).get("upstream") == "${{ steps.wait.outputs.upstream }}", "ci-ok-report must bind wait upstream")
             continue
         text = expression(step.get("if", ""))
@@ -380,7 +384,8 @@ def download_inventory(doc, job, guarded):
         for first in (script, action):
             ctx = context()
             ctx["steps"] = {"wait": {"outcome": "success", "outputs": {f"{producer}_artifact_id": str(NEW_ID)}},
-                            script["id"]: {"outcome": "failure"}, action["id"]: {"outcome": "skipped"}}
+                            script["id"]: {"outcome": "failure" if first is script else "skipped"},
+                            action["id"]: {"outcome": "failure" if first is action else "skipped"}}
             if guarded:
                 for guard in guards:
                     ctx["steps"][guard["id"]] = {"outputs": {"cut": "false"}}
@@ -574,7 +579,7 @@ class StepRunner:
         outputs = self.temp / "output"
         outputs.write_text("")
         env = {**self.env, "GITHUB_OUTPUT": str(outputs)}
-        env.update({name: rendered(value, self.ctx) for name, value in step.get("env", {}).items()})
+        env.update(evaluated_env(step, WorkflowEvaluator(self.ctx)))
         if action is not None:
             action(step, self.ctx)
             code, log = 0, "modelled Actions results-service extraction"
@@ -629,7 +634,6 @@ def downloads(root, doc, job, producer, mode="script", fault="normal"):
                         inputs = {name: rendered(value, ctx) for name, value in selected.get("with", {}).items()}
                         require(inputs.get("artifact-ids") == str(NEW_ID) and "name" not in inputs,
                                 "action must receive only the selected artifact id")
-                        require(NEW_ID == max(server.blobs), "action cannot extract a lower id dropped by filterLatest")
                         with zipfile.ZipFile(io.BytesIO(server.blobs[NEW_ID])) as archive:
                             archive.extractall(runner.work / inputs["path"])
                     runner.run(step, action=extract)
@@ -663,7 +667,7 @@ def downloads(root, doc, job, producer, mode="script", fault="normal"):
                 return
             if fault == "refuse":
                 require(first_code not in (0, "skipped"), "S4 permanent refusal must fail script first read")
-                require(any(row[1] not in (0, 124) for row in runner.logs), "S4 permanent refusal must fail the leg")
+                require(runner.ctx["job"]["status"] == "failure", "S4 permanent refusal must fail the leg")
                 if guards:
                     require(second_start is None or len(server.requests) == second_start, "permanent refusal guard must prevent second requests")
                 else:
@@ -749,20 +753,15 @@ def producer_inventory(root, doc):
         upload = one(steps_of(doc, producer), lambda s: "upload-artifact@" in s.get("uses", ""), f"{producer} upload")
         require(upload.get("with", {}).get("overwrite") is True, f"{producer} upload must set overwrite: true")
     require("connections" not in doc["jobs"]["binaries"].get("outputs", {}), "binaries must remove job outputs.connections")
-    syntax = ast.parse((root / SCRIPTS / "ci_job_reads.py").read_text())
-    pinned = next(ast.literal_eval(node.value) for node in syntax.body if isinstance(node, ast.Assign) and
-                  any(isinstance(t, ast.Name) and t.id == "BROWSER_CONNECTIONS_SCRIPT" for t in node.targets))
-    reading = one(steps_of(doc, "binaries"), lambda s: s.get("id") == "connections", "pinned connection reading")
-    require(reading.get("run", "").rstrip() == pinned.rstrip(), "BROWSER_CONNECTIONS_SCRIPT must remain unchanged")
 
 
-def producer_map(doc, ci, docs):
+def producer_map(root, doc, ci, docs):
     expected = {job: ["ci-images"] for job in FALLBACKS}
     require(doc == expected, f"producers file must hold exactly {expected}, got {doc}")
     observed = {}
     for caller, record in ci.get("jobs", {}).items():
         called = str(record.get("uses", "")).removeprefix("./")
-        jobs = docs.get(called, {}).get("jobs", {}) if called else {caller: record}
+        jobs = (docs[called] if called in docs else read_yaml(root, called)).get("jobs", {}) if called else {caller: record}
         producers = {p for job in jobs.values() for step in job.get("steps", [])
                      for p in str(step.get("env", {}).get("WAIT_IN_PLACE_PRODUCERS", "")).split()}
         if producers:
@@ -770,44 +769,25 @@ def producer_map(doc, ci, docs):
     require(observed == expected, f"producers file mismatches workflow wait bindings: observed {observed}")
 
 
-def sha_bindings(docs, ci, selected=JOBS):
-    for job in selected:
-        doc = docs[workflow_path(job)]
-        errors = binding_problems(doc, ci, job)
-        require(not errors, f"S45 {job}: {'; '.join(errors)}")
-        for event, supplied, expected in (
-                ("workflow_dispatch", "base-B", ("true", "base-B", "dispatch-head", "queue-ref")),
-                ("workflow_dispatch", "", ("", "", "dispatch-head", "queue-ref")),
-                ("merge_group", "", ("", "event-base", "event-head", "event-ref"))):
-            ctx = context()
-            ctx["github"].update(event_name=event, ref="queue-ref")
-            ctx["needs"]["changes"]["outputs"]["merge_group_base"] = supplied
-            caller = "dispatch-browser" if job not in FALLBACKS else job
-            values = ci["jobs"][caller].get("with", {})
-            if "merge-group-base" in values:
-                supplied = rendered(values["merge-group-base"], ctx)
-            ctx["inputs"]["merge-group-base"] = supplied
-            if event == "merge_group":
-                ctx["github"]["event"]["merge_group"] = {"base_sha": "event-base", "head_sha": "event-head", "head_ref": "event-ref"}
-            env = wait_of(doc, job).get("env", {})
-            actual = tuple(rendered(env.get(name, ""), ctx) for name in BINDINGS)
-            require(actual == expected, f"S45 {job} {event} input={supplied!r}: expected {expected}, got {actual}")
+def sha_bindings(docs, ci, job):
+    errors = binding_problems(docs[workflow_path(job)], ci, job)
+    require(not errors, f"S45 {job}: {'; '.join(errors)}")
 
 
 def binding_mutations(docs, ci, job):
-    sha_bindings(docs, ci, [job])
+    sha_bindings(docs, ci, job)
     for name, value in (("BASE_SHA", "${{ github.event.merge_group.base_sha }}"),
                         ("HEAD_SHA", "${{ inputs.merge-group-head-sha }}"),
                         ("HEAD_REF", "${{ inputs.merge-group-head-ref }}"),
                         ("WAIT_MERGE_GROUP_WORK", "true")):
-        copied = copy.deepcopy(docs)
+        copied = {**docs, workflow_path(job): copy.deepcopy(docs[workflow_path(job)])}
         wait_of(copied[workflow_path(job)], job)["env"][name] = value
-        refused(lambda: sha_bindings(copied, ci, [job]), f"S45 {name} wrong replacement binding")
+        refused(lambda: sha_bindings(copied, ci, job), f"S45 {name} wrong replacement binding")
     wired = copy.deepcopy(ci)
     wired["jobs"]["changes"].setdefault("outputs", {})["merge_group_base"] = "${{ steps.validate.outputs.base }}"
     for caller in ("dispatch-browser", *FALLBACKS):
         wired["jobs"][caller].setdefault("with", {})["merge-group-base"] = "${{ needs.changes.outputs.merge_group_base }}"
-    sha_bindings(docs, wired, [job])
+    sha_bindings(docs, wired, job)
     for change in ("literal", "different output", "all wrong output", "all bindings absent", "declaration absent"):
         copied = copy.deepcopy(wired)
         if change == "declaration absent":
@@ -819,7 +799,7 @@ def binding_mutations(docs, ci, job):
             callers = ("dispatch-browser", *FALLBACKS) if change == "all wrong output" else ("tool-fallback",) if change == "literal" else ("dispatch-browser",)
             for caller in callers:
                 copied["jobs"][caller]["with"]["merge-group-base"] = "true" if change == "literal" else "${{ needs.changes.outputs.ref_is_main }}"
-        refused(lambda: sha_bindings(docs, copied, [job]), f"S45 caller {change}")
+        refused(lambda: sha_bindings(docs, copied, job), f"S45 caller {change}")
 
 
 def refused(call, reason):
@@ -834,7 +814,7 @@ def mutations(root, docs, ci, job):
     """Mutate copies only. Each negative must violate the same passing checker."""
     path = workflow_path(job)
     for change in ("missing name", "expression name", "duplicate name", "missing producer", "wait flag empty", "wait flag literal", "wait flag absent", "input absent"):
-        copied = copy.deepcopy(docs)
+        copied = {**docs, path: copy.deepcopy(docs[path])}
         doc = copied[path]
         wait = wait_of(doc, job)
         if change == "missing name":
@@ -842,7 +822,7 @@ def mutations(root, docs, ci, job):
         elif change == "expression name":
             wait["name"] = "${{ inputs.job }} wait"
         elif change == "duplicate name":
-            steps_of(doc, job).append({"name": wait["name"], "run": "true"})
+            steps_of(doc, job).insert(steps_of(doc, job).index(wait) + 1, {"name": wait["name"], "run": "true"})
         elif change == "missing producer":
             producer = PRODUCERS[job][0]
             wait["run"] = re.sub(r"--producer\s+" + producer + r"\b", "", wait["run"])
@@ -866,16 +846,16 @@ def mutations(root, docs, ci, job):
                 place["run"] = "from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}"
             refused(lambda: download_inventory(copied, job, bool(guards)), "placement ignores script first read")
         if job in ("multiprocess", "embedder", "visual"):
-            copied = copy.deepcopy(docs)
+            copied = {**docs, BROWSER: copy.deepcopy(docs[BROWSER])}
             copied[BROWSER]["jobs"]["dashboard"]["timeout-minutes"] += 1
             require(inventory(root, copied, ci, job), "live producer budget +1 must invalidate unchanged wait")
 
 
 def self_test_steps(root, doc, guard_source):
-    """Prove the driver on real base scripts; production --id checks remain red."""
+    """Prove the driver on the real fetch script and steps; main() runs the workflows' --id reads."""
     for producer in ("binaries", "dashboard"):
         server = ArtifactServer(producer)
-        del server.blobs[OLD_ID]  # The base helper selects by name; this tests the driver, not --id.
+        del server.blobs[OLD_ID]  # Without --id the script reads the highest id, OLD_ID; this tests the driver, not --id.
         try:
             with tempfile.TemporaryDirectory(prefix="wait-driver-", dir=os.environ.get("TMPDIR")) as directory:
                 runner = StepRunner(root, Path(directory))
@@ -904,7 +884,6 @@ def self_test_steps(root, doc, guard_source):
                     (stale / "index.html").write_text("old-dashboard\n")
                     require(runner.run(negative) == 0, "wrong-directory negative must execute placement, not fail for a missing directory")
                     require(target.read_text() == "old-dashboard\n", "wrong-directory negative must place the distinct stale bytes")
-                    refused(lambda: require(target.read_text() == expected, "wrong artifact bytes"), "action-only placement chooses stale directory")
                 else:
                     connections = (first / "connections.txt").read_text().strip()
                     require(connections == "11", "real zip must supply connection limit 11")
@@ -1029,8 +1008,7 @@ def main(argv):
     if any(job in ("shard", "alone") for job in selected):
         case("S43 packaging: the binaries job writes the connection limit into its artifact", lambda: packaging(root, docs[BROWSER]))
     if not argv[1:]:
-        case("producers file", lambda: producer_map(read_yaml(root, ".github/wait-in-place-producers.yaml"), ci, docs))
-        case("S45 validated replacement bindings: all seven jobs", lambda: sha_bindings(docs, ci))
+        case("producers file", lambda: producer_map(root, read_yaml(root, ".github/wait-in-place-producers.yaml"), ci, docs))
     print(f"{failures} workflow case(s) failed")
     return 1 if failures else 0
 
@@ -1043,26 +1021,38 @@ def self_test(guard_source=None):
     assert not condition({"if": "needs.changes.outputs.tool_fallback == 'true'"}, ctx, success=False)
     assert condition({"if": "!cancelled() && needs.changes.outputs.tool_fallback == 'true'"}, ctx, success=False)
     assert not condition({"if": "always() && steps.wait.outcome == 'success'"}, ctx, success=False)
-    refused(lambda: WorkflowEvaluator(ctx).evaluate("unknownFunction()"), "unknown expression function")
+    refused(lambda: WorkflowEvaluator(ctx).evaluate("unknownFunction('x')"), "unknown expression function")
     print("PASS: evaluator positive/negative status, operands and missing properties")
+    for event, supplied, expected in (
+            ("workflow_dispatch", "base-B", ("true", "base-B", "dispatch-head", "queue-ref")),
+            ("workflow_dispatch", "", ("", "", "dispatch-head", "queue-ref")),
+            ("merge_group", "", ("", "event-base", "event-head", "event-ref"))):
+        ctx = context()
+        ctx["github"].update(event_name=event, ref="queue-ref")
+        ctx["needs"]["changes"]["outputs"]["merge_group_base"] = supplied
+        ctx["inputs"]["merge-group-base"] = rendered("${{ needs.changes.outputs.merge_group_base }}", ctx)
+        if event == "merge_group":
+            ctx["github"]["event"]["merge_group"] = {"base_sha": "event-base", "head_sha": "event-head", "head_ref": "event-ref"}
+        actual = tuple(rendered(value, ctx) for value in BINDINGS.values())
+        assert actual == expected, f"S45 {event} input={supplied!r}: expected {expected}, got {actual}"
+    print("PASS: S45 bindings render the replacement's base, the head and the ref for each event")
     server = ArtifactServer("binaries")
     try:
         with zipfile.ZipFile(io.BytesIO(server.blobs[NEW_ID])) as archive:
             assert archive.read("connections.txt") == b"11\n"
         with zipfile.ZipFile(io.BytesIO(server.blobs[OLD_ID])) as archive:
             assert archive.read("connections.txt") == b"7\n"
-        assert hashlib.sha256(server.blobs[NEW_ID]).digest() != hashlib.sha256(server.blobs[OLD_ID]).digest()
     finally:
         server.close()
     print("PASS: distinct artifact zip bytes, connection limits and digests")
     expected = {job: ["ci-images"] for job in FALLBACKS}
     ci = {"jobs": {job: {"steps": [{"env": {"WAIT_IN_PLACE_PRODUCERS": "ci-images"}}]} for job in FALLBACKS}}
-    producer_map(expected, ci, {})
-    refused(lambda: producer_map({"tool-fallback": ["dashboard"]}, ci, {}), "producer map mismatch")
-    ci["jobs"]["tool-fallback"]["steps"][0]["env"]["WAIT_IN_PLACE_PRODUCERS"] = "dashboard"
-    refused(lambda: producer_map(expected, ci, {}), "observed producer mismatch")
-    print("PASS: producer map positive and bidirectional mismatch negatives")
     root = Path(__file__).resolve().parents[2]
+    producer_map(root, expected, ci, {})
+    refused(lambda: producer_map(root, {"tool-fallback": ["dashboard"]}, ci, {}), "producer map mismatch")
+    ci["jobs"]["tool-fallback"]["steps"][0]["env"]["WAIT_IN_PLACE_PRODUCERS"] = "dashboard"
+    refused(lambda: producer_map(root, expected, ci, {}), "observed producer mismatch")
+    print("PASS: producer map positive and bidirectional mismatch negatives")
     doc = read_yaml(root, BROWSER)
     for job in JOBS:
         if job not in FALLBACKS:

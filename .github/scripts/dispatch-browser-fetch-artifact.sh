@@ -151,8 +151,6 @@ curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors 
   -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
   -o "$work/artifacts.json" \
   "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100"
-jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | sort_by(.id) | last // empty' \
-  "$work/artifacts.json" > "$work/artifact.json"
 # With --id, the artifact of that id under that name, and never the highest id in its place. Each
 # page of the list is read, since the id can be on any; an id the run does not hold under the name
 # is refused, naming the ids it does hold there.
@@ -178,12 +176,14 @@ if [ "$by_id" = true ]; then
       "so nothing is read; the ids it holds under that name: ${ids:-none}"
     exit 1
   fi
+else
+  jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | sort_by(.id) | last // empty' \
+    "$work/artifacts.json" > "$work/artifact.json"
 fi
 if [ ! -s "$work/artifact.json" ]; then
   echo "::error::run $run holds no artifact named $name, so there is nothing to read again"
   exit 1
 fi
-held=$(jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | length' "$work/artifacts.json")
 id=$(jq -r '.id' "$work/artifact.json")
 if [ "$(jq -r '.expired' "$work/artifact.json")" != false ]; then
   echo "::error::the artifact named $name in run $run, id $id, has expired, so there is nothing" \
@@ -202,6 +202,7 @@ if [ "$by_id" = true ]; then
   echo "artifact $name, id $id, created_at $(jq -r '.created_at' "$work/artifact.json"): $size bytes," \
     "digest $digest"
 else
+  held=$(jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | length' "$work/artifacts.json")
   echo "artifact $name, id $id, the highest of the $held the run holds under that name: $size bytes," \
     "digest $digest"
 fi

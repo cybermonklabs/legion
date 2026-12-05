@@ -263,7 +263,7 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_workflow_files_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-workflow-files.test.sh .github/scripts/check-workflow-files.test.sh
 
-      - name: Test wait-in-place producer rule
+      - name: Test wait-in-place.sh and the steps around it
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"wait_in_place_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/wait-in-place.test.sh .github/scripts/wait-in-place.test.sh
 
