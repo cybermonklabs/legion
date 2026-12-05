@@ -124,7 +124,7 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage := exec.Command(self, reentry(t, "TestRoleInitStageHelper")...)
-	stage.Env = append(os.Environ(), roleInitStageEnv+"="+string(encoded))
+	stage.Env = reentryEnv(os.Environ(), roleInitStageEnv+"="+string(encoded))
 	// The stage's own IPC namespace, as a container's, so the message queue it makes to stand for
 	// the container's lands in no namespace of the machine's.
 	stage.SysProcAttr = &syscall.SysProcAttr{
@@ -537,7 +537,6 @@ func runStage(t *testing.T, plan stagePlan) error {
 		mqueue = "present"
 	}
 	fmt.Printf("stage mqueue=%s\n", mqueue)
-	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
 	layout := agentPlan{
 		Home: home, HomeMounts: homeMounts, RolesDir: rolesDir, FixedRoot: fixedRoot, Role: plan.Role,
 		Sibling: plan.Sibling, Owner: plan.Owner, OutsidePID: outside.Process.Pid, Detached: detachedToken(),
@@ -805,7 +804,8 @@ func runGeneration(t *testing.T, plan stagePlan, layout agentPlan, generation ui
 			HomeMounts: layout.HomeMounts, FixedRoot: layout.FixedRoot,
 		},
 		Role: plan.Role, Generation: generation,
-		Argv: append([]string{stageSelf}, reentry(t, "TestRoleInitAgentHelper")...),
+		Argv:   append([]string{stageSelf}, reentry(t, "TestRoleInitAgentHelper")...),
+		launch: roleInitHelperLaunch(t, stageSelf),
 	}, append(os.Environ(), roleInitAgentEnv+"="+string(agent)), os.Stdout, os.Stderr)
 	if err != nil {
 		return roleHold{unreadable: "no role-init was started"}, err
@@ -1607,7 +1607,7 @@ func TestTheUncoverProbeReportsAnUnlockedCoverRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	control := exec.Command(self, reentry(t, "TestTheUncoverProbeReportsAnUnlockedCoverRemoved")...)
-	control.Env = append(os.Environ(), uncoverControlEnv+"="+t.TempDir())
+	control.Env = reentryEnv(os.Environ(), uncoverControlEnv+"="+t.TempDir())
 	control.SysProcAttr = roleStageAttr()
 	output, err := control.CombinedOutput()
 	if err != nil {
@@ -1786,15 +1786,15 @@ func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
 			fmt.Println("check error:", err)
 			os.Exit(1)
 		}
-		roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
+		launch := roleInitHelperLaunch(t, stageSelf)
 		answer := func(err error) string {
 			if err == nil {
 				return "passed"
 			}
 			return strings.ReplaceAll(err.Error(), "\n", " ")
 		}
-		fmt.Printf("check clean=%s\n", answer(CheckRoleNamespaces(filepath.Join(dir, "clean"), "/bin/true")))
-		fmt.Printf("check failing=%s\n", answer(CheckRoleNamespaces(filepath.Join(dir, "failing"), "/bin/false")))
+		fmt.Printf("check clean=%s\n", answer(checkRoleNamespaces(filepath.Join(dir, "clean"), launch, "/bin/true")))
+		fmt.Printf("check failing=%s\n", answer(checkRoleNamespaces(filepath.Join(dir, "failing"), launch, "/bin/false")))
 		exitHelper(t)
 	}
 	requireRoleNamespaces(t)
@@ -1803,7 +1803,7 @@ func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := exec.Command(self, reentry(t, "TestTheRoleNamespaceCheckRunsARoleGeneration")...)
-	check.Env = append(os.Environ(), roleCheckEnv+"="+stageMountPoint(t))
+	check.Env = reentryEnv(os.Environ(), roleCheckEnv+"="+stageMountPoint(t))
 	check.SysProcAttr = roleStageAttr()
 	output, err := check.CombinedOutput()
 	if err != nil {
@@ -2322,7 +2322,7 @@ func roleDrainReport(t *testing.T, plan roleDrainPlan) (map[string]string, strin
 	// Once the stage has exited, its output is read for a second more at most: a process of the
 	// role's that still held the pipe would otherwise hold this wait.
 	stage.WaitDelay = time.Second
-	stage.Env = append(os.Environ(), roleDrainEnv+"="+string(encoded))
+	stage.Env = reentryEnv(os.Environ(), roleDrainEnv+"="+string(encoded))
 	stage.SysProcAttr = roleStageAttr()
 	output, err := stage.CombinedOutput()
 	if err != nil {
@@ -2357,7 +2357,6 @@ func runRoleDrain(t *testing.T, plan roleDrainPlan) error {
 	if err := mountTmpfs(plan.Dir, "size=16m"); err != nil {
 		return err
 	}
-	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
 	const role = "drain"
 	caught := "rm -f /tmp/" + roleDrainFile + "; while :; do /bin/sleep 600 & wait; done"
 	if plan.Leaves {
@@ -2367,6 +2366,7 @@ func runRoleDrain(t *testing.T, plan roleDrainPlan) error {
 		RolesDir: filepath.Join(plan.Dir, "roles"), Role: role, Generation: 1,
 		Home: filepath.Join(plan.Dir, "home"), HomeMounts: filepath.Join(plan.Dir, "home-mounts"),
 		FixedRoot: filepath.Join(plan.Dir, "fixed"), Argv: []string{"/bin/sh", "-c", roleDrainShim(caught)},
+		launch: roleInitHelperLaunch(t, stageSelf),
 	}
 	dirs := []string{cfg.Home, cfg.HomeMounts}
 	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir} {

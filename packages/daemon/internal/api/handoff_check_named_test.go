@@ -31,6 +31,7 @@ func completeCheck(h *harness, req HandoffCompleteRequest, opened time.Time) *ht
 }
 
 func TestAStepsCompletionWithNoCheckCompletesTheStep(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
@@ -42,10 +43,12 @@ func TestAStepsCompletionWithNoCheckCompletesTheStep(t *testing.T) {
 }
 
 func TestALookOfADoneIssueIsReportedByNamingItsCheck(t *testing.T) {
+	t.Parallel()
 	testNamedLook(t, phase.Done)
 }
 
 func TestALookOfAnIssueThatIsNotDoneIsReportedByNamingItsCheck(t *testing.T) {
+	t.Parallel()
 	testNamedLook(t, phase.Implementing)
 }
 
@@ -63,6 +66,7 @@ func testNamedLook(t *testing.T, at phase.Phase) {
 }
 
 func TestADoneIssuesLookReportThatNamesNoCheckIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
@@ -83,6 +87,7 @@ func assertNoNamedFact(t *testing.T, h *harness, facts *factRecorder) {
 }
 
 func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
+	t.Parallel()
 	for _, order := range []string{"step then look", "look then step", "step queued during look", "unconfirmed look"} {
 		t.Run(order, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -153,6 +158,7 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 }
 
 func TestAReportNamingNoOpenCheckOfThatTimeIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, which := range []string{"replaced", "wrong time", "closed", "absent", "step without a check"} {
 		t.Run(which, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -197,6 +203,7 @@ func TestAReportNamingNoOpenCheckOfThatTimeIsRefused(t *testing.T) {
 }
 
 func TestANamedCheckReportRefusesPhaseOnlyFields(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		req  HandoffCompleteRequest
@@ -219,6 +226,7 @@ func TestANamedCheckReportRefusesPhaseOnlyFields(t *testing.T) {
 }
 
 func TestAReportNamingAnotherRolesCheckIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
@@ -228,14 +236,17 @@ func TestAReportNamingAnotherRolesCheckIsRefused(t *testing.T) {
 }
 
 func TestACallWithNoCheckAndNoStepOfARunningIssueIsRefused(t *testing.T) {
+	t.Parallel()
 	testLateNamedCompletion(t, false, true, "HANDOFF_NOT_CURRENT_PHASE")
 }
 
 func TestAStartedStepsLateCompletionBesideItsRolesLookIsRecorded(t *testing.T) {
+	t.Parallel()
 	testLateNamedCompletion(t, true, true, "")
 }
 
 func TestAStartedStepsLateCompletionWithNoRecordIsRefused(t *testing.T) {
+	t.Parallel()
 	testLateNamedCompletion(t, true, false, "HANDOFF_RECORD_REQUIRED")
 }
 

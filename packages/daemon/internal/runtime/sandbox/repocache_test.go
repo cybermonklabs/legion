@@ -2417,19 +2417,37 @@ func TestNoServiceIsTrustedWhileTheServiceWatchFails(t *testing.T) {
 	g.r.serviceFeed.record(errors.New(`services is forbidden: User "legion-daemon" cannot watch resource "services"`), time.Now())
 	says := "cannot be checked: the Service store may be stale"
 
-	start := time.Now()
-	_, err := g.r.Spawn(g.ctx, spec)
-	// Remove the two-second bound and the launch waits on the stale Service store to the test
-	// deadline, then refuses with the same message: this row passes vacuously after about 210 s. The
-	// guard fails it by name instead; one minute is far above the single bounded wait and far below
-	// the deadline.
-	if elapsed := time.Since(start); elapsed > time.Minute {
-		t.Fatalf("Spawn took %s, want it bounded by the two-second boot timeout", elapsed)
+	// The launch's waits run on the rig's fake clock, moved one recheck at a time (stepTo) once the
+	// Sandbox store holds the controller's confirmation that the launch's new Sandbox is suspended:
+	// the launch waits for that in the store before it reads the Service (awaitPodGone), bounded by
+	// the same boot timeout, so a clock moved before the controller stand-in's report reaches the
+	// store times that wait out instead. Remove the two-second bound and the launch, which would
+	// still refuse with the same message in the end, waits on the stale Service store past a minute
+	// of that clock: the guard fails it by name; one minute is far above the single bounded wait.
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	issue := SandboxName(spec.Claim)
+	result := spawnAsync(g, spec)
+	ended := func() bool { return len(result) > 0 }
+	g.eventually("the Sandbox store to hold the controller's confirmation that "+issue+" is suspended", func() bool {
+		if ended() {
+			return true
+		}
+		s, err := g.r.storedSandbox(issue)
+		if err != nil || s == nil {
+			return false
+		}
+		c := s.condition(conditionSuspended)
+		return s.mode() == modeSuspended && c != nil && c.Status == metav1.ConditionTrue
+	})
+	g.stepTo(fc, rigNow.Add(time.Minute), ended)
+	if !ended() {
+		t.Fatalf("Spawn took %s of the rig's fake clock and still waits, want it bounded by the two-second boot timeout", fc.Now().Sub(rigNow))
 	}
+	err := testwait.Receive(t, "the launch", result).err
 	if err == nil || !strings.Contains(err.Error(), "the repository cache's Service "+cache+" "+says) {
 		t.Fatalf("Spawn = %v, want the launch refused naming the Service %s and %q", err, cache, says)
 	}
-	issue := SandboxName(spec.Claim)
 	if pod, secret := g.pod(issue), g.secret(secretName(issue)); pod != nil || secret != nil {
 		t.Errorf("the refused launch made pod %v and Secret %v, want neither", pod != nil, secret != nil)
 	}

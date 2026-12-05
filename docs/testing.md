@@ -304,7 +304,11 @@ itself, whose tests import its sources by relative path.
   in `@legion/test-fixtures/refused-port`, which the outside-path-reach tests' `closedPort` takes),
   and a broker that must refuse and later answer at one address is a listener the row holds from
   its start, which drops each connection until it relays to the broker (`heldBrokerAddress` in
-  `packages/claude-envoy/tests/channel-nats.test.ts`).
+  `packages/claude-envoy/tests/channel-nats.test.ts`). PostgreSQL binds no port 0 and takes no
+  socket a caller holds, so a test cluster listens on a socket directory of its own and no TCP
+  port (`internal/launcher`'s `TestPGDisk` rigs); the one test that needs a PostgreSQL server on a
+  loopback port, to show such a cluster ignores it, tries a start refused with `Address already
+  in use` again on a fresh port (`pgDiskCompetitor`), as Envoy's `testport.AddressInUse` callers do.
 
 - Give a Bun process the test starts under a HOME of its own `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`,
   unless the row tests that cache. Where neither that variable nor `XDG_CACHE_HOME` names another
@@ -811,8 +815,9 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "A test in
   Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
-  `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
-  `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
+  `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
+  `internal/ghroute`, `internal/api`, `internal/leakguard`, `internal/launcher` and
+  `internal/ompsessions` (#5660; "A test in a daemon package that states the rule" below).
 
 The reason names the call or the bound that makes the test serial (`logtest.SetDefault`,
 `t.Setenv`, `` `took >= time.Second` ``, `podStopBound`'s one second), never a line of a file
@@ -826,8 +831,9 @@ go test starts no parallel test until every serial one has run, so a test with n
 nor the comment runs alone for no reason, as 46 of `internal/daemon`'s did by 2026-11-25.
 
 Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`,
-or the file that declares `TestMain` in seven daemon packages: `main_test.go`, and `workspace_test.go`
-in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every
+or the file that declares `TestMain` in ten daemon packages: `main_test.go`, and `workspace_test.go`
+in `internal/workspace`; `internal/ompsessions`, which has no `TestMain`, declares it in a
+`main_test.go` of its own) calls `packages/envoy/testparallel`'s `Require`, which reads every
 `_test.go` file of the package and fails naming each test that breaks the rule, and how. The
 daemon module's packages call the same check, since that module requires this one. A package that
 comes to run its tests beside each other adds itself to the list above and that test.
@@ -880,32 +886,86 @@ such a test would take the binary toward the step's limit.
 
 ## A test in a daemon package that states the rule runs beside the others
 
-Seven packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
+Eleven packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
 `//go:build e2e` of `internal/daemon` included: `internal/daemon`, `internal/workflow`,
-`internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
-`internal/ghroute`. Each `TestMain` sets how many run at once (`daemonTestParallelism`,
-`workflowTestParallelism` and `storeTestParallelism` 4, `sandboxTestParallelism`,
-`workspaceTestParallelism`, `cmdTestParallelism` and `ghrouteTestParallelism` 8). Each test of
-`internal/daemon` already has a database of
+`internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
+`internal/ghroute`, `internal/api`, `internal/leakguard`, `internal/launcher` and
+`internal/ompsessions`. The `TestMain` of the first seven sets how many run at once
+(`daemonTestParallelism`, `workflowTestParallelism` and
+`storeTestParallelism` 4, `sandboxTestParallelism`, `workspaceTestParallelism`,
+`cmdTestParallelism` and `ghrouteTestParallelism` 8); `internal/api`, `internal/leakguard`,
+`internal/launcher` and `internal/ompsessions`, which has no `TestMain`, run as many as go test's
+default `-parallel`, `GOMAXPROCS`: 4 on CI's runner. Each test of `internal/daemon` already has a
+database of
 its own (a clone of the package's template, `testDSN` and `isolatedOutboxPool`), its own ports and
 state directory, and a NATS server of the package's pool (`internal/testnats`); each test of
 `internal/workflow` drives its engine over a clone of its own (`migratedPool`) or renders text from
-values of its own, each of `internal/store` opens a database of its own, and each of
-`internal/runtime/sandbox` drives a rig of its own (`newRig`). go test starts no parallel test
-until every serial one has run, so a serial test runs alone while the runner's other cores wait.
+values of its own, each of `internal/store` opens a database of its own, each of
+`internal/runtime/sandbox` drives a rig of its own (`newRig`), and each of `internal/api` serves its
+routes over a clone of its own (`testStore`, which `newHarness` takes). In `internal/api`'s
+`recovery_refusals_test.go`, `claims_owed_test.go`, `look_id_hidden_test.go` and
+`freshsession_test.go`, a subtest that takes a clone of its own calls `t.Parallel()` before it takes
+it, so those cases run beside each other too; a subtest that shares its test's harness runs in its
+test's order. Each test of `internal/leakguard` builds a guard of its own over stand-ins and
+directories of its own, a `RoleState` of its own wherever its guard keeps a private or internal
+answer, and sets a bound it shortens on that guard alone (the unexported `heldReadBound`,
+`ghReadBound`, `curlReserve` and `lsRemoteBound` of `Options`, and `processTempDir` in place of
+the process's `TMPDIR`), never on the package variable the tests beside it read; the cases of
+`parent_read_test.go` and `visibility_transport_test.go` that build their own probe or rig run
+beside each other too. Its `beforeTheFirstWrite` holds `syscall.ForkLock` for writing only until
+the directory its own write makes is there, so a test that calls it runs beside the others, whose
+forks wait that long. Each test of `internal/ompsessions` that needs a database opens one of its
+own (`testdb.PlainDatabase`, `testdb.DSNFile`), and `TestTheClientHoldsUnderEveryLeftSetting` starts
+two PostgreSQL 16 servers of its own at once, one for its direct run and one behind PgBouncer for
+its pooled run, and runs each run's cases four at a time (`leftSlots`), each on a slot it holds
+while it runs (`leftSlot`): two databases of the slot's own and, through PgBouncer, two pool
+entries of one server connection each, which a case that left something there renews with
+`RECONNECT` before it gives the slot back.
+
+Each test of `internal/launcher` sets what it changes of the launcher on its own launchers, never
+on the process: `withLauncher` records a change of `Config` under the test's name and `launcherFor`
+applies it, with the changes of every test above it, to each launcher, manager or guard the test's
+helpers build. The changes are unexported fields of `Config` whose zero value is the pod's own
+behaviour: whether the launcher is the container's first process (`containerInit`), the memory
+watch it builds (`newMemoryGuard`, `newGuest`), the trimmer's loop (`podTrimmer`), the role
+layout and role-init (`roleHome`, `roleHomeMounts`, `roleFixedRoot`, `roleInitLaunch`, and
+`RoleCover.systemRoot` for the image's own paths), the deleter and the contained workspace read
+(`trimDeleteLaunch`, `workspaceReadLaunch`), the git lock sweep's working directory, numbers,
+removal and `/proc` (`gitLock`, in place of `t.Chdir`), the session peer check's `/proc`, Yama file
+and executable (`peerProc`, `ptraceScopeFile`, `launcherExecutable`), the resume lookup's bounds and
+the Claude Code keeper's save hook (`resumeLookup`, `keeperSaved`), the leak-check pin
+(`leakCheckTag`, in place of `t.Setenv`), the credential poll (`credentialPoll`), the pause between
+daemon connections (`reconnectDelay`, 10 ms in every test's launcher, `testReconnectDelay`, and a
+second only in the one case that reads it), and the test database's script, DSN, bounds, disk
+reading and run environment (`testPG`). A removal's windows are fields of its own `treeRemoval`. A
+child that re-enters the test binary is started with `reentryEnv`, which adds `atexit_sleep_ms=0`
+to its `GORACE` and keeps every other option, so a race build's child ends when its work does
+rather than a second later, and still fails on a race. Each `TestPGDisk` rig serves the real
+`legion-testpg` on a socket directory of its own and no TCP port, the DSN
+`postgres://legion_test@/<database>?host=<sockets>&port=<n>`, which the script serves with
+`listen_addresses=''` and admits on the socket alone (its `parse_dsn`); it refuses a `host=` other
+than the cluster's own socket directory, and any other parameter of such a query, so neither the
+machine's server on port 5433 nor another test's cluster is ever the one a rig reaches.
+go test starts no parallel test until every serial one has run, so a serial test runs alone while
+the runner's other cores wait.
 
 A test that cannot run beside the others says why in a `// Not parallel:` comment on its first
-line: it calls `t.Setenv` or `t.Chdir`; it writes a package variable (`readinessRetry`, through
-`fastReadiness`, or `record.StatusRowKinds`); it changes the process's signal disposition; it is a
-helper process that exits the test binary (`TestIdleRigRoleProcess`); or it holds a wall-clock
+line: it calls `t.Setenv` or `t.Chdir`; it sets the process's umask (`syscall.Umask`, in
+`internal/leakguard`); it writes a package variable (`readinessRetry`, through
+`fastReadiness`, `record.StatusRowKinds`, or `internal/api`'s contract registry through
+`installContractRegistry`) or the default logger (`slog.SetDefault`); it writes fixtures under the
+source tree (`TestEntryFixtures` under `-update`); it changes the process's signal disposition; it
+is a helper process that exits the test binary (`TestIdleRigRoleProcess`); or it holds a wall-clock
 bound that the parallel tests' load could make it miss, which the comment names (`podStopBound`'s
-one second in `TestAPodStartsItsRolesOneLoadAtATime`, or the rig's two-second boot timeout in
-`TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce`). A new test with neither the call nor
+one second in `TestAPodStartsItsRolesOneLoadAtATime`, the rig's two-second boot timeout in
+`TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce`, or the owed route's one second in
+`TestClaimOwedTimingOnAChainOf1024Issues`). A new test with neither the call nor
 the comment runs alone for no reason.
 
-So each of the seven packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
-in the file that declares `TestMain`, runs the one check of "A test in a package whose tests run
-beside each other" above. #5660 brought five of them under the rule with a check of the daemon
+So each of the eleven packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
+in the file that declares `TestMain` (in `internal/ompsessions`, which declares none,
+`main_test.go`), runs the one check of "A test in a package whose tests run beside each other"
+above. #5660 brought five of them under the rule with a check of the daemon
 module's own (`packages/daemon/internal/testparallel`), which read only the default build, and
 #5848 and #5913 added `internal/workspace` and `internal/ghroute` to them; it is folded into `packages/envoy/testparallel`, whose
 own tests plant a package with a test of each shape.
@@ -959,10 +1019,11 @@ remote is copied from a template built once per default branch; the template its
 ## A daemon test writes a file it then executes with `internal/execfile`
 
 In a package of the daemon module whose tests run beside each other (`cmd/legion`,
-`internal/daemon`, `internal/ghroute`, `internal/intake`, `internal/runtime/sandbox`,
-`internal/workspace`), a test writes a file it or its program then executes (a stand-in git, gh,
-jj or curl, a wrapper on a PATH) with `packages/daemon/internal/execfile` (`execfile.Write`,
-`execfile.Append`), never `os.WriteFile` or an `os.OpenFile` of its own. A child
+`internal/daemon`, `internal/ghroute`, `internal/intake`, `internal/launcher`, `internal/leakguard`,
+`internal/runtime/sandbox`, `internal/workspace`), a test writes a file it or its program then
+executes (a stand-in git, gh, jj or curl, a wrapper on a PATH) with
+`packages/daemon/internal/execfile` (`execfile.Write`, `execfile.Append`), never `os.WriteFile` or
+an `os.OpenFile` of its own. A child
 another test forks while the file is open for writing holds the write descriptor until its own
 exec, and the kernel refuses to exec a file open for writing: `fork/exec …: text file busy`
 (ETXTBSY, Go issue 22315), which a serial run never meets. `execfile.Write` and `execfile.Append`
@@ -1312,10 +1373,16 @@ reads its own lines there (`captureLog`) and never swaps the default logger. `Tr
 about a commit over any other `TxPool`, a test's wrapper of a `*Pool` included, go to the default
 logger.
 `internal/daemon`'s tests boot daemons, which migrate the database they are given: each test's
-daemons write in a clone of the package's template (`testDSN`), so a boot there finds the schema
-in place, and the tests run beside each other on databases of their own. So do `internal/workflow`'s,
+daemons write in a clone of the package's template (`testDSN`, or a clone the test takes itself and
+hands to `testConfigWithDSN` or `workflowConfigWithDSN`, so its configuration clones no second
+database), so a boot there finds the schema in place, and the tests run beside each other on
+databases of their own. So do `internal/workflow`'s,
 each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command
 line names a `-parallel` (`workflowTestParallelism`).
+Each scratch Dispatch an `internal/daemon` test starts (`startScratchDispatchOn`) runs on a clone of
+a second template, `scratchDispatchTemplate`, which `cmd/dispatch backfill-block-ids` migrates once
+per test binary at its first clone, rather than on an empty database its first start migrates;
+`TestScratchDispatchTemplateMatchesFreshMigration` holds a clone to a database migrated fresh.
 
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each
 need the schema as it stood at some earlier version. Its own tests take

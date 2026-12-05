@@ -189,8 +189,10 @@ func TestABindingAtAHelloChecksTheTokenItsSecretHoldsNow(t *testing.T) {
 
 // A launch, a suspension or a release that holds a pod's launch turn decides the pod itself, so a
 // hello that would bind the pod meanwhile is refused without waiting for the turn and writes
-// nothing; once the turn is given back, the launcher's next hello binds the pod. A hello that
-// waited for the turn would wait out its apiTimeout, three times the bound this test gives it.
+// nothing; once the turn is given back, the launcher's next hello binds the pod. The turn is given
+// back only once the hello has its answer, so a hello that waited for the turn would wait out its
+// apiTimeout and be refused as a binding that could not be made, never as one declined for the
+// held turn.
 func TestAHelloBindsNoPodWhoseLaunchTurnIsHeld(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -203,13 +205,12 @@ func TestAHelloBindsNoPodWhoseLaunchTurnIsHeld(t *testing.T) {
 	}
 	g.clearActions()
 
-	select {
-	case reason := <-helloAsync(g, rigLauncherHello(g, name, recreated, claim.RoleTester)):
-		if reason == "" {
-			t.Fatal("the hello was accepted while its pod's launch turn was held")
-		}
-	case <-time.After(apiTimeout / 3):
-		t.Fatal("the hello waited for its pod's held launch turn")
+	reason := testwait.Receive(t, "the hello's answer while its pod's launch turn is held", helloAsync(g, rigLauncherHello(g, name, recreated, claim.RoleTester)))
+	if reason == "" {
+		t.Fatal("the hello was accepted while its pod's launch turn was held")
+	}
+	if reason != "launcher pod UID is not bound to its Secret epoch" {
+		t.Fatalf("the hello under the held turn was refused with %q, want the binding declined for the held turn: the hello waited for its pod's held launch turn", reason)
 	}
 	if requests := secretRequests(g); len(requests) > 0 {
 		t.Fatalf("the hello refused under the held turn sent %v", requests)
@@ -270,14 +271,11 @@ func newBlockingLimiter(t *testing.T) *blockingLimiter {
 	return l
 }
 
-// awaitHeld waits until the limiter holds a request, failing the test after guard.
-func (l *blockingLimiter) awaitHeld(t *testing.T, guard time.Duration) {
+// awaitHeld waits until the limiter holds a request, failing the test by the test binary's
+// deadline (testwait.Receive).
+func (l *blockingLimiter) awaitHeld(t *testing.T) {
 	t.Helper()
-	select {
-	case <-l.waiting:
-	case <-time.After(guard):
-		t.Fatal("no request reached the limiter to be held")
-	}
+	testwait.Receive(t, "a request to reach the limiter to be held", l.waiting)
 }
 
 // pass lets each request it holds go on to wait for its context or the limiter's release.
@@ -353,7 +351,7 @@ func TestAHelloNeverJoinsABindingAnotherTokenBegan(t *testing.T) {
 			limiter.blocked.Store(true)
 
 			tester := helloAsync(g, rigLauncherHello(g, name, recreated, claim.RoleTester))
-			limiter.awaitHeld(t, guard)
+			limiter.awaitHeld(t)
 			v, err := g.r.view(name)
 			if err != nil || v.pod == nil || string(v.pod.UID) != recreated {
 				t.Fatalf("the stores hold pod %v (%v), want the recreated pod %s", v.pod, err, recreated)
@@ -366,13 +364,8 @@ func TestAHelloNeverJoinsABindingAnotherTokenBegan(t *testing.T) {
 			}
 
 			limiter.release()
-			select {
-			case reason := <-tester:
-				if reason != "" {
-					t.Fatalf("the tester's hello was refused once its binding went on: %s", reason)
-				}
-			case <-time.After(guard):
-				t.Fatal("the tester's hello was not answered once its binding went on")
+			if reason := testwait.Receive(t, "the tester's hello to be answered once its binding went on", tester); reason != "" {
+				t.Fatalf("the tester's hello was refused once its binding went on: %s", reason)
 			}
 			wantBound(t, g, name, recreated, claim.Roles...)
 		})
@@ -397,7 +390,7 @@ func TestABindingAtAHelloGivesItsPodsTurnBackAtItsDeadline(t *testing.T) {
 	limiter.blocked.Store(true)
 
 	refused := helloAsync(g, rigLauncherHello(g, name, recreated, claim.RoleTester))
-	limiter.awaitHeld(t, guard)
+	limiter.awaitHeld(t)
 	if release, free := g.r.tryLockPod(name); free {
 		release()
 		t.Fatal("the pod's launch turn was free while its binding's request waited, so this test proves nothing")
@@ -411,13 +404,8 @@ func TestABindingAtAHelloGivesItsPodsTurnBackAtItsDeadline(t *testing.T) {
 		t.Fatalf("the pod's launch turn was still held %s into its binding, whose bound is %s: %v", guard, bound, err)
 	}
 	release()
-	select {
-	case reason := <-refused:
-		if reason == "" {
-			t.Fatal("the hello whose binding ran out of its bound was accepted")
-		}
-	case <-time.After(guard):
-		t.Fatal("the hello whose binding ran out of its bound was not answered")
+	if reason := testwait.Receive(t, "the answer to the hello whose binding ran out of its bound", refused); reason == "" {
+		t.Fatal("the hello whose binding ran out of its bound was accepted")
 	}
 }
 

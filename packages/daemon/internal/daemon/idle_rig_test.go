@@ -205,8 +205,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	// The listener owns the notification stream: it creates it with its own subjects before the
 	// daemon binds a consumer on it, which is the order a deployment rolls them in.
 	listener := startIdleRigListener(t, natsURL, "idlerig", opts.ListenerEnv...)
-	cfg := workflowConfig(t, natsURL)
-	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg := workflowConfigWithDSN(t, natsURL, pool.Config().ConnString())
 	cfg.EnvoyURL = listener.url
 	// One admission slot per issue of the rig, and a cap with room for them all: an issue the
 	// daemon has not admitted is one its boot lingers closed.

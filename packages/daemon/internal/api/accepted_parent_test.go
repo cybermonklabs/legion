@@ -68,6 +68,7 @@ func ownersBacklog(t *testing.T, h *harness, handlers []intake.Handler, statuses
 // Read by the phase alone the hold let work in beneath such a head — rerun_child and
 // release_children both took it — and the waiting line offered that work a slot of its own.
 func TestTheDoorsRefuseAChildUnderARootHeldFromAnAcceptedPhase(t *testing.T) {
+	t.Parallel()
 	for _, from := range []phase.Phase{phase.Retro, phase.Merging} {
 		t.Run(string(from), func(t *testing.T) {
 			h, handlers, statuses := statusHarness(t)
@@ -103,6 +104,7 @@ func TestTheDoorsRefuseAChildUnderARootHeldFromAnAcceptedPhase(t *testing.T) {
 // entering the workflow beneath a head on its way to the merge queue would let that head merge
 // without carrying it. The refusal names the ancestor, and is lifted once that ancestor closes.
 func TestRerunChildIsRefusedUnderAnAcceptedAncestor(t *testing.T) {
+	t.Parallel()
 	for _, at := range []phase.Phase{phase.Retro, phase.Merging} {
 		t.Run(string(at), func(t *testing.T) {
 			h, handlers, statuses := statusHarness(t)
@@ -129,6 +131,7 @@ func TestRerunChildIsRefusedUnderAnAcceptedAncestor(t *testing.T) {
 // (record.Accepted) only once its task's last step has passed, whatever that step is, while a
 // plan with no reviewer step (`implementer tester`) has no reviewed head at all.
 func TestTheRefusalUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t *testing.T) {
+	t.Parallel()
 	h, handlers, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
@@ -148,6 +151,7 @@ func TestTheRefusalUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t *testi
 // and it is walked past a parent already done, so a grandchild under a done parent is refused by
 // whichever issue above it is still merging.
 func TestWaveReleaseIsRefusedForAGrandchildUnderADoneParent(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	acceptPhase(t, h, statusRoot, phase.Merging)
@@ -180,6 +184,7 @@ func TestWaveReleaseIsRefusedForAGrandchildUnderADoneParent(t *testing.T) {
 // one record.AcceptedAncestor finds over the tree: the nearest issue above the child in retro or
 // merging, found by walking past a parent that is already done.
 func TestTheAcceptedAncestorIsFoundByWalkingThePartlyDoneChain(t *testing.T) {
+	t.Parallel()
 	h, _, _ := statusHarness(t)
 	acceptPhase(t, h, statusRoot, phase.Merging)
 	acceptPhase(t, h, statusChild, phase.Done)

@@ -521,7 +521,7 @@ func recorderStart(t *testing.T, record, ready string, exitOnTerm bool) (argv, e
 	if err != nil {
 		return nil, nil, err
 	}
-	return append([]string{stageSelf}, reentry(t, "TestMicroVMRecorderHelper")...), []string{microVMRecorderEnv + "=" + string(body)}, nil
+	return append([]string{stageSelf}, reentry(t, "TestMicroVMRecorderHelper")...), reentryEnv(nil, microVMRecorderEnv+"="+string(body)), nil
 }
 
 // microVMSentinel is the stage's sentinel: a child of the stage's, outside every role, that
@@ -614,7 +614,7 @@ func (s *microVMStage) watchRoleA(ready map[string]int, roleInit int) (pidfdWatc
 func (s *microVMStage) state() error {
 	row := s.plan.Row
 	if row.DrainBound > 0 {
-		roleInitLaunch = roleInitHelperLaunch(s.t, stageSelf, roleDrainBoundEnv+"="+row.DrainBound.String())
+		s.launch = roleInitHelperLaunch(s.t, stageSelf, roleDrainBoundEnv+"="+row.DrainBound.String())
 	}
 	sentinel, err := s.startSentinel()
 	if err != nil {
@@ -696,7 +696,6 @@ func (s *microVMStage) state() error {
 // role A: its start's refusal is read in the exit's place.
 func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	row := s.plan.Row
-	roleHome, roleHomeMounts, roleFixedRoot = s.cover.Home, s.cover.HomeMounts, s.cover.FixedRoot
 	// The launcher is the stage, PID 1 of its PID namespace, so it runs the git lock sweep, which
 	// reads its working directory as a workspace until a start names one (serveGitLockSweep): the
 	// stage stands on its own memory filesystem, so the sweep can never take this machine's own
@@ -730,6 +729,8 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 			Connect: "tcp://" + listener.Addr().String(), Sandbox: "legion-legion-legion-208", PodUID: "pod-1",
 			RolesDir: s.cover.RolesDir, Roles: []string{"a", "b"}, Stdout: os.Stdout, Stderr: os.Stdout,
 			StopGrace: 5 * time.Second, MicroVM: true,
+			roleHome: s.cover.Home, roleHomeMounts: s.cover.HomeMounts, roleFixedRoot: s.cover.FixedRoot,
+			roleInitLaunch: s.launch,
 		})
 		listener.codeReturned(err)
 		result <- err
@@ -776,7 +777,7 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	}
 	startA := shimwire.LauncherStart{
 		ID: "start-a-1", Generation: 1, Argv: append([]string{stageSelf}, reentry(s.t, "TestMicroVMRoleAgentHelper")...),
-		Env: []string{microVMAgentEnv + "=" + string(body)},
+		Env: reentryEnv(nil, microVMAgentEnv+"="+string(body)),
 	}
 	var watch pidfdWatch
 	var user *os.File
@@ -900,7 +901,7 @@ func (s *microVMStage) takeRoleA(roleInit int) heldRoleA {
 // startShim runs one generation of role over the stage's layout through role-init in microVM mode,
 // with argv its shim and env added to the stage's own environment.
 func (s *microVMStage) startShim(role string, generation uint64, argv, env []string) (*roleProcess, error) {
-	process, err := newRoleProcess(RoleInitConfig{RoleCover: s.cover, Role: role, Generation: generation, MicroVM: true, Argv: argv},
+	process, err := newRoleProcess(RoleInitConfig{RoleCover: s.cover, Role: role, Generation: generation, MicroVM: true, Argv: argv, launch: s.launch},
 		append(os.Environ(), env...), os.Stdout, os.Stderr)
 	if err != nil {
 		return nil, err
