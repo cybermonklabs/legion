@@ -29,6 +29,7 @@ import {
   type HistoryPageRead,
   historyTopControl,
   type PageableGap,
+  pageNeedsReplay,
   pauseHistory,
   rejectHistoryPage,
 } from "./agent-history";
@@ -419,6 +420,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           ...previous,
           ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays),
         }));
+        // A retry answered with the same dead page cannot prove more; a fresh replay can.
+        if (pageNeedsReplay(read, earlier)) current.resubscribe();
       } catch (error) {
         if (current.request !== request) return;
         const failure = rejectHistoryPage(history, read, isAgentHistoryNoAnswer(error), replays);

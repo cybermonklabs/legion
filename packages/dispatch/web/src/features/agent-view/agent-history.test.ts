@@ -868,7 +868,7 @@ test("a refreshed top walk closes a gap still using the previous host's cursor",
   expect(joined.history.gaps).toEqual([]);
 });
 
-test("an inline tail is still unpositioned when the page only reaches the older turn", () => {
+test("an inline tail advances past its older turn without claiming upper continuity", () => {
   const initial = acceptHistoryReplay(empty, [turn(1), turn(2)], null, 1, true, undefined);
   const pending = acceptHistoryReplay(initial, [], "before t3", 2, true, undefined);
   const conversation = applyFrame(pending.conversation, turn(3));
@@ -883,7 +883,16 @@ test("an inline tail is still unpositioned when the page only reaches the older 
     "before t2",
     2
   );
-  expect(lowerOnly.history.gaps).toEqual([{ ...gap, error: true }]);
+  expect(lowerOnly.history.gaps).toMatchObject([
+    {
+      before: "before t2",
+      beforeTurnId: "t2",
+      error: false,
+      kind: "gap",
+      newer: gap.newer,
+      older: gap.older,
+    },
+  ]);
 });
 
 test("a refreshed inline walk preserves gaps when its tail page is newer than both", () => {

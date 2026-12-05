@@ -1,5 +1,5 @@
 kind: Added
-body: In Dispatch's agent live view, load earlier turns for Oh My Pi and Claude Code. The view keeps displayed turns when the connection rebuilds. It requests another replay if a restarted session writes turns before it can stream them. Any page that shows no turns are missing removes the gap notice, including a page read with Load earlier turns at the top. To fill a gap, the view automatically reads the next page even when the current page contains only tool results. Dispatch forwards the pages without storing them.
+body: In Dispatch's agent live view, load earlier turns for Oh My Pi and Claude Code. The view keeps displayed turns when the connection rebuilds. It requests another replay if a restarted session writes turns before it can stream them. Any page that proves no turns are missing removes the gap notice. Only record order from session pages and replays proves that, never live delivery order. Delayed steered messages are not silently skipped. Gap reads continue automatically past pages containing only tool results. Load earlier turns also reads on until a turn arrives, the session's start is reached, or a read fails. Dispatch forwards the pages without storing them.
 time: 2026-12-03T23:55:28.332049661Z
 custom:
     Issue: pr6992

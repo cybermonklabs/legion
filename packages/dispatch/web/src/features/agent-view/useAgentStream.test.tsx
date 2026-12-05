@@ -1188,6 +1188,91 @@ test.each([true, false])("a duplicate page needs coverage to clear a gap (%s)", 
   }
 });
 
+// t2 and its result r1 arrive live, a restarted session replays only its tail cursor, a press
+// reads [r1] from it, and t3 arrives live. The automatic read of the line before t3 reaches the
+// session's first record, but no page proves which record precedes t3, so the line keeps its
+// error. A retry reads the same page again and can prove no more there, so it asks for a fresh
+// replay, whose cursor's page proves that r1 precedes t3 and closes the line.
+test("a retry of a gap whose read reached the first record asks for a replay that closes it", async () => {
+  const page = (
+    earlier: string | undefined,
+    frames: AgentStreamFrame[]
+  ): AgentStreamHistoryPage => ({
+    ...(earlier !== undefined && { earlier }),
+    frames,
+    kind: "history",
+    session_id: PLANNER,
+    v: 1,
+  });
+  const result1 = (seq: number): AgentStreamFrame => ({
+    kind: "tool-result",
+    result: { at: 3, isError: false, output: "r1 output", toolCallId: "r1", toolName: "read" },
+    seq,
+    v: 1,
+  });
+  const stored = result1(AGENT_STREAM_TRANSCRIPT_SEQ);
+  const pages: Partial<Record<string, AgentStreamHistoryPage>> = {
+    // The tail as the restarted session held it before it wrote t3.
+    tail: page("before r1", [stored]),
+    "before r1": page(undefined, [
+      turn("t1", 1, AGENT_STREAM_TRANSCRIPT_SEQ),
+      turn("t2", 2, AGENT_STREAM_TRANSCRIPT_SEQ),
+    ]),
+    "before t3": page("before r1", [stored]),
+  };
+  const read = spyOn(api, "getAgentStreamHistory").mockImplementation(async (_session, before) => {
+    const answer = pages[before];
+    if (answer === undefined) throw new Error(`no page before ${before}`);
+    return answer;
+  });
+  try {
+    const { result } = renderStream(PLANNER);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    responder(socket, PLANNER, true);
+    liveFrame(socket, PLANNER, turn("t2", 2, 2));
+    liveFrame(socket, PLANNER, result1(3));
+    replay(socket, PLANNER, { earlier: "tail" });
+    await act(() => pressEarlier(result.current));
+    liveFrame(socket, PLANNER, turn("t3", 4, 4));
+    await act(async () => {});
+    const ids = () => result.current.conversation.messages.map(({ id }) => id);
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["tail", "before r1"]);
+    expect(ids()).toEqual(["t1", "t2", "t3"]);
+    expect(result.current.history).toMatchObject({
+      control: undefined,
+      gaps: [{ beforeMessageId: "t3", error: true, kind: "gap" }],
+    });
+
+    const sub = subscription(socket, PLANNER);
+    await act(() => {
+      const gap = result.current.history.gaps[0];
+      if (gap?.kind !== "gap") throw new Error("expected an inline history control");
+      return gap.load();
+    });
+    await act(async () => {});
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["tail", "before r1", "before r1"]);
+    expect(result.current.history.gaps).toMatchObject([
+      { beforeMessageId: "t3", error: true, kind: "gap" },
+    ]);
+    expect(subscription(socket, PLANNER)).not.toBe(sub);
+
+    responder(socket, PLANNER, true);
+    replay(socket, PLANNER, { earlier: "before t3", frames: [turn("t3", 4, 4)] });
+    await act(async () => {});
+    expect(read.mock.calls.map((call) => call[1])).toEqual([
+      "tail",
+      "before r1",
+      "before r1",
+      "before t3",
+    ]);
+    expect(ids()).toEqual(["t1", "t2", "t3"]);
+    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 4 });
+  } finally {
+    read.mockRestore();
+  }
+});
+
 test("an expired top press resubscribes despite an inline gap and the replay restarts both walks", async () => {
   const frames = Array.from({ length: 10 }, (_, i) => turn(`t${i + 1}`, i + 1, i + 1));
   const read = spyOn(api, "getAgentStreamHistory")
