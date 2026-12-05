@@ -994,8 +994,10 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # Every curl attempt gives up after 15 seconds on a host that accepts no connection or finishes no
 # TLS handshake, and after 60 on one that stalls. As every curl fetch of this file does, each makes
 # one more attempt (--retry 1 --retry-all-errors), a second after the first, or after the wait a
-# server's Retry-After header asks for, which no curl option of this curl bounds. So `timeout 125`
-# ends each address's two attempts and that wait, and fetch() tries the next address on its exit
+# server's Retry-After header asks for. --retry-max-time would cut that wait short, but this curl
+# (8.23.0, before curl's fix 72a6045296) then exits 0 with no file, which fetch() would take for a
+# download. So `timeout 125` ends each address's two attempts and that wait (125 s holds both
+# 60-second attempts and the second between them), and fetch() tries the next address on its exit
 # 124. A file's three addresses take at most about 6¼ minutes, and the stage's three files about
 # 19, of the 30 minutes of worker-image.yaml's build job.
 # The build RUN binds only apply-patches.sh and the patches, so the tar checks stay out of its
