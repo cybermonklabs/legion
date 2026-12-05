@@ -1,0 +1,47 @@
+-- 20261203085337_phase_step_key.up.sql — the phases row of a step (record's store.go and
+-- phase_rows.go).
+--
+-- The key of phases is the issue, the role and the step the row runs (step_task, step_place),
+-- where it was the issue and the role. The run of each step a role runs keeps a row of its own,
+-- with its report, its completion and its entry, and so does the implementer's retro, at place 0,
+-- beside the row of the implementer's step, whose report it no longer writes over: the engine
+-- reads and writes the row of the step where the task stands (record.PhaseRowAt), and a reader
+-- with no walk the row with the highest entry (record.PhaseRowOf), since a step's start raises its
+-- entry above every row of its role (workflow's enter).
+-- An issue with no plan rows keeps the empty task and place 0 on each row, so it has one row for
+-- each role, as before, and so does every row the upgrade finds: the release before kept one row
+-- of each role, so no two of its rows share an issue and a role.
+--
+-- A new generation clears the step of each row (record.Postgres.ClearGeneration), and it folds the
+-- rows of one role first, keeping the one with the highest entry, so the clear never makes two
+-- rows of one key.
+--
+-- The release before this one does not run over the new key. Its one write of a phases row is an
+-- upsert whose conflict target is (issue, role) (record.Postgres.PutPhase), and PostgreSQL takes a
+-- conflict target only where a unique index of exactly those columns stands, so each such write
+-- fails ("there is no unique or exclusion constraint matching the ON CONFLICT specification",
+-- SQLSTATE 42P10). So every project's daemon on the database moves to this release together, and
+-- a rollback runs the way back below before the earlier image starts.
+--
+-- There is no down file. This directory keeps none, so the way back is the one transaction that
+-- closes this header, its last paragraph (migrations.WayBack), run with every project's daemon on
+-- the database stopped, before the earlier image is pinned. It deletes each row of a role but the
+-- one with the highest entry (record.PhaseRowOf's row, of rows level on one entry the later step),
+-- writes the key (issue, role) again and deletes this migration's version row. The key is owed to
+-- the release before, whose writes need it; the delete of rows is owed to that key, which two rows
+-- of one role would refuse; and the deleted version row is owed to the roll forward, which then
+-- runs this file again. What the delete costs is the implementer's row of its last step wherever
+-- its retro's row stands, which a later entry raised above it, and that costs nothing the release
+-- before reads, since that release keeps one implementer row, which the retro's completion writes
+-- over (docs/rollbacks/20261203085337_phase_step_key.md, "Rolling back the release that keys a
+-- phases row by its step"). A rollback past 20261117034837_issue_plans, which drops step_task and
+-- step_place and this key with them, runs this way back first, and so does a rollback past the
+-- release that records each step, whose way back reads one row of each role (step_run_witness,
+-- 20261117004117_step_starts).
+--
+-- begin;
+-- delete from phases p using phases q where p.issue = q.issue and p.role = q.role and (p.entry, p.step_task collate "C", p.step_place) < (q.entry, q.step_task collate "C", q.step_place);
+-- alter table phases drop constraint phases_pkey, add primary key (issue, role);
+-- delete from schema_version where version = 20261203085337;
+-- commit;
+alter table phases drop constraint phases_pkey, add primary key (issue, role, step_task, step_place);

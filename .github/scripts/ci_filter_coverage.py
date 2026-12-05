@@ -2118,12 +2118,21 @@ ENV_ALLOWED = frozenset({
     # These select model checks or locate their pinned tools. They do not change a Go build.
     "MODELS_ALL", "MODELS_DEPTH", "MODELS_JAVA", "MODELS_TOOLS_DIR",
     "PREVIOUS_COMMIT",
+    # postgres-roundtrips.sh selects measurements with these, not what go builds.
+    "ROUND_TRIPS_EVERY",
+    "ROUND_TRIPS_MODE",
     "TESTCONTAINERS_RYUK_DISABLED",
     # .github/scripts/check-private-names.sh's public-only switch. The private-names jobs of
     # ci-job-lint.yaml and docs-site.yaml set it, since a pull request's own workflow files run them
     # and they hold no secret, and this check reads every step of a called file beside the go
     # commands its other job runs. go reads it nowhere.
     "PRIVATE_NAME_PUBLIC_ONLY",
+    # The workflow revision every step "Read the service's settings back" sets in its own env:,
+    # which .github/scripts/postgres-service-settings.sh reads at run time to choose the settings
+    # list it holds the job's Postgres service to (check-workflow-files.sh's rule 7 requires both).
+    # Each job with a Postgres service runs go commands after that step, and around_job reads the
+    # env of every step of the job. go reads neither name.
+    "WORKFLOW_REPOSITORY", "WORKFLOW_SHA",
 })
 
 # The wrapper ci-job-envoy-go.yaml's jobs run each Go test binary through, which records the CPU
