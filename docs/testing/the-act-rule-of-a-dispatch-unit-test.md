@@ -22,6 +22,10 @@ Each `web/src/` path in this section is under `packages/dispatch`.
   `ThreadBody.test.tsx`'s row "an Agent card whose thread moves on under a refused reply says what its box can do" failed 1 run in 20 that way.
   A row that reads what the timer does lets it run out inside `act` instead (`settleRefPickerSearch` in `web/src/features/refs/ref-picker-fixture.ts`).
 
+- A draft pill can queue a batched `getKnownSessions` request before the dialog unmounts.
+  Keep the per-test API stub installed until `afterEach`, as `web/src/features/inbox/ComposeDialog.test.tsx` does.
+  If the row restores the stub in the `finally` that unmounts the dialog, the batch can reach the network in the turn before `afterEach`.
+
 - Bun drops the frame of an arrow whose whole body is the call that sets the state, as in `setTimeout(() => setValue(next), ms)`:
   JavaScriptCore runs that call as a tail call.
   The act rule then names the component and no frame of `web/src`, so look in that component's own hooks for a timer or a promise that ends in such a call.

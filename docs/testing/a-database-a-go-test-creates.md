@@ -27,8 +27,9 @@ The template is one per login and migration set on the server, `broker_template_
 every broker test binary of a run, and of every later run of the same migrations on that server as that login, copies it, so no binary owns it.
 It is the login's because Postgres copies a database only for its owner, a superuser, or where the database is marked a template, and a copy keeps its template's owner of schema and tables:
 another login's template would refuse the copy, or hand it a schema and tables that login owns.
-A test drops its own copy in its own cleanup (`testdb.DatabaseOn` with the template) and waits for that drop's checkpoint, since no broker package has a `TestMain` that would wait for drops left running.
-And each create and drop opens a connection of its own, so no pool outlives a test.
+A test drops its own copy in its own cleanup (`testdb.AdminPool.DatabaseOn`) and waits for that drop's checkpoint, since no broker package has a `TestMain` that would wait for drops left running.
+The broker harness owns one admin pool of up to four connections per test binary for `BROKER_TEST_DATABASE_URL` because that login and database outlive the binary.
+Calls to `testdb.DatabaseOn` always use direct connections so they cannot keep a temporary login or admin database open after its test.
 CI gives each job a server of its own; on a server that outlives runs, as a dev box's does, each login and set of migrations leaves one template, and a change to how `Migrate` applies the files that leaves them as they are reuses the template the earlier code built.
 `drop database broker_template_<digest>_<login key>` makes the next run build it again, and the `broker_test_<hex>` copies a killed test binary left are dropped the same way when no run is going.
 `testdb.Database` is still there for a test that wants an empty database:
