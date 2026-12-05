@@ -5,4 +5,4 @@ body: |-
     into the reviewer's working-copy change.
 time: 2026-12-05T21:51:06Z
 custom:
-    Issue: INFRA-7025
+    Issue: pr7360
