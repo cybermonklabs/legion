@@ -238,6 +238,12 @@ const oldReviewStagingPrefix = ".review-"
 // was. Either way the clone's HEAD is then read, and a clone that stands anywhere but the head is
 // refused, naming both commits (requireReviewHead).
 //
+// The review clone's own .git/info/exclude holds `.codegraph/`, as the shared clone's does
+// (excludeCodegraphDirectory), written into a new clone before its `jj git init` and into one
+// already there before its first jj, so the warm-up's `codegraph init` there (WarmCodegraphIndex)
+// leaves the reviewer's working copy clean: the review clone is a git repository of its own and
+// reads no exclude file of the shared clone's.
+//
 // No other role's run writes it: a clone copies neither the shared clone's configuration nor its
 // hooks, and no normal git operation rewrites an object file of another clone's. Its clone, fetch,
 // head and checkout read no global or system configuration and run no fsmonitor or hook
@@ -372,6 +378,9 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 	if err != nil {
 		return err
 	}
+	if err := excludeCodegraphDirectory(temporary); err != nil {
+		return err
+	}
 	if err := addGitHubRemote(ctx, run, temporary, request.Repo); err != nil {
 		return err
 	}
@@ -418,10 +427,11 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 }
 
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
-// the stale locks under its git directory removed, origin set again to the shared clone and its
-// upload-pack (restoreSharedOrigin), origin's branches and the head fetched again from the shared
-// clone, under its store lock, then the head's blobs the clone lacks fetched in one transfer and
-// `jj new <head>` in the clone, in a checkout place.
+// the stale locks under its git directory removed, `.codegraph/` written into its
+// .git/info/exclude where no line holds it (excludeCodegraphDirectory), origin set again to the
+// shared clone and its upload-pack (restoreSharedOrigin), origin's branches and the head fetched
+// again from the shared clone, under its store lock, then the head's blobs the clone lacks fetched
+// in one transfer and `jj new <head>` in the clone, in a checkout place.
 func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) error {
 	log := request.Log
 	if log == nil {
@@ -429,6 +439,9 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) 
 	}
 	why := "a review clone's only writer is its reviewer, which is not running while its launch provisions"
 	if err := removeLocksUnder(filepath.Join(request.Dir, ".git"), time.Now(), log, why); err != nil {
+		return err
+	}
+	if err := excludeCodegraphDirectory(request.Dir); err != nil {
 		return err
 	}
 	head, err := func() (string, error) {
