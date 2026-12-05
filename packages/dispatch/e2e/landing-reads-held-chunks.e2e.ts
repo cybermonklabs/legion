@@ -28,7 +28,9 @@
  *
  * The entry is what `index.html` of the server the row talks to names: its module script and
  * every chunk it names as `<link rel="modulepreload">`, read once at the start of the row
- * (`entryOf`) rather than written here, since each build names its chunks by their hash.
+ * (`entryOf`) rather than written here, since each build names its chunks by their hash. The
+ * browser's own parser reads the page (`DOMParser`), so the entry is the elements the browser
+ * reads in it, and a comment of the page that names a script in prose names none.
  *
  * What it holds. For each landing: each read of the free load's first two waves that the held
  * load did not send, a read that waits on a chunk, which R9 refuses; and each read the held load
@@ -65,32 +67,44 @@ interface Entry {
   readonly paths: ReadonlySet<string>;
 }
 
-/** The entry `index.html` of the server at `origin` names. It refuses a page that names no module
- *  script, since every script would then read as a lazy chunk and the held load would hold the
- *  entry itself. */
-async function entryOf(origin: string): Promise<Entry> {
+/** The entry `index.html` of the server at `origin` names: its module scripts and its module
+ *  preloads, each resolved against `origin`. The page is parsed by the browser's own parser
+ *  (`DOMParser`), in a page of a fresh context of `browser` that loads nothing of the app
+ *  (`about:blank`): a comment is no element, so nothing the page says in prose reads as a script.
+ *  It refuses a page that names no module script, since every script would then read as a lazy
+ *  chunk and the held load would hold the entry itself. */
+async function entryOf(browser: Browser, origin: string): Promise<Entry> {
   const address = new URL("/", origin);
   const response = await fetch(address);
-  // The page's own comments name its scripts and preloads in prose, so they are taken out first.
-  const html = (await response.text()).replace(/<!--[\s\S]*?-->/gu, "");
-  const attribute = (tag: string, name: string): string | undefined =>
-    new RegExp(`\\s${name}="([^"]*)"`, "u").exec(tag)?.[1];
-  const scripts: string[] = [];
-  const preloads: string[] = [];
-  for (const [tag] of html.matchAll(/<(?:script|link)\b[^>]*>/gu)) {
-    const source = attribute(tag, "src");
-    const href = attribute(tag, "href");
-    const rel = attribute(tag, "rel")?.split(/\s+/u) ?? [];
-    if (tag.startsWith("<script") && attribute(tag, "type") === "module" && source !== undefined) {
-      scripts.push(new URL(source, origin).pathname);
-    } else if (tag.startsWith("<link") && rel.includes("modulepreload") && href !== undefined) {
-      preloads.push(new URL(href, origin).pathname);
+  const html = await response.text();
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    // A parsed document runs none of its scripts and fetches nothing it names.
+    const { preloads, scripts } = await page.evaluate(
+      ({ markup, server }) => {
+        const parsed = new DOMParser().parseFromString(markup, "text/html");
+        const paths = (selector: string, attribute: string): string[] =>
+          Array.from(parsed.querySelectorAll(selector)).flatMap((element) => {
+            const value = element.getAttribute(attribute);
+            return value === null ? [] : [new URL(value, server).pathname];
+          });
+        return {
+          preloads: paths('link[rel~="modulepreload"][href]', "href"),
+          scripts: paths('script[type="module"][src]', "src"),
+        };
+      },
+      { markup: html, server: origin }
+    );
+    if (!response.ok || scripts.length === 0) {
+      throw new Error(
+        `${address} answered ${response.status} and names no module script:\n${html}`
+      );
     }
+    return { paths: new Set([...scripts, ...preloads]), preloads, scripts };
+  } finally {
+    await context.close();
   }
-  if (!response.ok || scripts.length === 0) {
-    throw new Error(`${address} answered ${response.status} and names no module script:\n${html}`);
-  }
-  return { paths: new Set([...scripts, ...preloads]), preloads, scripts };
 }
 
 /** Whether a request for `pathname` is one for a lazy chunk: a script of the build's assets that
@@ -472,7 +486,7 @@ test("no read of a cold landing's first two waves waits on a lazy chunk", async 
   // each load on the screen for `QUIET_MS` besides, so it is given four times that budget.
   test.setTimeout(240_000);
   const world = await seedWorld();
-  const entry = await entryOf(baseUrl);
+  const entry = await entryOf(browser, baseUrl);
   const compared: Comparison[] = [];
   for (const landing of landingsOf(world)) {
     const free = await freeLoad(browser, landing);
