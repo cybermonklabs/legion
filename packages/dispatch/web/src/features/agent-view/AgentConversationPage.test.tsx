@@ -2086,6 +2086,55 @@ test.each(["before", "after"] as const)(
   }
 );
 
+test.each(["before", "after"] as const)(
+  "a Send with no POST answer shows a shell refusal while GET is held, with the refusal %s acknowledgement",
+  async (frameOrder) => {
+    const { held } = holdSends();
+    const read = Promise.withResolvers<MessageRead[]>();
+    const view = renderLiveView({
+      agentState: {},
+      messages: read.promise,
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: true,
+    });
+    const command = "!printf hello";
+    const refusal = "The command was not run: this session is shutting down.";
+
+    try {
+      await modeSettled("steer");
+      await sendFromLiveView(userEvent.setup(), command);
+      const row = await screen.findByTestId("agent-send-held");
+      const frame = userFrame(1, Date.now(), `${command}\n\n${refusal}`, "confirmed-command");
+      if (frameOrder === "before") {
+        view.frame(frame);
+        expect(screen.queryByText(refusal)).not.toBeInTheDocument();
+      }
+
+      await waitFor(() => expect(held).toHaveLength(1));
+      await act(async () => {
+        held[0]?.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }));
+      });
+      await waitFor(() => expect(row).toHaveAttribute("data-testid", "agent-message-user"));
+      if (frameOrder === "after") view.frame(frame);
+
+      const reason = await screen.findByText(refusal);
+      expect(reason).toBeVisible();
+      expect(reason.closest('[data-testid="agent-message-user"]')).toHaveAttribute(
+        "data-message-id",
+        frame.message.id
+      );
+      expect(screen.getAllByTestId("agent-message-user")).toHaveLength(2);
+      expect(within(row).getByText(command)).toBeVisible();
+      expect(row).not.toHaveAttribute("data-dispatch-turn");
+      expect(view.getQueryState(["agents", SESSION, "messages"])?.fetchStatus).toBe("fetching");
+    } finally {
+      await act(async () => {
+        read.resolve([]);
+      });
+    }
+  }
+);
+
 // Dispatch's own refusal ends the send: the message stays on screen in its turn with the reason,
 // Retry sends it again under a key of its own - Dispatch would answer the refused key with its
 // refusal - and Discard drops it. A refused message holds nothing: Send stays open with text, and

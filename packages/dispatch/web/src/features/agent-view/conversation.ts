@@ -10,8 +10,8 @@ import type {
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  completedShellOutput,
   isTypableCommandName,
-  shellCommandReportOutput,
 } from "@legion/contracts/agent-stream";
 import {
   comparableLines,
@@ -546,28 +546,22 @@ export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
   return next === lines.length;
 }
 
-const BODY_MATCH = { kind: "body" } as const;
-type TurnBodyMatch = typeof BODY_MATCH | { readonly kind: "shell-report"; readonly output: string };
-
-/** A tag takes over a stored body only when the turn says that body or reports its shell output. */
-export function matchTurnBody(turn: DispatchTurn, body: string): TurnBodyMatch | undefined {
-  const output = shellCommandReportOutput(turn.text, body);
-  if (output !== undefined) return { kind: "shell-report", output };
-  return turnSaysBody(turn, body) ? BODY_MATCH : undefined;
+/** True for the exact body, the parsed output for a completed shell report, or undefined. */
+export function matchTurnBody(turn: DispatchTurn, body: string): true | string | undefined {
+  return completedShellOutput(turn.text, body) ?? (turnSaysBody(turn, body) ? true : undefined);
 }
 
 /**
  * The Dispatch message each streamed user message delivered, by streamed message id: a person's
  * direct message the session took as its own user turn is tagged with its Dispatch id, and the
- * view stops showing Dispatch's stored copy of it once the turn says what the person wrote
- * (`turnSaysBody`). A turn the session left untagged is not in the map, so its stored copy keeps
+ * view stops showing Dispatch's stored copy only on a body or completed report match
+ * (`matchTurnBody`). A turn the session left untagged is not in the map, so its stored copy keeps
  * showing beside it (`packages/pi-envoy/README.md`, "A person's message from Dispatch", says
  * which turns go untagged). The bus is open
  * to any client, so a tag counts only as the publisher's contract puts it, a string on a user
  * message; any other is ignored rather than taking the message with it, since a message shown
  * twice beats one lost. The text is read from the frame's own parts, which on a user message are
- * text alone (`isRenderableFrame`), every one of them: which of its lines the person wrote and
- * which the stream named is for `turnSaysBody` to tell, against the stored body.
+ * text alone (`isRenderableFrame`), and is checked against the stored body before takeover.
  */
 export function dispatchTurns(state: AgentConversation): Map<string, DispatchTurn> {
   const turns = new Map<string, DispatchTurn>();

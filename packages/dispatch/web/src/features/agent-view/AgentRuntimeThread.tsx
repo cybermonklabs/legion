@@ -25,10 +25,10 @@ import {
   type AgentConversation,
   type DispatchTurn,
   dispatchTurns,
+  matchTurnBody,
   type StreamMessage,
   type StreamPosition,
   toThreadMessages,
-  turnSaysBody,
 } from "./conversation";
 import {
   type DispatchAuthor,
@@ -64,7 +64,6 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
 
 const DISPATCH_ID_PREFIX = "dispatch:";
 const STREAM_ID_PREFIX = "stream:";
-const SEND_ID_PREFIX = sendRowId("");
 
 /** The id a stored Dispatch message is rendered under, which a streamed turn that took that
  *  message over carries as its `turn` mark: one key for both, spelt here alone. */
@@ -77,7 +76,7 @@ function streamId(rawId: string): string {
   const reserved =
     rawId.startsWith(DISPATCH_ID_PREFIX) ||
     rawId.startsWith(STREAM_ID_PREFIX) ||
-    rawId.startsWith(SEND_ID_PREFIX);
+    rowKeyFromSendId(rawId) !== undefined;
   return reserved ? `${STREAM_ID_PREFIX}${rawId}` : rawId;
 }
 
@@ -97,7 +96,7 @@ function localSendContent(
 
 function sendRow(
   slot: SendSlot,
-  message: Omit<KeyedMessage, "id">,
+  message: Omit<TranscriptMessage, "id">,
   marks: DispatchMarks,
   storedAt?: string,
   stream?: StreamPosition
@@ -190,6 +189,64 @@ function collectStoredShellReports(
   return { byCommand, replies };
 }
 
+function indexDrawnRows(previous: readonly TranscriptMessage[] | undefined) {
+  if (previous === undefined) return undefined;
+  let drawn: Map<string, TranscriptMessage> | undefined;
+  let borrowed: Map<string, string> | undefined;
+  for (const row of previous) {
+    if (row.role !== "user") continue;
+    drawn ??= new Map();
+    // The logical key can differ from a row's runtime ID. Prefer the logical match.
+    const key = messageKey(row);
+    drawn.set(key, row);
+    if (key !== row.id && !drawn.has(row.id)) drawn.set(row.id, row);
+    if (row.stream !== undefined && row.id.startsWith(DISPATCH_ID_PREFIX)) {
+      borrowed ??= new Map();
+      borrowed.set(row.stream.id, row.id);
+    }
+  }
+  return drawn === undefined ? undefined : { borrowed, drawn };
+}
+
+/** Only ordinary streamed rows can borrow a stored runtime ID. Keep it after attribution
+ *  disappears unless a stored row needs it. A matching echo can also take over a stored user
+ *  already on screen; its other echoes keep their own turn keys. */
+function borrowStreamIds(
+  timeline: TranscriptMessage[],
+  streamedCount: number,
+  drawn: ReadonlyMap<string, TranscriptMessage>,
+  borrowed: ReadonlyMap<string, string> | undefined
+): void {
+  let neededStoredIds: Set<string> | undefined;
+  for (let index = 0; index < streamedCount; index++) {
+    const row = timeline[index];
+    if (row?.role !== "user" || row.stream === undefined) continue;
+    const key = messageKey(row);
+    let id = borrowed?.get(row.stream.id);
+    if (id !== undefined) {
+      if (neededStoredIds === undefined) {
+        neededStoredIds = new Set();
+        for (let at = streamedCount; at < timeline.length; at++) {
+          const storedRow = timeline[at];
+          if (storedRow !== undefined) neededStoredIds.add(storedRow.id);
+        }
+      }
+      if (neededStoredIds.has(id)) id = undefined;
+    }
+    if (id === undefined && key.startsWith(DISPATCH_ID_PREFIX)) {
+      const before = drawn.get(key);
+      if (before?.id === key && before.stream === undefined) id = key;
+    }
+    if (id !== undefined) {
+      timeline[index] = {
+        ...row,
+        id,
+        metadata: dispatchMetadata({ ...row.metadata?.custom, turn: key === id ? undefined : key }),
+      };
+    }
+  }
+}
+
 /** Match stored user messages with the streamed turns that reproduce their text or report
  *  their shell output. A tag alone is not enough: any bus client can publish one. */
 function mergeTranscript(
@@ -207,25 +264,7 @@ function mergeTranscript(
   const local = new Map<string, TranscriptSend>();
   const deferredPlaces = new Map<string, StreamPosition | null>();
   const shellEchoes = new Map<string, ShellEcho>();
-  let drawn: Map<string, TranscriptMessage> | undefined;
-  let borrowed: Map<string, string> | undefined;
-  function drawnRow(id: string): TranscriptMessage | undefined {
-    if (drawn === undefined) {
-      drawn = new Map();
-      for (const row of previous ?? []) {
-        if (row.role !== "user") continue;
-        // The logical key can differ from a row's runtime ID. Prefer the logical match.
-        const key = messageKey(row);
-        drawn.set(key, row);
-        if (key !== row.id && !drawn.has(row.id)) drawn.set(row.id, row);
-        if (row.stream !== undefined && row.id.startsWith(DISPATCH_ID_PREFIX)) {
-          borrowed ??= new Map();
-          borrowed.set(row.stream.id, row.id);
-        }
-      }
-    }
-    return drawn.get(id);
-  }
+  const priorRows = indexDrawnRows(previous);
 
   let streamIds: Set<string> | undefined;
   function hasStreamRow(id: string): boolean {
@@ -283,7 +322,7 @@ function mergeTranscript(
     ) {
       // `turn` is written only after matching stored text. A raw frame counts as the first
       // row only if it passed the match in this merge. Do not reuse an id now drawn separately.
-      const known = drawnRow(id);
+      const known = priorRows?.drawn.get(id);
       const keepsFrame =
         known?.stream !== undefined &&
         !known.id.startsWith(DISPATCH_ID_PREFIX) &&
@@ -321,21 +360,15 @@ function mergeTranscript(
   const taken = new Set<string>();
   for (const frame of stream) {
     const waiting = deferred.get(frame.id);
-    const turn = turns.get(frame.id);
     if (waiting !== undefined) {
-      const body = sendSlotBody(waiting);
-      if (
-        turn !== undefined &&
-        (completedShellOutput(turn.text, body) !== undefined || turnSaysBody(turn, body))
-      ) {
+      const { matchesBody, slot } = waiting;
+      if (matchesBody) {
         // The current holder and a single matching tag can suggest a position, not an identity.
-        deferredPlaces.set(
-          waiting.rowKey,
-          deferredPlaces.has(waiting.rowKey) ? null : frame.stream
-        );
+        deferredPlaces.set(slot.rowKey, deferredPlaces.has(slot.rowKey) ? null : frame.stream);
       }
       continue;
     }
+    const turn = turns.get(frame.id);
     const id = streamId(frame.id);
     const message = id === frame.id ? frame : { ...frame, id };
     if (turn === undefined) {
@@ -350,11 +383,12 @@ function mergeTranscript(
       timeline.push(message);
       continue;
     }
-    const report = completedShellOutput(turn.text, source.body);
-    if (report === undefined && !turnSaysBody(turn, source.body)) {
+    const match = matchTurnBody(turn, source.body);
+    if (match === undefined) {
       timeline.push(message);
       continue;
     }
+    const report = match === true ? undefined : match;
     const outputs = shellReports.byCommand.get(source.id);
     if (slot === undefined && isShellCommand(source.body)) {
       const echo = shellEchoes.get(source.id);
@@ -367,7 +401,7 @@ function mergeTranscript(
         timeline.push(message);
         continue;
       }
-      const prior = drawnRow(message.id);
+      const prior = priorRows?.drawn.get(message.id);
       const before = prior?.id === message.id ? prior : undefined;
       const canonical = dispatchId(source.id);
       const key = before === undefined ? undefined : messageKey(before);
@@ -416,41 +450,8 @@ function mergeTranscript(
   const streamedCount = timeline.length;
   for (const message of remaining) addStored(message);
 
-  // Only ordinary streamed rows can borrow a stored runtime ID. Keep it after attribution
-  // disappears unless a stored row needs it. A matching echo can also take over a stored user
-  // already on screen; its other echoes keep their own turn keys.
-  let neededStoredIds: Set<string> | undefined;
-  for (let index = 0; previous !== undefined && index < streamedCount; index++) {
-    const row = timeline[index];
-    if (row?.role !== "user" || row.stream === undefined) continue;
-    const key = messageKey(row);
-    const before = drawnRow(key);
-    let id = borrowed?.get(row.stream.id);
-    if (id !== undefined) {
-      if (neededStoredIds === undefined) {
-        neededStoredIds = new Set();
-        for (let at = streamedCount; at < timeline.length; at++) {
-          const storedRow = timeline[at];
-          if (storedRow !== undefined) neededStoredIds.add(storedRow.id);
-        }
-      }
-      if (neededStoredIds.has(id)) id = undefined;
-    }
-    if (
-      id === undefined &&
-      key.startsWith(DISPATCH_ID_PREFIX) &&
-      before?.id === key &&
-      before.stream === undefined
-    ) {
-      id = key;
-    }
-    if (id !== undefined) {
-      timeline[index] = {
-        ...row,
-        id,
-        metadata: dispatchMetadata({ ...row.metadata?.custom, turn: key === id ? undefined : key }),
-      };
-    }
+  if (priorRows !== undefined) {
+    borrowStreamIds(timeline, streamedCount, priorRows.drawn, priorRows.borrowed);
   }
 
   const sends = new Map<string, TranscriptSend>();

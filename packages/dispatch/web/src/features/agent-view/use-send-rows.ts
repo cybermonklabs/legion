@@ -92,7 +92,7 @@ export interface ReconciledRows {
   readonly posted: readonly MessageWithTrees[];
   readonly readLandings: ReadonlySet<string>;
   readonly slots: ReadonlyMap<string, SendSlot>;
-  readonly deferred: ReadonlyMap<string, InFlightSlot | AcknowledgedSlot>;
+  readonly deferred: ReadonlyMap<string, DeferredTurn>;
   readonly seen: ReadonlySet<string>;
   readonly storedById: ReadonlyMap<string, AgentConversationMessage>;
 }
@@ -224,20 +224,25 @@ function reconcile(
     occupy(bound ?? slot);
   }
 
-  const deferred = new Map<string, InFlightSlot | AcknowledgedSlot>();
+  const deferred = new Map<string, DeferredTurn>();
   const seen = new Set<string>();
 
-  // A new tag can belong to the Send in flight, or to a no-answer Send whose text it
-  // could reproduce. Only the later GET can bind the latter. Never carry a wait into Retry.
-  function attemptForTurn(
-    streamedId: string,
-    turn: DispatchTurn
-  ): InFlightSlot | AcknowledgedSlot | undefined {
-    const waiting = previous?.deferred.get(streamedId);
-    if (waiting !== undefined) return waiting;
-    if (previous?.seen.has(streamedId)) return undefined;
-    if (firstInFlight !== undefined) return firstInFlight;
-    return awaitingRead.find((slot) => matchTurnBody(turn, sendSlotBody(slot)) !== undefined);
+  // Only the in-flight Send can hold a tag that does not match its body. Once acknowledged,
+  // even a tag previously held for that attempt needs a match to wait for the stored read.
+  function deferTurn(streamedId: string, turn: DispatchTurn): DeferredTurn | undefined {
+    const prior = previous?.deferred.get(streamedId)?.slot;
+    if (prior === undefined && previous?.seen.has(streamedId)) return undefined;
+    const holder = prior ?? firstInFlight;
+    if (holder === undefined) {
+      const slot = awaitingRead.find((slot) => matchTurnBody(turn, slot.body) !== undefined);
+      return slot === undefined ? undefined : { matchesBody: true, slot };
+    }
+    const slot = slots.get(holder.rowKey);
+    if (slot === undefined || slot.attemptId !== holder.attemptId || !holdsStreamTurns(slot)) {
+      return undefined;
+    }
+    const matchesBody = matchTurnBody(turn, sendSlotBody(slot)) !== undefined;
+    return slot.kind === "acknowledged" && !matchesBody ? undefined : { matchesBody, slot };
   }
 
   for (const [streamedId, turn] of turns) {
@@ -245,17 +250,9 @@ function reconcile(
       seen.add(streamedId);
       continue;
     }
-    const waitFor = attemptForTurn(streamedId, turn);
-    const current = waitFor === undefined ? undefined : slots.get(waitFor.rowKey);
-    if (
-      waitFor !== undefined &&
-      current?.attemptId === waitFor.attemptId &&
-      holdsStreamTurns(current)
-    ) {
-      deferred.set(streamedId, current);
-    } else {
-      seen.add(streamedId);
-    }
+    const waiting = deferTurn(streamedId, turn);
+    if (waiting === undefined) seen.add(streamedId);
+    else deferred.set(streamedId, waiting);
   }
   return { byMessage, deferred, posted, readLandings, seen, slots, storedById: stored.byId };
 }
@@ -265,6 +262,11 @@ type InFlightSlot = HeldSlot & {
     | { readonly status: "sending" }
     | { readonly status: "late"; readonly stopping: false };
 };
+
+interface DeferredTurn {
+  readonly matchesBody: boolean;
+  readonly slot: InFlightSlot | AcknowledgedSlot;
+}
 
 function holdsStreamTurns(slot: SendSlot): slot is InFlightSlot | AcknowledgedSlot {
   if (slot.kind === "acknowledged") return true;
@@ -285,7 +287,7 @@ export type TranscriptMessage = KeyedMessage & {
 };
 
 export interface TranscriptSend {
-  readonly message: KeyedMessage;
+  readonly message: TranscriptMessage;
   readonly restored?: true;
   readonly storedAt?: string;
   readonly stream?: StreamPosition;
@@ -295,7 +297,7 @@ export interface TranscriptSend {
 type SendPosition = TranscriptTail | null | { readonly seenStreamTail: StreamPosition | undefined };
 
 interface PlacedTranscript {
-  readonly messages: readonly KeyedMessage[];
+  readonly messages: readonly TranscriptMessage[];
   readonly positions: ReadonlyMap<string, SendPosition>;
   readonly ready: boolean;
   readonly streamTail: StreamPosition | undefined;
@@ -456,7 +458,7 @@ export function placeSendRows(
     else rows.push(row);
   }
 
-  const messages: KeyedMessage[] = [];
+  const messages: TranscriptMessage[] = [];
   let lastRow: TranscriptMessage | undefined;
   for (let i = 0; i <= sends.length; i++) {
     const rows = groups[i];
