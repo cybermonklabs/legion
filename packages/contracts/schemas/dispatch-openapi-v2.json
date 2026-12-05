@@ -1532,6 +1532,7 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -1542,6 +1543,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "STREAM_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
