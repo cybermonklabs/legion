@@ -280,9 +280,9 @@ export function useGroupLanding({
       landing.abort();
       if (!group.isConnected || !landOnGroup(group)) return;
       // The group's first row is held where it stands while the page changes around it, as the
-      // row the reader had is (`landOnReadersRow`): the row the focus leaves for it draws its
-      // line of acts no more, and above the group that took 109 px out of the page under it at
-      // Forward after Back from Decisions' index (row B4 of `c-contents-back`).
+      // row the reader had is (`landOnReadersRow`): unheld, at Forward after Back from Decisions'
+      // index the group stood 109 px above the column's top once the page had settled (row B4 of
+      // `c-contents-back`).
       const row = group.matches(GROUP_ROW) ? group : group.querySelector<HTMLElement>(GROUP_ROW);
       if (row !== null) holdWhereItStands(row, held);
     });
