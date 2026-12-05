@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -1129,7 +1129,8 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
 // `notifications.agent.<sid>`, where no session listens for a frame - reads as the no-responders
 // half and is caught rather than passing as the silent half. Neither ends before the send's
 // deadline, so each is sent from a process of its own (`sentAlone`) whose deadline is a few
-// seconds off rather than at this row's guard. That process sends the frame twice: once on the
+// seconds off rather than at this row's guard, and the two processes run at once, the silent
+// half's once its session listens. Each process sends the frame twice: once on the
 // row's deadline, the path every send of this file takes, and once on a bound of its own
 // (`withinMs`, `sendRelayFrameWithin`), the path the Envoy card rows and the background subagent
 // row send on, which names the cause the last of its one-second requests met: the server's 503
@@ -1259,21 +1260,25 @@ await connection.close();`,
       `${babbling} answered "sure thing" on ${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}: a word the relay protocol does not hold, so it took no frame`
     );
 
+    const unheard = `nobody-${randomUUID()}`;
+    // Include 503 in the ID to check that only the error cause is matched.
+    const sid = `silent-503-${randomUUID()}`;
+    // Taken and never answered: the send's one request is still out when its deadline comes.
+    await listens(sid, () => undefined);
+    // Neither half ends before its sends' deadlines, so the two processes send at once.
+    const [[unheardOutcome, unheardBounded], [silentOutcome, silentBounded]] = await Promise.all([
+      sentAlone(unheard),
+      sentAlone(sid),
+    ]);
+
     // The send on the deadline names the subject and its cause with no bound of its own between
     // them (`took no relay frame on <subject>: <cause>`), which only the catch of its wait's
     // deadline writes; the send on a bound of its own names that bound (`within <n> ms`).
-    const unheard = `nobody-${randomUUID()}`;
-    const [unheardOutcome, unheardBounded] = await sentAlone(unheard);
     expect(unheardOutcome).toMatch(new RegExp(`${unheard} took no relay frame on \\S+: .*503`));
     expect(unheardBounded).toMatch(
       new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*503`)
     );
 
-    // Include 503 in the ID to check that only the error cause is matched.
-    const sid = `silent-503-${randomUUID()}`;
-    // Taken and never answered: the send's one request is still out when its deadline comes.
-    await listens(sid, () => undefined);
-    const [silentOutcome, silentBounded] = await sentAlone(sid);
     expect(silentOutcome).toMatch(
       new RegExp(`${sid} took no relay frame on \\S+: .*still unanswered`)
     );
@@ -2301,86 +2306,170 @@ test.skipIf(skip)(
 // with no wake; a cap put back on the unsent mark shows here as a wake before it. pi-envoy reads
 // the mark again every STARTUP_TURN_POLL_MS, and an unseen startup card holds the check back for
 // STARTUP_CARD_CAP_MS from its send.
+//
+// The two rows' 30 s holds overlap, while each row stays a row of its own and runs after the
+// other, never beside it: Bun's row deadline is one per process, and a row's marks clear the guard
+// of a row beside it (packages/test-fixtures/src/row-deadline.ts). Once a row's own pane holds its
+// card, the row starts the next row's pane, verifies its own and, before it ends, waits for the
+// next pane's start to settle, so that no wait of that start outlives the guard it counted from.
+// The next row verifies that pane, whose mark has held since the row before, so its wait for a
+// check 30 s past the first one that held ends as soon as that pane has held so long. A row that
+// finds no pane prepared for it, as under a `-t` pattern that selects it alone, prepares its own.
 const MAIN_STARTUP_TURN_CAP_MS = 30_000;
 const STARTUP_CARD_CAP_MS = 30_000;
 const STARTUP_TURN_POLL_MS = 1_000;
-for (const variant of ["the start claim never answers", "the start command never runs"] as const) {
+/** The two ways the start stays unsent, in the order of their rows. */
+const UNSENT_STARTS = ["the start claim never answers", "the start command never runs"] as const;
+type UnsentStart = (typeof UNSENT_STARTS)[number];
+
+/** A controller whose unsent start mark holds a startup card, and that card. */
+interface UnsentStartPane {
+  readonly session: ControllerSession;
+  readonly card: Card;
+}
+
+/**
+ * A pane a row prepared for the next row: its start, settled, and the cleanup steps that start
+ * pushed, taken out of the file's `cleanup` so that the preparing row's `afterEach` ends nothing
+ * of it. The next row moves them back into `cleanup` at its start; the `afterAll` below runs those
+ * of a pane no row took.
+ */
+interface PreparedUnsentStart {
+  readonly cleanupSteps: Cleanup;
+  readonly pane: Promise<UnsentStartPane>;
+}
+
+/** Each pane a row prepared for the next, until that row takes it. */
+const preparedUnsentStarts = new Map<UnsentStart, PreparedUnsentStart>();
+
+/**
+ * Starts the operator's controller with its start left unsent the `variant` way, holds its startup
+ * while a card reaches it, then lets the startup go on, so the unsent mark holds the card from
+ * there. Every step that undoes what it starts goes to the file's `cleanup`, as the fixtures' do.
+ */
+async function prepareUnsentStart(variant: UnsentStart): Promise<UnsentStartPane> {
+  const startupHold = newHold();
+  const registration = newHold();
+  let sid: string | undefined;
+  const session = await startController(
+    {
+      startupHold,
+      onListener: (listened) => {
+        if (listened !== "") sid ??= listened;
+      },
+      register: async () => {
+        await registration.wait();
+        return Response.json({ error: "case over" }, { status: 503 });
+      },
+    },
+    variant === "the start command never runs" ? CONTROLLER_ARGS.slice(0, -1) : CONTROLLER_ARGS
+  );
+  // Pushed after the stand-in's own cleanup, so it runs first: the stand-in's `server.stop`
+  // waits for the held register handler, which ends only on this release.
+  cleanup.push(async () => registration.release());
+  await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
+  const opened = await session.until("the session's listener registration", () => sid);
+  const inbound = await controllerInbound(setup().nats);
+  const { card, taken } = inbound.card(opened, "held");
+  await taken;
+  await inbound.repeat(opened, card);
+  startupHold.release();
+  return { session, card };
+}
+
+/**
+ * The rest of the row, on a pane `prepareUnsentStart` left: the mark holds the card past main's
+ * cap, the operator's first turn has the card, and one wake follows that turn. It pushes no step
+ * to `cleanup` (`session.until`, `shows`, `nextTurn`, `settledOn` and `cardWakeSteps` push none):
+ * the row that prepares the next pane while this runs counts every step `cleanup` gains meanwhile
+ * as that pane's.
+ */
+async function verifyUnsentStart({ session, card }: UnsentStartPane): Promise<void> {
+  // The mark holds the card past main's cap, with no wake and no turn: the wait ends on the
+  // first record that shows a check holding MAIN_STARTUP_TURN_CAP_MS or more after the first
+  // one that held, or on a wake, whichever comes first.
+  const held = await session.until(
+    "a check that held 30 s or more after the first one that held, or a wake",
+    async () => {
+      const steps = await session.cardWakeSteps();
+      const holds = steps.flatMap((step) => ("heldFor" in step ? [step] : []));
+      const firstHold = holds[0];
+      const outlasted =
+        firstHold !== undefined &&
+        holds.some((hold) => hold.at - firstHold.at >= MAIN_STARTUP_TURN_CAP_MS);
+      return outlasted || steps.some((step) => "woke" in step) ? steps : undefined;
+    }
+  );
+  expect(held.filter((step) => "woke" in step)).toEqual([]);
+  expect(session.turns).toHaveLength(0);
+  for (const step of held) {
+    if ("heldFor" in step) expect(step.heldFor).toBe(STARTUP_TURN_POLL_MS);
+    if (!("unseenFor" in step)) continue;
+    expect(step.at - step.sentAt).toBeLessThan(STARTUP_CARD_CAP_MS);
+    expect(step.at + step.unseenFor - step.sentAt).toBeLessThanOrEqual(STARTUP_CARD_CAP_MS);
+  }
+
+  // The operator types: theirs is the session's first turn, and it has the card.
+  const typed = `TYPED-${randomUUID().slice(0, 8)}`;
+  session.terminal.write(typed);
+  // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
+  await session.shows("the typed text in the composer", typed);
+  session.terminal.write("\r");
+  const first = await session.nextTurn("the operator's first turn's model request");
+  expect(newestMessage(first.request.body)).toContain(typed);
+  expect(conversation(first.request)).toContain(card.summary);
+  expect(conversation(first.request)).not.toMatch(WAKE_TEXT);
+  first.reply("Typed message answered.");
+
+  // That turn's run cleared the mark, and its end sends the one wake.
+  const wake = await session.nextTurn("the startup wake's model request");
+  expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
+  wake.reply("Read the startup card.");
+  await settledOn(session, "Read the startup card.");
+  expect(session.turns).toHaveLength(2);
+  expect((await session.cardWakeSteps()).filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
+}
+
+// A pane prepared for a row that did not take it, as under a `-t` pattern that selects the first
+// of the two rows alone, ends with the file. It ends a real Oh My Pi, so it takes the same hook
+// timeout as the `afterEach` above.
+afterAll(async () => {
+  for (const { cleanupSteps } of preparedUnsentStarts.values()) {
+    for (const step of cleanupSteps.splice(0).reverse()) await step();
+  }
+}, COLD_PANE_GUARD_MS);
+
+for (const [index, variant] of UNSENT_STARTS.entries()) {
   test.skipIf(skip)(
     `a startup card held by an unsent start mark waits for the operator's first turn when ${variant}, and one wake follows that turn`,
     async () => {
       useRowGuard(COLD_PANE_GUARD_MS);
-      const startupHold = newHold();
-      const registration = newHold();
-      let sid: string | undefined;
-      const session = await startController(
-        {
-          startupHold,
-          onListener: (listened) => {
-            if (listened !== "") sid ??= listened;
-          },
-          register: async () => {
-            await registration.wait();
-            return Response.json({ error: "case over" }, { status: 503 });
-          },
-        },
-        variant === "the start command never runs" ? CONTROLLER_ARGS.slice(0, -1) : CONTROLLER_ARGS
-      );
-      // Pushed after the stand-in's own cleanup, so it runs first: the stand-in's `server.stop`
-      // waits for the held register handler, which ends only on this release.
-      cleanup.push(async () => registration.release());
-      await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
-      const opened = await session.until("the session's listener registration", () => sid);
-      const inbound = await controllerInbound(setup().nats);
-      const { card, taken } = inbound.card(opened, "held");
-      await taken;
-      await inbound.repeat(opened, card);
-      startupHold.release();
-
-      // The mark holds the card past main's cap, with no wake and no turn: the wait ends on the
-      // first record that shows a check holding MAIN_STARTUP_TURN_CAP_MS or more after the first
-      // one that held, or on a wake, whichever comes first.
-      const held = await session.until(
-        "a check that held 30 s or more after the first one that held, or a wake",
-        async () => {
-          const steps = await session.cardWakeSteps();
-          const holds = steps.flatMap((step) => ("heldFor" in step ? [step] : []));
-          const firstHold = holds[0];
-          const outlasted =
-            firstHold !== undefined &&
-            holds.some((hold) => hold.at - firstHold.at >= MAIN_STARTUP_TURN_CAP_MS);
-          return outlasted || steps.some((step) => "woke" in step) ? steps : undefined;
-        }
-      );
-      expect(held.filter((step) => "woke" in step)).toEqual([]);
-      expect(session.turns).toHaveLength(0);
-      for (const step of held) {
-        if ("heldFor" in step) expect(step.heldFor).toBe(STARTUP_TURN_POLL_MS);
-        if (!("unseenFor" in step)) continue;
-        expect(step.at - step.sentAt).toBeLessThan(STARTUP_CARD_CAP_MS);
-        expect(step.at + step.unseenFor - step.sentAt).toBeLessThanOrEqual(STARTUP_CARD_CAP_MS);
+      // A pane the row before prepared for this one is this row's from here: its steps move into
+      // `cleanup`, so this row's `afterEach` ends it. With none, this row prepares its own, whose
+      // steps go to `cleanup` as the fixtures' do.
+      const prepared = preparedUnsentStarts.get(variant);
+      preparedUnsentStarts.delete(variant);
+      if (prepared !== undefined) cleanup.push(...prepared.cleanupSteps.splice(0));
+      const pane = await (prepared?.pane ?? prepareUnsentStart(variant));
+      const next = UNSENT_STARTS[index + 1];
+      if (next === undefined) {
+        await verifyUnsentStart(pane);
+        return;
       }
-
-      // The operator types: theirs is the session's first turn, and it has the card.
-      const typed = `TYPED-${randomUUID().slice(0, 8)}`;
-      session.terminal.write(typed);
-      // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
-      await session.shows("the typed text in the composer", typed);
-      session.terminal.write("\r");
-      const first = await session.nextTurn("the operator's first turn's model request");
-      expect(newestMessage(first.request.body)).toContain(typed);
-      expect(conversation(first.request)).toContain(card.summary);
-      expect(conversation(first.request)).not.toMatch(WAKE_TEXT);
-      first.reply("Typed message answered.");
-
-      // That turn's run cleared the mark, and its end sends the one wake.
-      const wake = await session.nextTurn("the startup wake's model request");
-      expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
-      wake.reply("Read the startup card.");
-      await settledOn(session, "Read the startup card.");
-      expect(session.turns).toHaveLength(2);
-      expect((await session.cardWakeSteps()).filter((step) => "woke" in step)).toEqual([
-        { woke: 1 },
-      ]);
+      // The next row's pane, started now so that its hold runs beside this row's. Every step
+      // `cleanup` gains past `mark` is that start's, since `verifyUnsentStart` pushes none.
+      const mark = cleanup.length;
+      const nextPane = prepareUnsentStart(next);
+      // A start that fails fails only the row that takes it: until then its rejection is held here.
+      nextPane.catch(() => undefined);
+      try {
+        await verifyUnsentStart(pane);
+      } finally {
+        // The next pane's start ends inside this row, whose guard its waits count from, and its
+        // steps leave `cleanup` before this row's `afterEach` runs.
+        await Promise.allSettled([nextPane]);
+        preparedUnsentStarts.set(next, { cleanupSteps: cleanup.splice(mark), pane: nextPane });
+      }
     },
     COLD_PANE_GUARD_MS
   );
@@ -2391,8 +2480,8 @@ for (const variant of ["the start claim never answers", "the start command never
 // notice lane (`notifications.legion.<project>.controller`, where a daemon of an earlier release
 // posts its controller notices) and its Slack channels' mention topics into that consumer's
 // filter. The controller the daemon launches is the one whose launch names channels
-// (LEGION_SLACK_CHANNELS), so it is the one here, with a 2 s registration heartbeat so that the
-// case watches its passes. Three things, in one session's life:
+// (LEGION_SLACK_CHANNELS), so it is the one here, with a 500 ms registration heartbeat so that
+// the case watches its passes. Three things, in one session's life:
 //   - a notice stored on the lane while the session's registration had lapsed, its role still
 //     held — the listener able to give it no consumer, so nothing at all reached it — is read once
 //     when the registration is back, the relay's redelivery of that same stored frame included;
@@ -2444,7 +2533,7 @@ test.skipIf(skip)(
         onUnsubscribe: (topics) => unregistered.push(...topics),
         roleHeldBy: () => otherHolder,
       },
-      { slackChannels: [SLACK_CHANNEL], heartbeatMs: 2_000 }
+      { slackChannels: [SLACK_CHANNEL], heartbeatMs: 500 }
     );
     const claimed = await session.until("the controller role's claim", () => sid);
     await session.until("the registration that carries the lane and the channel", () =>
