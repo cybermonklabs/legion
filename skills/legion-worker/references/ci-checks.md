@@ -4,7 +4,7 @@ Read it when a check of the issue's Verification document carries `ci_check`, be
 
 ## What it is
 
-`ci_check` names the GitHub check run that proves the check at the head, as GitHub writes it: Dispatch matches the name exactly, and a job of a called workflow writes its check run as `<caller> / <job>` (on cybermonklabs/legion, `test / test` or `dispatch-browser / merge`).
+`ci_check` names the GitHub check run that proves the check at the head, as GitHub writes it: Dispatch matches the name exactly, and a job of a called workflow writes its check run as `<caller> / <job>`.
 Such a check has no `run`, its `when` is `before_merge`, and it names its `negative_control`.
 The architect writes it as `skill://legion-architect/references/design-gate.md` says.
 
@@ -46,13 +46,11 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
 
 - The reviewer waits for a run still going by its name, polling nothing until CI's settlement wakes it, and neither approves nor requests changes for that check until it concludes.
 
-- A job the repository runs on a pull request only under a label (on cybermonklabs/legion, the slow suites) does not run without it.
-  A job that holds its own steps then has a run concluded `skipped`; a job that calls a workflow, as each such job on cybermonklabs/legion does, has only its own run, under its bare name (`test`), concluded `skipped`, and no job of the called file starts, so the run a check names (`test / test`) is `absent`.
-  The implementer adds that job's own `lane:<output>` label, then pushes, because the workflow starts on a push and not on a label.
-  The label stays on while a `ci_check` of the issue names such a job, and comes off when none does: a pull request runs a held-back job only for a need its body names, a check that names the job is that need, and while the label is on each push runs the job again.
-  On cybermonklabs/legion the label acts on the pull request's runs alone: the merge queue runs a slow suite when the queue's own generator selects it against the queue's base, whatever the labels, so a change can merge with no run of a held-back job its paths select and no check names, and ci-ok's `not run at this head:` line names that job on the pull request.
-  No job runs on a pull request in part: on cybermonklabs/legion test, pi-legion and envoy-infra-go are held back, while tooling-checks, pi-legion-build and envoy-infra-build, their builds and checks, run on every pull request, each job's check named `<job> / <job>` (`test / test`, `tooling-checks / tooling-checks`). The browser suite's ordinary pull-request lane is dispatch-browser-pr, whose checks are named `dispatch-browser-pr / <job>`. When the run selects the full lane (`lane:dispatch_browser`), it replaces that subset: its `@pr` rows prove in `dispatch-browser / <job>`, and no `dispatch-browser-pr / <job>` run exists.
-  On cybermonklabs/legion a check of the edited-migrations, gofmt, OpenAPI or pmdoc steps names `envoy-go-build / envoy-go-build`, which every pull request runs; envoy-go-checks is envoy's script tests, a held-back slow suite, and a check naming it for those steps passes under its label with none of them run.
+- A job the repository runs on a pull request only under a label does not run without it.
+  A job that holds its own steps then has a run concluded `skipped`; a job that calls a workflow has only its own run, under its bare name, concluded `skipped`, and no job of the called file starts, so the run a check names (`<caller> / <job>`) is `absent`.
+  Follow the repository's own documents for which jobs it holds back, their labels, and when to add or remove each label.
+  If adding a label does not start a run, use a trigger that the repository documents for the current head.
+  A `ci_check` reads the named run at each head, so the label of a job that a `ci_check` of the issue names stays on while the check names it.
 
 ## A name that no run answers
 
@@ -60,14 +58,11 @@ When the head's checks have settled and no run of the name answers:
 
 1. Read the merge state first (`gh pr view <n> --json mergeStateStatus`): a `DIRTY` head gets no `pull_request` run, and the forward merge cures it.
 
-2. A held-back job's check is `absent`, not `skipped`, on a pull request without the job's label when the job calls a workflow, as each held-back job on cybermonklabs/legion does (`test / test`, `dispatch-browser / merge`): the calling job concludes `skipped` under its bare name, and no job of the called file starts.
-   The check's words are right: the implementer adds the label and pushes, and each other role sends the issue back to the implementer for it, as for any check with no pass.
+2. A held-back job's check is `absent`, not `skipped`, on a pull request without the job's label when the job calls a workflow: the calling job concludes `skipped` under its bare name, and no job of the called file starts.
+   The check's name is right: the implementer adds the label and starts a run as the repository's documents specify.
+   Each other role sends the issue back to the implementer for it, as for any check with no pass.
 
-3. On cybermonklabs/legion, `dispatch-browser-pr / <job>` is absent only while the run selects the full browser lane, which runs the same `@pr` rows in `dispatch-browser / <job>`.
-   Where the label was added for one run, the check's words are right: `lane:dispatch_browser` comes off once that run passes, and the next push runs the subset again.
-   When another `ci_check` of the issue names a `dispatch-browser / <job>`, whose label stays on, the check's words are wrong as in 4: the architect names `dispatch-browser / <job>` for the issue's `@pr` rows too.
-
-4. Otherwise the check's words are wrong, as a called workflow's job named without its caller is (`test` for `test / test`).
+3. Otherwise the check's name is wrong, as a called workflow's job named without its caller is (`<job>` for `<caller> / <job>`).
    Each tester and reviewer step sends it to the architect as a finding with `envoy_publish`; with neither step, the implementer sends it during retro.
    No role fails the round or requests changes for it.
 
