@@ -107,6 +107,9 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     ("packages/pi-envoy/package.json", "`scripts/e2e/stage1-skeleton.sh#jq '{name, version}'` copies its name and version "
                                        "into the pi-envoy plugin the proof's home holds"),
     (".github/actions/install-uv/**", at(DAEMON_PLAIN_LEGS_JOB, "./.github/actions/install-uv", DAEMON_FILE)),
+    (".github/actions/install-tmux/**",
+     f"{at(DAEMON_PLAIN_LEGS_JOB, 'Install tmux', DAEMON_FILE)} and "
+     f"{at(DAEMON_RACE_LEGS_JOB, 'Install tmux', DAEMON_FILE)}"),
     (".github/ci-tools.yaml", "`.github/actions/install-uv/action.yml#ci_tools_fetch uv` installs the uv row's binary"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-uv/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
                                     "reads the uv row's two sources"),

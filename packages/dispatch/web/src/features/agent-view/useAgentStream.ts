@@ -27,6 +27,8 @@ export interface AgentStreamState {
    *  back is put back on the turn they were reading when it survives the rebuild
    *  (`use-live-follow.ts`), so this has to count every rebuild, not only a reconnect. */
   readonly replays: number;
+  /** A valid replay or commands frame arrived, not just a responder signal. */
+  readonly hasReplayOrCommands: boolean;
   /** Whether the session answers the relay on its control subject; `undefined` until it says.
    *  `false` is a session that is not answering the live view - an older plugin, one started
    *  without its plugin, or one no longer running - and reads as `not-answering` in `status`. A
@@ -132,6 +134,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
 
   return {
     conversation: heard.conversation,
+    hasReplayOrCommands: heard.replays > 0 || heard.conversation.commands !== undefined,
     replays: heard.replays,
     responding: heard.responding,
     status: streamStatus(heard, connection),
