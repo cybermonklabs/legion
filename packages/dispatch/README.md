@@ -60,8 +60,8 @@ its `globalSetup`, starts one stack per worker (`e2e/harness-pool.ts`:
 the fakes, then `e2e/run-server.sh`, then the
 plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
-showed that it passed. A run of one stack writes none, since that stack's
-servers write to the run's own stderr.
+showed that it passed.
+Each stack also keeps its server's complete `dispatch: request` lines for browser measurements, including a one-stack run whose ordinary output stays on stderr.
 
 To time search on a deployment, run `bun scripts/search-speed.ts --base <origin>` from this package.
 Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
@@ -1352,6 +1352,10 @@ the Agents page paints six hundred sessions inside 100 milliseconds while holdin
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
 `chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
 subscription budget and times a sleeping conversation's wake.
+`chromium-alone` also runs `e2e/background-read-budget.e2e.ts`.
+It measures one browser's background starts across one and ten tabs from the server's `started_at`, and checks foreground latency and refresh debt while admission waits.
+Run it with `bun run e2e --project=chromium-alone --workers=1 e2e/background-read-budget.e2e.ts`.
+The row refuses a run with more than one worker and is not tagged `@pr`.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.

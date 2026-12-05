@@ -1,4 +1,17 @@
-import { createComment, createIssue, createProject, getArtifactText } from "./api";
+import { createComment, createIssue, createProject, getArtifactText, patchIssue } from "./api";
+import {
+  bob,
+  openBudgetPage,
+  seedBudgetScene,
+  setPageHidden,
+  settledBrowser,
+} from "./background-read-fixture";
+import {
+  bucketClaims,
+  budgetKeys,
+  emptyBucket,
+  recordBucketClaims,
+} from "./background-read-storage";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { httpsTarget, plainHttpHost, plainHttpSkipReason } from "./plain-http-origin";
 import { expect, type Page, test } from "./test";
@@ -29,8 +42,10 @@ async function expectPlainHttpOrigin(page: Page): Promise<void> {
   expect(url.protocol).toBe("http:");
   expect(url.hostname).toBe(plainHttpHost);
   expect(await page.evaluate(() => window.isSecureContext)).toBe(false);
+  expect(await page.evaluate(() => typeof navigator.locks)).toBe("undefined");
   expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe("undefined");
   expect(await page.evaluate(() => typeof crypto.getRandomValues)).toBe("function");
+  expect(await page.evaluate(() => crypto.getRandomValues(new Uint8Array(16)).byteLength)).toBe(16);
 }
 
 test("a document opens and takes a new paragraph with no page error", async ({ browser }) => {
@@ -73,6 +88,131 @@ test("a comment body renders formatted rather than as literal Markdown", async (
     const turns = page.getByRole("list", { name: "Conversation turns" });
     await expect(turns.locator("strong", { hasText: "formatted" })).toBeVisible();
     await expect(turns.locator("[data-markdown-fallback]")).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two real insecure-origin tabs race for tokens and receive real event corrections.
+test("two tabs of a plain-HTTP origin share one budget record and both render their updates", async ({
+  browser,
+}) => {
+  test.setTimeout(60_000);
+  const scene = await seedBudgetScene(12);
+  const alice = await asPlainHttpUser(browser, "alice");
+  try {
+    const pages = [
+      await openBudgetPage(alice, scene, recordBucketClaims),
+      await openBudgetPage(alice, scene, recordBucketClaims),
+    ];
+    for (const { page } of pages) await expectPlainHttpOrigin(page);
+    const initial = await emptyBucket(pages[0].page);
+    // The transaction chain starts at the seeded empty record, not at a load's earlier polls.
+    await Promise.all(
+      pages.map(({ page }) =>
+        page.evaluate(() => {
+          Reflect.get(window, "budgetClaims").length = 0;
+        })
+      )
+    );
+    const began = initial.updatedAt;
+    const from = pages.map(({ traffic }) => traffic.starts.length);
+    await patchIssue(scene.source, { title: "Both insecure tabs receive this correction" }, bob);
+    for (let at = 0; at < scene.targets.length; at += 4) {
+      await Promise.all(
+        scene.targets
+          .slice(at, at + 4)
+          .map((key) => patchIssue(key, { title: `Insecure update ${key}` }, bob))
+      );
+    }
+    await expect
+      .poll(() =>
+        pages.reduce(
+          (n, { traffic }, index) =>
+            n +
+            traffic.starts.slice(from[index]).filter((start) => start.purpose === "background")
+              .length,
+          0
+        )
+      )
+      .toBeGreaterThanOrEqual(6);
+    const elapsedMs = Date.now() - began;
+    const starts = pages.flatMap(({ traffic }, index) =>
+      traffic.starts.slice(from[index]).filter((start) => start.purpose === "background")
+    );
+    // Identity is checked over both loads too: IndexedDB promises safety and eventual progress,
+    // not that each tab has already won a claim in this first six-start sample.
+    const allStarts = pages.flatMap(({ traffic }) => traffic.starts);
+    const browserIds = new Set(allStarts.map((start) => start.browser));
+    const tabIds = new Set(allStarts.map((start) => start.tab));
+    expect(browserIds.size).toBe(1);
+    expect([...browserIds][0]).toMatch(/^[-A-Za-z0-9_]{1,256}$/);
+    expect(tabIds.size).toBe(2);
+    expect([...tabIds].every((id) => id !== undefined && /^[-A-Za-z0-9_]{1,256}$/.test(id))).toBe(
+      true
+    );
+    // Empty at the fixture's epoch: at most one shared token per 570 ms, not one per tab.
+    expect(starts.length).toBeLessThanOrEqual(Math.floor(elapsedMs / 570) + 1);
+    for (const { page } of pages) {
+      expect(await budgetKeys(page)).toEqual(["bucket"]);
+      await expect(page.getByTestId("issue-header").getByRole("heading", { level: 1 })).toHaveText(
+        "Both insecure tabs receive this correction",
+        { timeout: 30_000 }
+      );
+    }
+    // Stop new claims before taking two independent page snapshots. Otherwise one tab can
+    // record a later read of a commit the other tab made just after its snapshot was taken.
+    await Promise.all(
+      pages.map(async ({ page, traffic }) => {
+        await setPageHidden(page, true);
+        await settledBrowser(traffic);
+      })
+    );
+    const claims = (await Promise.all(pages.map(({ page }) => bucketClaims(page)))).flat();
+    expect(claims.length).toBeGreaterThanOrEqual(6);
+    const remaining = [...claims];
+    let previous = initial;
+    while (remaining.length > 0) {
+      // Two serialized transactions can share a millisecond. A denied claim then writes the
+      // same record it read, so timestamp sorting cannot order it before that record's grant.
+      // Consume those no-op claims first, then follow the next read of the committed record.
+      const unchanged = remaining.findIndex(
+        (claim) =>
+          claim.read.tokens === previous.tokens &&
+          claim.read.updatedAt === previous.updatedAt &&
+          claim.written.tokens === previous.tokens &&
+          claim.written.updatedAt === previous.updatedAt
+      );
+      const next =
+        unchanged >= 0
+          ? unchanged
+          : remaining.findIndex(
+              (claim) =>
+                claim.read.tokens === previous.tokens && claim.read.updatedAt === previous.updatedAt
+            );
+      expect(
+        next,
+        "each committed claim reads the previous tab's committed record"
+      ).toBeGreaterThanOrEqual(0);
+      const [claim] = remaining.splice(next, 1);
+      expect(claim.written.tokens).toBeGreaterThanOrEqual(0);
+      previous = claim.written;
+    }
+    console.log(
+      `background-read-budget ${JSON.stringify({
+        row: "plain HTTP",
+        backgroundStarts: starts.length,
+        browsers: browserIds.size,
+        serializedClaims: claims.length,
+        tabs: tabIds.size,
+        elapsedMs,
+        initialLoadReads: pages.map(
+          ({ traffic }) =>
+            traffic.starts.filter((start) => start.purpose === "initial" && start.method === "GET")
+              .length
+        ),
+      })}`
+    );
   } finally {
     await alice.close();
   }

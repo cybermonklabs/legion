@@ -1,0 +1,283 @@
+import { setTimeout as delay } from "node:timers/promises";
+
+import { createComment, createIssue, createProject, patchIssue, rotateLiveSockets } from "./api";
+import { isLiveSocketUrl } from "./live-socket-watch";
+import { issueReferenceName } from "./reference-surfaces";
+import { type BrowserContext, expect, type Page, type Request } from "./test";
+
+/** These are persisted protocol names, not an import from the new app module: the same driver
+ *  must run against the pull request's base, where that module and the budget do not exist. */
+export const admissionLock = "dispatch-background-admission";
+export const admissionDatabase = "dispatch-background-admission";
+export const bob = { login: "bob" } as const;
+
+export interface ClientStart {
+  readonly at: number;
+  readonly path: string;
+  readonly purpose: string | undefined;
+  readonly browser: string | undefined;
+  readonly tab: string | undefined;
+  readonly method: string;
+}
+
+export interface EventSeen {
+  readonly type: string;
+  readonly key: string | null;
+  readonly payload: Record<string, unknown>;
+  readonly at: number;
+}
+
+export interface BrowserTraffic {
+  readonly starts: ClientStart[];
+  readonly events: EventSeen[];
+  readonly feedStarts: boolean[];
+  quietFor(ms: number): boolean;
+}
+
+/** Observe transport, independently of the event stream. The background count here is the
+ *  client's admitted physical starts, only a diagnostic; the bound uses the server log. */
+export function recordBrowser(page: Page): BrowserTraffic {
+  const starts: ClientStart[] = [];
+  const events: EventSeen[] = [];
+  const feedStarts: boolean[] = [];
+  const pending = new Set<Request>();
+  let settledAt = Date.now();
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (!url.pathname.startsWith("/api/") && url.pathname !== "/auth/whoami") return;
+    pending.add(request);
+    const headers = request.headers();
+    starts.push({
+      at: Date.now(),
+      browser: headers["dispatch-web-browser"],
+      method: request.method(),
+      path: `${url.pathname}${url.search}`,
+      purpose: headers["dispatch-web-read"],
+      tab: headers["dispatch-web-tab"],
+    });
+  });
+  const settled = (request: Request) => {
+    if (pending.delete(request)) settledAt = Date.now();
+  };
+  page.on("requestfinished", settled);
+  page.on("requestfailed", settled);
+  page.on("websocket", (socket) => {
+    if (!isLiveSocketUrl(new URL(socket.url()))) return;
+    socket.on("framereceived", ({ payload }) => {
+      const frame = JSON.parse(String(payload));
+      if (frame.type === "events_start") feedStarts.push(frame.replay_complete);
+      if (frame.type === "event") {
+        events.push({
+          at: Date.now(),
+          key: frame.event.issue_key,
+          payload: frame.event.payload,
+          type: frame.event.type,
+        });
+      }
+    });
+  });
+  return {
+    events,
+    feedStarts,
+    quietFor: (ms) => pending.size === 0 && Date.now() - settledAt >= ms,
+    starts,
+  };
+}
+
+export async function settledBrowser(traffic: BrowserTraffic): Promise<void> {
+  await expect.poll(() => traffic.quietFor(650), { timeout: 30_000 }).toBe(true);
+}
+
+export interface BudgetScene {
+  readonly source: string;
+  readonly targets: readonly string[];
+  readonly hover: string;
+  readonly hoverName: string;
+}
+
+/** A real Conversation holds one summary query per cited issue. No query, fetch or event is
+ *  inserted into the app from evaluate: all reads are the page's normal reference path. */
+export async function seedBudgetScene(count = 24): Promise<BudgetScene> {
+  await createProject({ key: "CORE", name: "Core" });
+  const targets: string[] = [];
+  for (let at = 0; at < count; at += 4) {
+    const made = await Promise.all(
+      Array.from({ length: Math.min(4, count - at) }, (_, offset) =>
+        createIssue({ force: true, project: "CORE", title: `Budget target ${at + offset}` })
+      )
+    );
+    targets.push(...made.map((issue) => issue.key));
+  }
+  const hover = await createIssue({
+    project: "CORE",
+    spec: "The hover reads this document on demand.",
+    title: "Budget hover target",
+  });
+  const source = await createIssue({ project: "CORE", title: "Budget source" });
+  await createComment(
+    source.key,
+    { body: `Budget references: ${targets.join(" ")}. See dispatch://${hover.key} for context.` },
+    bob
+  );
+  return { hover: hover.key, hoverName: issueReferenceName(hover), source: source.key, targets };
+}
+
+export interface LoadedBudgetPage {
+  readonly page: Page;
+  readonly traffic: BrowserTraffic;
+}
+
+export async function openBudgetPage(
+  context: BrowserContext,
+  scene: BudgetScene,
+  beforeOpen?: (page: Page) => Promise<void>
+): Promise<LoadedBudgetPage> {
+  const page = await context.newPage();
+  const traffic = recordBrowser(page);
+  await beforeOpen?.(page);
+  await page.goto(`/issues/${scene.source}/conversation`);
+  await expect(page.getByRole("list", { name: "Conversation turns" })).toBeVisible();
+  await expect.poll(() => traffic.feedStarts.length).toBeGreaterThan(0);
+  await expect
+    .poll(
+      () =>
+        scene.targets.filter((key) =>
+          traffic.starts.some((start) => start.path === `/api/v1/issues/${key}/summary`)
+        ).length,
+      { timeout: 30_000, message: "each cited issue owns a loaded summary query" }
+    )
+    .toBe(scene.targets.length);
+  await settledBrowser(traffic);
+  return { page, traffic };
+}
+
+export interface SustainedEvents {
+  readonly writes: readonly string[];
+  stop(): Promise<void>;
+}
+
+/** Keep writes above the event batch cadence and rotate over enough live queries that every
+ *  tab owes more reads than the shared bucket grants. Stopping waits for the last real write. */
+export function sustainEvents(scene: BudgetScene): SustainedEvents {
+  let stopped = false;
+  const writes: string[] = [];
+  const writing = (async () => {
+    let turn = 0;
+    while (!stopped) {
+      const key = scene.targets[turn % scene.targets.length];
+      await patchIssue(key, { title: `Budget changed ${turn}` }, bob);
+      writes.push(key);
+      turn += 1;
+      // 150 ms separates real events; a fixed cadence is the offered load being measured.
+      await delay(150);
+    }
+  })();
+  return {
+    stop: async () => {
+      stopped = true;
+      await writing;
+    },
+    writes,
+  };
+}
+
+/** Some requests reach the server late and some responses reach the page late. The parser must
+ *  count the server's starts, even when requests complete and log out of start order. */
+export async function varyTransit(page: Page): Promise<void> {
+  let turn = 0;
+  await page.route("**/api/**", async (route) => {
+    if (route.request().headers()["dispatch-web-read"] !== "background") return route.continue();
+    const n = turn++;
+    // Deliberately varied transit, not a wait for the app to settle.
+    await delay([0, 40, 170, 650][n % 4]);
+    const response = await route.fetch();
+    // A delayed response also exercises refresh debt while the read is in flight.
+    await delay([0, 80, 340][n % 3]);
+    await route.fulfill({ response });
+  });
+}
+
+/** Read only the browser's own lock state: the active claim and the tabs queued behind it. */
+export function admissionClaims(page: Page): Promise<number> {
+  return page.evaluate(async (name) => {
+    const locks = await navigator.locks.query();
+    return [...(locks.held ?? []), ...(locks.pending ?? [])].filter((lock) => lock.name === name)
+      .length;
+  }, admissionLock);
+}
+
+/** Hold the shared admission lock, not transport. The page's real events still create the
+ *  background reads that wait; foreground transport can prove it bypasses that same wait. */
+export async function holdAdmission(page: Page): Promise<() => Promise<void>> {
+  await page.evaluate(async (name) => {
+    const acquired = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    Reflect.set(window, "releaseBudgetTestLock", release.resolve);
+    void navigator.locks.request(name, async () => {
+      acquired.resolve();
+      await release.promise;
+    });
+    await acquired.promise;
+  }, admissionLock);
+  return () =>
+    page.evaluate(() => {
+      Reflect.get(window, "releaseBudgetTestLock")();
+      Reflect.deleteProperty(window, "releaseBudgetTestLock");
+    });
+}
+
+export async function setPageHidden(page: Page, hidden: boolean): Promise<void> {
+  await page.evaluate((hide) => {
+    if (hide)
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    else Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+  }, hidden);
+}
+
+/** Make the server answer an incomplete replay after a lost connection: its real subscription
+ *  receives a cursor above its head, as after a log reset. A normal rotation's 4001 promises no
+ *  gap, so the armed page sees a restart (1012) instead. Every HTTP read and event is real. */
+export async function recoveryControl(page: Page): Promise<() => Promise<void>> {
+  let resetCursor = false;
+  await page.routeWebSocket(isLiveSocketUrl, (route) => {
+    const server = route.connectToServer();
+    route.onMessage((message) => {
+      const frame = JSON.parse(String(message));
+      if (resetCursor && frame.type === "subscribe" && frame.view?.kind === "events") {
+        frame.resume = { since: "9223372036854775807" };
+        resetCursor = false;
+      }
+      server.send(JSON.stringify(frame));
+    });
+    server.onClose((code, reason) =>
+      route.close({
+        ...(code === undefined ? {} : { code: resetCursor ? 1012 : code }),
+        ...(reason === undefined ? {} : { reason }),
+      })
+    );
+  });
+  return async () => {
+    resetCursor = true;
+    await rotateLiveSockets();
+  };
+}
+
+/** Observe when this page asks the browser for admission, without replacing the browser's
+ *  lock, signal or callback. The fairness bound starts here, not at the earlier API write and
+ *  event-batch timer; write-to-start is reported separately. */
+export async function recordAdmissionRequests(page: Page): Promise<() => Promise<number[]>> {
+  await page.addInitScript((name) => {
+    const requestedAt: number[] = [];
+    Reflect.set(window, "budgetLockRequests", requestedAt);
+    const request = navigator.locks.request;
+    Object.defineProperty(navigator.locks, "request", {
+      configurable: true,
+      value: (...args: unknown[]) => {
+        if (args[0] === name) requestedAt.push(Date.now());
+        return Reflect.apply(request, navigator.locks, args);
+      },
+    });
+  }, admissionLock);
+  return () => page.evaluate(() => Reflect.get(window, "budgetLockRequests"));
+}

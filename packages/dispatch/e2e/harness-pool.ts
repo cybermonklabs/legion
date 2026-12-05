@@ -29,7 +29,7 @@
  *  answers; and the stack lines below name every port of every stack, so the log of such a run
  *  still shows the collision.
  */
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -42,6 +42,7 @@ import {
 } from "./harness-postgres";
 import { type Harness, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
+import { requestLogVariable } from "./server-request-log";
 import { armsStopListener } from "./signal-ignores";
 
 /** What this module's own lines are prefixed with, as every starter in `e2e/` names itself. */
@@ -249,7 +250,7 @@ function clearRunDir(keepLogs: boolean): void {
   if (runDir === "") return;
   const root = runDir;
   runDir = "";
-  const keep = keepLogs && stacks.some((stack) => stack.logDir !== undefined);
+  const keep = keepLogs && stacks.length > 0;
   // Every data directory under the run's own, named from that directory rather than from the
   // stacks that started: a stack that failed to start left a copy of the template there and no
   // entry among them, and those copies are the bulk this branch is here to lose.
@@ -332,6 +333,9 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
       try {
         stackOwnBus = await bus?.start(index, logDir, stopping.signal);
         const own: Record<string, string> = {};
+        const stackDir = join(runDir, `worker-${index}`);
+        mkdirSync(stackDir, { recursive: true });
+        own[requestLogVariable] = join(stackDir, "requests.log");
         // How many stacks share this machine, which each stack's own server reads: it divides the
         // machine's CPUs by this for its GOMAXPROCS, so four servers on a four-vCPU runner take
         // one core each rather than four (e2e/run-server.sh). One stack passes it too, and the
@@ -344,7 +348,12 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         if (stackOwnBus !== undefined) own.DISPATCH_E2E_NATS_URLS = stackOwnBus.url;
         const bucket = await stackBucket(index, count, env);
         if (bucket !== undefined) own.DISPATCH_E2E_FILE_STORE_BUCKET = bucket;
-        const harness = await startHarness({ env: own, logDir, signal: stopping.signal });
+        const harness = await startHarness({
+          env: own,
+          logDir,
+          requestLog: own[requestLogVariable],
+          signal: stopping.signal,
+        });
         stacks.push({
           bus: stackOwnBus,
           database,

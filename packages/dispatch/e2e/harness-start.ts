@@ -27,7 +27,15 @@
  *  (`e2e/harness-listeners.ts`). */
 
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
@@ -87,6 +95,9 @@ export interface HarnessOptions {
   /** A directory for each process's output, as `<id>.log`; unset, it goes to this process's
    *  stderr. */
   readonly logDir?: string;
+  /** A second copy of just the server's request lines, read by browser rows while the harness
+   *  runs. The ordinary process output still goes to `logDir` or stderr unchanged. */
+  readonly requestLog?: string;
   /** Aborting it while the harness starts stops every process started so far, and the start
    *  rejects with `Interrupted`. */
   readonly signal?: AbortSignal;
@@ -99,10 +110,20 @@ interface Watched extends HarnessProcess, WatchedOutput {
 
 /** Copies the process's output to `logDir` or this process's stderr (`watchOutput`), and reads
  *  each line for the listener's report. */
-function watch(running: PipedRunning, listener: HarnessListener, logDir?: string): Watched {
+function watch(
+  running: PipedRunning,
+  listener: HarnessListener,
+  logDir?: string,
+  requestLog?: string
+): Watched {
   const log = logDir === undefined ? undefined : join(logDir, `${listener.id}.log`);
   let port: number | undefined;
   const output = watchOutput(running, log, (line) => {
+    // Write complete lines synchronously: once a row observes its response, its request line
+    // must not remain in a second stream's buffer while the row reads the measurement.
+    if (requestLog !== undefined && line.includes(' msg="dispatch: request" ')) {
+      appendFileSync(requestLog, `${line}\n`);
+    }
     const match = port === undefined ? listener.report.exec(line) : null;
     if (match !== null) port = Number(match[1]);
   });
@@ -209,6 +230,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   const given = harnessPorts(environment);
   const listeners = targetedListeners();
   if (options.logDir !== undefined) mkdirSync(options.logDir, { recursive: true });
+  if (options.requestLog !== undefined) writeFileSync(options.requestLog, "");
   const supervisor = new Supervisor();
   const interrupt = () => supervisor.interrupt();
   options.signal?.addEventListener("abort", interrupt, { once: true });
@@ -243,7 +265,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         ...listener.env,
         ...heldInputs,
       });
-      const watched = watch(running, listener, options.logDir);
+      const watched = watch(running, listener, options.logDir, options.requestLog);
       processes.push(watched);
       env[harnessVariables[listener.key]] = String(
         await serving(watched, given[listener.key].port, supervisor)
