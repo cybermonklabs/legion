@@ -2,13 +2,19 @@ import {
   type MouseEvent as ReactMouseEvent,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useRef,
 } from "react";
 import { type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
-import { isPlainClick } from "../refs/picture-lightbox";
+import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
+import {
+  type AgentWorkspaceLinkState,
+  AgentWorkspaceNavigation,
+  openStandaloneAgentPath,
+} from "../refs/WorkspaceLink";
 
 /** The path roots the server answers itself and the page has no route for: its API, sign-in,
  *  sockets, health and built assets (`serverRoots` and `assetRoots` of
@@ -61,7 +67,9 @@ function anchorInBox(event: MouseEvent, container: Element): HTMLAnchorElement |
  * a link inside an inner modal dialog, and a click already prevented by a router `Link`, a
  * picture (`DispatchPicture`), or any earlier handler are left untouched. A link to the address
  * the reader is at replaces it, as the router's `Link` does, so Back leaves the page as it does
- * from a tie's chip to that address.
+ * from a tie's chip to that address. Where the page stands in an agent workspace (`workspace`,
+ * `AgentWorkspaceNavigation`), a standalone agent's live view opens in its pane instead
+ * (`openStandaloneAgentPath`), as `main`'s own rule for a row's words does.
  *
  * Returns `true` when it followed the press and called `event.preventDefault()`.
  */
@@ -69,12 +77,13 @@ export function followInPlace(
   event: MouseEvent,
   container: Element,
   navigate: NavigateFunction,
-  current: string
+  current: string,
+  workspace: AgentWorkspaceLinkState | null
 ): boolean {
   if (event.defaultPrevented || !isPlainClick(event)) return false;
   const anchor = anchorInBox(event, container);
   if (anchor === null || anchor.isContentEditable) return false;
-  if (anchor.hasAttribute("download") || anchor.getAttribute("target") !== null) return false;
+  if (!opensInThisTab(anchor)) return false;
   let url: URL;
   try {
     url = new URL(anchor.href, window.location.href);
@@ -85,6 +94,7 @@ export function followInPlace(
   if (url.pathname.startsWith("//") || SERVER_ROOT.test(url.pathname)) return false;
   if (!dispatchOrigins().includes(url.origin)) return false;
   event.preventDefault();
+  if (openStandaloneAgentPath(workspace, anchor, url.pathname, url.search, url.hash)) return true;
   const path = `${url.pathname}${url.search}${url.hash}`;
   navigate(path, { replace: path === current });
   return true;
@@ -97,15 +107,16 @@ export function followInPlace(
 export function useFollowInPlace(): (event: ReactMouseEvent<HTMLElement>) => void {
   const navigate = useNavigate();
   const here = useLocation();
+  const workspace = useContext(AgentWorkspaceNavigation);
   const current = `${here.pathname}${here.search}${here.hash}`;
   return useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
       if (event.defaultPrevented) return;
-      if (followInPlace(event.nativeEvent, event.currentTarget, navigate, current)) {
+      if (followInPlace(event.nativeEvent, event.currentTarget, navigate, current, workspace)) {
         event.preventDefault();
       }
     },
-    [current, navigate]
+    [current, navigate, workspace]
   );
 }
 
@@ -125,12 +136,15 @@ export function useFollowInPlaceInBox(box: RefObject<HTMLElement | null>): void 
   current.current = `${here.pathname}${here.search}${here.hash}`;
   const navigateNow = useRef(navigate);
   navigateNow.current = navigate;
+  const workspace = useContext(AgentWorkspaceNavigation);
+  const workspaceNow = useRef(workspace);
+  workspaceNow.current = workspace;
   useEffect(() => {
     const ownerDocument = box.current?.ownerDocument ?? document;
     const follow = (event: MouseEvent) => {
       const container = box.current;
       if (container === null) return;
-      followInPlace(event, container, navigateNow.current, current.current);
+      followInPlace(event, container, navigateNow.current, current.current, workspaceNow.current);
     };
     ownerDocument.addEventListener("click", follow);
     return () => ownerDocument.removeEventListener("click", follow);
