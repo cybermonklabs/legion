@@ -373,6 +373,18 @@ and does not register.
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a
 stand-in model; it skips without one, and nothing in CI installs Codex.
 
+`scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
+Set `LEGION_TEST_PG_DSN` to a test Postgres server.
+The check creates and drops its own database through the shared Dispatch fixture.
+The cases `listed`, `terminals`, `delivered`, `isolated`, `ended` and `resumed` run on Codex 0.170.0 and 0.171.0.
+The cases `single-mcp` and `first-prompt` run on 0.172.0, including delivery after the owner MCP process stops.
+The `own-process` case also checks Codex 0.154.0.
+Use `--no-trust` as a negative control: registration-dependent cases must fail when Codex does not trust the hooks.
+Use `--plugin-ref <commit>` to build the plugin from that commit instead of the working copy.
+The check requires Linux x64, Bun, npm, Go, Git and tar.
+The `terminals` and `own-process` cases also require tmux.
+After release, `scripts/smoke-codex-shared.sh` checks the published plugin with an operator on Codex 0.171.0.
+
 ## Skills
 
 The plugin ships eleven skills, `claude-envoy:envoy`, `claude-envoy:dispatch`,

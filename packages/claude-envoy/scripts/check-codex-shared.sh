@@ -34,7 +34,9 @@ if (( no_trust )) && [[ $case_name == terminals || $case_name == own-process ]];
   die '--no-trust applies to cases driven through the shared app-server control socket'
 fi
 
-[[ -n ${DISPATCH_TEST_DATABASE_URL:-} ]] || die 'set DISPATCH_TEST_DATABASE_URL to a test Postgres server'
+[[ -n ${LEGION_TEST_PG_DSN:-} ]] || die 'set LEGION_TEST_PG_DSN to a test Postgres server'
+# The shared fixture creates and drops its own database on this test server.
+export DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 for tool in bun npm go git tar; do
   command -v "$tool" >/dev/null || die "$tool is missing from PATH"
 done
@@ -127,7 +129,8 @@ for version in "${versions[@]}"; do
     LEGION_TEST_CODEX_SHARED_OLD_BINARY=$old_binary \
     LEGION_TEST_CODEX_SHARED_SOURCE=$source \
     LEGION_TEST_CODEX_SHARED_NO_TRUST=$no_trust \
-      bun test tests/codex-shared-real.test.ts \
+      bun test --timeout=480000 --preload @legion/test-fixtures/row-deadline \
+        tests/codex-shared-real.test.ts \
         --test-name-pattern " $case_name$"
   ) >"$log" 2>&1 || result=$?
   sed "s/^/Codex $version | /" "$log"

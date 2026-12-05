@@ -1123,6 +1123,8 @@ function startCodexThreadRuntime(
     done,
     stop,
     async call(tool, args) {
+      if (stopping.signal.aborted)
+        throw new Error("Envoy is not ready: the calling Codex thread has no active session")
       await requireActive()
       if (runtime === undefined) throw new Error(`Envoy is not ready: ${notReady}`)
       return executeEnvoyTool(runtime, tool, args)
