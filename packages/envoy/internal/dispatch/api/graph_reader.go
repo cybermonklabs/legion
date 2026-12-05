@@ -17,12 +17,19 @@ import (
 // this server answers one; a route that admits an unauthenticated caller gets the zero actor,
 // which proves no author (graphstore.ProvesAuthor) and so reads no author-private node.
 func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	actor, ok := s.authenticatedActor(w, r)
+	return actor.Recorded(), ok
+}
+
+// authenticatedActor resolves the request's caller with its credential (for access.Resolve and
+// refs.VisibilityArg) and writes the authentication refusal when none resolves.
+func (s *server) authenticatedActor(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	return actor.Recorded(), true
+	return actor, true
 }
 
 // requestReader is the credential actingReader resolves, for a helper that holds the request

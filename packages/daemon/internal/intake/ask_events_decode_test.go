@@ -390,3 +390,43 @@ func TestAnUnreadableClaimOrTurnIsNoFact(t *testing.T) {
 		})
 	}
 }
+
+// An ask.opened payload carrying forced decodes to the same DispatchAskOpened fact, with no unread
+// fields, as the same opening without forced, on both the live stream and the event log.
+func TestDecodeAnAskOpenedCarryingForcedAsAnOrdinaryOne(t *testing.T) {
+	t.Parallel()
+	actor := map[string]any{"kind": "session", "id": "session-architect"}
+	base := map[string]any{
+		"id":       "ask-forced",
+		"kind":     "question",
+		"question": "Which queue carries the retry?",
+		"author":   actor,
+	}
+	plain := decodeEvent(t, "ask.opened", actor, base)
+	plainLogged := decodeLoggedEvent(t, "ask.opened", actor, base)
+	for _, tc := range []struct {
+		name   string
+		forced map[string]any
+	}{
+		{name: "past matches", forced: map[string]any{"past": []map[string]any{
+			{"kind": "ask", "ref": "dispatch://LEGION-1/ask/11111111-1111-1111-1111-111111111111"},
+			{"kind": "decision", "ref": "dispatch://LEGION-2/artifact/decisions-md@v2", "heading": "Retry queue", "occurrence": 0},
+		}}},
+		{name: "restricted only", forced: map[string]any{"past": []map[string]any{}}},
+		{name: "not made", forced: map[string]any{"past": []map[string]any{}, "not_made": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := map[string]any{}
+			for key, value := range base {
+				payload[key] = value
+			}
+			payload["forced"] = tc.forced
+			if got := decodeEvent(t, "ask.opened", actor, payload); !reflect.DeepEqual(got.Fact, plain.Fact) || len(got.Unread) != 0 {
+				t.Fatalf("live ask.opened with forced decoded to %#v (unread %q), want %#v with no unread", got.Fact, got.Unread, plain.Fact)
+			}
+			if got := decodeLoggedEvent(t, "ask.opened", actor, payload); !reflect.DeepEqual(got.Fact, plainLogged.Fact) || len(got.Unread) != 0 {
+				t.Fatalf("logged ask.opened with forced decoded to %#v (unread %q), want %#v with no unread", got.Fact, got.Unread, plainLogged.Fact)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package api
 import (
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/decisiondoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -43,7 +44,7 @@ type decisionCut struct {
 // list item, a quote or a footnote definition opens none, so the decision the view opens there
 // has no cut, but it closes the open one and sets whether the headings after it stand under
 // `## Replaced`, as the view's walk reads it. Each heading's level and title are read from its
-// line, from its `#` on (pmdoc.OutlineHeading.Start, markdownHeading), as headingOf reads a heading
+// line, from its `#` on (pmdoc.OutlineHeading.Start, markdownHeading), as decisiondoc.Walk reads a heading
 // block's, and a decision's text starts where its heading's line does
 // (pmdoc.OutlineHeading.LineStart).
 //
@@ -187,10 +188,10 @@ func decisionCuts(markdown string) (cuts map[sectionKey]decisionCut, read bool) 
 			closeAt(at.LineStart, len("\n\n"), at.ContainerEnd)
 		}
 		if level <= 2 {
-			inReplaced = level == 2 && heading == replacedHeading
+			inReplaced = level == 2 && heading == decisiondoc.ReplacedHeading
 		}
 		// A heading inside a list item, a quote or a footnote definition opens no decision.
-		if open == nil && at.ContainerEnd < 0 && isDecisionHeading(level, inReplaced) {
+		if open == nil && at.ContainerEnd < 0 && decisiondoc.IsHeading(level, inReplaced) {
 			occurrence := seen[heading]
 			seen[heading] = occurrence + 1
 			open = &section{
@@ -232,7 +233,7 @@ type sectionKey struct {
 const noCut = -1
 
 // markdownHeading is a line's ATX heading level and title, or level 0 for a line that is no
-// heading. It reads a title as `headingOf` reads one off a heading block's own markdown, closing
+// heading. It reads a title as decisiondoc.Walk reads one off a heading block's own markdown, closing
 // hashes and all, so the heading a version is keyed by is the heading the view names.
 func markdownHeading(line string) (int, string) {
 	level := 0

@@ -84,7 +84,7 @@ func TestAnAnswerRecordsTheAgentsAndRolesItsTextNames(t *testing.T) {
 		eleven = append(eleven, fmt.Sprintf("[@Agent %d](dispatch://agent/session-%d)", index, index))
 		elevenRoutes = append(elevenRoutes, fmt.Sprintf("session:session-%d", index))
 	}
-	for _, tc := range []struct {
+	for index, tc := range []struct {
 		name string
 		text string
 		want []string
@@ -106,7 +106,11 @@ func TestAnAnswerRecordsTheAgentsAndRolesItsTextNames(t *testing.T) {
 		{"nobody", "Ship it.", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ask := createChangeableAsk(t, handler, issue.Key)
+			// The cases before this one answered their asks, so each case numbers its question:
+			// Dispatch refuses a session's question that an answered ask of the project holds (409
+			// POSSIBLE_REPEAT), and a question of three words or fewer only where each word, the
+			// number among them, is the same.
+			ask := createChangeableAskWith(t, handler, issue.Key, fmt.Sprintf("Should we ship, case %d?", index))
 			answerWithText(t, handler, ask.ID, tc.text, nil)
 			recorded := answeredParties(t, database, ask.ID)
 			if len(recorded) != 1 {

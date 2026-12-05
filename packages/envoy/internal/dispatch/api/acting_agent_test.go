@@ -10,6 +10,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -120,7 +121,9 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 	requirePersonActor(t, "the ask.answered event's", event, "alice")
 	requireActingToken(t, "the ask.answered event's", event.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
 
-	unnamed := openAskAs(t, handler, issue.Key, "session-asking", "Which option, with no session named?")
+	// Worded apart from the question answered above: Dispatch refuses a session's question that an
+	// answered ask of the project holds (409 POSSIBLE_REPEAT).
+	unnamed := openAskAs(t, handler, issue.Key, "session-asking", "Which option, with the session left out?")
 	if answered := answerAsToken(t, handler, unnamed, token.Token, "", map[string]any{
 		"selected": []string{"No"},
 	}); answered.Code != http.StatusOK {
@@ -218,7 +221,7 @@ func TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt(t *testing.T) {
 		return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer"+query, brokerToken, body))
 	}
 
-	for _, answer := range []struct {
+	for index, answer := range []struct {
 		name          string
 		send          func(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder
 		session       string
@@ -254,7 +257,11 @@ func TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt(t *testing.T) {
 		}, brokerTestSession, true},
 	} {
 		t.Run(answer.name, func(t *testing.T) {
-			askID := openAskAs(t, rig.handler, fixture.issue, "session-asking", "Which option for "+answer.name+"?")
+			// The cases before this one answered their questions, so each case numbers its own:
+			// Dispatch refuses a session's question that an answered ask of the project holds (409
+			// POSSIBLE_REPEAT), and a question of three words or fewer only where each word, the
+			// number among them, is the same.
+			askID := openAskAs(t, rig.handler, fixture.issue, "session-asking", fmt.Sprintf("Which option, case %d?", index))
 			answered := answer.send(t, askID, map[string]any{"selected": []string{"Yes"}})
 			if answered.Code != http.StatusOK {
 				t.Fatalf("answer: status=%d body=%s", answered.Code, answered.Body.String())

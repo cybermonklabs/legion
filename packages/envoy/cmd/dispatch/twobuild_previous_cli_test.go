@@ -432,3 +432,31 @@ func askNodeAnswerOf(t *testing.T, ctx context.Context, builds *twoBuilds, askID
 	}
 	return state, answeredBy, answeredAt
 }
+
+// The previous release's `dispatch ask` against this build, asking a question a person answered
+// before, exits non-zero, and what it prints names the earlier ask, its answer's first line, when
+// it was answered and `dispatch ask --force`; the issue's asks stay as they were. That holds
+// whichever command the previous build is: one built before the check prints the refusal's error
+// text, which names all four itself, and this head, the previous build in the
+// dispatch-two-builds-same lane, prints its own lines, which name them too.
+func TestThePreviousReleasesCLIIsRefusedARepeatWithTheEarlierAnswerInItsText(t *testing.T) {
+	builds := newTwoBuilds(t)
+	builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
+	project := uniqueProjectKey(t, "PRR")
+	current.createProject(t, project, "The previous CLI's repeat")
+	issue, _ := current.createIssueIn(t, project, "A question the previous CLI asks again", "The spec.")
+	earlier := openAnsweredRepeat(t, current, issue)
+
+	before := len(asksOf(t, current, issue))
+	cli := builds.previousCLI()
+	run := cli.run(t, current, t.TempDir(), "ask", "--issue", issue, "--question", repeatQuestion)
+	if run.code == 0 {
+		t.Fatalf("%s against the %s asked the question %s answered, want a non-zero exit:\n%s", cli.name, builds.currentName(), earlier.ref, run)
+	}
+	requireNamesTheEarlierAnswer(t, cli.name+"'s refusal by the "+builds.currentName(), run, earlier)
+	if after := len(asksOf(t, current, issue)); after != before {
+		t.Fatalf("the %s refused the repeat, and %s holds %d asks after it, want the %d before", builds.currentName(), issue, after, before)
+	}
+	t.Logf("%s (%s) was refused:\n%s", cli.name, builds.build.commit, run)
+}

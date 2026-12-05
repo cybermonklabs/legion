@@ -182,7 +182,9 @@ await_role_claim() {
 previous_ask_ids=""
 if [[ "$mode" == E4 ]]; then
   previous_ask_ids="$(human_get_issue | jq -r '.open_asks[]? | .id')"
-  prompt="Run this command in your shell, then wait: dispatch ask --issue $ISSUE_KEY --question 'Ship it?' --option Yes --option No"
+  # --force: a rerun on ISSUE_KEY asks again the question an earlier run's answer settled, which
+  # Dispatch refuses from a session (409 POSSIBLE_REPEAT) unless it is forced.
+  prompt="Run this command in your shell, then wait: dispatch ask --issue $ISSUE_KEY --question 'Ship it?' --option Yes --option No --force"
 else
   curl --fail-with-body --silent --show-error \
     -X PATCH \

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/decisiondoc"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -265,7 +266,7 @@ func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType s
 					continue
 				}
 				if _, held := texts[block.ID]; !held {
-					texts[block.ID] = sliceMarkdown(markdown, block.From, block.To)
+					texts[block.ID] = decisiondoc.SliceMarkdown(markdown, block.From, block.To)
 				}
 			}
 			return markdown, texts, nil

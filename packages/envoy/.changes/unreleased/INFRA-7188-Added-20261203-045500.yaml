@@ -1,0 +1,34 @@
+kind: Added
+body: |-
+  Dispatch refuses an agent session's ask that likely repeats an earlier answer, before it writes
+  anything. Each route that creates an ask from a question (`POST /api/v1/issues/{key}/asks`,
+  `POST /api/v1/artifacts/{id}/asks` and their `/api/v2` forms) runs the issue create's near-copy
+  read over the answered question asks of the ask's project, of its issue and of that issue's
+  parent, and over the `##` sections of the project's `decisions.md` documents outside
+  `## Replaced`, each only where the writer may read it. A match at or above the ask check's bar
+  (`askRepeatRefuseScore`) answers `409 POSSIBLE_REPEAT` with up to five `candidates`, best match
+  first: each with its `dispatch://` reference, the first line of its answer (the chosen options
+  where the answer has no text, the heading for a decision) and when it was answered. The error
+  text names each match and says that `dispatch ask --force` creates the ask, so a `dispatch`
+  command built before this release shows them too.
+
+  `force: true` creates the ask. Its `ask.opened` event records the matches every reader of the
+  project may read as `forced.past`; the ask reads (`GET /api/v1/asks/{id}`,
+  `GET /api/v2/asks/{id}`) answer `forced` with those and the matches of another project that the
+  reader may read; and the create's `advice.suggestions.asked_past` lists the matches of the
+  ask's own project. A check that does not answer within its 2 s bound, fails, or cannot record
+  its refusal lets the ask in and says why in `advice.suggestions.near_copy_check`. A
+  `409 POSSIBLE_REPEAT` is not kept under its `Idempotency-Key`: the same request sent again is
+  checked again.
+
+  An ask a person writes in the browser is not checked, and neither is an ask block that a
+  document write adds, nor an approval request.
+
+  `near_copy_checks` records each answer of the ask check beside the issue create's (migration
+  `20261202105835_near_copy_checks_asks`). A row's `kind` is `issue` or `ask`; an ask row names
+  its `ask` and, for a project document's ask, its `artifact`; and `restricted_candidates` holds
+  the matches that not every reader of the project may read, which each near-copy-check route
+  filters to what its reader may read.
+time: 2026-12-03T04:55:00Z
+custom:
+    Issue: INFRA-7188

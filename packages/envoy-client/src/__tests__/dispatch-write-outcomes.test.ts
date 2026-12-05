@@ -29,6 +29,7 @@ import {
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
 import {
+  type AskRepeatCandidate,
   type CommentWriteResponse,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_IN_FLIGHT,
@@ -62,6 +63,31 @@ const duplicates = [
     snippet: "<mark>Shipped</mark>.",
     status: "todo",
     title: "Shipped.",
+  },
+];
+
+/** The candidates of a `409 POSSIBLE_REPEAT`, as the dispatch command's ask reads them: an
+ *  earlier answered ask and a recorded decision section. */
+const repeats: AskRepeatCandidate[] = [
+  {
+    answer: "Shipped on Friday.",
+    answered_at: "2026-12-01T10:00:00Z",
+    answered_by: "alice",
+    href: "/issues/DSP-1/asks/0a000000-0000-4000-8000-000000000001",
+    kind: "ask",
+    question: "Shipped?",
+    ref: "dispatch://DSP-1/ask/0a000000-0000-4000-8000-000000000001",
+  },
+  {
+    answer: "Ship on Fridays",
+    answered_at: "2026-11-20T09:00:00Z",
+    answered_by: "",
+    heading: "Ship on Fridays",
+    href: "/issues/DSP-3/decisions",
+    kind: "decision",
+    occurrence: 1,
+    question: "",
+    ref: "dispatch://DSP-3/artifact/decisions-md@v4",
   },
 ];
 
@@ -491,6 +517,31 @@ const KINDS: readonly Kind[] = [
           code: "POSSIBLE_DUPLICATE",
           error: "possible duplicate of DSP-9",
           candidates: duplicates,
+        },
+        409,
+        key
+      ),
+  },
+  {
+    // Dispatch keeps no copy of this refusal under its key, so an ask sent again under the key
+    // is checked again and answered afresh, never replayed.
+    name: "409 handler POSSIBLE_REPEAT fresh exact echo for the ask candidate list",
+    role: "refusal",
+    at: "attempt",
+    status: 409,
+    code: "POSSIBLE_REPEAT",
+    writer: "handler",
+    keyEcho: "exact",
+    respond: (key) =>
+      json(
+        {
+          candidates: repeats,
+          code: "POSSIBLE_REPEAT",
+          error:
+            "question likely repeats an earlier answer or decision:\n" +
+            "- dispatch://DSP-1/ask/0a000000-0000-4000-8000-000000000001 (answered 2026-12-01T10:00:00Z by alice): Shipped on Friday.\n" +
+            "- dispatch://DSP-3/artifact/decisions-md@v4 (Ship on Fridays, occurrence 1, decided 2026-11-20T09:00:00Z)\n" +
+            "Read each; if none settles your question, ask again with dispatch ask --force.",
         },
         409,
         key
@@ -1142,6 +1193,7 @@ test.each([
   kind("403 handler PROJECT_SCOPE fresh exact echo"),
   kind("400 handler CAP_EXCEEDED fresh exact echo for the typed-input fallback reply"),
   kind("409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list"),
+  kind("409 handler POSSIBLE_REPEAT fresh exact echo for the ask candidate list"),
   kind("409 handler TARGET_AMBIGUOUS fresh exact echo for docEdit candidates"),
   kind("422 KEY_REUSED exact echo"),
 ])("after a gateway page, $name settles as Dispatch's own refusal", async (answer) => {
@@ -1156,15 +1208,24 @@ test.each([
   );
 });
 
-// The named callers read these fields: the dispatch command's duplicate list and docEdit's
-// callers read `candidates`, pi-envoy's typed-input reply falls back on a `fromDispatch` refusal,
-// and AskGate's decision record reads `422 KEY_REUSED` from Dispatch as "another writer made it".
+// The named callers read these fields: the dispatch command's duplicate list, its ask's list of
+// earlier answers and docEdit's callers read `candidates`, pi-envoy's typed-input reply falls
+// back on a `fromDispatch` refusal, and AskGate's decision record reads `422 KEY_REUSED` from
+// Dispatch as "another writer made it".
 test("after a gateway page, the callers' stored refusals keep what their callers read", async () => {
   const duplicate = await drive([
     kind("502 page"),
     kind("409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list"),
   ]);
   expect((duplicate.error as DispatchServiceError).candidates).toEqual(duplicates);
+  // The ask's command prints each earlier answer from `candidates`, and a command built before
+  // it prints the refusal's own text, which names each of them and the --force step.
+  const repeat = await drive([
+    kind("502 page"),
+    kind("409 handler POSSIBLE_REPEAT fresh exact echo for the ask candidate list"),
+  ]);
+  expect((repeat.error as DispatchServiceError).candidates).toEqual(repeats);
+  expect((repeat.error as DispatchServiceError).message).toContain("dispatch ask --force");
   const ambiguous = await drive([
     kind("502 page"),
     kind("409 handler TARGET_AMBIGUOUS fresh exact echo for docEdit candidates"),

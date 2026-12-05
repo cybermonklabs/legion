@@ -1,0 +1,31 @@
+kind: Added
+body: |-
+  `dispatch ask --force` creates an ask that Dispatch refused as a likely repeat. Dispatch refuses
+  an agent session's question that likely repeats an answered ask or a recorded decision with
+  `409 POSSIBLE_REPEAT` and writes nothing. `dispatch ask` then prints
+  `Not asked: the question likely repeats an earlier answer.`, one line for each earlier answer the
+  refusal names, and
+  `Read each. If one settles your question, use it and do not ask. If none does, ask again with dispatch ask --force.`,
+  and exits 1. An answered ask's line reads
+  `- <reference> · answered <time> by <login> · answer: <first line> · question: <first line>`.
+  A recorded decision's reads
+  `- <reference of the version> · decided <time> · decision: <heading>`, with `, occurrence <k>`
+  where the heading alone would name two sections alike. Each first line prints whole. A command
+  built before this release prints the refusal's own text, which names the same answers and the
+  `--force` step.
+
+  A forced ask's result names what it went past, one `Earlier answer you asked past: …` line for
+  each, after the related-item check's form. An ask whose repeat check did not answer says so on
+  the `No near-copy check was made: …` line, as an issue's unchecked create does.
+
+  `dispatch read --issue <KEY>` ends a forced ask's `ask.opened` line with
+  `forced past <matches>`: each match is its reference, with a decision's heading after it in
+  parentheses and `#<k>` for a later section of that heading. The line ends `forced` alone where
+  the event names no match, and `forced, the repeat check did not answer` for an ask whose check
+  was not made.
+  `dispatch read --ref <ask>` prints `Forced past: <matches>`, `Forced` or
+  `Forced, the repeat check did not answer` under the ask's id; its matches include those of
+  another project that Dispatch shows the reader.
+time: 2026-12-03T04:55:00Z
+custom:
+    Issue: INFRA-7188

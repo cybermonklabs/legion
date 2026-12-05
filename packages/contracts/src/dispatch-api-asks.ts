@@ -262,6 +262,25 @@ export const AskFollowerSchema = z
   .strictObject({ session_id: z.string(), since: z.string() })
   .readonly();
 
+/** One earlier answer a forced ask went past, as its `ask.opened` names it: an answered question
+ *  ask by its own reference, or one `##` section of a recorded `decisions.md` by the reference of
+ *  the version the repeat check scored (`dispatch://KEY/artifact/<slug>@v<n>`), the section's
+ *  `heading`, and its `occurrence`: how many sections before it in that version carry the same
+ *  heading, so two sections of one heading stay two. Dispatch writes neither where it is empty:
+ *  no `occurrence` on the first such section, and no `heading` on a section whose heading is
+ *  blank. */
+const askForcedMatchSchema = z.union([
+  z.strictObject({ kind: z.literal("ask"), ref: z.string() }).readonly(),
+  z
+    .strictObject({
+      kind: z.literal("decision"),
+      ref: z.string(),
+      heading: z.string().optional(),
+      occurrence: z.number().int().nonnegative().optional(),
+    })
+    .readonly(),
+]);
+
 /** Every `ask.*` event payload is the ask row, flat, plus what the write moved in the reference
  *  graph. `restored` is true on the `ask.opened` or `ask.answered` settlement appends when an edit
  *  restores a decision block it retracted: the ask returns to the state it had, and no one answered
@@ -276,6 +295,17 @@ export const askEventPayloadFields = {
   ...referenceChangesFields,
   ...threadLoginsFields,
   restored: z.boolean().optional(),
+  /** On an `ask.opened` alone, and only when an agent session created the ask with `force` and
+   *  the repeat check either found an earlier answer or did not answer. `past` names the matches
+   *  every reader of the ask's project may read; a match of another project, or one reserved to
+   *  some readers, is on no event, and the ask read (`GET /api/v1/asks/{id}`) adds those its
+   *  reader may read. So `past` is `[]` for an ask forced past such matches alone, `[]` with
+   *  `not_made: true` for one whose check did not answer, and `forced` is absent from an ask
+   *  created without `force` or one whose check found nothing. */
+  forced: z
+    .strictObject({ past: z.array(askForcedMatchSchema), not_made: z.literal(true).optional() })
+    .readonly()
+    .optional(),
 };
 
 export const WrittenAskEventPayloadSchema = z.strictObject(askEventPayloadFields).readonly();
@@ -418,6 +448,22 @@ const inboundAskEventPayloadFields = {
   asked_of_by: askFields.asked_of_by.optional(),
   asked_of_at: askFields.asked_of_at.optional(),
   thread_logins: threadLoginsFields.thread_logins,
+  // What a forced ask went past, on its `ask.opened`. A match's `kind` stays an open string, as
+  // the ask's own does, so a kind a later server writes costs no reader the frame, and
+  // `not_made` reads as any boolean.
+  forced: z
+    .object({
+      past: z.array(
+        z.object({
+          kind: z.string(),
+          ref: z.string(),
+          heading: z.string().optional(),
+          occurrence: z.number().int().nonnegative().optional(),
+        })
+      ),
+      not_made: z.boolean().optional(),
+    })
+    .optional(),
 };
 
 export const AskEventPayloadSchema = z.intersection(

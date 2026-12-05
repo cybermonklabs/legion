@@ -1364,12 +1364,14 @@ pass R11 "dispatch read --ref <reply> quotes the part it answers"
 
 # R7: a bare dispatch:// URL in a question and in an option starts at that part and nowhere else,
 # and the target counts each written link once — the question's link is held by the ask's own row
-# and by its question part, and counts once.
+# and by its question part, and counts once. --force: a rerun on PROJECT asks again the question
+# the run before answered (with DEV_SIGNIN_LOGIN set), which Dispatch refuses from a session (409
+# POSSIBLE_REPEAT) unless it is forced.
 run "R7 ask" "an ask naming the target from its question and an option" ask --issue "$child" \
   --question "Does $named_ref close before this check ends? Recommendation: it closes with the \
 check, which reads how often one link counts." \
   --option "Close with the check: $named_ref closes when the check ends." \
-  --option "Leave it open: a reader finds an ask no check owns."
+  --option "Leave it open: a reader finds an ask no check owns." --force
 [[ "$(<"$work/out")" =~ Asked\ ([0-9a-f-]{36}) ]] ||
   fail "R7 ask" "an ask naming the target from its question and an option" \
     "no ask id in: $(<"$work/out")"

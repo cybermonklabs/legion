@@ -2301,7 +2301,7 @@
         }
       },
       "post": {
-        "description": "Open a question ask on a project document, a bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high or blocking. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the document's project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
+        "description": "Open a question ask on a project document, a bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high or blocking. Before an agent session's ask is written, a repeat check searches the document's project's answered question asks and recorded decisions, refusing a likely repeat with 409 POSSIBLE_REPEAT and its candidates unless force is true; a check that does not answer in time lets the ask in. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the document's project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
         "operationId": "postApiV2ArtifactsByIdAsks",
         "parameters": [
           {
@@ -2380,6 +2380,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AskRepeatError"
                     }
                   ]
                 }
@@ -2428,6 +2431,7 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "POSSIBLE_REPEAT": 409,
           "PROJECT_SCOPE": 403,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
@@ -10492,7 +10496,7 @@
         }
       },
       "post": {
-        "description": "Open a question ask on an issue, a bearer naming its session in actor: kind question (the default) and no other, at most 8 options with unique labels, urgency low, med (the default), high or blocking. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state, and, where the meaning search answered, other_projects: at most 2 answered question asks of other projects. 400 INVALID_ASK for a question it refuses, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 ISSUE_NOT_FOUND.",
+        "description": "Open a question ask on an issue, a bearer naming its session in actor: kind question (the default) and no other, at most 8 options with unique labels, urgency low, med (the default), high or blocking. Before an agent session's ask is written, a repeat check searches answered question asks (of the project, the issue and its parent) and recorded decisions, refusing a likely repeat with 409 POSSIBLE_REPEAT and its candidates unless force is true; a check that does not answer in time lets the ask in. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state, and, where the meaning search answered, other_projects: at most 2 answered question asks of other projects. 400 INVALID_ASK for a question it refuses, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 ISSUE_NOT_FOUND.",
         "operationId": "postApiV2IssuesByKeyAsks",
         "parameters": [
           {
@@ -10571,6 +10575,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AskRepeatError"
                     }
                   ]
                 }
@@ -10618,6 +10625,7 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "POSSIBLE_REPEAT": 409,
           "PROJECT_SCOPE": 403,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
@@ -17687,7 +17695,7 @@
     },
     "/api/v2/near-copy-checks/{id}": {
       "get": {
-        "description": "One near-copy gate answer by id: the row GET /api/v2/projects/{key}/near-copy-checks lists, with spec, the spec as sent, on a refused row alone (absent on every other, whose issue holds it; empty for a refused create that sent none). 404 NEAR_COPY_CHECK_NOT_FOUND for an id no answer has, a value that is no uuid among them.",
+        "description": "One near-copy gate answer by id (an issue create's or an agent session's ask create's): the row GET /api/v2/projects/{key}/near-copy-checks lists (restricted_candidates filtered to what the reader may read by project and by the item rule), with spec, the spec as sent, on a refused issue row alone (absent on every other row, every ask row included; empty for a refused issue create that sent none). 404 NEAR_COPY_CHECK_NOT_FOUND for an id no answer has, a value that is no uuid among them.",
         "operationId": "getApiV2NearCopyChecksById",
         "parameters": [
           {
@@ -20399,7 +20407,7 @@
     },
     "/api/v2/projects/{key}/near-copy-checks": {
       "get": {
-        "description": "List a project's near-copy gate answers, one row for a create the gate answered (an external create runs no gate and has none, and a written create whose row could not be written has none), recorded when the create was refused or once it was written, oldest first: those within from and to on created_at, RFC3339, from inclusive and to exclusive (400 INVALID_QUERY when from is not before to). A row written in its create's transaction holds that transaction's start as created_at and is seen only once it commits, so a window should end some time before now. A row is {id, created_at, project, actor_kind, actor_id, outcome, reason, force, title, spec_sha256, parent, issue, candidates, refuse_score, nudge_score, build_commit, read_ms, read_stage}, with no spec: GET /api/v2/near-copy-checks/{id} reads one row with it. outcome is refused (nothing was written; an issue create the gate refused has this row, written before the answer), forced, nudged, passed or not_made, and reason bound, failed or unrecorded for not_made and null otherwise; candidates are the issues the gate read at or above nudge_score, at most 5, best first; read_ms is how long the create waited on the gate's read, in milliseconds, and read_stage the step that read ended in (connect, terms, keys or score), both null on a row written before they were recorded. limit 1 to 1000 (default 1000) and offset. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "description": "List a project's near-copy gate answers, one row for an issue create (kind issue; an external create runs no gate and has none) or an agent session's ask create (kind ask; a person's ask runs no gate and has none) the gate answered (a written create whose row could not be written has none), recorded when the create was refused or once it was written, oldest first: those within from and to on created_at, RFC3339, from inclusive and to exclusive (400 INVALID_QUERY when from is not before to). A row written in its create's transaction holds that transaction's start as created_at and is seen only once it commits, so a window should end some time before now. A row is {id, created_at, project, kind, actor_kind, actor_id, outcome, reason, force, title, spec_sha256, parent, issue, ask, artifact, candidates, restricted_candidates, refuse_score, nudge_score, build_commit, read_ms, read_stage}, with no spec: GET /api/v2/near-copy-checks/{id} reads one row with it. outcome is refused (nothing was written; an issue or ask create the gate refused has this row, written before the answer), forced, nudged (issue creates only), passed or not_made, and reason bound, failed or unrecorded for not_made and null otherwise; candidates are the unrestricted matches the gate read at or above nudge_score (or refuse_score for asks), at most 5, best first; restricted_candidates are matches of another project or reserved to some readers within the project, filtered to what the reader may read by project and by the item rule; read_ms is how long the create waited on the gate's read, in milliseconds, and read_stage the step that read ended in (connect, terms, keys, score or decisions), both null on a row written before they were recorded. limit 1 to 1000 (default 1000) and offset. 404 PROJECT_NOT_FOUND for a project that does not exist.",
         "operationId": "getApiV2ProjectsByKeyNearCopyChecks",
         "parameters": [
           {
@@ -25659,6 +25667,78 @@
         ],
         "type": "object"
       },
+      "AskRepeatCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "answered_at": {
+            "type": "string"
+          },
+          "answered_by": {
+            "type": "string"
+          },
+          "heading": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ask",
+              "decision"
+            ],
+            "type": "string"
+          },
+          "occurrence": {
+            "type": "integer"
+          },
+          "question": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref",
+          "href",
+          "question",
+          "answer",
+          "answered_at",
+          "answered_by"
+        ],
+        "type": "object"
+      },
+      "AskRepeatError": {
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/AskRepeatCandidate"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidates",
+          "code",
+          "error"
+        ],
+        "type": "object"
+      },
       "AskResolution": {
         "additionalProperties": false,
         "properties": {
@@ -25905,6 +25985,9 @@
               "null",
               "string"
             ]
+          },
+          "forced": {
+            "$ref": "#/components/schemas/ForcedAsk"
           },
           "id": {
             "type": "string"
@@ -29004,6 +29087,9 @@
                 "type": "null"
               }
             ]
+          },
+          "force": {
+            "type": "boolean"
           },
           "kind": {
             "type": "string"
@@ -32472,6 +32558,53 @@
           "variant",
           "set_model_steps",
           "fixes"
+        ],
+        "type": "object"
+      },
+      "ForcedAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "not_made": {
+            "type": "boolean"
+          },
+          "past": {
+            "items": {
+              "$ref": "#/components/schemas/ForcedMatch"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "past"
+        ],
+        "type": "object"
+      },
+      "ForcedMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "heading": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ask",
+              "decision"
+            ],
+            "type": "string"
+          },
+          "occurrence": {
+            "type": "integer"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref"
         ],
         "type": "object"
       },
@@ -37634,6 +37767,18 @@
           "actor_kind": {
             "type": "string"
           },
+          "artifact": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ask": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "build_commit": {
             "type": [
               "null",
@@ -37664,6 +37809,13 @@
               "null",
               "string"
             ]
+          },
+          "kind": {
+            "enum": [
+              "issue",
+              "ask"
+            ],
+            "type": "string"
           },
           "nudge_score": {
             "format": "double",
@@ -37700,6 +37852,7 @@
               "terms",
               "keys",
               "score",
+              "decisions",
               null
             ],
             "type": [
@@ -37723,6 +37876,15 @@
             "format": "double",
             "type": "number"
           },
+          "restricted_candidates": {
+            "items": {
+              "$ref": "#/components/schemas/NearCopyCheckCandidate"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "spec": {
             "type": "string"
           },
@@ -37737,6 +37899,7 @@
           "id",
           "created_at",
           "project",
+          "kind",
           "actor_kind",
           "actor_id",
           "outcome",
@@ -37746,7 +37909,10 @@
           "spec_sha256",
           "parent",
           "issue",
+          "ask",
+          "artifact",
           "candidates",
+          "restricted_candidates",
           "refuse_score",
           "nudge_score",
           "build_commit",
@@ -37759,6 +37925,20 @@
         "additionalProperties": false,
         "properties": {
           "key": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "issue",
+              "ask",
+              "decision"
+            ],
+            "type": "string"
+          },
+          "occurrence": {
+            "type": "integer"
+          },
+          "project": {
             "type": "string"
           },
           "score": {
@@ -43584,6 +43764,12 @@
       "Suggestions": {
         "additionalProperties": false,
         "properties": {
+          "asked_past": {
+            "items": {
+              "$ref": "#/components/schemas/AskRepeatCandidate"
+            },
+            "type": "array"
+          },
           "likely_duplicate": {
             "$ref": "#/components/schemas/DuplicateCandidate"
           },
@@ -44461,6 +44647,7 @@
       "PLAN_OTHER_ISSUE": 409,
       "POSITION_INVALID": 400,
       "POSSIBLE_DUPLICATE": 409,
+      "POSSIBLE_REPEAT": 409,
       "POST_DELETED": 409,
       "PRECONDITION_FAILED": 409,
       "PRIORITY_CHANGED": 409,

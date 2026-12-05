@@ -442,6 +442,50 @@ describe("renderInbound dispatch events", () => {
     expect(decoded.envoy.reply_with).toBeUndefined();
   });
 
+  // An agent session that asks with `force` past the repeat check has `forced` on its
+  // `ask.opened`: what the ask went past, in one of three states. The card of an opening shows
+  // the question, its options and where it is anchored, and nothing of that record, which
+  // `dispatch read` shows: a session that follows the issue reads the opening it always read.
+  test("an ask.opened carrying forced is delivered as an ordinary one", () => {
+    const { envelope: _sent, ...ordinary } = renderInbound(
+      dispatchEvent("ask.opened", openAsk),
+      reader
+    );
+    const card = decode(ordinary.content) as { envoy: { dispatch: Record<string, unknown> } };
+    expect(card.envoy.dispatch).toEqual({
+      owner: "DSP-1",
+      type: "ask.opened",
+      actor: { kind: "session", id: "session-1" },
+      ask: "dispatch://DSP-1/ask/ask-1",
+      question: apiQuestion,
+      options: ["JSON API", "MCP API"],
+      quote: apiQuestion,
+    });
+
+    for (const forced of [
+      {
+        past: [
+          { kind: "ask", ref: "dispatch://DSP-1/ask/ask-0" },
+          {
+            kind: "decision",
+            ref: "dispatch://DSP-1/artifact/decisions-md@v3",
+            heading: "One public API",
+            occurrence: 1,
+          },
+        ],
+      },
+      { past: [] },
+      { past: [], not_made: true },
+    ]) {
+      const { envelope: _forcedFrame, ...delivered } = renderInbound(
+        dispatchEvent("ask.opened", { ...openAsk, forced }),
+        reader
+      );
+      expect(delivered, JSON.stringify(forced)).toEqual(ordinary);
+      expect(delivered.content).not.toContain("forced");
+    }
+  });
+
   test("renders a targeted Dispatch message with its reply path", () => {
     const rendered = renderInbound(
       JSON.stringify(

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -19,7 +20,10 @@ func TestReplyRacingAnAnswerLandsOnOneSideOfTheTransition(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "TEST", "Reply race", "A spec")
 
 	for round := range 24 {
-		askID := openAskAs(t, handler, issue.Key, "s1", "Ship it?")
+		// Each round answers its ask, so the next one numbers its question: Dispatch refuses a
+		// session's question that an answered ask of the project holds (409 POSSIBLE_REPEAT), and a
+		// question of three words or fewer only where each word, the number among them, is the same.
+		askID := openAskAs(t, handler, issue.Key, "s1", fmt.Sprintf("Ship it, round %d?", round))
 
 		var wait sync.WaitGroup
 		start := make(chan struct{})

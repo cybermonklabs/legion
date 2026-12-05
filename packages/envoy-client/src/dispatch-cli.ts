@@ -934,8 +934,9 @@ export async function runDispatchCli(
     }
     entry = { tool, details: result.details };
     // A write Dispatch refused did nothing, and `skill://dispatch` promises exit 1 for a
-    // refusal: a create the near-copy gate stopped exits 1, so a caller that reads the status
-    // is never told an issue was filed. Its text is the same either way.
+    // refusal: a create the near-copy gate stopped, and an ask the repeat check stopped, exit 1,
+    // so a caller that reads the status is never told an issue was filed or a question asked.
+    // Its text is the same either way.
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
     // A 409 PARENT_STATUS_CONFLICT names each issue that holds the rule and what the refused

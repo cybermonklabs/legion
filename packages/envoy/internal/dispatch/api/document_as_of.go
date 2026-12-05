@@ -29,25 +29,37 @@ const versionAtTheCutStatement = `
 		from artifact_versions v where v.artifact_id = $1
 		order by v.number desc limit 1`
 
-// blockIndexAtTheCutStatement reads what the block index recorded of the blocks of document $1's
-// newest version at the cut, N, which the artifact_versions shadow gives: each block id with the
-// text of the latest row of document_block_texts at or before N, the text recorded at the version
-// in which the text of the block last changed at N. A version writes a row where it changes the
-// text of a block, and a row with no text where it deletes the block (refs.PlanBlocks): such a
-// block is not read. The statement reads the rows only where document_indexed_versions holds N: no
-// record holds the blocks of a version that no block-aware build indexed (migration 0121). The
-// read of the results at a cut takes no check's version or digest from it (checkBlocksAtTheCut).
-const blockIndexAtTheCutStatement = `
+// blockIndexTextsAt is the select of what the block index recorded of the blocks of document
+// artifact's version number, each an SQL expression of the statement that holds it: each block id
+// with the text of the latest row of document_block_texts at or before that version, the text
+// recorded at the version in which the text of the block last changed by then. A version writes a
+// row where it changes the text of a block, and a row with no text where it deletes the block
+// (refs.PlanBlocks): such a block is not read. It reads the rows only where
+// document_indexed_versions holds that version: no record holds the blocks of a version that no
+// block-aware build indexed (migration 0121). A read at a cut reads it for the newest version then
+// (blockIndexAtTheCutStatement), and the ask repeat check for the latest stored version of each
+// decisions.md it reads (askRepeatDecisionBlockTextsQuery).
+func blockIndexTextsAt(artifact, number string) string {
+	return `
 		select t.block_id, t.text
-		from (select max(v.number) as number from artifact_versions v where v.artifact_id = $1) n
-		cross join lateral (
+		from (
 			select distinct on (b.block_id) b.block_id, b.text
 			from document_block_texts b
-			where b.artifact_id = $1 and b.version <= n.number
+			where b.artifact_id = ` + artifact + ` and b.version <= ` + number + `
 			order by b.block_id, b.version desc
 		) t
 		where t.text is not null
-		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = n.number)`
+		  and exists (select 1 from document_indexed_versions i where i.artifact_id = ` + artifact + ` and i.version = ` + number + `)`
+}
+
+// blockIndexAtTheCutStatement reads what the block index recorded of the blocks of document $1's
+// newest version at the cut, which the artifact_versions shadow gives (blockIndexTextsAt). The read
+// of the results at a cut takes no check's version or digest from it (checkBlocksAtTheCut).
+var blockIndexAtTheCutStatement = `
+		select r.block_id, r.text
+		from (select max(v.number) as number from artifact_versions v where v.artifact_id = $1) n
+		cross join lateral (` + blockIndexTextsAt("$1", "n.number") + `
+		) r`
 
 // versionAtTheCut reads document artifactID's newest version at the cut ctx carries: its markdown
 // ("" for a document with no version then) and the document token stored with it (nil for none).
@@ -139,29 +151,18 @@ func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) 
 // The markdown of a version names the id of a typed block only, and its parse made a new id for
 // each other block. So an untyped block takes the recorded id of its text where exactly one
 // recorded id that no typed block of the version holds, and exactly one untyped block of the
-// version, have that text. The answer leaves out the id of each other untyped block (reason E):
-// no record tells which of two blocks of one text had which id. The answer also leaves out what
-// the version does not record (decision 5): the token, the embedding state and the anchored counts
-// of each block, and the ids of the rows and the cells of each table, which the block index does
-// not record. Each id and token that the answer leaves out is also cleared, so that no id or token
-// of the parse reaches a reader.
+// version, have that text (establishedBlockIDs). The answer leaves out the id of each other untyped
+// block (reason E): no record tells which of two blocks of one text had which id. The answer also
+// leaves out what the version does not record (decision 5): the token, the embedding state and the
+// anchored counts of each block, and the ids of the rows and the cells of each table, which the
+// block index does not record. Each id and token that the answer leaves out is also cleared, so
+// that no id or token of the parse reaches a reader.
 func blocksAtTheCut(ctx context.Context, markdown string, blocks []model.ArtifactBlock, recorded map[string]string, place string) {
 	if len(blocks) == 0 {
 		return
 	}
 	leaveOut(ctx, place+"/*/token", place+"/*/embedding", place+"/*/references")
-	untyped := make(map[string]int, len(blocks))
-	for index := range blocks {
-		if pmdoc.IsTypedBlock(blocks[index].Type) {
-			delete(recorded, blocks[index].ID)
-			continue
-		}
-		untyped[markdown[blocks[index].From:blocks[index].To]]++
-	}
-	holders := make(map[string][]string, len(recorded))
-	for id, text := range recorded {
-		holders[text] = append(holders[text], id)
-	}
+	ids := establishedBlockIDs(markdown, blocks, recorded)
 	at := elementsOf(place)
 	for index := range blocks {
 		block := &blocks[index]
@@ -172,14 +173,51 @@ func blocksAtTheCut(ctx context.Context, markdown string, blocks []model.Artifac
 		if pmdoc.IsTypedBlock(block.Type) {
 			continue
 		}
-		text := markdown[block.From:block.To]
-		if ids := holders[text]; len(ids) == 1 && untyped[text] == 1 {
-			block.ID = ids[0]
+		if ids[index] != "" {
+			block.ID = ids[index]
 			continue
 		}
 		block.ID = ""
 		leaveOut(ctx, at(index)+"/id")
 	}
+}
+
+// establishedBlockIDs is the id of each of blocks, the blocks of markdown, a rendering of a version,
+// as the block index's record of that version establishes it (recorded, the text of each block id
+// it recorded, blockIndexTextsAt), by index: a typed block's own id, which its markdown names, and
+// for an untyped block, whose id the parse made anew, the recorded id of its text where exactly
+// one recorded id that no typed block of the version holds, and exactly one untyped block of the
+// version, have that text; "" for every other untyped block. A read at a cut answers the blocks so
+// (blocksAtTheCut), and the ask repeat check checks each block's visibility by it
+// (askRepeatDecisionSections).
+func establishedBlockIDs(markdown string, blocks []model.ArtifactBlock, recorded map[string]string) []string {
+	ids := make([]string, len(blocks))
+	typed := map[string]bool{}
+	untyped := make(map[string]int, len(blocks))
+	for index, block := range blocks {
+		if pmdoc.IsTypedBlock(block.Type) {
+			ids[index] = block.ID
+			typed[block.ID] = true
+			continue
+		}
+		untyped[markdown[block.From:block.To]]++
+	}
+	holders := make(map[string][]string, len(recorded))
+	for id, text := range recorded {
+		if !typed[id] {
+			holders[text] = append(holders[text], id)
+		}
+	}
+	for index, block := range blocks {
+		if pmdoc.IsTypedBlock(block.Type) {
+			continue
+		}
+		text := markdown[block.From:block.To]
+		if held := holders[text]; len(held) == 1 && untyped[text] == 1 {
+			ids[index] = held[0]
+		}
+	}
+	return ids
 }
 
 // tableAtTheCut clears the ids of the rows and the cells of table, the table of the block at place,

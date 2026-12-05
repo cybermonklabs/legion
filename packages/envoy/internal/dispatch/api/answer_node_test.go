@@ -40,7 +40,9 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 		answerAskForChange(t, handler, answered.ID, "alice", "Hold", &firstAt)
 		requireTheAnswerOnTheNode(t, database, "a change of the answer", answered.ID, "ask.answered")
 
-		resolved := createChangeableAsk(t, handler, issue.Key)
+		// Each ask after the first is worded apart from the ones answered before it: Dispatch refuses
+		// a session's question that an answered ask of the project holds (409 POSSIBLE_REPEAT).
+		resolved := createChangeableAskWith(t, handler, issue.Key, "Should we ship, or resolve it?")
 		if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve", map[string]any{
 			"kind": "resolved", "reason": "Settled in the thread.", "actor": sessionActor(),
 		}); response.Code != http.StatusOK {
@@ -48,7 +50,7 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 		}
 		requireTheAnswerOnTheNode(t, database, "the resolve route", resolved.ID, "ask.resolved")
 
-		declined := createChangeableAsk(t, handler, issue.Key)
+		declined := createChangeableAskWith(t, handler, issue.Key, "Should we ship, or decline it?")
 		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+declined.ID+"/decline",
 			map[string]any{"note": "Not mine to answer."}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("decline the ask: status=%d body=%s", response.Code, response.Body.String())
@@ -65,7 +67,7 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 			}
 			return decodeBody[model.Ask](t, response)
 		}
-		answeredV2 := createChangeableAsk(t, handler, issue.Key)
+		answeredV2 := createChangeableAskWith(t, handler, issue.Key, "Should we ship by the state route?")
 		firstV2 := state("PUT /api/v2/asks/{id}/state answered", answeredV2.ID,
 			map[string]any{"state": "answered", "selected": []string{"Ship"}, "expected_edited_at": nil})
 		requireTheAnswerOnTheNode(t, database, "PUT /api/v2/asks/{id}/state answered", answeredV2.ID, "ask.answered")
@@ -77,14 +79,14 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 			"expected_answer_at": timestampValue(firstV2.Answer.At),
 		})
 		requireTheAnswerOnTheNode(t, database, "PUT /api/v2/asks/{id}/state answered, a change", answeredV2.ID, "ask.answered")
-		resolvedV2 := createChangeableAsk(t, handler, issue.Key)
+		resolvedV2 := createChangeableAskWith(t, handler, issue.Key, "Should we ship, or resolve it by its state?")
 		state("PUT /api/v2/asks/{id}/state resolved", resolvedV2.ID, map[string]any{"state": "resolved", "reason": "Settled in the thread."})
 		requireTheAnswerOnTheNode(t, database, "PUT /api/v2/asks/{id}/state resolved", resolvedV2.ID, "ask.resolved")
-		declinedV2 := createChangeableAsk(t, handler, issue.Key)
+		declinedV2 := createChangeableAskWith(t, handler, issue.Key, "Should we ship, or decline it by its state?")
 		state("PUT /api/v2/asks/{id}/state declined", declinedV2.ID, map[string]any{"state": "declined", "reason": "Not mine to answer."})
 		requireTheAnswerOnTheNode(t, database, "PUT /api/v2/asks/{id}/state declined", declinedV2.ID, "ask.resolved")
 
-		withdrawn := createChangeableAsk(t, handler, issue.Key)
+		withdrawn := createChangeableAskWith(t, handler, issue.Key, "Should we ship before the issue closes?")
 		closeIssue(t, handler, issue.Key)
 		requireTheAnswerOnTheNode(t, database, "an issue's close", withdrawn.ID, "ask.resolved")
 		if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,

@@ -14,6 +14,55 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+// locateAnchorArtifact validates input's form and loads the document artifact it names on owner,
+// through q (the pool for a pre-check read, or tx under the owner's lock).
+func (s *server) locateAnchorArtifact(ctx context.Context, q queryer, owner owner, input *model.AnchorInput) (model.Artifact, error) {
+	artifactRef := strings.TrimSpace(input.Artifact)
+	if artifactRef == "" {
+		return model.Artifact{}, errorf(apicode.InvalidAnchor, "anchor artifact is required")
+	}
+	quotePath := input.Quote != nil && input.MarkID == nil
+	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil
+	if !quotePath && !markPath {
+		return model.Artifact{}, errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
+	}
+	if input.Quote != nil && *input.Quote == "" {
+		return model.Artifact{}, errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
+	}
+	if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
+		return model.Artifact{}, errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
+	}
+	artifact, err := s.loadAnchorArtifact(ctx, q, owner, artifactRef)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if artifact.Kind != "doc" {
+		return model.Artifact{}, errorf(apicode.NotDocument, "anchors require a document artifact")
+	}
+	return artifact, nil
+}
+
+// locateAnchor is the read half split out of resolveAnchor: it finds the anchor's document and
+// checks that its quote or mark resolves, refusing with the same codes resolveAnchor answers
+// (404 TARGET_NOT_FOUND, 409 TARGET_AMBIGUOUS, 409 ANCHOR_MISSING and the input refusals) while
+// placing no mark, taking no lock and writing no version. openAsk runs it before the repeat check
+// so an anchor refusal stays ahead of 409 POSSIBLE_REPEAT.
+func (s *server) locateAnchor(ctx context.Context, q queryer, owner owner, input *model.AnchorInput, kind docs.MarkKind) error {
+	if input == nil {
+		return nil
+	}
+	artifact, err := s.locateAnchorArtifact(ctx, q, owner, input)
+	if err != nil {
+		return err
+	}
+	if input.Quote != nil {
+		_, err = s.deps.Docs.LocateQuote(ctx, artifact.ID, *input.Quote, input.Occurrence)
+		return err
+	}
+	_, err = s.deps.Docs.VerifyMark(ctx, artifact.ID, kind, *input.MarkID)
+	return err
+}
+
 // resolveAnchor returns the anchor, its document's name, and the version the anchor snapshot
 // wrote (nil when the live document already matched the newest version). The result carries
 // what that write moved in the reference graph, which the caller names on its event.
@@ -21,27 +70,9 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	if input == nil {
 		return nil, "", nil, nil
 	}
-	artifactRef := strings.TrimSpace(input.Artifact)
-	if artifactRef == "" {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor artifact is required")
-	}
-	quotePath := input.Quote != nil && input.MarkID == nil
-	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil
-	if !quotePath && !markPath {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
-	}
-	if input.Quote != nil && *input.Quote == "" {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
-	}
-	if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
-	}
-	artifact, err := s.loadAnchorArtifact(ctx, tx, owner, artifactRef)
+	artifact, err := s.locateAnchorArtifact(ctx, tx, owner, input)
 	if err != nil {
 		return nil, "", nil, err
-	}
-	if artifact.Kind != "doc" {
-		return nil, "", nil, errorf(apicode.NotDocument, "anchors require a document artifact")
 	}
 
 	anchor := model.Anchor{ArtifactID: artifact.ID}
@@ -94,12 +125,12 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	return &anchor, artifact.Name, nil, nil
 }
 
-// loadAnchorArtifact reads the document an anchor targets, which must be one of owner's. The caller
-// holds owner's lock; the read takes no row lock, since nothing deletes an artifact or changes its
-// key, and the only update an artifact row takes, its event sequence, moves nothing read here.
-func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
+// loadAnchorArtifact reads the document an anchor targets, which must be one of owner's. The read
+// takes no row lock, since nothing deletes an artifact or changes its key, and the only update an
+// artifact row takes, its event sequence, moves nothing read here.
+func (s *server) loadAnchorArtifact(ctx context.Context, q queryer, owner owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
-		return docs.ScanArtifact(tx.QueryRow(ctx, `
+		return docs.ScanArtifact(q.QueryRow(ctx, `
 			select `+docs.ArtifactColumns+`
 			from artifacts
 			where issue_key = $1 and (id::text = $2 or slug = $2)
@@ -108,7 +139,7 @@ func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 	if owner.ArtifactID == nil {
 		return model.Artifact{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	artifact, err := docs.ScanArtifact(tx.QueryRow(ctx, `
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts
 		where id = $1 and issue_key is null

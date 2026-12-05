@@ -684,3 +684,73 @@ test("the byline of an edited comment's event is marked edited, and a standing o
   expect(byline(comment("comment.created", {}))).toBe("");
   expect(byline(comment("comment.created", { ...edited, ...deleted }))).toBe("");
 });
+
+// An agent session that asks with `force` past the repeat check has `forced` on its `ask.opened`:
+// what the ask went past, in one of three states. The feed draws an opening's question, its
+// options and when it was opened, and no part of that record.
+test("an ask.opened carrying forced reads as an ordinary one", async () => {
+  const opened: Extract<DispatchEvent, { type: "ask.opened" }> = {
+    actor: { id: "session-1", kind: "session" },
+    created_at: "2026-12-02T09:00:00Z",
+    id: 3,
+    issue_key: "CORE-1",
+    notify: true,
+    payload: {
+      anchor: null,
+      artifact_id: null,
+      asked_of: null,
+      asked_of_at: null,
+      asked_of_by: null,
+      block_id: null,
+      answer: null,
+      author: { id: "session-1", kind: "session" },
+      created_at: "2026-12-02T09:00:00Z",
+      edited_at: null,
+      id: "ask-3",
+      issue_key: "CORE-1",
+      kind: "question",
+      multiple: false,
+      opened_event_id: 3,
+      options: [{ label: "Publish" }, { label: "Hold" }],
+      question: "Publish [the plan](https://example.test/plan)?",
+      state: "open",
+      urgency: "med",
+    },
+    seq: 3,
+    type: "ask.opened",
+  };
+  const states: NonNullable<(typeof opened)["payload"]["forced"]>[] = [
+    {
+      past: [
+        { kind: "ask", ref: "dispatch://CORE-1/ask/ask-1" },
+        {
+          heading: "Publish on Fridays",
+          kind: "decision",
+          occurrence: 1,
+          ref: "dispatch://CORE-1/artifact/decisions-md@v3",
+        },
+      ],
+    },
+    { past: [] },
+    { not_made: true, past: [] },
+  ];
+  /** The words the feed draws for `event`, once its question is rendered. */
+  const drawn = async (event: DispatchEvent): Promise<string> => {
+    const view = render(<EventBody event={event} />);
+    try {
+      await waitFor(() => expect(view.container.textContent).toContain("Publish the plan?"));
+      return view.container.textContent ?? "";
+    } finally {
+      view.unmount();
+    }
+  };
+
+  const ordinary = await drawn(opened);
+  expect(ordinary).toStartWith("Ask opened:Publish the plan?");
+  expect(ordinary).toContain("Publish");
+  expect(ordinary).toContain("Hold");
+  for (const forced of states) {
+    const words = await drawn({ ...opened, payload: { ...opened.payload, forced } });
+    expect(words, JSON.stringify(forced)).toBe(ordinary);
+  }
+});

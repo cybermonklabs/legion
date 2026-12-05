@@ -409,7 +409,7 @@ func TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails(t *testing.T) {
 		targetSpec := ""
 		target := createAdviceIssue(t, handler, "ADVFAIL", "Pick a transport for the notifications service", &targetSpec)
 		response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target.Key+"/asks", map[string]any{
-			"question": "Should the billing service public API use REST or GraphQL?", "actor": askActor,
+			"question": "Should the billing service public API use REST or GraphQL?", "actor": askActor, "force": true,
 		})
 		if response.Code != http.StatusCreated {
 			t.Fatalf("open ask with failed write-advice: status=%d body=%s", response.Code, response.Body.String())

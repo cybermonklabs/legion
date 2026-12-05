@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/decisiondoc"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -42,20 +43,6 @@ import (
 // /api/v2/block-links already serve, and each block's own changed version through
 // refs.BlockChanges: this view writes no query for a link the block graph already answers.
 
-const (
-	// decisionsDocumentName is the document an issue's decisions live in; the slug its
-	// reference names (`dispatch://KEY/artifact/decisions-md`) is its role's,
-	// model.RoleDocumentSlugs[model.ArtifactRoleDecisions]. The view reads the slug first and
-	// falls back to the filename, as every document reference resolves.
-	decisionsDocumentName = "decisions.md"
-	// replacedHeading is the section that holds replaced decisions; its own `###` sections are
-	// the replaced ones, and it is no decision itself.
-	replacedHeading = "Replaced"
-	// unsurePrefix opens the paragraph that marks a decision unsure and says what would change
-	// the agent's mind.
-	unsurePrefix = "Unsure:"
-)
-
 // issueDecisions is GET /api/v1/issues/{key}/decisions: the issue's decisions document, the open
 // questions its spec still holds, and each decision of that document in document order. document
 // is null, with no decisions, when the issue has no decisions.md.
@@ -63,21 +50,6 @@ type issueDecisions struct {
 	Document      *string          `json:"document"`
 	OpenQuestions []issueAskRow    `json:"open_questions"`
 	Decisions     []model.Decision `json:"decisions"`
-}
-
-// decisionSection is one decision as the document's own blocks give it, before the links, asks and
-// keeps that complete it are read. start is where its heading block starts in the document's
-// canonical markdown, and end the furthest end of its blocks there, an empty paragraph's included,
-// which ends where it starts.
-type decisionSection struct {
-	headingBlock string
-	heading      string
-	level        int
-	replaced     bool
-	unsure       bool
-	blockIDs     []string
-	start        int
-	end          int
 }
 
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
@@ -164,14 +136,14 @@ func (s *server) issueSpecDocument(ctx context.Context, key string) (model.Artif
 // names, else the one whose filename it is, as every document reference resolves.
 func (s *server) issueDecisionsDocument(ctx context.Context, key string) (model.Artifact, bool, error) {
 	target := artifactTarget{IssueKey: &key}
-	document, err := s.loadArtifactByRefKey(ctx, s.deps.Store.Pool, target.refPrefix()+"/"+model.RoleDocumentSlugs[model.ArtifactRoleDecisions])
+	document, err := s.loadArtifactByRefKey(ctx, s.deps.Store.Pool, target.refPrefix()+"/"+decisiondoc.RoleSlug())
 	if err == nil {
 		return document, true, nil
 	}
 	if !isArtifactNotFound(err) {
 		return model.Artifact{}, false, err
 	}
-	document, err = s.loadArtifactByDocumentReference(ctx, s.deps.Store.Pool, target, decisionsDocumentName)
+	document, err = s.loadArtifactByDocumentReference(ctx, s.deps.Store.Pool, target, decisiondoc.DocumentName)
 	if err != nil {
 		if artifactMissing(err) {
 			return model.Artifact{}, false, nil
@@ -277,7 +249,7 @@ func (s *server) specOpenQuestions(
 func (s *server) readDecisions(
 	ctx context.Context, who model.Actor, document model.Artifact, reference, specID string, reader *displayTreeReader, mark bool,
 ) ([]model.Decision, error) {
-	markdown, sections, err := s.decisionSections(ctx, document.ID)
+	markdown, blocks, sections, err := s.decisionSections(ctx, document.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -304,19 +276,21 @@ func (s *server) readDecisions(
 	// (markStaleLinks), or one that waits for review under a keep (markKeptAcrossRenderers).
 	markable := false
 	for _, section := range sections {
+		headingBlock := blocks[section.FirstBlock].ID
 		decision := model.Decision{
-			BlockID:  section.headingBlock,
-			Heading:  section.heading,
-			Ref:      refs.BlockRef(reference, section.headingBlock),
-			Text:     sliceMarkdown(markdown, section.start, section.end),
+			BlockID:  headingBlock,
+			Heading:  section.Heading,
+			Ref:      refs.BlockRef(reference, headingBlock),
+			Text:     decisiondoc.SliceMarkdown(markdown, section.Start, section.End),
 			Kind:     "agent",
-			Unsure:   section.unsure,
-			Replaced: section.replaced,
+			Unsure:   section.Unsure,
+			Replaced: section.Replaced,
 			Asks:     []string{},
 			Links:    []model.DecisionLink{},
 		}
-		held := make(map[string]bool, len(section.blockIDs))
-		for _, blockID := range section.blockIDs {
+		held := make(map[string]bool, section.AfterBlock-section.FirstBlock)
+		for _, block := range blocks[section.FirstBlock:section.AfterBlock] {
+			blockID := block.ID
 			held[blockID] = true
 			if change, ok := changes[blockID]; ok && change.Version > decision.ChangedVersion {
 				at := change.At
@@ -338,7 +312,7 @@ func (s *server) readDecisions(
 		if len(decision.Asks) > 0 {
 			decision.Kind = "person"
 		}
-		if keep, ok := keeps[section.headingBlock]; ok {
+		if keep, ok := keeps[headingBlock]; ok {
 			decision.Kept = &keep
 		}
 		decision.TextSHA256 = decisionTextSum(decision.Text)
@@ -364,9 +338,9 @@ func (s *server) readDecisions(
 	}
 	keys := make([]sectionKey, len(sections))
 	for i, section := range sections {
-		key, found := keyAt[section.start]
+		key, found := keyAt[section.Start]
 		if !found {
-			key = sectionKey{heading: section.heading, occurrence: noCut}
+			key = sectionKey{heading: section.Heading, occurrence: noCut}
 		}
 		keys[i] = key
 	}
@@ -593,95 +567,14 @@ func decisionTextSum(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// decisionSections cuts the decisions document into its sections: each `##` heading outside
-// `## Replaced`, and each `###` heading under it, with every block after the heading up to the
-// next heading of its level or higher.
-func (s *server) decisionSections(ctx context.Context, artifactID string) (string, []decisionSection, error) {
+// decisionSections cuts the live document's canonical markdown and blocks into sections.
+func (s *server) decisionSections(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, []decisiondoc.Section, error) {
 	markdown, blocks, err := s.deps.Docs.TextWithBlocks(ctx, artifactID)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	sort.SliceStable(blocks, func(a, b int) bool { return blocks[a].From < blocks[b].From })
-	var sections []decisionSection
-	var current *decisionSection
-	inReplaced := false
-	for _, block := range blocks {
-		level, title := headingOf(markdown, block)
-		if level > 0 {
-			if current != nil && level <= current.level {
-				sections = append(sections, *current)
-				current = nil
-			}
-			if level <= 2 {
-				inReplaced = level == 2 && title == replacedHeading
-			}
-			if current == nil {
-				if !isDecisionHeading(level, inReplaced) {
-					continue
-				}
-				current = &decisionSection{
-					headingBlock: block.ID,
-					heading:      title,
-					level:        level,
-					replaced:     inReplaced,
-					blockIDs:     []string{block.ID},
-					start:        block.From,
-					end:          block.To,
-				}
-				continue
-			}
-		}
-		if current == nil {
-			continue
-		}
-		current.blockIDs = append(current.blockIDs, block.ID)
-		if block.To > current.end {
-			current.end = block.To
-		}
-		if block.Type == "paragraph" &&
-			strings.HasPrefix(strings.TrimSpace(sliceMarkdown(markdown, block.From, block.To)), unsurePrefix) {
-			current.unsure = true
-		}
-	}
-	if current != nil {
-		sections = append(sections, *current)
-	}
-	return markdown, sections, nil
-}
-
-// isDecisionHeading reports whether a heading of this level opens a decision: a `##` section
-// outside `## Replaced`, or a `###` section under it.
-func isDecisionHeading(level int, inReplaced bool) bool {
-	if inReplaced {
-		return level == 3
-	}
-	return level == 2
-}
-
-// headingOf reads a block's heading level and title from its own canonical markdown: `## Title` is
-// level 2 with the title "Title". A block that is no heading answers level 0.
-func headingOf(markdown string, block model.ArtifactBlock) (int, string) {
-	if block.Type != "heading" {
-		return 0, ""
-	}
-	text := strings.TrimSpace(sliceMarkdown(markdown, block.From, block.To))
-	level := 0
-	for level < len(text) && text[level] == '#' {
-		level++
-	}
-	if level == 0 {
-		return 0, ""
-	}
-	return level, strings.TrimSpace(text[level:])
-}
-
-// sliceMarkdown is markdown[from:to] held to the string's own bounds: a block range the document
-// read gives lies inside it, and a range that does not answers "" rather than panicking.
-func sliceMarkdown(markdown string, from, to int) string {
-	if from < 0 || to > len(markdown) || from > to {
-		return ""
-	}
-	return markdown[from:to]
+	sections := decisiondoc.Walk(markdown, blocks)
+	return markdown, blocks, sections, nil
 }
 
 // decisionBlockAsks is each block of the decisions document that mentions an ask, with the asks it

@@ -907,6 +907,11 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 		if unsent[name] {
 			continue
 		}
+		if action == "dispatch_ask" && name == "force" {
+			if forced, _ := value.(bool); !forced {
+				continue
+			}
+		}
 		body[name] = value
 	}
 	for member, value := range route.body {

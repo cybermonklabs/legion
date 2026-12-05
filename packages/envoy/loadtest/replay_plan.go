@@ -1213,7 +1213,9 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			for _, o := range a.Options {
 				options = append(options, map[string]any{"label": o.Label, "description": o.Description})
 			}
-			body := withActor(map[string]any{"question": a.Question, "kind": a.Kind, "options": options, "multiple": a.Multiple, "urgency": a.Urgency}, actor)
+			// Every recorded ask opening went into Dispatch originally; force: true avoids a 409
+			// POSSIBLE_REPEAT against an earlier answered ask while still running and recording the check.
+			body := withActor(map[string]any{"question": a.Question, "kind": a.Kind, "options": options, "multiple": a.Multiple, "urgency": a.Urgency, "force": true}, actor)
 			if a.Anchor != nil {
 				body["anchor"] = map[string]any{"artifact": replayRef{idArtifact, a.Anchor.ArtifactID}, "quote": a.Anchor.Quote}
 				act.Doc = a.Anchor.ArtifactID
