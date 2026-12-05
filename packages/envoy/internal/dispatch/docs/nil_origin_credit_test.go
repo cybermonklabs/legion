@@ -99,8 +99,8 @@ func readCreditState(service *Service, room string) creditState {
 		unsettled: state.unsettled,
 		asks:      len(state.askAuthors),
 	}
-	for _, actor := range state.connected {
-		snapshot.connected = append(snapshot.connected, actorKey(actor))
+	for _, connection := range state.connected {
+		snapshot.connected = append(snapshot.connected, actorKey(connection.actor))
 	}
 	slices.Sort(snapshot.connected)
 	for seq, record := range state.inflight {

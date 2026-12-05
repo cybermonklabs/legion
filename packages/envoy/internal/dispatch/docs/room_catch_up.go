@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -397,9 +396,8 @@ func (c *roomCatchUps) request(room string, cause catchUpCause) {
 }
 
 // headNotified is documentHeadChannel's handler.
-func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
-	var head documentHead
-	if err := json.Unmarshal([]byte(payload), &head); err != nil || head.R == "" {
+func (c *roomCatchUps) headNotified(head documentHead, payload string, err error) {
+	if err != nil || head.R == "" {
 		c.ownHead = ""
 		c.service.log().Warn("dispatch: drop a document head notification that does not decode", "payload", payload, "error", err)
 		return

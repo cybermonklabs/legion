@@ -157,7 +157,8 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 
 	// What the document renders as read. The version reuses this rendering, offsets included,
 	// when it is rendered from this same tree unchanged (commitVersion).
-	st.markdown, st.offsets, st.renderErr = renderTreeWithOffsets(st.read)
+	st.markdown, st.offsets, st.sources, st.renderErr = renderTextSources(st.read)
+	st.renderErr = renderTreeError(st.renderErr)
 	if s.afterSettleRead != nil {
 		s.afterSettleRead(room)
 	}

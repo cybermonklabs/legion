@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // Range is a half-open ProseMirror position range.
@@ -395,7 +396,7 @@ func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []q
 func TargetSpansBlocks(doc *Node, r Range) bool {
 	withinTextblock := false
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if isTextblock(node.Type) && pos+1 <= r.From && r.To <= end-1 {
+		if IsTextblock(node.Type) && pos+1 <= r.From && r.To <= end-1 {
 			withinTextblock = true
 			return false
 		}
@@ -791,7 +792,7 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 	}
 	var candidates []ranked
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
-		if isTextblock(node.Type) {
+		if IsTextblock(node.Type) {
 			candidate := TextContent(node)
 			candidates = append(candidates, ranked{text: candidate, prefix: commonPrefixLength(quote, candidate)})
 		}
@@ -1177,8 +1178,19 @@ func (s *markSearch) close() {
 // cover (FindMark). They are exactly the marks whose schema declares an empty excludes (the fork's
 // proofComment and proofSuggestion, packages/proof-editor's dispatchAsk), so two of one type may
 // cover one character and each is stored under its own Y attribute key (markAttributeKey). The
-// set moves with those schemas.
-var anchorMarkTypes = map[string]bool{"proofComment": true, "proofSuggestion": true, "dispatchAsk": true}
+// set comes from the shared contract.
+var anchorMarkTypes = func() map[string]bool {
+	types := make(map[string]bool, len(contracts.AnchorMarkTypes))
+	for _, name := range contracts.AnchorMarkTypes {
+		types[name] = true
+	}
+	return types
+}()
+
+// IsAnchorMark reports whether markType identifies an ask or comment anchor.
+func IsAnchorMark(markType string) bool {
+	return anchorMarkTypes[markType]
+}
 
 // AnchorMarksCovering returns each anchor mark that every text run inside r carries, which is
 // every anchor the range lies wholly inside. Text written over r belongs inside those anchors: a

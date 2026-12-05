@@ -139,6 +139,34 @@ func anchorRefusalAnswers() []routeAnswer {
 	return []routeAnswer{{Status: http.StatusConflict, Body: ambiguousTargetError{}}}
 }
 
+// The refusals of a quoted comment's anchor where its version or its place does not hold
+// (quotedAnchorError): a quote the current text holds at no place the anchor names, or at more
+// than one, and a stored version that does not hold it where the anchor says. Its version that
+// the document does not have is versionMissingRefusal, as on the version routes.
+var (
+	quotePlaceMissingRefusal   = apicode.Refusal{Condition: apicode.QuotePlaceMissing, Code: apicode.QuotePlaceNotFound}
+	quotePlaceNotUniqueRefusal = apicode.Refusal{Condition: apicode.QuotePlaceNotUnique, Code: apicode.QuotePlaceAmbiguous}
+	versionLacksQuoteRefusal   = apicode.Refusal{Condition: apicode.VersionLacksQuote, Code: apicode.QuoteNotInVersion}
+)
+
+// quotedCommentRefusals are the refusals of a quoted comment's write (writeQuotedComment), after
+// more, the route's own: those of the comment writeComment writes - its body and its members, a
+// reply member it does not take, its mentions, the document the anchor names, a delivery route
+// that moved under it, marks past the document's size bound and what the document service answers
+// (documentRefusals) - and those of its versioned anchor: one malformed, its version missing, and
+// its version or its place not holding the quote. It answers no refusal of a reply, since it
+// takes none, and none of the comments routes' anchor (anchorRefusals), whose quote it does not
+// resolve.
+func quotedCommentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return documentRefusals(append([]apicode.Refusal{
+		undeclaredKeyRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
+		anchorInvalidRefusal, artifactNotDocumentRefusal, mentionInvalidRefusal, documentPastSizeBoundRefusal,
+		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
+		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
+		versionMissingRefusal, quotePlaceMissingRefusal, quotePlaceNotUniqueRefusal, versionLacksQuoteRefusal,
+	}, more...)...)
+}
+
 // uploadPreconditionRefusalAnswers are the refusal bodies richer than {code, error} of an upload:
 // 409 PRECONDITION_FAILED for a stale document or file token, naming the current version
 // (uploadPreconditionBody, fileUploadPreconditionBody).
