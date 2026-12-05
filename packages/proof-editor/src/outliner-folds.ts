@@ -4,7 +4,7 @@ import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
 import { blockIdOf } from "./editor/schema/block-ids";
-import { itemAt, type OutlineNode, sectionEnd } from "./outliner-structure";
+import { hasSection, itemAt, type OutlineNode, sectionEnd } from "./outliner-structure";
 
 interface FoldRange {
   from: number;
@@ -12,32 +12,29 @@ interface FoldRange {
 }
 
 interface FoldState {
-  folded: ReadonlySet<number>;
-  /** The blocks each folded heading hides, by ID: those its section held when it was folded that
-   *  still stand in its section. A block that enters the section later is never one of them. */
-  held: ReadonlyMap<number, ReadonlySet<string>>;
+  /** Each of the reader's folds, by the position of its heading or list item. A heading's fold
+   *  holds the blocks it hides, by ID: those its section held when it was folded that still stand
+   *  in its section. A block that enters the section later is never one of them. A list item's
+   *  fold holds no IDs: it hides the item's blocks after its first paragraph. */
+  folds: ReadonlyMap<number, ReadonlySet<string> | undefined>;
   decorations: DecorationSet;
 }
 
+/** The reader's folds as `captureFolds` takes them: by the block ID of each folded heading or
+ *  list item, with the block IDs a heading's fold holds. */
+export type CapturedFolds = ReadonlyMap<string, ReadonlySet<string> | undefined>;
+
 /** A restore names each fold by position, with the block IDs a heading's fold holds. */
-type FoldChange =
-  | { toggle: number }
-  | { reveal: number }
-  | { restore: ReadonlyMap<number, ReadonlySet<string> | undefined> };
+type FoldChange = { toggle: number } | { reveal: number } | { restore: FoldState["folds"] };
 export const outlineFoldsKey = new PluginKey<FoldState>("outline-folds");
 const guardedSyncViews = new WeakSet<Plugin>();
 
 export function foldRange(doc: Node, pos: number): FoldRange | undefined {
   const node = doc.nodeAt(pos);
-  if (!node) return undefined;
-  if (node.type.name === "list_item") {
-    if (node.childCount < 2) return undefined;
+  if (!node || !hasSection(doc, pos)) return undefined;
+  if (node.type.name === "list_item")
     return { from: pos + 1 + node.child(0).nodeSize, to: pos + node.nodeSize - 1 };
-  }
-  if (node.type.name !== "heading") return undefined;
-  const from = pos + node.nodeSize;
-  const to = sectionEnd(doc, pos);
-  return to === from ? undefined : { from, to };
+  return { from: pos + node.nodeSize, to: sectionEnd(doc, pos) };
 }
 
 /** The siblings in the section of the heading at `pos`, with their positions. */
@@ -97,17 +94,48 @@ function decorations(
 }
 
 /** Which of the reader's folds in `state` hides the block that starts at a position: the
- *  position of the folded heading or list item, or undefined where no fold hides that block. */
+ *  position of the folded heading or list item, or undefined where no fold hides a block that
+ *  starts there. The keys are the starts of the blocks each fold hides. A position inside such a
+ *  block is no key; it is never a sibling of a block the reader sees, the only place callers ask.
+ *  The call builds the lookup once, and each answer is one map read. */
 export function foldHiding(state: EditorState): (pos: number) => number | undefined {
-  const folds = outlineFoldsKey.getState(state);
-  return (pos) => {
-    for (const fold of folds?.folded ?? []) {
-      for (const block of hiddenBlocks(state.doc, fold, folds?.held.get(fold))) {
-        if (pos >= block.pos && pos < block.pos + block.node.nodeSize) return fold;
-      }
+  const hiding = new Map<number, number>();
+  for (const [fold, holds] of outlineFoldsKey.getState(state)?.folds ?? []) {
+    for (const block of hiddenBlocks(state.doc, fold, holds)) {
+      if (!hiding.has(block.pos)) hiding.set(block.pos, fold);
     }
-    return undefined;
-  };
+  }
+  return (pos) => hiding.get(pos);
+}
+
+/** The reader's folds in `state`, each by the block ID of its heading or list item, for
+ *  `restoreFolds` to put back after a move. */
+export function captureFolds(state: EditorState): CapturedFolds {
+  const captured = new Map<string, ReadonlySet<string> | undefined>();
+  for (const [pos, holds] of outlineFoldsKey.getState(state)?.folds ?? []) {
+    const node = state.doc.nodeAt(pos);
+    const id = node && blockIdOf(node);
+    if (id) captured.set(id, holds);
+  }
+  return captured;
+}
+
+/** Puts back the folds `captureFolds` took, each at the position its heading or list item has now
+ *  and with the blocks it held: a move's cut removes the fold anchors it carries. The restore adds
+ *  no document content and no undo step, and the caret rule applies to it, so no restored fold
+ *  hides the caret. */
+export function restoreFolds(view: EditorView, captured: CapturedFolds): void {
+  if (captured.size === 0) return;
+  const restore = new Map<number, ReadonlySet<string> | undefined>();
+  view.state.doc.descendants((node, pos) => {
+    const id = blockIdOf(node);
+    if (id && captured.has(id)) restore.set(pos, captured.get(id));
+  });
+  view.dispatch(
+    view.state.tr
+      .setMeta(outlineFoldsKey, { restore } satisfies FoldChange)
+      .setMeta("addToHistory", false)
+  );
 }
 
 export function toggleFold(view: EditorView, pos: number): boolean {
@@ -117,14 +145,16 @@ export function toggleFold(view: EditorView, pos: number): boolean {
   const tr = view.state.tr;
   // A fold never leaves an editable caret inside the text it hides.
   if (
-    !outlineFoldsKey.getState(view.state)?.folded.has(pos) &&
+    !outlineFoldsKey.getState(view.state)?.folds.has(pos) &&
     view.state.selection.from >= range.from &&
     view.state.selection.from < range.to
   ) {
     const node = view.state.doc.nodeAt(pos);
     if (node) tr.setSelection(TextSelection.near(tr.doc.resolve(pos + 1)));
   }
-  view.dispatch(tr.setMeta(outlineFoldsKey, { toggle: pos }).setMeta("addToHistory", false));
+  view.dispatch(
+    tr.setMeta(outlineFoldsKey, { toggle: pos } satisfies FoldChange).setMeta("addToHistory", false)
+  );
   return true;
 }
 
@@ -142,18 +172,17 @@ export const outlinerFoldsPlugin = $prose(
     new Plugin<FoldState>({
       key: outlineFoldsKey,
       state: {
-        init: () => ({ folded: new Set(), held: new Map(), decorations: DecorationSet.empty }),
+        init: () => ({ folds: new Map(), decorations: DecorationSet.empty }),
         apply(tr, previous, oldState) {
           const change = tr.getMeta(outlineFoldsKey) as FoldChange | undefined;
           if (!tr.docChanged && !tr.selectionSet && !change) return previous;
-          if (previous.folded.size === 0 && !change) return previous;
+          if (previous.folds.size === 0 && !change) return previous;
           const restoring = change && "restore" in change ? change.restore : undefined;
           // Each fold by position, with the block IDs a heading's fold holds.
           const folds = new Map<number, ReadonlySet<string> | undefined>(restoring);
           const missing = new Map<string, ReadonlySet<string> | undefined>();
-          for (const pos of previous.folded) {
+          for (const [pos, holds] of previous.folds) {
             if (restoring) break;
-            const holds = previous.held.get(pos);
             const mapped = tr.mapping.mapResult(pos, 1);
             const at = mapped.pos;
             const id = oldState.doc.nodeAt(pos)?.attrs.blockId as string | null | undefined;
@@ -191,8 +220,7 @@ export const outlinerFoldsPlugin = $prose(
             tr.selection.empty && (tr.selectionSet || tr.docChanged || change)
               ? tr.selection.from
               : undefined;
-          const folded = new Set<number>();
-          const held = new Map<number, ReadonlySet<string>>();
+          const kept = new Map<number, ReadonlySet<string> | undefined>();
           const hidden: [number, OutlineNode[]][] = [];
           for (const [pos, holds] of folds) {
             const blocks = hiddenBlocks(tr.doc, pos, holds);
@@ -207,24 +235,23 @@ export const outlinerFoldsPlugin = $prose(
               )
             )
               continue;
-            folded.add(pos);
             hidden.push([pos, blocks]);
             if (holds) {
               // A held block that leaves the section is held no more: when it comes back, it
               // has entered the section later.
               const still = new Set(blocks.flatMap(({ node }) => blockIdOf(node) ?? []));
-              held.set(pos, still.size === holds.size ? holds : still);
-            }
+              kept.set(pos, still.size === holds.size ? holds : still);
+            } else kept.set(pos, undefined);
           }
           if (
             !tr.docChanged &&
-            folded.size === previous.folded.size &&
-            [...folded].every(
-              (pos) => previous.folded.has(pos) && previous.held.get(pos) === held.get(pos)
+            kept.size === previous.folds.size &&
+            [...kept].every(
+              ([pos, holds]) => previous.folds.has(pos) && previous.folds.get(pos) === holds
             )
           )
             return previous;
-          return { folded, held, decorations: decorations(tr.doc, hidden) };
+          return { folds: kept, decorations: decorations(tr.doc, hidden) };
         },
       },
       view(view) {
@@ -262,7 +289,9 @@ export const outlinerFoldsPlugin = $prose(
             if (!hidden) return false;
             const pos = view.posAtDOM(hidden, 0);
             view.dispatch(
-              view.state.tr.setMeta(outlineFoldsKey, { reveal: pos }).setMeta("addToHistory", false)
+              view.state.tr
+                .setMeta(outlineFoldsKey, { reveal: pos } satisfies FoldChange)
+                .setMeta("addToHistory", false)
             );
             return false;
           },

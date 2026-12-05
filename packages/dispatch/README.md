@@ -69,8 +69,10 @@ Use the gutter arrow or Mod+Alt+F to fold or unfold a heading or list item.
 A heading folds its section up to, but not including, the next heading of equal or higher level.
 Its fold moves with it.
 A fold hides only the blocks its section held when you folded it, so a block moved or dropped there later stays visible.
-A drop after a folded heading lands below the blocks it hides.
+A drop lands where its line shows, never among a fold's hidden blocks.
 Moving a block up past a folded heading puts it above that heading.
+Moving a block down past a fold's hidden blocks puts it after the next visible block and its section.
+With no visible block below them, the block stays where it is.
 A list item folds the blocks after its first paragraph.
 Folds affect only your view, not the shared document or undo history.
 Browser Find can reveal folded text.

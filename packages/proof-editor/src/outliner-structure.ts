@@ -128,6 +128,20 @@ export function sectionEnd(doc: Node, pos: number): number {
   return end;
 }
 
+/** Whether the block at `pos` has a section to fold, read from one sibling or the child count: a
+ *  heading whose next sibling exists and is no heading of the same or a higher level, or a list
+ *  item with more than one child. */
+export function hasSection(doc: Node, pos: number): boolean {
+  const $pos = doc.resolve(pos);
+  const node = $pos.nodeAfter;
+  if (node?.type.name === "list_item") return node.childCount > 1;
+  if (node?.type.name !== "heading") return false;
+  const index = $pos.index() + 1;
+  if (index >= $pos.parent.childCount) return false;
+  const next = $pos.parent.child(index);
+  return next.type.name !== "heading" || next.attrs.level > node.attrs.level;
+}
+
 function rangeEnd(doc: Node, from: number, to: number): number {
   const $from = doc.resolve(from);
   let pos = from;
@@ -199,9 +213,12 @@ export function moveOutlineRange(
 }
 
 /** Moves each selected unit past its neighbour. `foldHiding` names the reader's fold that hides
- *  the block starting at a position: a unit moved up passes that whole fold and lands above its
- *  heading or item, never among blocks drawn hidden, where it would move without a visible
- *  change. A unit moved down passes the neighbour's whole section, folded or not. */
+ *  the block starting at a position; only a fold in the unit's own parent counts. The blocks such
+ *  a fold hides are drawn as nothing, and a move among them would change nothing the reader sees.
+ *  Moved up onto such a block, a unit passes that whole fold and lands above its heading or item.
+ *  Moved down, it passes such blocks directly below it, then the whole section of the first
+ *  visible sibling below them, folded or not; with no visible sibling below them in its parent, it
+ *  stays where it is. Where no unit moves, the result is undefined. */
 export function moveSelectedOutline(
   state: EditorState,
   direction: -1 | 1,
@@ -221,29 +238,39 @@ export function moveSelectedOutline(
     const $end = state.doc.resolve(end);
     const neighbour = direction === -1 ? $first.nodeBefore : $end.nodeAfter;
     if (neighbour && $first.sameParent($end)) {
-      let destination =
-        direction === -1 ? first.pos - neighbour.nodeSize : sectionEnd(state.doc, end);
-      if (direction === -1 && first.node.type.name === "heading") {
-        // The preceding section ends immediately before this heading, even when its last
-        // sibling is a paragraph or list. Move across that section, not into its body.
-        let pos = first.pos;
-        for (let sibling = $first.index() - 1; sibling >= 0; sibling--) {
-          const node = $first.parent.child(sibling);
-          pos -= node.nodeSize;
-          if (node.type.name !== "heading") continue;
-          if (node.attrs.level === first.node.attrs.level) destination = pos;
-          if (node.attrs.level <= first.node.attrs.level) break;
+      // A fold outside the unit's parent hides the unit too; a key move keeps its depth.
+      const foldHere = (pos: number) => {
+        const fold = foldHiding?.(pos);
+        return fold !== undefined && $first.sameParent(state.doc.resolve(fold)) ? fold : undefined;
+      };
+      if (direction === 1) {
+        // Pass the hidden blocks below the unit, then the first visible sibling's section.
+        let below = end;
+        let sibling = $end.index();
+        while (sibling < $end.parent.childCount && foldHere(below) !== undefined) {
+          below += $end.parent.child(sibling++).nodeSize;
         }
-      }
-      if (direction === -1 && foldHiding) {
-        // A fold outside the unit's parent hides the unit too; a key move keeps its depth.
-        let fold = foldHiding(destination);
-        while (fold !== undefined && $first.sameParent(state.doc.resolve(fold))) {
+        if (sibling < $end.parent.childCount)
+          runs.push({ from: first.pos, to: end, destination: sectionEnd(state.doc, below) });
+      } else {
+        let destination = first.pos - neighbour.nodeSize;
+        if (first.node.type.name === "heading") {
+          // The preceding section ends immediately before this heading, even when its last
+          // sibling is a paragraph or list. Move across that section, not into its body.
+          let pos = first.pos;
+          for (let sibling = $first.index() - 1; sibling >= 0; sibling--) {
+            const node = $first.parent.child(sibling);
+            pos -= node.nodeSize;
+            if (node.type.name !== "heading") continue;
+            if (node.attrs.level === first.node.attrs.level) destination = pos;
+            if (node.attrs.level <= first.node.attrs.level) break;
+          }
+        }
+        for (let fold = foldHere(destination); fold !== undefined; fold = foldHere(destination)) {
           destination = fold;
-          fold = foldHiding(destination);
         }
+        runs.push({ from: first.pos, to: end, destination });
       }
-      runs.push({ from: first.pos, to: end, destination });
     }
     index = last + 1;
   }

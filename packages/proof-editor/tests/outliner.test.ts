@@ -16,7 +16,6 @@ import { linkAddress } from "../src/outliner-actions";
 import { dropAfter } from "../src/outliner-controls";
 import { foldAtSelection, foldRange, outlineFoldsKey, toggleFold } from "../src/outliner-folds";
 import {
-  isOutlineContainer,
   moveOutlineRange,
   moveSelectedOutline,
   type OutlineNode,
@@ -39,25 +38,12 @@ function paragraph(doc: Node, text: string): { node: Node; pos: number } {
   return result;
 }
 
-/** Every list item, heading and outer paragraph of `doc`, in document order. Typed blocks and
- *  tables are opaque: their chrome is not editable prose. */
-function outlineNodes(doc: Node): OutlineNode[] {
-  const nodes: OutlineNode[] = [];
-  function visit(parent: Node, start: number): void {
-    parent.forEach((node, offset) => {
-      const pos = start + offset;
-      if (
-        node.type.name === "list_item" ||
-        node.type.name === "heading" ||
-        (node.type.name === "paragraph" && parent.type.name !== "list_item")
-      ) {
-        nodes.push({ node, pos });
-      }
-      if (isOutlineContainer(node) || node.type.name === "list_item") visit(node, pos + 1);
-    });
-  }
-  visit(doc, 0);
-  return nodes;
+/** The list item whose first paragraph reads `text`. */
+function listItem(doc: Node, text: string): OutlineNode {
+  const $pos = doc.resolve(paragraph(doc, text).pos);
+  if ($pos.parent.type.name !== "list_item" || $pos.index() !== 0)
+    throw new Error(`Missing list item ${JSON.stringify(text)}`);
+  return { node: $pos.parent, pos: $pos.before() };
 }
 
 /** Select from the start of the text block reading `text` to the end of the one reading `last`. */
@@ -149,13 +135,8 @@ test("first and last list-item boundary moves are no-ops", async () => {
 test("the shared drop command removes an emptied source list and preserves its moved subtree", async () => {
   const { parseMarkdown } = await createHeadlessProof();
   const doc = parseMarkdown("- Only\n  - Descendant\n\nBetween\n\n1. Target\n2. End\n");
-  const source = outlineNodes(doc).find(
-    ({ node }) => node.type.name === "list_item" && node.child(0).textContent === "Only"
-  );
-  const target = outlineNodes(doc).find(
-    ({ node }) => node.type.name === "list_item" && node.child(0).textContent === "Target"
-  );
-  if (!source || !target) throw new Error("Missing drop endpoints");
+  const source = listItem(doc, "Only");
+  const target = listItem(doc, "Target");
   const tr = EditorState.create({ doc }).tr;
   expect(moveOutlineRange(tr, source.pos, source.pos + source.node.nodeSize, target.pos)).toBe(
     true
@@ -178,7 +159,6 @@ test("tables and immutable typed-block contents are not outer paragraphs or move
     expect(selectedOutlineNodes(state)).toEqual([]);
     expect(moveSelectedOutline(state, -1)).toBeUndefined();
   }
-  expect(outlineNodes(doc)).toEqual([]);
 });
 
 test("a drop refuses a subtree that exceeds the document nesting limit", async () => {
@@ -188,14 +168,8 @@ test("a drop refuses a subtree that exceeds the document nesting limit", async (
     (_, index) => `${"  ".repeat(index)}- Level ${index}\n`
   ).join("");
   const doc = parseMarkdown(`${ancestors}\n- Source\n  - Child\n`);
-  const nodes = outlineNodes(doc);
-  const source = nodes.find(
-    ({ node }) => node.type.name === "list_item" && node.child(0).textContent === "Source"
-  );
-  const target = nodes.find(
-    ({ node }) => node.type.name === "list_item" && node.child(0).textContent === "Level 49"
-  );
-  if (!source || !target) throw new Error("Missing nesting endpoints");
+  const source = listItem(doc, "Source");
+  const target = listItem(doc, "Level 49");
   const tr = EditorState.create({ doc }).tr;
   expect(moveOutlineRange(tr, source.pos, source.pos + source.node.nodeSize, target.pos)).toBe(
     false
@@ -236,13 +210,13 @@ test("folds write no Yjs update or undo step, map across edits, and reveal aroun
       );
       const visible = paragraph(view.state.doc, "Visible");
       view.dispatch(view.state.tr.insertText("!", visible.pos + 1));
-      expect(outlineFoldsKey.getState(view.state)?.folded.has(heading.pos)).toBe(true);
+      expect(outlineFoldsKey.getState(view.state)?.folds.has(heading.pos)).toBe(true);
       select(view, "Hidden");
       const hidden = paragraph(view.state.doc, "Hidden");
       view.dispatch(
         view.state.tr.setSelection(TextSelection.create(view.state.doc, hidden.pos + 2))
       );
-      expect(outlineFoldsKey.getState(view.state)?.folded.size).toBe(0);
+      expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
       expect(view.dom.querySelectorAll('[hidden="until-found"]')).toHaveLength(0);
     }
   );
@@ -252,23 +226,19 @@ test("a synthetic beforematch reveals all containing folds without changing docu
   await withMarksEditor(
     "# Heading\n\n- Parent\n  - Needle\n\n# End\n",
     ({ view, ydoc, depths }) => {
-      const parent = outlineNodes(view.state.doc).find(
-        ({ node }) => node.type.name === "list_item" && node.child(0).textContent === "Parent"
-      );
-      if (!parent) throw new Error("Missing parent item");
-      toggleFold(view, parent.pos);
+      toggleFold(view, listItem(view.state.doc, "Parent").pos);
       expect(view.dom.querySelector("ul")?.hasAttribute("hidden")).toBe(false);
       expect(view.dom.querySelector("li")?.hasAttribute("hidden")).toBe(false);
       expect(view.dom.querySelector("li ul")?.getAttribute("hidden")).toBe("until-found");
       toggleFold(view, paragraph(view.state.doc, "Heading").pos);
-      expect(outlineFoldsKey.getState(view.state)?.folded.size).toBe(2);
+      expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(2);
       const before = Y.encodeStateAsUpdate(ydoc);
       const history = depths();
       const target = view.dom.querySelector("li ul");
       if (!target) throw new Error("Missing folded list");
       const event = new window.Event("beforematch", { bubbles: true });
       target.dispatchEvent(event);
-      expect(outlineFoldsKey.getState(view.state)?.folded.size).toBe(0);
+      expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
       expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
       expect(depths()).toEqual(history);
     }
@@ -292,7 +262,7 @@ for (const access of ["comment", "read"] as const) {
           press(view, key, held);
         expect(document.querySelector('[role="dialog"][aria-label="Link address"]')).toBeNull();
         toggleFold(view, paragraph(view.state.doc, "Heading").pos);
-        expect(outlineFoldsKey.getState(view.state)?.folded.size).toBe(1);
+        expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(1);
         expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
         expect(depths()).toEqual(history);
       },
@@ -394,7 +364,7 @@ test("folds follow stable block IDs through a whole-parent replacement", async (
       last.type.create(last.attrs, schema.text("Visible changed"), last.marks)
     );
     view.dispatch(view.state.tr.replaceWith(0, doc.content.size, replacement));
-    expect(outlineFoldsKey.getState(view.state)?.folded.has(heading.pos)).toBe(true);
+    expect(outlineFoldsKey.getState(view.state)?.folds.has(heading.pos)).toBe(true);
     expect(view.dom.querySelector('[hidden="until-found"]')?.textContent).toBe("Hidden");
     expect(view.state.doc.lastChild?.textContent).toBe("Visible changed");
   });
@@ -761,13 +731,8 @@ test("shared move Undo recreates an emptied list using current peer text, and Re
     "- Only\n\nBetween\n\n1. Target\n2. End\n",
     ({ view, ydoc }) => {
       const before = view.state.doc;
-      const source = outlineNodes(before).find(
-        ({ node }) => node.type.name === "list_item" && node.child(0).textContent === "Only"
-      );
-      const target = outlineNodes(before).find(
-        ({ node }) => node.type.name === "list_item" && node.child(0).textContent === "Target"
-      );
-      if (!source || !target) throw new Error("Missing list move endpoints");
+      const source = listItem(before, "Only");
+      const target = listItem(before, "Target");
       const tr = view.state.tr;
       expect(moveOutlineRange(tr, source.pos, source.pos + source.node.nodeSize, target.pos)).toBe(
         true
@@ -923,17 +888,11 @@ for (const refused of ["cut", "paste"] as const) {
         const manager = yUndoPluginKey.getState(view.state)?.undoManager;
         expect(manager?.undoStack).toHaveLength(0);
         expect(manager?.redoStack).toHaveLength(1);
-        const item = (text: string) => {
-          const found = outlineNodes(view.state.doc).find(
-            ({ node }) => node.type.name === "list_item" && node.child(0).textContent === text
-          );
-          if (!found) throw new Error(`Missing list item ${text}`);
-          return found;
-        };
-        const moved = item("Moved");
-        const child = item("Child");
+        const moved = listItem(view.state.doc, "Moved");
+        const child = listItem(view.state.doc, "Child");
         // The cut removes "Moved"; the paste puts it into "Held"'s own list.
-        refuseChangesTo(view, (refused === "cut" ? moved : item("Held")).node.attrs.blockId);
+        const frozen = refused === "cut" ? moved : listItem(view.state.doc, "Held");
+        refuseChangesTo(view, frozen.node.attrs.blockId);
         const before = view.state.doc;
         const shared = Y.encodeStateAsUpdate(ydoc);
         const tr = view.state.tr;
@@ -951,7 +910,7 @@ for (const refused of ["cut", "paste"] as const) {
         expect(manager?.undoStack).toHaveLength(0);
         expect(manager?.redoStack).toHaveLength(1);
         expect(press(view, "z", { ctrlKey: true, shiftKey: true })).toBe(true);
-        expect(paragraph(view.state.doc, "Typed!").node.textContent).toBe("Typed!");
+        expect(blockTexts(view.state.doc)).toEqual(["HeldChild", "Typed!", "Moved"]);
       },
       { undo: "shared" }
     );
@@ -963,6 +922,11 @@ function hiddenTexts(view: EditorView): string[] {
   return [...view.dom.querySelectorAll("[data-outline-hidden]")].map(
     (element) => element.textContent ?? ""
   );
+}
+
+/** The position of each of the reader's folds. */
+function foldedAt(view: EditorView): number[] {
+  return [...(outlineFoldsKey.getState(view.state)?.folds.keys() ?? [])];
 }
 
 /** Put the caret `offset` characters into the text block reading `text`. */
@@ -997,9 +961,7 @@ test("a paragraph moved down past a folded heading keeps its caret visible and t
         "Next",
       ]);
       expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
-      expect(outlineFoldsKey.getState(view.state)?.folded).toEqual(
-        new Set([paragraph(view.state.doc, "Heading").pos])
-      );
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Heading").pos]);
       const caret = caretBlock(view);
       expect(caret.textContent).toBe("Moved");
       expect(caret.closest("[hidden]")).toBeNull();
@@ -1026,9 +988,7 @@ test("a paragraph moved up from below a folded heading's hidden blocks lands abo
       expect(press(view, "ArrowUp", { altKey: true, shiftKey: true })).toBe(true);
       expect(blockTexts(view.state.doc)).toEqual(["Before", "Later", "Heading", "Hidden", "Next"]);
       expect(hiddenTexts(view)).toEqual(["Hidden"]);
-      expect(outlineFoldsKey.getState(view.state)?.folded).toEqual(
-        new Set([paragraph(view.state.doc, "Heading").pos])
-      );
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Heading").pos]);
       const caret = caretBlock(view);
       expect(caret.textContent).toBe("Later");
       expect(caret.closest("[hidden]")).toBeNull();
@@ -1041,16 +1001,9 @@ test("the fold restore after a move applies the caret rule and never hides the c
   await withMarksEditor(
     "- Parent\n  - Child\n  - Moved\n- Next\n",
     ({ view }) => {
-      const item = (text: string) => {
-        const found = outlineNodes(view.state.doc).find(
-          ({ node }) => node.type.name === "list_item" && node.child(0).textContent === text
-        );
-        if (!found) throw new Error(`Missing list item ${text}`);
-        return found;
-      };
       caretIn(view, "Moved", 2);
-      const moved = item("Moved");
-      const next = item("Next");
+      const moved = listItem(view.state.doc, "Moved");
+      const next = listItem(view.state.doc, "Next");
       const tr = view.state.tr;
       expect(
         moveOutlineRange(
@@ -1061,16 +1014,16 @@ test("the fold restore after a move applies the caret rule and never hides the c
         )
       ).toBe(true);
       dispatchAsOwnUndoStep(view, tr);
-      expect(toggleFold(view, item("Parent").pos)).toBe(true);
+      expect(toggleFold(view, listItem(view.state.doc, "Parent").pos)).toBe(true);
       expect(hiddenTexts(view)).toEqual(["Child"]);
       // Undo puts the caret's item back into the folded item's list. Its paste opens that fold,
       // and the restore after the paste must not close it again over the caret.
       expect(press(view, "z", { ctrlKey: true })).toBe(true);
-      expect(item("Parent").node.textContent).toBe("ParentChildMoved");
+      expect(listItem(view.state.doc, "Parent").node.textContent).toBe("ParentChildMoved");
       const caret = caretBlock(view);
       expect(caret.textContent).toBe("Moved");
       expect(caret.closest("[hidden]")).toBeNull();
-      expect(outlineFoldsKey.getState(view.state)?.folded.size).toBe(0);
+      expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
     },
     { undo: "shared" }
   );
@@ -1142,6 +1095,82 @@ test("a drop after a folded heading lands after the blocks its fold hides and ab
         "Next",
       ]);
       expect(hiddenTexts(view)).toEqual(["Hidden", "Child", "Child body"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+/** Fold the heading reading "Heading", then press Enter at the end of its line and type
+ *  "Inserted": the new block stands between the heading and the blocks its fold hides, and the
+ *  fold, which holds only the blocks it had, does not hide it. */
+function insertBelowFoldedHeading(view: EditorView): void {
+  expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+  caretIn(view, "Heading", "Heading".length);
+  expect(press(view, "Enter", {})).toBe(true);
+  view.dispatch(view.state.tr.insertText("Inserted"));
+  expect(blockTexts(view.state.doc).slice(0, 4)).toEqual([
+    "Heading",
+    "Inserted",
+    "First hidden",
+    "Second hidden",
+  ]);
+  expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+}
+
+test("a block moved down from between a folded heading and its hidden blocks lands after the next visible block", async () => {
+  await withMarksEditor(
+    "# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n\n# Last\n",
+    ({ view }) => {
+      insertBelowFoldedHeading(view);
+      caretIn(view, "Inserted", 2);
+      expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Heading",
+        "First hidden",
+        "Second hidden",
+        "Next",
+        "Inserted",
+        "Last",
+      ]);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Heading").pos]);
+      const caret = caretBlock(view);
+      expect(caret.textContent).toBe("Inserted");
+      expect(caret.closest("[hidden]")).toBeNull();
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a block with only a fold's hidden blocks below it stays put on a move down and records nothing", async () => {
+  await withMarksEditor(
+    "# Heading\n\nFirst hidden\n\nSecond hidden\n",
+    ({ view, ydoc, depths }) => {
+      insertBelowFoldedHeading(view);
+      caretIn(view, "Inserted", 2);
+      const before = view.state.doc;
+      const shared = Y.encodeStateAsUpdate(ydoc);
+      const history = depths();
+      expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+      expect(view.state.doc.toJSON()).toEqual(before.toJSON());
+      expect(Y.encodeStateAsUpdate(ydoc)).toEqual(shared);
+      expect(depths()).toEqual(history);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a drop after a folded heading lands above a block between the heading and its hidden blocks", async () => {
+  await withMarksEditor(
+    "# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n",
+    ({ view }) => {
+      insertBelowFoldedHeading(view);
+      const heading = paragraph(view.state.doc, "Heading");
+      expect(dropAfter(view.state, heading)).toEqual({
+        pos: paragraph(view.state.doc, "Inserted").pos,
+        last: heading.pos,
+      });
     },
     { undo: "shared" }
   );

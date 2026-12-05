@@ -20,7 +20,7 @@ import {
 } from "y-prosemirror";
 import * as Y from "yjs";
 import { blockIdOf } from "./editor/schema/block-ids";
-import { outlineFoldsKey } from "./outliner-folds";
+import { captureFolds, restoreFolds } from "./outliner-folds";
 import { hasMod } from "./outliner-keys";
 import {
   moveOutlineRange,
@@ -122,13 +122,7 @@ function dispatchMove(
   }
   const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
   const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
-  const folds = outlineFoldsKey.getState(view.state);
-  const folded = new Map<string, ReadonlySet<string> | undefined>();
-  for (const pos of folds?.folded ?? []) {
-    const node = view.state.doc.nodeAt(pos);
-    const id = node && blockIdOf(node);
-    if (id) folded.set(id, folds?.held.get(pos));
-  }
+  const folds = captureFolds(view.state);
   // Only a move that applies closes the shared typing group before its writes.
   closeSharedUndoStep(view);
   // Each part is built again on the editor's own state: a plugin view, such as the derived
@@ -139,19 +133,8 @@ function dispatchMove(
     view.dispatch(part);
     first ??= part;
   }
-  // A cut temporarily removes its fold anchors. Restore this reader's folds by block ID, each
-  // with the blocks it holds, only after the paste, without adding document content or an undo
-  // step. The folds plugin keeps the caret out of what the restore hides.
-  if (folded.size > 0) {
-    const restore = new Map<number, ReadonlySet<string> | undefined>();
-    view.state.doc.descendants((node, pos) => {
-      const id = blockIdOf(node);
-      if (id && folded.has(id)) restore.set(pos, folded.get(id));
-    });
-    view.dispatch(
-      view.state.tr.setMeta(outlineFoldsKey, { restore }).setMeta("addToHistory", false)
-    );
-  }
+  // A cut temporarily removes its fold anchors. Restore this reader's folds only after the paste.
+  restoreFolds(view, folds);
   return inverse;
 }
 

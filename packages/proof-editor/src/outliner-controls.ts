@@ -2,9 +2,10 @@ import type { ResolvedPos } from "@milkdown/kit/prose/model";
 import { type EditorState, NodeSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
-import { foldHiding, foldRange, outlineFoldsKey, toggleFold } from "./outliner-folds";
+import { foldHiding, outlineFoldsKey, toggleFold } from "./outliner-folds";
 import { moveDirection } from "./outliner-keys";
 import {
+  hasSection,
   isOutlineContainer,
   itemAt,
   moveOutlineRange,
@@ -76,7 +77,7 @@ function pointNode(view: EditorView, event: MouseEvent): OutlineNode | undefined
 export function dropAfter(state: EditorState, target: OutlineNode): { pos: number; last: number } {
   let last = target.pos;
   let pos = target.pos + target.node.nodeSize;
-  if (!outlineFoldsKey.getState(state)?.folded.has(target.pos)) return { pos, last };
+  if (!outlineFoldsKey.getState(state)?.folds.has(target.pos)) return { pos, last };
   const hiding = foldHiding(state);
   for (
     let fold = hiding(pos);
@@ -244,13 +245,13 @@ export const outlinerControlsPlugin = $prose(
             if (view.editable) control.setAttribute("aria-description", "Drag to move block");
             else control.removeAttribute("aria-description");
           }
-          const foldable = foldRange(view.state.doc, target.pos) !== undefined;
+          const foldable = hasSection(view.state.doc, target.pos);
           const foldabilityChanged = control.hasAttribute("aria-expanded") !== foldable;
           const text = target.node.type.name === "list_item" ? target.node.firstChild : target.node;
           const visible = (view.editable || foldable) && text?.content.size !== 0;
           const visibilityChanged = control.hidden === visible;
           if (visibilityChanged) control.hidden = !visible;
-          const closed = outlineFoldsKey.getState(view.state)?.folded.has(target.pos) ?? false;
+          const closed = outlineFoldsKey.getState(view.state)?.folds.has(target.pos) ?? false;
           if (foldabilityChanged || closedBefore !== closed) {
             control.setAttribute(
               "aria-label",
@@ -260,12 +261,12 @@ export const outlinerControlsPlugin = $prose(
             else control.removeAttribute("aria-expanded");
             closedBefore = closed;
           }
-          const oldFolds = previous && outlineFoldsKey.getState(previous)?.folded;
-          const folds = outlineFoldsKey.getState(view.state)?.folded;
+          const oldFolds = previous && outlineFoldsKey.getState(previous)?.folds;
+          const folds = outlineFoldsKey.getState(view.state)?.folds;
           let foldedLayout =
             previous !== undefined && oldFolds !== folds && oldFolds?.size !== folds?.size;
           if (!foldedLayout && previous !== undefined && oldFolds !== folds && folds) {
-            for (const pos of folds) {
+            for (const pos of folds.keys()) {
               if (!oldFolds?.has(pos)) {
                 foldedLayout = true;
                 break;
@@ -274,8 +275,10 @@ export const outlinerControlsPlugin = $prose(
           }
           const changedAbove =
             previous !== undefined && controlsKey.getState(previous)?.layout !== state?.layout;
-          // Ordinary typing in a nonempty block leaves its first-line position and handle intact.
-          // No layout read, animation frame, document walk or decoration rebuild on that path.
+          // Typing in the nonempty block the control serves leaves its first-line position and
+          // handle intact. Where the typing moves no fold's position, this update then reads no
+          // layout, asks for no animation frame and walks neither the document nor a section:
+          // `hasSection` reads one sibling.
           if (
             changed ||
             lineChanged ||
