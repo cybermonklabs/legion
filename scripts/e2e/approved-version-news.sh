@@ -54,11 +54,11 @@
 # plugins in a profile of the run's own, a real Envoy listener on natsd, both built from the
 # checkout, the real Dispatch, and the real model behind the gateway ANTHROPIC_BASE_URL names. It
 # runs the steps of the driver's step table, each as many times as the table says in each arm the
-# table runs it in, the head's prompts and the base's (the base below): today
-# a4-the-architect-tells-the-child-reviewer and
-# answers-a-stale-reviewer-moves-back-a-current-one-comments three times in the head arm alone, and
-# off-the-architect-tells-the-holders three times in each, which the driver's file describes. The
-# plan check builds the driver first, the one build both parts then run, and runs it with
+# table runs it in, the head's prompts and the step's base prompts: a4 and off run three times in
+# each arm, and answers three times in the head arm alone. a4 strengthens a child's check and
+# requires immediate reviewer notification with no parent message or approval request. Its base
+# is this branch's merge base. off keeps its older pre-news control, as described below.
+# The plan check builds the driver first, the one build both parts then run, and runs it with
 # -part-two-plan, which prints that plan (each step, its arms and the count of runs) and makes no
 # run, and this script counts each step's arms and the driver's deadline from it, keeping no copy
 # of the steps, their arms or the count. It prints each run's evidence and
@@ -77,19 +77,11 @@
 # The base arm is the control of each step it runs: it bites when a base run failed at its
 # assertion. A base arm that passed every run that reached its assertion is printed as no control
 # for that step, which fails nothing, and a setup failure is never counted as the control biting.
-# The base arms of a4 and answers are retired, each by the measurement its entry of head_only
-# below holds: each passed every one of its ten runs at the base, so the arms cannot be separated
-# there, for a reason of its own. a4 runs through the child's own architect, which main's #4203
-# gives every started child, and main's own text meets R4 since #4203 (a child's own architect
-# tells its workers of a version once its parent approves it). The rule answers tests is written
-# in the daemon's own news task (holderRule), which both arms run, since the daemon is the head's
-# in both. The last line says so in each one's place: `a4 head 3/3 (head only: <why>)`, and
-# answers' the same. Those measurements are the one fact of part two's steps the driver does not
-# know, and the plan check fails the run, naming the step, where the driver's plan makes a step in
-# the head arm alone that head_only holds no measurement for, or makes a step head_only holds one
-# for in both arms or not at all. off is the one step whose control can bite at its base. The driver
-# stops at the first head run that does not pass, since the proof then fails whatever the rest
-# show.
+# Only answers' base arm is retired: it passed every one of its ten measured runs. The rule it
+# tests is written in the daemon's own news task (holderRule), which both arms run. The last line
+# names that measurement from head_only. The plan check refuses a head-only step without a
+# measurement, or a measured step made in both arms or absent from the plan. a4 and off retain both
+# arms. The driver stops at the first head run that does not pass.
 #
 # Part two's model key is a file: APPROVED_VERSION_NEWS_MODEL_KEY_FILE, by default
 # /var/run/model-gateway-key/key, where a role pod mounts the gateway's key. Where that file holds
@@ -118,9 +110,9 @@
 # its driver unchanged: APPROVED_VERSION_NEWS_STEP names one step by the word the last line names
 # it by (a4, off or answers), APPROVED_VERSION_NEWS_ARM one arm (head or base), and
 # APPROVED_VERSION_NEWS_RUNS how many runs each arm makes of each step, a whole number of 1 or more.
-# Each left unset keeps every step, each step's own arms (the head arm alone for a4 and answers,
-# both for off), or three runs; an arm the pick names is the one arm of every step it keeps, a
-# retired base arm among them. The driver's plan says which runs a pick makes: the plan check
+# Each left unset keeps every step, each step's own arms (both for a4 and off, head alone for
+# answers), or three runs. A picked arm is every selected step's one arm, even answers' retired
+# base arm. The driver's plan says which runs a pick makes: the plan check
 # refuses with exit 2, in the driver's own words, a value the driver refuses because it names none
 # of these, and the arguments check refuses with exit 2 any of the three beside --part one,
 # --control or --base-commit, which run no part two. The script then counts each arm against the
@@ -131,9 +123,9 @@
 # of each arm where it is not a full run's. A head run that the pick makes and that does not reach
 # its assertion and pass still makes the last line FAIL. A measurement that reaches its end exits
 # 0, as a control that bites does: what it is run for is the counts its last line prints, a base
-# arm that failed at its assertion among them, which no exit status says. So the measurement that
-# retired a base arm is repeated by one command, a4's here and answers' with
-# APPROVED_VERSION_NEWS_STEP=answers:
+# arm that failed at its assertion among them, which no exit status says. The pick below measures
+# a4's conditional-review control at this branch's merge base. STEP=answers instead repeats
+# answers' retired-base measurement:
 #   APPROVED_VERSION_NEWS_STEP=a4 APPROVED_VERSION_NEWS_ARM=base APPROVED_VERSION_NEWS_RUNS=10 \
 #     bash scripts/e2e/approved-version-news.sh
 # with the variables of the usage below beside them.
@@ -165,10 +157,10 @@
 # output (panes/) and each run's session transcripts (transcripts/). Nothing reaches github.com or
 # a deployed Dispatch.
 #
-# The base is the newest commit that carries none of the head's news marks: the first parent of
-# the first commit, in HEAD's history, that adds a news mark to packages/daemon/internal/prompts
-# (news_base). The news marks are the sentences part two's driver reads a pane's prompt for to
-# tell the arms apart, every sessions…Mark constant of its file, and this script reads them from
+# The historical base for off, answers and part one's control is the newest commit carrying none
+# of the head's news marks: the first parent of the first commit in HEAD's history that adds one
+# to packages/daemon/internal/prompts (news_base). The news marks are the sentences the driver reads
+# to tell the arms apart, every sessions…Mark constant of its file, and this script reads them from
 # there and keeps no copy of them. The base was `git merge-base HEAD origin/main` until #3995
 # merged: that change brought the news marks to main, so the merge base of a branch merged forward
 # past it carries #3995's own sentences, part two's driver refuses a base arm whose prompts carry
@@ -178,11 +170,12 @@
 # spec alone. Each tree's root names its repository as its own. The base's Dispatch accepts it too,
 # so the driver sets no project default. The plan's own control runs used
 # 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
-# Part two's base arm takes that commit's role prompt files (`git archive <base>
-# packages/daemon/internal/prompts/{roles,go}`), which its driver writes over the snapshot the
-# daemon takes at boot. So part two and the control need the checkout's history down to the base,
-# which a shallow clone lacks: the arguments check refuses with exit 2 a history in which no commit
-# adds a news mark, or whose first such commit has no parent in the clone.
+# Those base arms take that commit's role prompts (`git archive <base>
+# packages/daemon/internal/prompts/{roles,go}`), written over the daemon's boot snapshot. a4 instead
+# takes `git merge-base HEAD origin/main`, extracted separately. Its arm check reads the new
+# conditional-review rule (sessionsReviewRule), not the older news mark the merge base carries.
+# The clone needs origin/main and its merge-base history for a4's base, and the older history for
+# news_base. A missing base is refused with exit 2.
 #
 # --control runs part one's negative control against the base, and --base-commit <rev> against
 # <rev> in its place, with no search for the base (news_base): `git archive <rev> | tar -x` into a
@@ -267,11 +260,6 @@ part_two_setup_minutes=20
 # measured by APPROVED_VERSION_NEWS_STEP=<word> APPROVED_VERSION_NEWS_ARM=base
 # APPROVED_VERSION_NEWS_RUNS=10, then ARM=head RUNS=3, alone; that command repeats it, and a base
 # arm that passed 3 or more of the 10 cannot be told from the head arm at that base.
-#   - a4 drives R4 through the child's own architect, which main's #4203 gives every started
-#     child, and the base commit's own prompts tell that architect to tell its workers of a
-#     version once its parent approves it. At 26392323 against its merge base, main 578c6abb, the
-#     base arm passed 10 of 10 runs (dispatch://INFRA-175/artifact/a4-base10-2639232-txt) and the
-#     head arm 3 of 3 (dispatch://INFRA-175/artifact/a4-head3-2639232-txt).
 #   - answers tests the rule that a holder whose work a new version makes stale moves back with a
 #     reason naming the version and the change, and one whose work it leaves current writes a
 #     comment naming the version and why. The daemon's own news task states that rule
@@ -280,9 +268,8 @@ part_two_setup_minutes=20
 #     main 578c6abb, the base arm passed 10 of 10 runs
 #     (dispatch://INFRA-175/artifact/answers-base10-e5081eb-txt) and the head arm 3 of 3
 #     (dispatch://INFRA-175/artifact/answers-head3-e5081eb-txt).
-# off is the one step left whose base arm the full run makes: its base arm passed 0 of 3 runs.
+# a4's base arm instead exercises conditional parent review at this branch's merge base.
 head_only=(
-  "a4:the base arm passed 10 of 10 at 578c6abb, main meets R4 since #4203"
   "answers:the base arm passed 10 of 10 at 578c6abb, the daemon's news task states the rule in both arms"
 )
 
@@ -304,6 +291,7 @@ gateway_mint_seconds=30
 version_news_evidence=${APPROVED_VERSION_NEWS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-evidence.XXXXXXXX")}
 base_tree=''
 prompts_tree=''
+a4_prompts_tree=''
 plan_tree=''
 full_plan=''
 part_two_plan=''
@@ -339,7 +327,7 @@ finish() {
     kill "$gateway_refresher" 2>/dev/null || :
     wait "$gateway_refresher" 2>/dev/null || :
   fi
-  for tree in "$base_tree" "$prompts_tree" "$plan_tree" "$gateway_tree"; do
+  for tree in "$base_tree" "$prompts_tree" "$a4_prompts_tree" "$plan_tree" "$gateway_tree"; do
     [ -z "$tree" ] || rm -rf "$tree"
   done
   said="assertions: $counted/$expected"
@@ -1017,18 +1005,27 @@ if [ "$parts" = one ]; then
   exit 0
 fi
 
-# Part two is the lib's run too, over this checkout and of the driver the plan check built, with
-# the base commit's prompt files extracted for its base arm into a scratch directory of their own.
+# Extract the historical base for off and answers, and this branch's merge base for a4 alone.
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-prompts.XXXXXXXX")
 git -C "$root" archive "$base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
+a4_base_sha=''
+if [[ " $(plan_step "$part_two_plan" a4) " == *" base "* ]]; then
+  a4_base_sha=$(git -C "$root" merge-base HEAD origin/main) ||
+    refuse "a4's base needs git merge-base HEAD origin/main: fetch origin/main and its history"
+  note "a4's base: $a4_base_sha, the merge base of HEAD and origin/main"
+  a4_prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-a4-prompts.XXXXXXXX")
+  git -C "$root" archive "$a4_base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
+    tar -x -C "$a4_prompts_tree" || fail "git archive of a4's merge-base prompts into $a4_prompts_tree failed"
+fi
 part_two=$(mktemp -d "$version_news_evidence/part-two.XXXXXX")
 check=part-two
 set +e
 (
   set -e
   export LEGION_E2E_REPO_ROOT=$root APPROVED_VERSION_NEWS_MODEL_KEY_FILE=$key_file \
-    APPROVED_VERSION_NEWS_BASE_PROMPTS=$prompts_tree APPROVED_VERSION_NEWS_BASE_COMMIT=$base_sha
+    APPROVED_VERSION_NEWS_BASE_PROMPTS=$prompts_tree APPROVED_VERSION_NEWS_BASE_COMMIT=$base_sha \
+    APPROVED_VERSION_NEWS_A4_BASE_PROMPTS=$a4_prompts_tree APPROVED_VERSION_NEWS_A4_BASE_COMMIT=$a4_base_sha
   live_daemon_proof 'approved version news part two' approved-version-news-sessions "$sessions_test" "$part_two" "$part_two_timeout" "$plan_driver"
 )
 part_two_status=$?

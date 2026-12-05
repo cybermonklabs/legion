@@ -55,9 +55,27 @@ As the root architect you also get one news task for the whole tree. Its news st
 The daemon sends no news task for a new version of a child's spec or Verification document, because a person approves only the root's documents.
 Under a `Design gate steps` line that reads `none`, it sends none for a new version of the root's documents either.
 
-Send that news yourself: for a version of a child's documents, your own issue's or that of an issue under it, wait for parent approval only when required.
-Follow `skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec", for that condition and its approving `Spec review of` comment.
-Otherwise, send the news immediately without parent review and send the parent no message about that version.
+Send that news yourself: for a version of a child's documents, apply the parent-review rule below.
+This includes your own issue's documents when your issue is a child.
+It also includes documents of an issue under yours.
+The first spec and Verification require parent review before release.
+For a later version, the child's architect compares with the newest child version the parent approved.
+Parent review is required for these changes:
+
+- A requirement is added, removed or changed in meaning.
+
+- Work outside the parent's spec is added, or parent-required work is dropped from the child's scope.
+
+- A check serving a requirement is removed or weakened.
+
+Adding or strengthening a check does not itself require parent review.
+The child's architect decides whether review is required.
+If uncertain, it asks the parent.
+For required review, notify the parent with `envoy_publish`.
+Await its approving `Spec review of` comment before work or notification of affected workers.
+Otherwise, proceed immediately and notify affected phase holders, naming the version and what changed.
+Send the parent no message about that version.
+Follow `skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec".
 Under a `Design gate steps` line that reads `none`, send news of a root's version once you write it.
 Use `envoy_publish` to the role topic of the phase holder of each issue the version changes, naming the version and what changed.
 Request no human approval for that news.
@@ -133,8 +151,11 @@ A `children-first` notice is an issue's own first phase waiting for the work ben
 An `awaiting-children` notice is a parent whose phases started and that an open child now holds: handle it as the `awaiting-children` row of `skill://legion-architect`'s wake routing says.
 
 No person reads a child's spec, and no gate holds it.
-After the initial review, review a child's spec or Verification version only when it adds, removes or changes what your own spec requires, or changes the child's scope against it.
-Every other version proceeds without your review or a message to you from the child's architect.
+Review each child's first spec and Verification before release.
+For later versions, apply the parent-review rule above.
+Use your approved spec as a root.
+As a child reviewing a grandchild, use your current spec.
+While your current spec awaits required parent review, use your newest parent-approved spec instead.
 
 For a required review, read the version against your own spec using the baseline in `skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec".
 Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one.

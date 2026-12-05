@@ -240,7 +240,7 @@ func (r *sessionsRun) seed() {
 	gated := len(r.cfg.Gates.Design) > 0
 	if gated {
 		for _, member := range r.members {
-			if member.spec != "" {
+			if member.parent == "" && member.spec != "" {
 				r.approve(member.spec, 1)
 			}
 		}
@@ -304,7 +304,7 @@ func (r *sessionsRun) seed() {
 			}
 		}
 		for i, member := range r.members {
-			if !gated || member.spec == "" {
+			if !gated || member.parent != "" || member.spec == "" {
 				continue
 			}
 			// The opening the architect's row is checked against is read before the gate row is
@@ -375,7 +375,7 @@ func (r *sessionsRun) seed() {
 			r.note("%s's first phase start, which started its own architect, also queued %s, which the daemon before the boot ran: "+
 				"the seed took them off the outbox", member.key, strings.Join(taken, ", "))
 		}
-		if gated && member.spec != "" {
+		if gated && member.parent == "" && member.spec != "" {
 			r.note("%s's architect took %s at its tree's first opening, in a row written by hand and the same as the row that opening writes",
 				member.key, sessionsArchitectTook)
 		}
@@ -648,7 +648,7 @@ func (r *sessionsRun) boot() {
 		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
 		// before the runtime exists.
 		if r.arm == sessionsBase {
-			if err := r.s.writeBasePrompts(r.cfg.StateDir); err != nil {
+			if err := r.writeBasePrompts(r.cfg.StateDir); err != nil {
 				return nil, err
 			}
 		}
@@ -693,15 +693,14 @@ func (g *sessionsRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 	return g.localRuntime.Resume(ctx, prev, spec)
 }
 
-// writeBasePrompts writes the base commit's role prompt files over the snapshot below stateDir:
-// its roles/ over prompts/shared/ and its go/ over prompts/go/. A snapshot file the base commit
-// holds no copy of is left out, removed from the snapshot and named on a line of its own: a pane
-// that reads it then fails loudly, so no pane runs a prompt of neither commit. A base copy that
-// exists but cannot be read, or any other stat error, fails the arm.
-func (s *sessionsLive) writeBasePrompts(stateDir string) error {
+// writeBasePrompts writes this run's base commit's role prompt files over the snapshot below
+// stateDir: its roles/ over prompts/shared/ and its go/ over prompts/go/. A snapshot file the base
+// commit holds no copy of is removed and named on a line of its own. A base copy that exists but
+// cannot be read, or any other stat error, fails the arm.
+func (r *sessionsRun) writeBasePrompts(stateDir string) error {
 	written, differ, left := 0, 0, 0
 	for _, pair := range [][2]string{{"roles", "shared"}, {"go", "go"}} {
-		from := filepath.Join(s.base, "packages", "daemon", "internal", "prompts", pair[0])
+		from := filepath.Join(r.base, "packages", "daemon", "internal", "prompts", pair[0])
 		to := filepath.Join(stateDir, "prompts", pair[1])
 		if err := filepath.WalkDir(to, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
@@ -718,7 +717,7 @@ func (s *sessionsLive) writeBasePrompts(stateDir string) error {
 				}
 				left++
 				fmt.Printf("   the base arm: leaves out %s, which the base commit %s does not hold\n",
-					filepath.Join("prompts", pair[1], rel), s.baseCommit)
+					filepath.Join("prompts", pair[1], rel), r.baseCommit)
 				return nil
 			}
 			if err != nil {
@@ -754,6 +753,6 @@ func (s *sessionsLive) writeBasePrompts(stateDir string) error {
 		}
 	}
 	fmt.Printf("   the base arm: %d prompt files of %s written over the snapshot below %s, %d of them unlike the head's, and %d of the head's left out\n",
-		written, s.baseCommit, stateDir, differ, left)
+		written, r.baseCommit, stateDir, differ, left)
 	return nil
 }

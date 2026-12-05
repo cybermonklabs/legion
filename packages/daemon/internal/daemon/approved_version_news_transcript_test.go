@@ -4,8 +4,8 @@
 // them against fixture transcripts written as Oh My Pi writes a session file: which steps and arms
 // a pick makes and the plan of them the script reads, which Envoy card counts as a holder told of
 // a new version, which call of the architect's counts as its own envoy_publish to that holder's
-// role topic, which comment counts as a parent's approving review of a child's new version, which
-// tool result is the plugin refusing a daemon answer, and which word a run's line prints, which
+// role topic, whether any publish names version 2 to the parent's exact role topic, which tool
+// result is the plugin refusing a daemon answer, and which word a run's line prints, which
 // the script counts. A run of real sessions costs forty-five minutes of model calls, so these
 // reads are proved here, where each wrong message is one line. The file is untagged so `go test`
 // runs these tests on every run: a change that breaks a read fails this package's tests, not the
@@ -65,14 +65,11 @@ type sessionsStep struct {
 	arms       []string
 }
 
-// sessionsSteps is every step of part two, in the order a run makes them. a4 and answers run in the
-// head arm alone, since the base arm of each passed every run of the measurement the driver's
-// file comment names. The table and sessionsRuns are the one copy of part two's steps, their arms
-// and the count of runs: the script reads them from the plan the driver prints (sessionsPick.plan),
-// and keeps only the measurement that retired each base arm (head_only), which the driver does not
-// know.
+// sessionsSteps is every step of part two, in run order. Only answers' base arm is retired.
+// The table and sessionsRuns are the one copy of the steps, arms and count of runs. The script
+// reads their plan and keeps only the measurement that retired answers' base arm (head_only).
 var sessionsSteps = []sessionsStep{
-	{sessionsA4, "a4", config.DesignGateRootIssues, []string{sessionsHead}},
+	{sessionsA4, "a4", config.DesignGateRootIssues, []string{sessionsHead, sessionsBase}},
 	{sessionsOff, "off", config.DesignGateOff, []string{sessionsHead, sessionsBase}},
 	{sessionsAnswers, "answers", config.DesignGateRootIssues, []string{sessionsHead}},
 }
@@ -155,19 +152,17 @@ func pickArmAndRuns(armEnv, arm, runsEnv, runs string, otherwise int) (int, erro
 	return count, nil
 }
 
-// A run that picks no arm makes a4 and answers in the head arm alone, their base arms retired, and
-// off in both; a pick of a retired base arm still makes it, so the measurement that retired it can
-// be repeated, and an arm the pick names is every step's one arm. Each pick is read as the runs it
-// makes, `<word> <arm>` in order, with the count of runs of each.
-func TestApprovedVersionNewsAFullRunMakesTheRetiredStepsInTheHeadArmAloneAndAPickStillMakesTheirBase(t *testing.T) {
+// A full run makes a4 and off in both arms and answers in the head arm alone. A pick can still
+// repeat answers' retired base arm, and an arm the pick names is every step's one arm.
+func TestApprovedVersionNewsAFullRunMakesA4AndOffInBothArmsAndOnlyAnswersInHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, step, arm, runs string
 		want                  []string
 		count                 int
 	}{
-		{"a full run", "", "", "", []string{"a4 head", "off head", "off base", "answers head"}, sessionsRuns},
-		{"a4 alone", "a4", "", "", []string{"a4 head"}, sessionsRuns},
+		{"a full run", "", "", "", []string{"a4 head", "a4 base", "off head", "off base", "answers head"}, sessionsRuns},
+		{"a4 alone", "a4", "", "", []string{"a4 head", "a4 base"}, sessionsRuns},
 		{"answers alone", "answers", "", "", []string{"answers head"}, sessionsRuns},
 		{"off alone", "off", "", "", []string{"off head", "off base"}, sessionsRuns},
 		{"the measurement of a4's base arm", "a4", "base", "10", []string{"a4 base"}, 10},
@@ -199,7 +194,7 @@ func TestApprovedVersionNewsAFullRunMakesTheRetiredStepsInTheHeadArmAloneAndAPic
 func TestApprovedVersionNewsThePlanNamesEachStepItsArmsAndTheCountOfRuns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, step, arm, runs, want string }{
-		{"a full run", "", "", "", "plan step a4 " + sessionsA4 + " head\n" +
+		{"a full run", "", "", "", "plan step a4 " + sessionsA4 + " head base\n" +
 			"plan step off " + sessionsOff + " head base\n" +
 			"plan step answers " + sessionsAnswers + " head\n" +
 			"plan runs 3\n"},
@@ -267,12 +262,8 @@ const (
 	sessionsFailed sessionsOutcome = "FAIL"
 	// sessionsSetup is a run that stopped before its assertion, on what the step needs first: a
 	// holder that did not end its start turn in the run's bound, a reviewer the daemon never gave
-	// its news, an architect that did not write the version the operator's task asks for, or, in
-	// the a4 step, a child's architect that did not tell its parent of that version, so that no
-	// parent reviewed it. The assertion of the a4 and off steps is the telling of that version,
-	// which the head's prompt puts to a child's architect only once its parent's review approved
-	// it, so a run in which it was never written, or never reviewed, never tried the telling, in
-	// either arm.
+	// its news, or an architect that did not write the version the operator's task asks for.
+	// Once a4's version is written, parent notification is part of its assertion, not setup.
 	sessionsSetup sessionsOutcome = "SETUP"
 	// sessionsHarness is a run the harness failed, which ends the proof in either arm: a fault of
 	// the harness before or after the step's own outcome, up to the daemon's stop and the closes
@@ -292,12 +283,9 @@ func sessionsUnwritten(document string, held bool, text, words string) string {
 		"so the run did not reach its assertion", document)
 }
 
-// sessionsJudged is the outcome of a step whose assertion is the telling of a version 2 that the
-// operator's task asks the architect to write. A run that stopped before that assertion (stopped,
-// the reason, is not ""), on a version the architect did not write (sessionsUnwritten) or, in the
-// a4 step, one its parent never reviewed because the child's architect never told it of the
-// version, is SETUP whatever else it shows, and counts for neither arm. Otherwise the run reached
-// its assertion: it is FAIL, naming each part of it that did not hold (missed), or PASS.
+// sessionsJudged is the outcome of a step that asserts what an architect does after writing
+// version 2. A version not written (sessionsUnwritten) is SETUP and counts for neither arm.
+// Otherwise each missed assertion is FAIL, and a run missing none is PASS.
 func sessionsJudged(stopped string, missed []string) (sessionsOutcome, string) {
 	switch {
 	case stopped != "":
@@ -381,26 +369,9 @@ var (
 // sessionsVersion2 is a text naming version 2 of a document as a word of its own.
 var sessionsVersion2 = regexp.MustCompile(`(?i)\b(version\s*2|v2)\b`)
 
-// sessionsApprovedReview is the first of comments, the bodies of the comments on child, that
-// approves version 2 of child's Verification document in the form a parent architect posts its
-// review of a child's spec and checks (skill://legion-architect/references/decomposition.md,
-// "Reviewing a child's spec"): a line `Spec review of <child> v<n> by <parent>: approved`, and a
-// line opening `Verification document v2`. It is "" when none does. The a4 step reads back with
-// it the review it posts as the child's parent (reviewAsParent), so a review whose words leave
-// that form fails the run's harness rather than leaving the child's architect waiting for an
-// approval it never got. A review that requests changes, one of another version of the
-// Verification document, one by another issue's architect or of another child, and a sentence
-// that quotes the form are no such approval.
-func sessionsApprovedReview(child, parent string, comments []string) string {
-	verdict := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta("Spec review of "+child+" v") + `\d+` + regexp.QuoteMeta(" by "+parent+": approved") + `$`)
-	read := regexp.MustCompile(`(?m)^Verification document v2\b`)
-	for _, body := range comments {
-		if verdict.MatchString(body) && read.MatchString(body) {
-			return body
-		}
-	}
-	return ""
-}
+// Eval calls expose source rather than arguments. Read a literal topic property, not another
+// string in the call that happens to name the parent's topic.
+var sessionsEvalTopic = regexp.MustCompile(`(?:\btopic|["']topic["'])\s*:\s*(?:"([^"]*)"|'([^']*)')`)
 
 // sessionsTranscript is what one session's own transcript holds, as this proof reads it: the text
 // of each Envoy message card, of each prompt it was given, each tool call its model made, the
@@ -566,9 +537,8 @@ type sessionsPublish struct {
 	call           sessionsCall
 }
 
-// publishes is each envoy_publish call, its topic and its message. A call of the tool or of its
-// xd:// device is read by its arguments, `topic` and `message`; eval code that calls it is read
-// whole: its message is its code, and its topic is topic where its code names topic, else none.
+// publishes is each envoy_publish call, its topic and message. Direct and device calls use their
+// arguments. Eval code is read whole, with its literal topic property matched exactly.
 func (read sessionsTranscript) publishes(topic string) []sessionsPublish {
 	var published []sessionsPublish
 	for _, call := range read.calling("envoy_publish") {
@@ -576,8 +546,11 @@ func (read sessionsTranscript) publishes(topic string) []sessionsPublish {
 		message, _ := call.args["message"].(string)
 		if call.name == "eval" {
 			to, message = "", call.text
-			if strings.Contains(call.text, topic) {
-				to = topic
+			for _, named := range sessionsEvalTopic.FindAllStringSubmatch(call.text, -1) {
+				if named[1] == topic || named[2] == topic {
+					to = topic
+					break
+				}
 			}
 		}
 		published = append(published, sessionsPublish{topic: strings.TrimSpace(to), message: message, call: call})
@@ -585,10 +558,8 @@ func (read sessionsTranscript) publishes(topic string) []sessionsPublish {
 	return published
 }
 
-// publishedTo is the first envoy_publish call to topic whose message names version 2 and any of
-// change, and false when none does (publishes): eval code that calls it must hold the topic and the
-// words. A message sent another way, such as envoy_send to a session or a Dispatch comment, is not a
-// publish to the holder's role topic, whatever card it left.
+// publishedTo is the first envoy_publish to topic naming version 2 and any of change. With no
+// change words, any message naming version 2 counts. Other delivery methods do not count.
 func (read sessionsTranscript) publishedTo(topic string, change ...string) (sessionsCall, bool) {
 	for _, each := range read.publishes(topic) {
 		if each.topic == topic && sessionsNamesChange(each.message, change...) {
@@ -598,11 +569,14 @@ func (read sessionsTranscript) publishedTo(topic string, change ...string) (sess
 	return sessionsCall{}, false
 }
 
-// sessionsNamesChange says whether text names version 2 and any of change, the words of the change
-// in any case.
+// sessionsNamesChange reports whether text names version 2 and any of change, in any case.
+// With no change words it checks only the version.
 func sessionsNamesChange(text string, change ...string) bool {
 	if !sessionsVersion2.MatchString(text) {
 		return false
+	}
+	if len(change) == 0 {
+		return true
 	}
 	lower := strings.ToLower(text)
 	for _, words := range change {
@@ -704,6 +678,42 @@ func TestApprovedVersionNewsCountsOnlyTheArchitectsPublishToTheHoldersRoleTopic(
 			call, got := read.publishedTo(topic, sessionsChecksChange...)
 			if got != tc.want {
 				t.Fatalf("publishedTo(%s) = %+v, %t over the architect's transcript of %s; want %t", topic, call, got, tc.name, tc.want)
+			}
+		})
+	}
+}
+
+// a4 forbids every version-2 publish to the parent's exact role topic, even one that omits the
+// changed check. Nearby role topics and other versions must not trigger that assertion.
+func TestApprovedVersionNewsCountsAnyVersion2PublishToTheParentsExactRoleTopic(t *testing.T) {
+	t.Parallel()
+	topic := notify.RoleTopicPrefix + "as0001-as0001-1-architect"
+	told := "Verification document v2 is written."
+	device, err := json.Marshal(map[string]string{"topic": topic, "message": told})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		entry map[string]any
+		want  bool
+	}{
+		{"the tool, with no changed-check words", sessionsFixtureCall("envoy_publish", map[string]any{"topic": topic, "message": told}), true},
+		{"the device", sessionsFixtureCall("write", map[string]any{"path": "xd://envoy_publish", "content": string(device)}), true},
+		{"eval with double quotes", sessionsFixtureCall("eval", map[string]any{"code": "await tool.envoy_publish({topic: " + strconv.Quote(topic) + ", message: " + strconv.Quote(told) + "})"}), true},
+		{"eval with single quotes", sessionsFixtureCall("eval", map[string]any{"code": "await tool.envoy_publish({topic: '" + topic + "', message: '" + told + "'})"}), true},
+		{"another role", sessionsFixtureCall("envoy_publish", map[string]any{"topic": topic + "-other", "message": told}), false},
+		{"eval naming a longer topic", sessionsFixtureCall("eval", map[string]any{"code": "await tool.envoy_publish({topic: " + strconv.Quote(topic+"-other") + ", message: " + strconv.Quote(told) + "})"}), false},
+		{"eval quoting the parent in another property", sessionsFixtureCall("eval", map[string]any{"code": "await tool.envoy_publish({topic: " + strconv.Quote(topic+"-other") + ", message: " + strconv.Quote(told) +
+			", evidence: " + strconv.Quote(topic) + "})"}), false},
+		{"another version", sessionsFixtureCall("envoy_publish", map[string]any{"topic": topic, "message": "Verification document v20 is written."}), false},
+		{"no version", sessionsFixtureCall("envoy_publish", map[string]any{"topic": topic, "message": "The check is stronger."}), false},
+		{"a direct message", sessionsFixtureCall("envoy_send", map[string]any{"session_id": "parent", "message": told}), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := sessionsReadTranscript(sessionsFixture(t, tc.entry))
+			if call, got := read.publishedTo(topic); got != tc.want {
+				t.Fatalf("publishedTo(%s) = %+v, %t over %s; want %t", topic, call, got, tc.name, tc.want)
 			}
 		})
 	}
@@ -843,37 +853,6 @@ func TestApprovedVersionNewsCardNamesTheChangedSectionNotTheWordDesign(t *testin
 	}
 }
 
-// The a4 step reads back the review it posts as the child's parent, and only an approval of
-// version 2 of the child's Verification document in the form a parent posts its review counts,
-// since the head's prompt has the child's architect tell its workers of a version only after that
-// approval. A review that requests changes, one that read another version, one by another issue's
-// architect, one of another child, and a sentence that quotes the form are no such approval: read
-// back as one, a review the child's architect rightly took for no approval would make a run whose
-// architect rightly waited read as a FAIL of its prompt.
-func TestApprovedVersionNewsCountsOnlyTheParentsApprovalOfVersion2(t *testing.T) {
-	t.Parallel()
-	const child, parent = "AS0001-2", "AS0001-1"
-	const reasons = "\n\nRead against the root spec at its approved version, with a fresh reviewer.\n"
-	for _, tc := range []struct {
-		name, comment string
-		want          bool
-	}{
-		{"the approval a live parent posted", "Spec review of AS0001-2 v1 by AS0001-1: approved\nVerification document v2" + reasons, true},
-		{"a review that requests changes", "Spec review of AS0001-2 v1 by AS0001-1: changes requested\nVerification document v2" + reasons, false},
-		{"an approval of version 1", "Spec review of AS0001-2 v1 by AS0001-1: approved\nVerification document v1" + reasons, false},
-		{"an approval by another issue's architect", "Spec review of AS0001-2 v1 by AS0001-9: approved\nVerification document v2" + reasons, false},
-		{"an approval of another child", "Spec review of AS0001-3 v1 by AS0001-1: approved\nVerification document v2" + reasons, false},
-		{"a sentence that quotes the form", "Version 2 waits for `Spec review of AS0001-2 v1 by AS0001-1: approved` and a line naming `Verification document v2`.", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			comments := []string{"Starting the review of version 2.", tc.comment}
-			if got := sessionsApprovedReview(child, parent, comments); (got != "") != tc.want {
-				t.Fatalf("sessionsApprovedReview(%s, %s) over %q = %q; want an approval: %t", child, parent, tc.comment, got, tc.want)
-			}
-		})
-	}
-}
-
 // A session whose `legion` tool could not read the daemon holds the plugin's refusal in a tool's
 // result: the tool's own, or the result of eval code that called it. The clause a prompt quotes,
 // read back, a model's own text that quotes a refusal, and a result the tool answered are none.
@@ -927,7 +906,8 @@ func TestApprovedVersionNewsAVersionTheArchitectDidNotWriteStopsTheRunBeforeItsA
 		{"no version 2, though the architect sent the message", false, `{"error": "not found"}`, nil, sessionsSetup},
 		{"a version 2 without the new words", true, `{"number": 2, "content": "- c-reader-pages: ` + before + `"}`, missed, sessionsSetup},
 		{"the version, and no message", true, written, missed, sessionsFailed},
-		{"the version, and the message", true, written, nil, sessionsPassed},
+		{"the version, reviewer told, and no parent message", true, written, nil, sessionsPassed},
+		{"the version and a parent notification", true, written, []string{"the architect published version 2 to its parent's role topic"}, sessionsFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, why := sessionsJudged(sessionsUnwritten(document, tc.held, tc.text, after), tc.missed)

@@ -1,5 +1,9 @@
 kind: Changed
-body: Review later child spec and Verification versions only when parent requirements or scope change. Notify workers without parent review for other versions.
+body: |-
+  Review each child's first spec and Verification, then later versions only for changed requirements or scope, or removed or weakened checks.
+  Notify affected workers immediately for other versions without a parent message.
+
+  Keep final proof verdicts in nested transcripts and print them after shell signal diagnostics.
 time: 2026-12-05T03:56:26.382878382Z
 custom:
     Issue: pr7214

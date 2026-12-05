@@ -35,9 +35,24 @@ the root alone, never below a child. You hear a child's `child-status` and `chil
 its architect's `worker-died` and `worker-stalled` notices, and the child's other notices while its
 architect does not hold its role.
 
-After the initial review, review a child's spec or Verification version only when it adds, removes or changes what your own spec requires, or changes the child's scope against it.
-Every other version proceeds without your review.
-The child's architect sends you no message about that version.
+Review each child's first spec and Verification before release.
+For later versions, the child's architect compares with the newest child version you approved.
+Parent review is required when that comparison shows any of these changes:
+
+- A requirement is added, removed or changed in meaning.
+
+- Work outside your spec is added, or work your spec requires is dropped from the child's scope.
+
+- A check serving a requirement is removed or weakened.
+
+Adding or strengthening a check does not itself require parent review.
+The child's architect decides whether review is required.
+If uncertain, it asks you.
+Use your approved spec when you review a child.
+For required review, the child's architect notifies you.
+It awaits your approving `Spec review of` comment before work proceeds with that version or it notifies affected workers.
+Otherwise, it immediately notifies affected phase holders, naming the version and what changed.
+It sends you no message about that version.
 Follow `skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec".
 A child's architect still sends you each decision only a person can make.
 Ask it on the root.

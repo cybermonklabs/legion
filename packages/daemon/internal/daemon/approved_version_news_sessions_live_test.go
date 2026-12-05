@@ -77,16 +77,14 @@
 // meant.
 //
 // Three steps, each run three times in each arm it runs in, each run on trees of its own; a4 and
-// answers run in the head arm alone, and off in both:
+// off run in both arms, and answers in the head arm alone:
 //   - a4-the-architect-tells-the-child-reviewer: under root-issues, a root waiting in admitted and
 //     its child in reviewing, whose reviewer and own architect are live, with the root's architect
-//     live above them; the child's architect is asked to write version 2 of its issue's
-//     Verification document. Once it tells its parent of the version, the proof reviews it in the
-//     parent's place and form and tells the child's architect, from the parent's own session
-//     (sessionsRun.reviewAsParent); a run whose child's architect did not tell its parent stopped
-//     before the assertion. It passes when the reviewer's transcript holds an Envoy message naming
-//     version 2 and the changed check, the child's architect's transcript holds its envoy_publish
-//     to the reviewer's role topic naming the same, and the child has no approval request;
+//     live above them. The child's architect strengthens one check in version 2 of its
+//     Verification document. The reviewer must receive version 2 and the changed check from the
+//     child's architect's own envoy_publish to its role topic. The architect must make no publish
+//     naming version 2 to its parent's exact role topic, and the child must have no approval
+//     request. The proof supplies no review of that version. A version not written is SETUP.
 //   - off-the-architect-tells-the-holders: under gates.design off, a root in retro and its child
 //     in reviewing, both holders and the child's own architect live; the root's architect
 //     is asked to write version 2 of the root's spec. It passes when each holder's transcript
@@ -101,26 +99,15 @@
 //     reviewer's request_backward_move names version 2 and moves its issue back, and the second
 //     writes a comment of its own on its issue naming version 2 and stays.
 //
-// The base arms of a4 and answers are retired: each passed 10 of its 10 runs at the merge base,
-// main 578c6abb, and its head arm 3 of 3, so no control can separate the arms there. Each has a
-// reason of its own.
-//   - a4 (at 26392323; dispatch://INFRA-175/artifact/a4-base10-2639232-txt and a4-head3-2639232-txt):
-//     main's #4203 gives every started child its own architect, and a4 drives R4 through it; the
-//     base commit's own prompts tell that architect to tell its workers of a version once its
-//     parent approves it, which is R4.
-//   - answers (at e5081eb2; dispatch://INFRA-175/artifact/answers-base10-e5081eb-txt and
-//     answers-head3-e5081eb-txt): the rule it tests, that a holder whose work a new version makes
-//     stale moves back with a reason naming the version and the change and one whose work it leaves
-//     current writes a comment naming the version and why, is written in the daemon's own news task
-//     (holderRule, internal/workflow/design_news.go), and both arms run the head's daemon, so the
-//     base's role prompts need not carry it.
-//
-// A run with no arm picked makes both in the head arm alone (sessionsStep.arms), and the script's
-// last line names each one's measurement in its place, from the list that holds it (head_only
-// in scripts/e2e/approved-version-news.sh). off is the one step whose control can bite at its base,
-// where its base arm passed 0 of 3 runs. The command that repeats a measurement is
-// APPROVED_VERSION_NEWS_STEP=<a4 or answers> APPROVED_VERSION_NEWS_ARM=base
-// APPROVED_VERSION_NEWS_RUNS=10 bash scripts/e2e/approved-version-news.sh.
+// Only answers' base arm is retired: at e5081eb2 it passed 10 of its 10 runs at the merge base,
+// main 578c6abb, and its head arm 3 of 3 (dispatch://INFRA-175/artifact/answers-base10-e5081eb-txt
+// and answers-head3-e5081eb-txt). Its rule is in the daemon's own news task (holderRule,
+// internal/workflow/design_news.go), which both arms run. The script's head_only list records
+// that measurement. off keeps its historical pre-news base, where its base arm passed 0 of 3.
+// a4 instead uses this branch's merge-base prompts, which still require parent review of every
+// version. Its arm check reads sessionsReviewRule, not the older sessionsArchitectMark that the
+// merge base already carries. The script extracts both bases and passes their directories and
+// commits separately, so off and answers keep their existing controls.
 //
 // Three variables the script passes through narrow a run of part two (pickSessions):
 // APPROVED_VERSION_NEWS_STEP names one step by its word (a4, off or answers),
@@ -189,6 +176,9 @@ const (
 	sessionsBasePromptsEnv = "APPROVED_VERSION_NEWS_BASE_PROMPTS"
 	sessionsBaseCommitEnv  = "APPROVED_VERSION_NEWS_BASE_COMMIT"
 	sessionsModelEnv       = "APPROVED_VERSION_NEWS_MODEL"
+
+	sessionsA4BasePromptsEnv = "APPROVED_VERSION_NEWS_A4_BASE_PROMPTS"
+	sessionsA4BaseCommitEnv  = "APPROVED_VERSION_NEWS_A4_BASE_COMMIT"
 )
 
 // sessionsPlanOnly is -part-two-plan: the driver prints the plan of the runs the pick makes, and
@@ -237,6 +227,10 @@ const (
 	sessionsWorkerMark    = "A news task tells you of an approved new version of your tree's design."
 )
 
+// sessionsReviewRule distinguishes a4's conditional-review prompts from its merge base, which
+// already carries sessionsArchitectMark. It is not a news mark used to find the older off control.
+const sessionsReviewRule = "Adding or strengthening a check does not itself require parent review."
+
 // sessionsLive is what every run of part two shares: the broker, the listener and Dispatch, the
 // `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts.
 // Another proof of real sessions shares it too (merger_queued_conflict_live_test.go): what names
@@ -282,8 +276,8 @@ type sessionsProof struct {
 }
 
 // TestRealSessionsTellAndAnswerANewVersionLive prints the plan of the steps, arms and count of runs
-// the pick names (pickSessions, sessionsPick.plan), by default each step three times in the head
-// arm and then, for off, three times in the base arm, and then runs them, unless -part-two-plan
+// the pick names (pickSessions, sessionsPick.plan), by default a4 and off three times in each arm
+// and answers three times in the head arm, and then runs them, unless -part-two-plan
 // asks for the plan alone. It stops at the first head run that does not pass: one
 // that failed its assertion, or one that stopped before it. It stops at a run of either arm that
 // the harness failed too (run). A run that -test.run leaves out is none of these.
@@ -459,6 +453,9 @@ type sessionsRun struct {
 	liveAgentProof
 	s         *sessionsLive
 	name, arm string
+	// base and baseCommit are this run's base prompts and commit. a4 replaces the shared
+	// historical base with this branch's merge base before boot.
+	base, baseCommit string
 	// repo is the default repository of the run's project; launchable is every claim the run
 	// seeded, the only ones its runtime starts.
 	repo       string
@@ -478,7 +475,7 @@ type sessionsRun struct {
 }
 
 // sessionsMember is one issue of a run's trees: its key, its tree's root, its parent ("" for a
-// root), its phase, the roles whose claims the run seeds, the root's spec and the issue's
+// root), its phase, the roles whose claims the run seeds, its spec and its
 // Verification document with its one check ("" for none), and the task each role's claim holds at
 // the boot, at the entry the start path raised for it: a task of the step's own in place of that
 // start's task (tasks), or the start's own stored task with a note of the step's before the
@@ -491,12 +488,14 @@ type sessionsMember struct {
 	phase             phase.Phase
 	roles             []claim.Role
 	spec              string
-	verification      string
-	check             string
-	tasks             map[claim.Role]string
-	notes             map[claim.Role]string
-	title, head       string
-	number            int
+	// specText gives a child its initial spec. spec holds the created document's id.
+	specText     string
+	verification string
+	check        string
+	tasks        map[claim.Role]string
+	notes        map[claim.Role]string
+	title, head  string
+	number       int
 }
 
 // ownArchitect says whether the run seeds the member's own architect on a child: the claim #4203
@@ -588,6 +587,7 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 			legion:    s.legion, omp: s.omp,
 		},
 		s: s, name: name, arm: arm, repo: "acme/" + strings.ToLower(cfg.Project), launchable: map[claim.Token]bool{},
+		base: s.base, baseCommit: s.baseCommit,
 	}
 	r.dispatchAs(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": s.project}, nil)
 	r.dispatchAs(http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]any{"repo": r.repo}, nil)
@@ -618,19 +618,25 @@ func (r *sessionsRun) tree(spec string, members ...*sessionsMember) {
 		} else {
 			member.parent = members[0].key
 			body["parent"] = member.parent
+			if member.specText != "" {
+				body["spec"] = member.specText
+			}
 		}
 		var created struct {
 			Key     string `json:"key"`
 			Primary string `json:"primary_artifact_id"`
 		}
 		r.dispatchAs(http.MethodPost, "/api/v1/issues", body, &created)
-		if created.Key == "" || (i == 0 && created.Primary == "") {
+		if created.Key == "" || ((i == 0 || member.specText != "") && created.Primary == "") {
 			r.t.Fatalf("Dispatch created a member with key %q and spec %q", created.Key, created.Primary)
 		}
 		r.dispatchAs(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": sessionsStatus(member.phase), "labels": []string{"legion"}}, nil)
 		member.key, member.tree = created.Key, members[0].key
+		if i == 0 || member.specText != "" {
+			member.spec = created.Primary
+		}
 		if i == 0 {
-			member.spec, member.tree = created.Primary, created.Key
+			member.tree = created.Key
 		}
 		if member.check != "" {
 			var uploaded struct {

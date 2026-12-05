@@ -80,11 +80,27 @@ Under `Production check: off`, write none.
 A child issue's spec is never gated.
 Do not call `dispatch request-approval`, register a gate or wait for `design-approved`.
 
-After its initial review, the architect above you reviews a spec or Verification version only when it adds, removes or changes what its own spec requires, or changes your child's scope against it.
+The architect above you reviews your child's first spec and Verification before release.
+For later versions, compare with the newest child version that architect approved.
+Parent review is required when that comparison shows any of these changes:
+
+- A requirement is added, removed or changed in meaning.
+
+- Work outside the parent's spec is added, or parent-required work is dropped from your child's scope.
+
+- A check serving a requirement is removed or weakened.
+
+Adding or strengthening a check does not itself require parent review.
+You decide whether review is required.
+If uncertain, ask the architect above you.
 Follow `skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec".
-Tell the architect above you of a version with `envoy_publish` only when that review is required.
-Wait for its approving `Spec review of` comment before work proceeds with that version or you notify affected workers.
-Otherwise, proceed immediately without parent review and send the parent no message about that version.
+For required review, tell that architect each document and version with `envoy_publish`.
+Wait for its approving `Spec review of` comment.
+Until then, do not work with that version or notify affected workers.
+Otherwise, proceed immediately and notify affected phase holders, naming the version and what changed.
+Send the parent no message about that version.
+When you review a child's documents, use your current spec.
+While your current spec awaits required parent review, use your newest parent-approved spec instead.
 
 During a live session, react only to delivered wakes.
 After revival, start from your issue record, the `legion` tool's `read_record`.

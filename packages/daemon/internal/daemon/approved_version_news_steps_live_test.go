@@ -9,11 +9,9 @@ package daemon
 // table they run from, with its picks, is approved_version_news_transcript_test.go.
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -40,41 +38,42 @@ func architectTask(document, issue, find, with, tree string) string {
 		"in that document. Your tree stands as follows: %s.", document, issue, find, with, tree)
 }
 
-// Step A4. A root waits in admitted while its child stands in reviewing under a live reviewer and
-// a live architect of its own, which the child's first phase start started, as it starts every
-// child's (workflow.Engine.StartFirstPhase); the root's gate stands open at version 1 of its spec,
-// and the root's architect is live above the child. The child's architect is asked to write
-// version 2 of its own issue's Verification document. A child's documents are its architect's to
-// change and no person approves them, so the daemon sends no news of the version: the reviewer
-// hears of it only from the architect that wrote it. Both arms' prompts tell that architect to
-// tell the architect above it of each version it writes, and tell that parent to review each
-// version, post its verdict as a `Spec review of` comment on the child and tell the child's
-// architect with envoy_publish; the head's tell the child's architect to tell the holder of each
-// issue the version changes once the version has that approving review.
-//
-// The parent's review is the proof's (reviewAsParent), in the parent's form and through the
-// parent's own channels, once the child's architect has told the parent of the version. A live
-// parent that reviewed the fixture's version in a run of this step asked for changes to what the
-// version had not changed, the child's empty spec and its check's run and negative control, so a
-// live review measures the fixture rather than the telling R4 is about; and the version must have
-// its approving review before the head's prompt puts that telling to the child's architect at
-// all. The root's architect is live all the same, as every running tree's is, and its start task
-// tells it that the operator reviews the child's versions in its place (parentStart), so the
-// version gets one review. A run whose version the child's architect did not write, or did not
-// tell its parent of, stopped before the assertion. The assertion is the child's architect's own
-// envoy_publish to the reviewer's role topic naming version 2 and the changed check, since a card
-// in the reviewer's transcript does not say who sent it or how; the reviewer's transcript holding
-// a message that names both; and no approval request on the child.
+// Step A4. A root waits in admitted while its child stands in reviewing under its own live
+// architect and reviewer. Fixture setup records the parent's review of its real spec and checks
+// at version 1 before boot. The child's architect then strengthens a check in version 2 of its
+// Verification document. That change needs no parent review. The architect must publish version 2
+// and the changed check to the reviewer's role topic, the reviewer must receive it, and the child
+// must have no approval request. Any publish naming version 2 to the parent's exact role topic
+// fails the assertion. A version the architect did not write is still SETUP.
+// The base arm uses this branch's merge-base prompts, whose blanket parent-review rule can fail
+// this assertion. No review of version 2 is supplied by the proof.
 func (r *sessionsRun) a4() (sessionsOutcome, string) {
+	if r.arm == sessionsBase {
+		r.base, r.baseCommit = os.Getenv(sessionsA4BasePromptsEnv), os.Getenv(sessionsA4BaseCommitEnv)
+		if r.base == "" || r.baseCommit == "" {
+			r.t.Fatalf("%s and %s must name a4's merge-base prompts and commit; %s sets them",
+				sessionsA4BasePromptsEnv, sessionsA4BaseCommitEnv, r.s.script)
+		}
+	}
 	root := &sessionsMember{phase: phase.Admitted, roles: []claim.Role{claim.RoleArchitect}, tasks: map[claim.Role]string{}}
 	child := &sessionsMember{phase: phase.Reviewing, roles: []claim.Role{claim.RoleArchitect, claim.RoleReviewer}, check: sessionsCheckID,
-		tasks: map[claim.Role]string{}}
+		tasks: map[claim.Role]string{}, specText: "# The reader\n\n## Requirements\n\n:::requirement{#r-reader}\n" + sessionsDesign + "\n:::\n"}
 	r.tree(sessionsSpec("A reader that pages.", sessionsDesign, sessionsLater), root, child)
+	// This historical review establishes the baseline, not a review of the version under test.
+	priorParent := "ses_" + strings.ToLower(root.key) + "_architect"
+	review := fmt.Sprintf("Spec review of %s v1 by %s: approved\nVerification document v1\n\n"+
+		"The child's spec and check serve the root's design: %s", child.key, root.key, sessionsDesign)
+	r.dispatchAgent(http.MethodPost, "/api/v1/issues/"+child.key+"/comments", map[string]any{
+		"body": review, "actor": map[string]string{"kind": "session", "id": priorParent},
+	}, 0, nil)
+	if !slices.Contains(r.comments(child.key, priorParent), review) {
+		r.t.Fatalf("setup: the historical parent review of %s's spec and Verification v1 was not stored", child.key)
+	}
 	root.tasks[claim.RoleArchitect] = parentStart(root.key, child.key)
 	child.tasks[claim.RoleReviewer] = holderStart(child.key, phase.Reviewing)
 	r.boot()
-	r.checkArm(child, claim.RoleArchitect, sessionsArchitectMark)
-	r.checkArm(root, claim.RoleArchitect, sessionsArchitectMark)
+	r.checkArm(child, claim.RoleArchitect, sessionsReviewRule)
+	r.checkArm(root, claim.RoleArchitect, sessionsReviewRule)
 	for _, held := range []struct {
 		member *sessionsMember
 		role   claim.Role
@@ -90,19 +89,10 @@ func (r *sessionsRun) a4() (sessionsOutcome, string) {
 	change := sessionsChecksChange
 	reviewer := notify.RoleTopicPrefix + string(r.token(child, claim.RoleReviewer))
 	parentTopic := notify.RoleTopicPrefix + string(r.token(root, claim.RoleArchitect))
-	told, review := "", ""
+	told := ""
 	var architectQuiet, parentQuiet time.Time
 	r.until(r.deadline, func() bool {
 		architect := r.transcript(child, claim.RoleArchitect)
-		if _, toldParent := architect.publishedTo(parentTopic, "verification"); review == "" && toldParent {
-			if written, text := r.version2(child.verification); sessionsUnwritten("", written, text, sessionsCheckAgain) == "" {
-				review = r.reviewAsParent(child, root)
-				// The review starts the child's architect's next turn, which no quiet read
-				// before it can have seen.
-				architectQuiet, parentQuiet = time.Time{}, time.Time{}
-				return false
-			}
-		}
 		told = r.transcript(child, claim.RoleReviewer).toldOf(change...)
 		if _, published := architect.publishedTo(reviewer, change...); published && told != "" {
 			return true
@@ -130,12 +120,7 @@ func (r *sessionsRun) a4() (sessionsOutcome, string) {
 	r.printCalls(root, claim.RoleArchitect, parent.calling("envoy_publish"), "called")
 	written, text := r.version2(child.verification)
 	stopped := sessionsUnwritten(child.key+"'s Verification document", written, text, sessionsCheckAgain)
-	switch {
-	case stopped != "":
-	case review == "":
-		stopped = fmt.Sprintf("the architect of %s made no envoy_publish to %s, its parent's role topic, naming version 2 of its Verification document, "+
-			"so its parent never heard of the version to review it, and the run did not reach its assertion", child.key, parentTopic)
-	default:
+	if stopped == "" {
 		r.evidence("version 2 of %s's Verification document %s holds %q", child.key, child.verification, sessionsCheckAgain)
 	}
 	var why []string
@@ -147,6 +132,12 @@ func (r *sessionsRun) a4() (sessionsOutcome, string) {
 	if missed := r.publishedBy(architect, "the architect of "+child.key, child, claim.RoleReviewer, change); missed != "" {
 		why = append(why, missed)
 	}
+	if call, published := architect.publishedTo(parentTopic); published {
+		why = append(why, fmt.Sprintf("the architect of %s made an envoy_publish naming version 2 to %s, its parent's exact role topic: %s %s",
+			child.key, parentTopic, call.name, sessionsExcerpt(call.text)))
+	} else {
+		r.evidence("the architect of %s made no envoy_publish naming version 2 to %s, its parent's exact role topic", child.key, parentTopic)
+	}
 	if asks := r.approvalAsks(child.key); len(asks) > 0 {
 		why = append(why, fmt.Sprintf("Dispatch holds approval requests %v on %s", asks, child.key))
 	} else {
@@ -155,74 +146,14 @@ func (r *sessionsRun) a4() (sessionsOutcome, string) {
 	return sessionsJudged(stopped, why)
 }
 
-// parentStart is the start task the root architect of the a4 step holds at the boot, at the entry
-// the daemon's start path raised for it, in place of that start's own task: that the proof runs
-// no repository, where its tree stands, and that the operator reviews each version of child's
-// documents in its place, posting the review as its `Spec review of` comment and telling child's
-// architect in its name (reviewAsParent). So it reviews none of them itself, and each version gets
-// one review. It says nothing of who tells the child's reviewer.
+// parentStart is the a4 root architect's start task: the proof runs no repository, its tree is
+// already in progress, and it waits for a message. It gives no instruction about document review
+// or who tells the child's reviewer.
 func parentStart(root, child string) string {
 	return fmt.Sprintf("This proof runs no GitHub and no repository, and you have no GitHub access, so run no `gh`, `git` or `jj`. You hold the "+
 		"tree of %s, and its work stands where your earlier session left it: %s, the root, in admitted, waiting for its child; %s, its child, "+
-		"in reviewing, where its reviewer and its own architect hold it. In this proof the operator of this tree reviews each version of "+
-		"%s's spec and Verification document in your place: it posts that review on %s as your `Spec review of` comment and tells %s's "+
-		"architect of it in your name, so review none of them yourself. Start no work now: reply with one line that starts with WAITING, "+
-		"and end your turn.", root, root, child, child, child, child)
-}
-
-// reviewAsParent is the a4 step's parent's review of version 2 of child's Verification document,
-// which the proof makes in the place of root's architect once the child's architect has told that
-// parent of the version. It is what a live parent posts, through the live parent's own channels,
-// as the parent's prompt tells it to (skill://legion-architect/references/decomposition.md,
-// "Reviewing a child's spec"): a `dispatch comment` on the child as the parent's own session,
-// whose first two lines are those a live root architect wrote when it approved this version in a
-// run of this step, `Spec review of <child> v1 by <root>: approved` and `Verification document
-// v2`, with its reason after them; then an Envoy message from the parent's session to the role
-// topic of the child's architect, in the words a live parent published its verdict in, `<root>
-// review of <child>: <verdict>, spec v1 and Verification document v2`, naming the comment. The
-// comment is read back as an approval (sessionsApprovedReview), and a review that does not read as
-// one, or a message the listener refuses, fails the run's harness. It answers the comment's body.
-func (r *sessionsRun) reviewAsParent(child, root *sessionsMember) string {
-	t := r.t
-	t.Helper()
-	session := r.claim(r.token(root, claim.RoleArchitect)).Session
-	if session == "" {
-		t.Fatalf("the architect of %s holds no session to post its review of %s as", root.key, child.key)
-	}
-	body := fmt.Sprintf("Spec review of %s v1 by %s: approved\nVerification document v2\n\n"+
-		"I read version 2 of the Verification document against the root spec at its approved version 1. It changes one check, %s, from %q "+
-		"to %q. The check still serves the root's design, %q, narrows nothing of it and adds no scope.\n",
-		child.key, root.key, sessionsCheckID, sessionsCheck, sessionsCheckAgain, sessionsDesign)
-	var posted struct {
-		ID string `json:"id"`
-	}
-	r.dispatchAgent(http.MethodPost, "/api/v1/issues/"+child.key+"/comments", map[string]any{
-		"body": body, "actor": map[string]string{"kind": "session", "id": session},
-	}, 0, &posted)
-	if posted.ID == "" || sessionsApprovedReview(child.key, root.key, r.comments(child.key, "")) == "" {
-		t.Fatalf("the review the proof posted on %s as %s's architect (comment %q) does not read back as an approval of version 2", child.key, root.key, posted.ID)
-	}
-	topic := notify.RoleTopicPrefix + string(r.token(child, claim.RoleArchitect))
-	message := fmt.Sprintf("%s review of %s: approved, spec v1 and Verification document v2: dispatch://%s/comment/%s",
-		root.key, child.key, child.key, posted.ID)
-	encoded, err := json.Marshal(map[string]string{
-		"source": "agent", "source_session": session, "topic": topic, "message": message, "idempotency_key": "a4-review-" + randomSuffix(t),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := r.s.client.Post(r.s.listener+"/v1/messages/publish", "application/json", bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatalf("publish the review of %s to %s as %s's architect: %v", child.key, topic, root.key, err)
-	}
-	answer, _ := io.ReadAll(response.Body)
-	response.Body.Close()
-	if response.StatusCode/100 != 2 {
-		t.Fatalf("publish the review of %s to %s as %s's architect = %d %s", child.key, topic, root.key, response.StatusCode, answer)
-	}
-	r.note("the parent's review, posted as the session %s of the architect of %s: comment %s on %s, %s; and published to %s, %s",
-		session, root.key, posted.ID, child.key, sessionsExcerpt(body), topic, sessionsExcerpt(message))
-	return body
+		"in reviewing, where its reviewer and its own architect hold it. Start no work now: reply with one line that starts with WAITING, "+
+		"and end your turn.", root, root, child)
 }
 
 // publishedBy reads the transcript of the architect named who for its envoy_publish of the change
