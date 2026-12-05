@@ -136,6 +136,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
   const inFlight = new Map<string, Promise<ClaudeStopOutcome>>()
   const watchers = new Set<(turn: BridgeTurn | undefined) => void>()
   let current: BridgeTurn | undefined
+  let turnRevision = 0
   let interactive = false
   const unverified = "this session's tmux pane has not been verified"
   let paneReason: string | undefined = unverified
@@ -157,6 +158,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     )
   }
   const dispose = mod.watchStopEvents((event) => {
+    turnRevision += 1
     switch (event.kind) {
       case "state":
         interactive = event.state?.interactive === true
@@ -189,6 +191,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
   const run = async (turn: string): Promise<ClaudeStopOutcome> => {
     const start = performance.now()
     const session = host.sessionId()
+    const revision = turnRevision
     const marked = host.markWaiting()
     const token = randomUUID()
     const deadline = Date.now() + TMUX_STOP_MS
@@ -215,6 +218,12 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
         completion.resolve({ outcome: "stopped", withdrawn: event.stop.withdrawn })
       }
     })
+    const stillCurrent = (): boolean =>
+      !ended &&
+      !signal.aborted &&
+      Date.now() < deadline &&
+      revision === turnRevision &&
+      session === host.sessionId()
     const send = async (): Promise<ClaudeStopOutcome> => {
       if (!mod.connected()) throw new Error("this session has no reachable Claude Code mod")
       const state = await mod.stopState(remaining())
@@ -223,12 +232,16 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       const waiting = (await marked.ids?.()) ?? []
       const sent = await pane.key(
         "Escape",
-        async () => {
-          if (ended || signal.aborted || session !== host.sessionId()) return false
-          const armed = await mod.armStop({ turnId: turn, token, deadline, waiting }, remaining())
-          if (!armed || ended || signal.aborted || session !== host.sessionId()) return false
-          keyAttempted = true
-          return true
+        {
+          ready: async () => {
+            if (!stillCurrent()) return false
+            const armed = await mod.armStop({ turnId: turn, token, deadline, waiting }, remaining())
+            return armed && stillCurrent()
+          },
+          current: stillCurrent,
+          beforeWrite: () => {
+            keyAttempted = true
+          },
         },
         signal,
       )

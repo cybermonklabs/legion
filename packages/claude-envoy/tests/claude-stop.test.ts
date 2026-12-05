@@ -597,10 +597,13 @@ function terminalStop(
     readonly interactive?: boolean
     readonly connected?: boolean
     readonly verify?: TmuxPaneInput["verify"]
+    readonly sessionId?: () => string
+    readonly signal?: AbortSignal
   } = {},
 ) {
   const watchers = new Set<(event: ModStopEvent) => void>()
   const armed = Promise.withResolvers<ModCallArguments["session.withdraw"]>()
+  const arms: ModCallArguments["session.withdraw"][] = []
   const keyed = Promise.withResolvers<void>()
   const keys: string[] = []
   const cancellations: string[] = []
@@ -610,6 +613,7 @@ function terminalStop(
     connected: () => input.connected ?? true,
     stopState: async () => state,
     armStop: async (args) => {
+      arms.push(args)
       if (args.turnId !== state.turnId) return false
       armed.resolve(args)
       return true
@@ -629,8 +633,9 @@ function terminalStop(
     verify: input.verify ?? (async () => undefined),
     key:
       input.key ??
-      (async (key, ready) => {
-        if (!(await ready())) return false
+      (async (key, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
         keys.push(key)
         keyed.resolve()
         return true
@@ -640,9 +645,10 @@ function terminalStop(
     inboxSocket: undefined,
     stopSocket: undefined,
     markWaiting: input.mark ?? (() => ({ finish: () => [] })),
-    sessionId: () => SESSION,
+    sessionId: input.sessionId ?? (() => SESSION),
     log: (line) => logs.push(line),
     tmux: { mod, pane },
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
   })
   return {
     stop,
@@ -651,6 +657,7 @@ function terminalStop(
     logs,
     armed: armed.promise,
     keyed: keyed.promise,
+    arms,
     reportState(snapshot: Extract<ModStopEvent, { kind: "state" }>["state"]) {
       for (const report of watchers) report({ kind: "state", state: snapshot })
     },
@@ -730,10 +737,11 @@ test("a stale turn gets no Esc, including a turn that ends during pane verificat
   const checked = Promise.withResolvers<void>()
   const resume = Promise.withResolvers<void>()
   const raced = terminalStop({
-    key: async (_, ready) => {
+    key: async (_, { ready, current }) => {
       checked.resolve()
       await resume.promise
       if (await ready()) throw new Error("stale Esc must not reach tmux")
+      expect(current()).toBe(false)
       return false
     },
   })
@@ -778,8 +786,10 @@ test("a tmux stop whose turn ends naturally or whose key fails restores its mark
   expect(await stop).toEqual({ outcome: "nothing" })
   const failed = terminalStop({
     mark,
-    key: async (_, ready) => {
+    key: async (_, { ready, current, beforeWrite }) => {
       expect(await ready()).toBe(true)
+      expect(current()).toBe(true)
+      beforeWrite()
       throw new Error("the pane went into copy mode")
     },
   })
@@ -882,3 +892,61 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
   expect(await after).toBe(true)
   expect(accepted).toEqual([100, 102].map(messageId))
 })
+
+test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"] as const)(
+  "a %s change after withdrawal readiness sends no Esc and cancels the reservation",
+  async (change) => {
+    const checking = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const abort = new AbortController()
+    const finishes: boolean[] = []
+    let session = SESSION
+    let writes = 0
+    if (change === "deadline") jest.useFakeTimers()
+    try {
+      const terminal = terminalStop({
+        sessionId: () => session,
+        signal: abort.signal,
+        mark: () => ({
+          finish: (stopped) => {
+            finishes.push(stopped)
+            return []
+          },
+        }),
+        key: async (_, { ready, current, beforeWrite }) => {
+          expect(await ready()).toBe(true)
+          checking.resolve()
+          await resume.promise
+          if (!current()) return false
+          beforeWrite()
+          writes += 1
+          throw new Error("stale Esc reached submission")
+        },
+      })
+      const stopped = terminal.stop.stopTurn(TURN)
+      await checking.promise
+      if (change === "turn") terminal.move("next-turn")
+      if (change === "state") terminal.reportState(undefined)
+      if (change === "session") session = "another-session"
+      if (change === "abort") abort.abort()
+      if (change === "deadline") jest.advanceTimersByTime(3_000)
+      if (change === "aborted-completion") {
+        terminal.complete({
+          stopReason: "aborted",
+          stop: { token: (await terminal.armed).token, withdrawn: [messageId(10)] },
+        })
+      }
+      resume.resolve()
+      expect(await stopped).toMatchObject({
+        outcome: change === "deadline" ? "cannot_stop" : "nothing",
+      })
+      expect(terminal.arms).toHaveLength(1)
+      expect(terminal.cancellations).toEqual([(await terminal.armed).token])
+      expect(writes).toBe(0)
+      expect(finishes).toEqual([false])
+    } finally {
+      resume.resolve()
+      if (change === "deadline") jest.useRealTimers()
+    }
+  },
+)

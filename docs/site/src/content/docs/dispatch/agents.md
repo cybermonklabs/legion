@@ -497,6 +497,8 @@ keeps it, and each tool call with its arguments and its result, a failed one mar
 The live view shows **Stop** during a turn if the session's Legion bridge supports Stop or the plugin verifies its interactive tmux pane.
 The bridge takes precedence if the session uses both.
 If the bridge does not support Stop or the terminal session has no verified pane, the live view gives the reason instead.
+For terminal sessions, Stop refuses if a sandbox cannot report Claude Code's foreground process group.
+The live view shows the reason.
 After a successful stop, you can send another message to the same session.
 
 When Stop withdraws one of your messages before Claude Code takes it, Dispatch marks the message **Not run**.

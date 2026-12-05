@@ -1074,9 +1074,11 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     link: mod.link,
     pane: {
       verify: async () => undefined,
-      key: async (key, ready) => {
+      key: async (key, { ready, current, beforeWrite }) => {
         expect(key).toBe("Enter")
         expect(await ready()).toBe(true)
+        expect(current()).toBe(true)
+        beforeWrite()
         entered.resolve()
         return true
       },
@@ -1159,8 +1161,9 @@ test("a stopped slash message keeps the command route, submits the exact line on
     link: mod.link,
     pane: {
       verify: async () => undefined,
-      key: async (key, ready) => {
-        if (!(await ready())) return false
+      key: async (key, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
         keys.push(key)
         return true
       },
@@ -1197,7 +1200,11 @@ test("a stopped row-only /cost command replies from stdout and claims its echo",
     accept: () => accepted("/cost"),
     pane: {
       verify: async () => undefined,
-      key: async (_, ready) => await ready(),
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
+        return true
+      },
     },
   })
   try {
@@ -1229,8 +1236,9 @@ test("a stopped command captures echo and stdout before composer.finish answers"
     accept: () => accepted("/cost"),
     pane: {
       verify: async () => undefined,
-      key: async (_, ready) => {
-        if (!(await ready())) return false
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
         // Enter can write both rows before pane.key or composer.finish answers.
         session.observe(commandEcho("usage", ""))
         session.observe(commandOutput("Total cost:            $0.0993"))
@@ -1273,8 +1281,9 @@ test("a recovered command prefers returned text, then context, then its claimed 
       warn: () => undefined,
       pane: {
         verify: async () => undefined,
-        key: async (_, ready) => {
-          if (!(await ready())) return false
+        key: async (_, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current()) return false
+          beforeWrite()
           session.observe(commandEcho("usage", ""))
           session.observe(commandOutput("row stdout"))
           return true
@@ -1315,9 +1324,11 @@ test("recovery arms the echo deadline only after pane verification, preparation 
       commandOutputMs: 10,
       pane: {
         verify: async () => terminalCommand("verify"),
-        key: async (_, ready) => {
+        key: async (_, { ready, current, beforeWrite }) => {
           terminalCommand("inspect")
-          if (!(await ready())) return false
+          if (!(await ready()) || !current()) return false
+          terminalCommand("foreground")
+          beforeWrite()
           session.observe(commandEcho("usage", ""))
           session.observe(commandOutput("recovered stdout"))
           return true
@@ -1351,8 +1362,10 @@ test("a failed guarded Enter cancels its collector before composer cleanup answe
       warn: () => undefined,
       pane: {
         verify: async () => undefined,
-        key: async (_, ready) => {
+        key: async (_, { ready, current, beforeWrite }) => {
           expect(await ready()).toBe(true)
+          expect(current()).toBe(true)
+          beforeWrite()
           if (echoed) {
             session.observe(commandEcho("usage", ""))
             await Promise.resolve()
@@ -1393,7 +1406,11 @@ test("a recovered command that fails at finish cannot claim a later terminal com
       warn: () => undefined,
       pane: {
         verify: async () => undefined,
-        key: async (_, ready) => (await ready()) && failure !== "unsent",
+        key: async (_, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current() || failure === "unsent") return false
+          beforeWrite()
+          return true
+        },
       },
     })
 
@@ -1403,3 +1420,58 @@ test("a recovered command that fails at finish cannot claim a later terminal com
     expect(session.runsCommandRow("row-echo-config")).toBe(false)
   }
 })
+
+test.each(["turn", "deadline"] as const)(
+  "composer recovery refuses a changed %s after readiness without claiming a terminal row",
+  async (change) => {
+    const checking = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let writes = 0
+    if (change === "deadline") jest.useFakeTimers()
+    try {
+      const mod = fakeMod({
+        "command.run": () => ({ stopped: true }),
+        "composer.prepare": () => ({}),
+        "composer.ready": () => ({ ready: true }),
+        "composer.finish": ({ sent }) => {
+          expect(sent).toBe(false)
+          return { kind: "refused", reason: "cancelled" }
+        },
+      })
+      const session = modSession({
+        link: mod.link,
+        warn: () => undefined,
+        pane: {
+          verify: async () => undefined,
+          key: async (_, { ready, current, beforeWrite }) => {
+            expect(await ready()).toBe(true)
+            checking.resolve()
+            await resume.promise
+            if (!current()) return false
+            beforeWrite()
+            writes += 1
+            return true
+          },
+        },
+      })
+      const printed = session.runCommand("cost", "", "/cost")
+      const rejected = printed.catch((error: unknown) => error)
+      await checking.promise
+      session.observe(commandEcho("config", ""))
+      session.observe(commandOutput("terminal dialog"))
+      expect(session.runsCommandRow("row-echo-config")).toBe(false)
+      if (change === "turn") session.observe({ kind: "turn-start", turnId: "another-turn" })
+      else jest.advanceTimersByTime(3_000)
+      resume.resolve()
+      expect(await rejected).toBeInstanceOf(Error)
+      expect(writes).toBe(0)
+      expect(mod.madeOf("composer.ready")).toHaveLength(1)
+      expect(mod.madeOf("composer.finish")).toHaveLength(1)
+      session.observe(commandEcho("help", ""))
+      expect(session.runsCommandRow("row-echo-help")).toBe(false)
+    } finally {
+      resume.resolve()
+      if (change === "deadline") jest.useRealTimers()
+    }
+  },
+)

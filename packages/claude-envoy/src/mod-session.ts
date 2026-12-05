@@ -254,7 +254,7 @@ export interface ModSessionOptions {
 
 /** One command whose rows are still to come, and the rows it claimed. An ordinary run's rows
  *  arrive after the call answers. A recovered command can write rows before composer.finish
- *  answers, so its claim starts at the final readiness check before the guarded Enter.
+ *  answers, so its claim starts immediately before the guarded Enter.
  *  Both claim the first echo inside `COMMAND_ECHO_MS` and the output directly behind it. */
 interface CommandRun {
   /** Whether this run may claim its one echo within the submission's bounded window. */
@@ -311,11 +311,14 @@ export function modSession(options: ModSessionOptions): ModSession {
   ): Promise<ComposerRecoveryResult> => {
     const pane = options.pane
     if (pane === undefined) throw new Error("this session has no verified tmux pane")
+    const revision = turnRevision
     await pane.verify()
     const token = randomUUID()
     const deadline = Date.now() + COMPOSER_TIMEOUT_MS
     const signal = AbortSignal.timeout(COMPOSER_TIMEOUT_MS)
     const remaining = (): number => Math.max(1, deadline - Date.now())
+    const stillCurrent = (): boolean =>
+      revision === turnRevision && !signal.aborted && Date.now() < deadline
     let sent = false
     let cancelSubmission: (() => void) | undefined
     try {
@@ -327,11 +330,19 @@ export function modSession(options: ModSessionOptions): ModSession {
       if (prepared.deny !== undefined) throw new Error(prepared.deny)
       sent = await pane.key(
         "Enter",
-        async () => {
-          const result = await link.request("composer.ready", { token }, { timeoutMs: remaining() })
-          if (!result.ready || signal.aborted) return false
-          cancelSubmission = beforeSubmit?.()
-          return true
+        {
+          ready: async () => {
+            const result = await link.request(
+              "composer.ready",
+              { token },
+              { timeoutMs: remaining() },
+            )
+            return result.ready && stillCurrent()
+          },
+          current: stillCurrent,
+          beforeWrite: () => {
+            cancelSubmission = beforeSubmit?.()
+          },
         },
         signal,
       )
@@ -581,7 +592,7 @@ export function modSession(options: ModSessionOptions): ModSession {
           const recovered = await recover(
             { kind: "command", text: dispatchLine, command, args },
             () => {
-              // Pane verification, preparation and readiness must precede the echo deadline.
+              // Foreground lookup, preparation and readiness must precede the echo deadline.
               // Arm before Enter: its rows can precede the composer.finish answer.
               rows ??= commandRowsOf(run)
               return () => endRun(run)

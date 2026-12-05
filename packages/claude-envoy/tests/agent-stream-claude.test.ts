@@ -722,8 +722,9 @@ test("a recovered command hides its early or late echo without hiding terminal c
       warn: () => undefined,
       pane: {
         verify: async () => feed(commandEcho("help", "", "row-terminal-before")),
-        key: async (_, ready) => {
-          if (!(await ready())) return false
+        key: async (_, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current()) return false
+          beforeWrite()
           if (early) output()
           return true
         },

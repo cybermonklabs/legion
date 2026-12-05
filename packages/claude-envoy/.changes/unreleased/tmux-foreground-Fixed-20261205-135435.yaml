@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Verify Claude Code's terminal foreground process group on Linux and macOS before tmux Stop
+  or composer recovery sends a key. Refuse when sandbox metadata cannot verify the foreground,
+  or when the native parent, group, turn or session changes during readiness.
+time: 2026-12-05T13:54:35Z
+custom:
+    Issue: tmux-foreground
