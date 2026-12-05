@@ -362,10 +362,12 @@ export interface AgentStreamReplay {
   readonly frames: readonly AgentStreamFrame[];
 }
 
-/** Cuts `text` to `limit` characters, marking it when it had to. */
+/** Keeps up to `limit` UTF-16 code units without splitting a pair, then marks any cut. */
 export function capAgentStreamText(text: string, limit: number): string {
   if (text.length <= limit) return text;
-  return text.slice(0, limit) + AGENT_STREAM_TRUNCATION_SUFFIX;
+  const code = text.codePointAt(limit - 1);
+  const end = code !== undefined && code > 0xffff ? limit - 1 : limit;
+  return text.slice(0, end) + AGENT_STREAM_TRUNCATION_SUFFIX;
 }
 
 /**

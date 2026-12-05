@@ -195,6 +195,16 @@ function assess(
     marker !== undefined && (check.exactPart === marker ? part === marker : part.includes(marker));
   const label = check.source === undefined ? undefined : `${check.source}:`;
   const modeEnd = hook?.kind === "native message_end" ? hook : undefined;
+  // Still refuse the old generic heading in the baseline, even under a different row ID.
+  const oldAttachmentLabel =
+    baseline && check.attachment?.version !== undefined
+      ? `Claude Code ${check.attachment.kind}:`
+      : undefined;
+  const matchesMissingSource = (value: unknown): boolean =>
+    !modeEnd &&
+    expected === "missing" &&
+    label !== undefined &&
+    (value === label || (oldAttachmentLabel !== undefined && value === oldAttachmentLabel));
   const modeHeading = modeEnd ? `${label}\n\n` : "";
   const matchesModeBody = (value: string | null | undefined): boolean =>
     modeEnd !== undefined &&
@@ -211,7 +221,7 @@ function assess(
       (nativeId !== undefined && message.id === nativeId) ||
       (row && baselinePersonId && message.id === baselinePersonId(row, message.at)) ||
       (event && uuid !== "" && text(message.id).endsWith(`:${uuid}`)) ||
-      (!modeEnd && expected === "missing" && label !== undefined && parts[0]?.text === label) ||
+      matchesMissingSource(parts[0]?.text) ||
       (attachmentWords !== undefined &&
         message.role === "user" &&
         asText(parts).some((part) => part.includes(attachmentWords))) ||
@@ -268,10 +278,8 @@ function assess(
       return [index];
     }
     if (
-      !modeEnd &&
-      expected === "missing" &&
-      label !== undefined &&
-      (shown.event.source === label || normalize(shown.text[0] ?? "") === label)
+      matchesMissingSource(shown.event.source) ||
+      matchesMissingSource(normalize(shown.text[0] ?? ""))
     ) {
       return [index];
     }

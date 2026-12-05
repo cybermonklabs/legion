@@ -1,4 +1,4 @@
-import { AGENT_STREAM_LIMITS, AGENT_STREAM_TRUNCATION_SUFFIX } from "@legion/contracts"
+import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type {
   AgentStreamEvent,
@@ -93,6 +93,14 @@ const ATTACHMENT_NAMES: Readonly<Record<string, string>> = {
   total_tokens_reminder: "token count",
 }
 
+const HOOK_LABELS: Readonly<Record<string, string>> = {
+  hook_additional_context: "hook context",
+  hook_blocking_error: "hook blocking error",
+  hook_stopped_continuation: "hook stopped continuation",
+  hook_success: "hook success",
+}
+const HOOK_EVENT_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/
+
 /** A guarded attachment sometimes also appears as a mod notice or delivery. */
 export function isSupplementalAttachment(name: string | undefined): boolean {
   return (
@@ -146,6 +154,18 @@ function redactFields(
   return sanitized
 }
 
+/** Strip Claude Code 2.1.311's renderer prefix, not the hook's own words. */
+function stripHookPrefix(text: string, hookName: unknown): string {
+  if (typeof hookName !== "string" || hookName === "") return text
+  const wrapper = "<system-reminder>"
+  let start = text.startsWith(wrapper) ? wrapper.length : 0
+  if (start !== 0 && text[start] === "\n") start++
+  const prefix = `${hookName} hook `
+  return text.startsWith(prefix, start)
+    ? text.slice(0, start) + text.slice(start + prefix.length)
+    : text
+}
+
 /** Remove only metadata that these native renderers interpolate into their public text. */
 function publicText(type: string, attachment: Record<string, unknown>, text: string): string {
   switch (type) {
@@ -180,14 +200,14 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
       return redactFields(text, [attachment["planFilePath"]])
     case "hook_blocking_error":
       return redactFields(
-        text,
-        [attachment["hookName"], fields(attachment["blockingError"])?.["command"]],
+        stripHookPrefix(text, attachment["hookName"]),
+        [fields(attachment["blockingError"])?.["command"]],
         "[hook metadata]",
       )
     case "hook_additional_context":
     case "hook_stopped_continuation":
     case "hook_success":
-      return redactFields(text, [attachment["hookName"]], "[hook metadata]")
+      return stripHookPrefix(text, attachment["hookName"])
     case "invoked_skills":
       return redactFields(
         text,
@@ -217,8 +237,12 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
       return typeof uri === "string" && /^file:/i.test(uri) ? redactFields(text, [uri]) : text
     }
     case "at_mention_reference": {
+      // A root alone would also replace slashes and tildes in unrelated words.
       const paths = items(attachment["mentions"]).filter(
-        (mention) => typeof mention === "string" && /^(?:file:|[~/\\]|[a-z]:[\\/])/i.test(mention),
+        (mention) =>
+          typeof mention === "string" &&
+          /^(?:file:|[~/\\]|[a-z]:[\\/])/i.test(mention) &&
+          !/^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)$/i.test(mention),
       )
       return redactFields(text, paths)
     }
@@ -233,16 +257,6 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
     default:
       return text
   }
-}
-
-function capAttachmentBody(text: string): string {
-  const limit = AGENT_STREAM_LIMITS.partChars
-  if (text.length <= limit) return text
-  let end = limit - AGENT_STREAM_TRUNCATION_SUFFIX.length
-  // A JavaScript character bound counts UTF-16 units. Don't bisect a surrogate pair.
-  const code = text.codePointAt(end - 1)
-  if (code !== undefined && code > 0xffff) end--
-  return text.slice(0, end) + AGENT_STREAM_TRUNCATION_SUFFIX
 }
 
 /** Project only main-loop events whose conversation record is not supplied by the mod. */
@@ -308,23 +322,25 @@ function readEvent(
     // The request builder restores these words from its fence record, not a rendered attachment.
     const text = attachment["text"]
     return attachment["clearAt"] === "next_user_message" && typeof text === "string" && text !== ""
-      ? { ...base, origin: `Claude Code ${type}`, content: capAttachmentBody(text) }
+      ? {
+          ...base,
+          origin: `Claude Code ${type}`,
+          content: capAgentStreamText(text, AGENT_STREAM_LIMITS.partChars),
+        }
       : undefined
   }
   const name = Object.hasOwn(ATTACHMENT_NAMES, type) ? ATTACHMENT_NAMES[type] : undefined
-  let origin: string
-  if (type === "hook_additional_context") {
-    // hookName can contain a path or command. Only the host's hook event name goes on the wire.
-    const event = attachment["hookEvent"]
-    const hook =
-      typeof event === "string" && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(event) ? ` ${event}` : ""
-    origin = `Claude Code${hook} hook context`
-  } else {
-    origin = `Claude Code ${name ?? type}`
-  }
+  const hookLabel = Object.hasOwn(HOOK_LABELS, type) ? HOOK_LABELS[type] : undefined
+  const event = attachment["hookEvent"]
+  // A hook name can contain a matcher or command. Only the checked event goes in the heading.
+  const origin =
+    hookLabel !== undefined && typeof event === "string" && HOOK_EVENT_NAME.test(event)
+      ? `Claude Code ${event} ${hookLabel}`
+      : `Claude Code ${name ?? (type === "hook_additional_context" ? "hook context" : type)}`
   const rendered = renderedText(row["rendered"])
   if (rendered !== undefined) {
-    return { ...base, origin, content: capAttachmentBody(publicText(type, attachment, rendered)) }
+    const text = publicText(type, attachment, rendered)
+    return { ...base, origin, content: capAgentStreamText(text, AGENT_STREAM_LIMITS.partChars) }
   }
   if (name === undefined && type !== "hook_additional_context") return undefined
   // Older model and token records can keep the words themselves in the attachment.
@@ -332,7 +348,9 @@ function readEvent(
   return {
     ...base,
     origin,
-    ...(typeof text === "string" && { content: capAttachmentBody(text) }),
+    ...(typeof text === "string" && {
+      content: capAgentStreamText(text, AGENT_STREAM_LIMITS.partChars),
+    }),
   }
 }
 

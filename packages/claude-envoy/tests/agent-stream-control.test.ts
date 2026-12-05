@@ -817,15 +817,27 @@ test("Claude projects public attachment text once in live and replay order", asy
   const workDir = "/private/workdir"
   const extraDir = `${workDir}/private-extra`
   const oldDir = "/private/previous-workdir"
-  const hookName = "/private/blocking-hook-name"
+  const hookName = "PostToolUse:Bash"
   const hookCommand = "/private/blocking-hook-command --quiet"
   const local = "[local path]"
   const hook = "[hook metadata]"
+  const rootMentions = ["/", "~", "\\", "C:/", "file:", "~/", "file:///"]
+  const localMentions = [
+    "/private/mentioned.md",
+    "~/private-home.md",
+    "C:\\private\\mentioned.md",
+    "file:///private/reference.md",
+  ]
+  const publicUrl = "https://example.test/guide/~author"
+  const mentionSuffix =
+    ". File contents are not attached automatically in this session: if these are files or directories in your working directory, read them with your file tools before responding."
+  const mentions = [...rootMentions, publicUrl, ...localMentions]
+  const publicMentions = [...rootMentions, publicUrl, ...localMentions.map(() => local)]
   const { partChars } = AGENT_STREAM_LIMITS
   const marker = AGENT_STREAM_TRUNCATION_SUFFIX
   const exact = `${"x".repeat(partChars - 2)}🚀`
-  const beforePair = "z".repeat(partChars - marker.length - 1)
-  const overflow = `${beforePair}🚀${"y".repeat(marker.length)}`
+  const beforePair = "z".repeat(partChars - 1)
+  const overflow = `${beforePair}🚀This tail does not fit.`
   await writeFile(path, native("initial", "model", { text: "Legacy model" }))
   const live = running(undefined, SESSION, {
     now: () => 1_001,
@@ -874,16 +886,54 @@ test("Claude projects public attachment text once in live and replay order", asy
         native(
           "blocked",
           "hook_blocking_error",
-          { blockingError: { blockingError: raw, command: hookCommand }, hookName },
+          {
+            blockingError: {
+              blockingError: `[${hookCommand}]: The hook declined.\n`,
+              command: hookCommand,
+            },
+            hookEvent: "PostToolUse",
+            hookName,
+          },
           rendered(
-            `${hookName} hook blocking error from command: "${hookCommand}": [${hookCommand}]\nThe hook declined.`,
+            `<system-reminder>\n${hookName} hook blocking error from command: "${hookCommand}": [${hookCommand}]: The hook declined.\n\n</system-reminder>`,
           ),
         ),
         native(
           "success",
           "hook_success",
-          { content: "Use the following context.", hookEvent: "UserPromptExpansion", hookName },
-          rendered(`${hookName} hook success: Use the following context.`),
+          {
+            content: "UserPromptExpansion set the context.",
+            hookEvent: "UserPromptExpansion",
+            hookName: "UserPromptExpansion",
+          },
+          rendered(
+            "<system-reminder>UserPromptExpansion hook success: UserPromptExpansion set the context.</system-reminder>",
+          ),
+        ),
+        native(
+          "hook-context",
+          "hook_additional_context",
+          {
+            content: ["Use the UserPromptSubmit hook example."],
+            hookEvent: "UserPromptSubmit",
+            hookName: "UserPromptSubmit",
+          },
+          rendered(
+            "<system-reminder>\nUserPromptSubmit hook additional context: Use the UserPromptSubmit hook example.\n</system-reminder>",
+          ),
+        ),
+        native(
+          "stopped",
+          "hook_stopped_continuation",
+          { hookEvent: "Stop", hookName: "Stop:fixture", message: "Stop:fixture ended the turn." },
+          rendered("Stop:fixture hook stopped continuation: Stop:fixture ended the turn."),
+        ),
+        native("hook-no-words", "hook_additional_context", { hookEvent: raw, hookName }),
+        native(
+          "mentions",
+          "at_mention_reference",
+          { mentions },
+          rendered(`The user @-mentioned ${mentions.join(", ")}${mentionSuffix}`),
         ),
         native("reminder", "batching_reminder_sent", {
           clearAt: "next_user_message",
@@ -997,14 +1047,33 @@ test("Claude projects public attachment text once in live and replay order", asy
       [
         1_000,
         "e:blocked",
-        "Claude Code hook_blocking_error:",
-        `${hook} hook blocking error from command: "${hook}": [${hook}]\nThe hook declined.`,
+        "Claude Code PostToolUse hook blocking error:",
+        `<system-reminder>\nblocking error from command: "${hook}": [${hook}]: The hook declined.\n\n</system-reminder>`,
       ],
       [
         1_000,
         "e:success",
-        "Claude Code hook_success:",
-        `${hook} hook success: Use the following context.`,
+        "Claude Code UserPromptExpansion hook success:",
+        "<system-reminder>success: UserPromptExpansion set the context.</system-reminder>",
+      ],
+      [
+        1_000,
+        "e:hook-context",
+        "Claude Code UserPromptSubmit hook context:",
+        "<system-reminder>\nadditional context: Use the UserPromptSubmit hook example.\n</system-reminder>",
+      ],
+      [
+        1_000,
+        "e:stopped",
+        "Claude Code Stop hook stopped continuation:",
+        "stopped continuation: Stop:fixture ended the turn.",
+      ],
+      [1_000, "e:hook-no-words", "Claude Code hook context:"],
+      [
+        1_000,
+        "e:mentions",
+        "Claude Code at_mention_reference:",
+        `The user @-mentioned ${publicMentions.join(", ")}${mentionSuffix}`,
       ],
       [1_000, "e:reminder", "Claude Code batching_reminder_sent:", "Send a batching reminder."],
       [1_000, "e:poll", "Claude Code poll_events:", "Claude Code saved no words for this event."],
@@ -1031,10 +1100,11 @@ test("Claude projects public attachment text once in live and replay order", asy
       workDir,
       extraDir,
       oldDir,
+      ...localMentions,
       hookName,
       hookCommand,
     ]) {
-      expect(wire).not.toContain(secret)
+      expect(wire).not.toContain(JSON.stringify(secret).slice(1, -1))
     }
   } finally {
     live.runner.stop()

@@ -6,6 +6,8 @@ body: |-
     without changing the session. Message and tool-result frames can include `conversationSeq` so
     a viewer can apply the replacement before it receives the clear frame. Older viewers ignore
     the unknown `conversation-cleared` frame and still display other version 1 frames.
+    The shared text cap keeps up to the limit in UTF-16 code units without splitting a surrogate
+    pair and appends the truncation marker after the retained text.
 time: 2026-12-04T17:22:05.444839124Z
 custom:
     Issue: pr6995

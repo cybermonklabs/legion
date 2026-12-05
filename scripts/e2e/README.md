@@ -4751,9 +4751,10 @@ The regular proof above keeps its own inputs and cases.
 | `normal` | `budget_usd` | A turn has a synthetic maximum spend of 50 cents |
 | `normal` | `hook_success` | The startup hook sends the authored-ask summary to the model |
 
-One nested memory row fits exactly in 16,000 characters after the path is removed.
-The other keeps its first marker and ends with `… truncated` before its native tail marker.
-The blocking hook row shows stderr but does not show the hook name or command.
+One nested memory row fits exactly in 16,000 UTF-16 code units after the path is removed.
+The other keeps up to 16,000 code units of its text, then adds `… truncated` instead of showing its native tail marker.
+The hook headings name `SessionStart` and `PostToolUse`.
+The blocking hook row shows stderr without the renderer's hook-name prefix or the command line.
 The memory row shows the selected memory, not the index.
 
 The driver joins each case to `e:<append UUID>`, compares the exact public words and sender on the page and its socket, and checks the append order against neighboring assistant replies.

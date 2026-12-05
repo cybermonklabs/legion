@@ -5,6 +5,9 @@ body: |-
     summaries. Replay keeps their order. The view leaves out system prompts, private paths and
     hook commands, raw attachment data, and task bookkeeping. It marks attachment text that
     exceeds the stream's text limit.
+    Hook headings name the public hook event. The view removes the renderer's hook-name prefix
+    and keeps the hook's own words. File mentions redact local paths without changing bare roots
+    or unrelated slashes and tildes.
     Claude Code poll events that enter the conversation appear in order with a notice that
     Claude Code saved no text for them. The view hides transport markers and raw poll data.
     The mod keeps the original input and step times when it sends them in a batch. Clearing a

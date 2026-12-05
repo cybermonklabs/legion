@@ -62,18 +62,19 @@ function assistantControl(reply: string): Check {
 
 function nativeAttachment(
   operation: string,
-  attachment: AttachmentExpectation,
+  attachment: AttachmentExpectation & { source?: string },
   fixture?: (row: TranscriptRow) => boolean
 ): Check {
-  const { kind } = attachment;
+  const { source = `Claude Code ${attachment.kind}`, ...expectation } = attachment;
+  const { kind } = expectation;
   return {
     kind,
     operation,
     baseline: kind === "prompt_snapshot" ? "withheld" : "missing",
-    source: `Claude Code ${kind}`,
+    source,
     id: claudeAttachmentId,
     testId: "agent-message-user",
-    attachment: { ...attachment, version: nativeClaudePin },
+    attachment: { ...expectation, version: nativeClaudePin },
     foldInitially: attachment.fit !== undefined,
     select: (rows) =>
       rows.find(
@@ -118,6 +119,7 @@ const normalStartup = [
     "keep the authored-ask hook's model-facing words",
     {
       kind: "hook_success",
+      source: "Claude Code SessionStart hook success",
       role: "system",
       first: "Dispatch authored-ask summary:",
       withholdsMetadata: true,
@@ -163,6 +165,7 @@ const normalAttachments = [
   ),
   nativeAttachment("run a PostToolUse hook that writes stderr and exits 2", {
     kind: "hook_blocking_error",
+    source: "Claude Code PostToolUse hook blocking error",
     role: "system",
     first: nativeMarkers.block,
     withholdsMetadata: true,
