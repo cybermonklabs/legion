@@ -100,7 +100,8 @@ jobs:
       actions: read
       contents: read
     outputs:
-      # The key the restore computed and whether the save ran and succeeded, for gomod-superseded.
+      # For gomod-superseded: the key the restore computed, and the save step's outcome, which is
+      # `success` whenever that step ran, whether or not its entry landed.
       gomod-key: ${{ steps.gomod.outputs.cache-primary-key }}
       gomod-saved: ${{ steps.gomod-save.outcome }}
     steps:
@@ -271,9 +272,9 @@ jobs:
           matrix: ${{ toJSON(fromJSON('{"language":"python","build-mode":"none"}')) }}
           wait-for-processing: false
 
-  # The codeql-gomod entries analyze's save superseded, deleted once it has saved the new one, also
-  # when the analysis after that save failed.
-  # why: .github/ci-notes/ci-caches.md#what-codeql-gomod-superseded-deletes
+  # The codeql-gomod entries analyze's save superseded, deleted after that save step runs, also
+  # when the analysis after the save failed.
+  # why: .github/ci-notes/codeql.md#what-gomod-superseded-deletes
   gomod-superseded:
     needs: analyze
     if: ${{ !cancelled() && needs.analyze.outputs.gomod-saved == 'success' }}
