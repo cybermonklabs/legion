@@ -5,6 +5,7 @@ import type { DocumentConnection, PendingState } from "@legion/proof-editor/tran
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { holdVersionReadsWhileLive, type LiveRoomHold } from "../../api/event-feed";
 import { artifactBlocksQuery } from "../../api/queries";
 import type { ArtifactBlock, AskWithTrees, RequirementCoverage } from "../../api/types";
 import { useMargin } from "../margin/margin-context";
@@ -133,6 +134,9 @@ export function LiveDocumentBody({
   const article = useRef<HTMLElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
+  // The room's hold on this document's version reads while it draws the current text, which
+  // each edit in the room extends (`holdVersionReadsWhileLive`).
+  const versionHold = useRef<LiveRoomHold | undefined>(undefined);
   const queryClient = useQueryClient();
   const margin = useMargin();
   const marginRef = useRef(margin);
@@ -309,6 +313,9 @@ export function LiveDocumentBody({
     resizeObserver.observe(handle.view.dom);
     publishPlacements();
     fragment.observeDeep(publishPlacements);
+    // Every edit in the room, the reader's or a peer's, keeps the version reads held.
+    const noteEdit = () => versionHold.current?.edited();
+    fragment.observeDeep(noteEdit);
     return () => {
       bound = false;
       cancelEditorFocus();
@@ -317,6 +324,7 @@ export function LiveDocumentBody({
       resizeObserver.disconnect();
       unbindRemoteMarks();
       fragment.unobserveDeep(publishPlacements);
+      fragment.unobserveDeep(noteEdit);
       fragment.unobserveDeep(refreshSearchHighlights);
       marginRef.current.registerDocument(undefined);
     };
@@ -341,6 +349,20 @@ export function LiveDocumentBody({
   useEffect(() => {
     onLiveState({ admission, connection, loadError, pending, roomSuppliesText, schemaReadOnly });
   }, [admission, connection, loadError, onLiveState, pending, roomSuppliesText, schemaReadOnly]);
+  // While the room draws the current text, the feed asks for the reads this document's versions
+  // start once the document has been still for a while, not at each version
+  // (`holdVersionReadsWhileLive`). A past version on screen, and a room that is not connected,
+  // read at each version as before.
+  const roomDrawsCurrentText = editor !== undefined && connection === "connected" && !pastVersion;
+  useEffect(() => {
+    if (!roomDrawsCurrentText) return;
+    const hold = holdVersionReadsWhileLive(queryClient, artifactId);
+    versionHold.current = hold;
+    return () => {
+      versionHold.current = undefined;
+      hold.release();
+    };
+  }, [artifactId, queryClient, roomDrawsCurrentText]);
 
   // The server decides admission once per socket. Reopen asks it again, including for sockets
   // the server's own close did not reach.
