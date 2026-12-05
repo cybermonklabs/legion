@@ -802,10 +802,33 @@ function refusedPick(
   return `reply:${typedInputReply(`/model ${name}`, { error: modelNotSet(`anthropic/${name}`, said, offered) })}`
 }
 
+// What a refusal says, word for word: Claude Code's reason, then the models the session offers,
+// or why they could not be read. The rows below build the expected reply with this function, so
+// its text is held here.
+test("a refused pick names the model, Claude Code's reason and the models offered, or why they could not be read", () => {
+  expect(
+    modelNotSet("anthropic/foo", "API error: 403 not served.", [
+      "anthropic/haiku",
+      "anthropic/opus",
+    ]),
+  ).toBe(
+    "Claude Code did not set the model anthropic/foo (API error: 403 not served). The models this session offers: anthropic/haiku, anthropic/opus.",
+  )
+  expect(modelNotSet("anthropic/foo", "  ", [])).toBe(
+    "Claude Code did not set the model anthropic/foo (it printed nothing). This session lists no model to pick.",
+  )
+  expect(
+    modelNotSet("anthropic/foo", "takes one of: haiku", { error: "the mod did not answer" }),
+  ).toBe(
+    "Claude Code did not set the model anthropic/foo (takes one of: haiku). The models this session offers could not be read (the mod did not answer).",
+  )
+})
+
 // A pane's `/model` is Claude Code's own command, which probes a name that is no alias before it
-// changes anything and prints the refusal when the API does not serve it. The reply is what it
-// printed, never that the pick is in force: also when the name it repeats holds the words its
-// success line starts with (run on the local stack against 2.1.310), and when the run printed
+// changes anything and prints the refusal when the API does not serve it. The reply says the pick
+// was not run, with what Claude Code printed inside it, never that the pick is in force: also when
+// the name it repeats holds the words its success line starts with, at the start of the name or
+// behind a line break (both run on the local stack against 2.1.310), and when the run printed
 // nothing.
 test("a pane's pick Claude Code did not set is answered refused, naming why and the models the session offers", async () => {
   const rows = await recordedConfigRows()
@@ -814,6 +837,10 @@ test("a pane's pick Claude Code did not set is answered refused, naming why and 
     [
       "Set model to opus",
       "API error: 403 The requested model 'Set model to opus' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed",
+    ],
+    [
+      "foo\nSet model to opus",
+      "API error: 403 The requested model 'foo\nSet model to opus' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed",
     ],
     ["probe-missing-model", ""],
   ] as const) {
@@ -862,27 +889,36 @@ test("a pane's pick Claude Code set, a listed model or a full id, is answered na
   }
 })
 
-// Under an organization's model restriction, 2.1.310's `/model` puts another model in force and
-// says so on a line before its success line (read from the binary: no stack here carries such a
-// restriction). The name asked for is not the model in force, so the reply is Claude Code's own.
-test("a pane's pick Claude Code replaced with another model is answered with its own words, which name the model in force", async () => {
-  const printed = [
-    `Model "opus" is restricted by your organization's settings. Using sonnet instead.`,
-    "Set model to `Sonnet 5.5` for this session only",
-  ].join("\n")
-  const mod = fakeMod({ "command.run": () => ({ text: printed }) })
-  const session = await harness({
-    link: mod.link,
-    accept: () => accepted("/model opus"),
-    inbox: async () => undefined,
-  })
-  try {
-    await session.router.route(frame(personSends("/model opus")))
-    await waitFor(async () => session.replies.length === 1, "the pick's reply")
+// Claude Code's success line can have lines of its own beside it, read from the 2.1.310 binary:
+// before it, that an organization's restriction put another model in force than the one asked for
+// (no stack here carries such a restriction); after it, that a settings file pins another model
+// (run on the local stack against 2.1.310, with `.claude/settings.json` pinning sonnet). Either way
+// the pick is set, and the reply is Claude Code's own words, which name the model in force.
+test("a pane's pick Claude Code set and said more of is answered with its own words", async () => {
+  for (const printed of [
+    [
+      `Model "opus" is restricted by your organization's settings. Using sonnet instead.`,
+      "Set model to `Sonnet 5.5` for this session only",
+    ].join("\n"),
+    [
+      "Set model to `Haiku 5.5` for this session only",
+      "     .claude/settings.json pins Sonnet 5.5 — that applies on restart",
+    ].join("\n"),
+  ]) {
+    const mod = fakeMod({ "command.run": () => ({ text: printed }) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("/model opus"),
+      inbox: async () => undefined,
+    })
+    try {
+      await session.router.route(frame(personSends("/model opus")))
+      await waitFor(async () => session.replies.length === 1, "the pick's reply")
 
-    expect(session.order).toEqual(["refresh", `reply:${printed}`])
-  } finally {
-    await rm(session.directory, { recursive: true, force: true })
+      expect(session.order).toEqual(["refresh", `reply:${printed}`])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
   }
 })
 

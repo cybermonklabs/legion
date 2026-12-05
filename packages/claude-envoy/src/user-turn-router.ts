@@ -119,13 +119,26 @@ export function modelNotSet(
  * left as it was: `/model probe-missing-model` printed "API error: 403 The requested model
  * 'probe-missing-model' is not available for this API key, or the model name is invalid. Check the
  * models available to you and try again · model not changed". A refusal repeats the name it was
- * given, which can hold these words, so only a line that starts with them says the model was set.
- * Where an organization's restriction made it put another model in force, a line of its own comes
- * first: `Model "<asked>" is restricted by your organization's settings. Using <other> instead.`
- * (read from the 2.1.310 binary). The words are the constant both 2.1.310 and 2.1.311 build that
- * line from.
+ * given, and a name can hold these words and line breaks, so the line counts only where Claude
+ * Code itself writes it: first, or second behind its own notice that it put another model in force
+ * (`CLAUDE_MODEL_SUBSTITUTED`). What follows it is Claude Code's too: a line naming a settings file
+ * that pins another model, the `ANTHROPIC_MODEL` or organization default that applies on restart,
+ * and a `PreModelSwitch` hook's messages (2.1.310 builds the answer as that notice, this line and
+ * those, read from its binary). The words are the constant both 2.1.310 and 2.1.311 build the line
+ * from.
  */
 const CLAUDE_MODEL_SET = "Set model to "
+
+/** A name as Claude Code 2.1.310's notice prints one (`hb` in its binary): only these characters,
+ *  cut at 128 with an ellipsis, or "(unrecognized model name)" where none is left. */
+const NOTICE_NAME = String.raw`(?:[A-Za-z0-9._:/@[\]-]+…?|\(unrecognized model name\))`
+
+/** The line Claude Code 2.1.310's `/model` writes first when an organization's restriction made it
+ *  put another model in force than the one asked for (`bv` in its binary). It holds no line break,
+ *  and no refusal of that command starts with these words: each opens with Claude Code's own. */
+const CLAUDE_MODEL_SUBSTITUTED = new RegExp(
+  String.raw`^Model "${NOTICE_NAME}" is restricted by your organization's settings\. Using ${NOTICE_NAME} instead\.$`,
+)
 
 export function thinkingPicked(effort: ModEffort): string {
   return `The session's thinking level is now ${effort}.`
@@ -486,9 +499,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     if (inPane) {
       const printed = (await session.runCommand("model", model)).trim()
       const lines = printed.split("\n")
-      if (lines.some((line) => line.startsWith(CLAUDE_MODEL_SET))) {
-        // More than the one line is Claude Code saying which model it put in force instead of
-        // the one asked for, which only its own words name.
+      const successAt = CLAUDE_MODEL_SUBSTITUTED.test(lines[0] ?? "") ? 1 : 0
+      if (lines[successAt]?.startsWith(CLAUDE_MODEL_SET) === true) {
+        // Any line beside the success line is Claude Code's own (`CLAUDE_MODEL_SET`): the model
+        // it put in force instead, a settings pin, a hook's messages. Its words are then the reply.
         return lines.length === 1 ? modelPicked(`${CLAUDE_PROVIDER}/${model}`) : printed
       }
       refused = printed
