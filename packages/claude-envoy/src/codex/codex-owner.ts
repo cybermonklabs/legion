@@ -27,23 +27,19 @@ import { processStarted } from "./codex-session-record"
  * serving their thread's `dispatch` calls, until every server ahead of them is gone.
  */
 export interface CodexServerEntry {
-  /** The publication number: lower owns. */
   readonly seq: number
-  /** The server's pid. */
   readonly pid: number
   /** When it started (`processStarted`), so a pid used again names nothing; null where it could
    *  not be read, and then only `ESRCH` says the server is gone. */
   readonly started: string | null
 }
 
-/** The directory of `codex` process `codexPid`'s servers, under the plugin's state directory. */
 export function codexServersDirectory(stateDirectory: string, codexPid: number): string {
   return join(stateDirectory, "codex-servers", String(codexPid))
 }
 
 const ENTRY_NAME = /^(\d+)\.json$/
 
-/** A server's temporary file (`registerServer`): `.<pid>.<n>.tmp`. */
 const TEMPORARY_NAME = /^\.\d+\.\d+\.tmp$/
 
 function entryName(entry: { readonly seq: number }): string {
@@ -141,7 +137,6 @@ const SYSTEM_PROBE: ProcessProbe = {
   },
 }
 
-/** Whether a liveness check found the pid gone (`ESRCH`), and not merely unreadable. */
 function gone(pid: number, probe: ProcessProbe): boolean {
   try {
     probe.signal(pid)
@@ -167,7 +162,6 @@ export function serverAlive(
   return entry.started === null || now === undefined || now === entry.started
 }
 
-/** The numbered entries among a listing's `names`. */
 function numbered(names: readonly string[]): { seq: number; name: string }[] {
   return names.flatMap((name) => {
     const match = ENTRY_NAME.exec(name)
@@ -175,7 +169,6 @@ function numbered(names: readonly string[]): { seq: number; name: string }[] {
   })
 }
 
-/** The server a file names, or undefined while the file is still empty or half-written. */
 function serverOf(text: string): Pick<CodexServerEntry, "pid" | "started"> | undefined {
   let parsed: { pid?: unknown; started?: unknown } | undefined
   try {
@@ -317,7 +310,6 @@ export function waitForOwnership(
   return new Promise((done) => {
     let self: CodexServerEntry | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
-    /** Whether the last look failed, so looks that keep failing are told once. */
     let failing = false
     const look = async (): Promise<void> => {
       if (signal.aborted) return done(undefined)

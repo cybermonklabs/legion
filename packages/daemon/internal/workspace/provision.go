@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -74,15 +73,8 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		return Workspace{}, err
 	}
 
-	// Lstat, so a link left at the aside path is found, and removed rather than followed.
-	aside := removingPath(workspace.Dir)
-	if _, err := os.Lstat(aside); err == nil {
-		request.Steps.Begin("workspace-delete")
-		if err := rolefile.RemoveTree(aside); err != nil {
-			return Workspace{}, fmt.Errorf("provision workspace %s: clear a stale removal-in-progress directory: %w", workspace.Dir, err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return Workspace{}, fmt.Errorf("provision workspace %s: read whether a removal-in-progress directory is there: %w", workspace.Dir, err)
+	if err := clearStaleAside(workspace.Dir, request.Steps); err != nil {
+		return Workspace{}, err
 	}
 
 	store := &storeLock{locker: request.StoreLock}
@@ -116,38 +108,13 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		return Workspace{}, err
 	}
 
-	checkout, marked := !exists, false
-	if exists {
-		request.Steps.Begin("checkout-check")
-		// A workspace whose checkout never finished — registered with no files, then the checkout
-		// failed or the daemon stopped — is checked out now, or its pane would start in an empty
-		// working copy.
-		whole, err := CheckedOut(ctx, run, workspace)
-		if err != nil {
-			return Workspace{}, err
-		}
-		checkout = !whole
-		if whole {
-			// A crash between the checkout's end and the marker's removal can leave the marker
-			// behind on a finished workspace; remove it so it never marks a later sparse clear. A
-			// tmux launch sends such a workspace here before its pane starts (the daemon's
-			// outbox.unprovisioned), as an issue pod's start does every workspace.
-			err = removeCheckoutMarker(workspace.Dir)
-		} else {
-			marked, err = HasCheckoutMarker(workspace.Dir)
-		}
-		if err != nil {
-			return Workspace{}, err
-		}
+	checkout, marked, err := prepareCheckoutMarker(ctx, run, workspace, exists, request.Steps)
+	if err != nil {
+		return Workspace{}, err
 	}
 	if marked {
-		request.Steps.Begin("workspace-reset")
-		if err := resetUnfinishedWorkspace(ctx, run, workspace); err != nil {
-			return Workspace{}, err
-		}
 		exists = false
 	}
-
 	request.Steps.Begin("workspace-registration")
 	if exists {
 		if err := restoreGitWorktree(ctx, run, workspace, request.Log); err != nil {
@@ -217,29 +184,15 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	// alone takes CheckoutTimeout (request.checkoutBound), and every provisioning command but it
 	// and those steps keeps the runner's slow-command budget.
 	store.unlock()
-	// A workspace-reset renamed the old workspace aside; delete it before the checkout, so the
-	// space it held is free before the new tree is written.
 	if marked {
-		request.Steps.Begin("workspace-delete")
-		if err := rolefile.RemoveTree(aside); err != nil {
-			return Workspace{}, fmt.Errorf("reset workspace %s: remove its directory: %w", workspace.Dir, err)
+		if err := deleteResetAside(workspace.Dir, request.Steps); err != nil {
+			return Workspace{}, err
 		}
 	}
 	if checkout {
 		request.Steps.Begin("checkout")
-		release, err := request.checkoutPlace(ctx)
-		if err != nil {
-			return Workspace{}, fmt.Errorf("check out workspace %s: wait for a checkout's place: %w", workspace.Dir, err)
-		}
-		_, err = runCheckedInWithin(ctx, run, workspace, request.checkoutBound(), []string{"jj", "sparse", "reset"})
-		release()
-		if err != nil {
-			return Workspace{}, fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
-		}
-		// A workspace that carried no marker (an agent cleared its patterns) has none to remove,
-		// which removeCheckoutMarker takes as done.
-		if err := removeCheckoutMarker(workspace.Dir); err != nil {
-			return Workspace{}, fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
+		if err := finishCheckout(ctx, run, workspace, request.checkoutBound(), request.checkoutPlace); err != nil {
+			return Workspace{}, err
 		}
 	}
 	return workspace, nil
@@ -496,4 +449,209 @@ func layoutWorkspace(dir string) (Workspace, error) {
 func located(workspace Workspace) bool {
 	want, err := locationOf(workspace.Dir)
 	return err == nil && want.Clone == workspace.Clone
+}
+
+// workspaceName is the name of the working copy of the task whose branch is branch: the branch
+// without legion/, so <KEY> for the issue's own branch and <KEY>.<part> for a task's, the part
+// being what claim.BranchTask reads after the key, a slug or a slug and the number of a later give
+// of it. Location takes the name in place of an issue key, which gives the working copy's
+// directory, the name lower-cased, beside the issue's, and its bookmark, the branch itself. A
+// branch that claim.BranchTask refuses is refused: one of no issue, of no task of one, or whose
+// part is a word no slug may be, such as `removing`, which would put the working copy where Remove
+// renames a working copy aside (removingSuffix) before it deletes it.
+func workspaceName(branch string) (string, error) {
+	_, name, ok := claim.BranchName(branch)
+	if !ok {
+		return "", fmt.Errorf("%q is no branch of an issue or of a task of one", branch)
+	}
+	return name, nil
+}
+
+// TaskDir is the directory of the working copy of the task whose branch is branch, derived from
+// the directory of its issue's own working copy, issueWorkspace (a role's LEGION_WORKSPACE), and
+// the branch, never from a path anyone sends: issueWorkspace itself for "" and for the issue's own
+// branch, and the directory beside it that Location names for the task (workspaceName) otherwise.
+// issueWorkspace must be a working copy Location names, and branch one of its issue's: a branch of
+// another issue is refused.
+func TaskDir(issueWorkspace, branch string) (string, error) {
+	issue, err := locationOf(issueWorkspace)
+	if err != nil {
+		return "", err
+	}
+	if branch == "" {
+		return issue.Dir, nil
+	}
+	task, err := taskLocation(issue, branch)
+	if err != nil {
+		return "", err
+	}
+	return task.Dir, nil
+}
+
+// taskLocation is the working copy Location names for the task whose branch is branch, of the
+// issue whose own working copy is issue: of the same clone, in the same directory of workspaces.
+// locationOf reads the issue's key from its directory, which Location lower-cases, so the key is
+// compared in lower case. TaskCopy is set when branch is a task's own branch (not the issue's own).
+func taskLocation(issue Workspace, branch string) (Workspace, error) {
+	name, err := workspaceName(branch)
+	if err != nil {
+		return Workspace{}, err
+	}
+	key, _, _ := strings.Cut(name, ".")
+	if strings.ToLower(key) != filepath.Base(issue.Dir) {
+		return Workspace{}, fmt.Errorf("branch %s is of issue %s, not of the issue whose working copy is %s", branch, key, issue.Dir)
+	}
+	located, err := Location(stateDirOf(issue.Dir), issue.Repo, name)
+	if err != nil {
+		return Workspace{}, err
+	}
+	located.TaskCopy = located.Dir != issue.Dir
+	return located, nil
+}
+
+// ProvisionTask makes the working copy of the task whose branch is branch, beside its issue's own
+// working copy issueWorkspace (TaskDir), and returns it: a jj workspace of the clone the issue's is
+// a workspace of, on the task's branch as origin has it. The branch is on GitHub from the task's
+// start, made by the daemon before any step of the task starts, so ProvisionTask needs no default
+// branch, and a branch that neither the clone nor origin has is refused by name (createWorkspace)
+// rather than started anywhere else. A pane's or a pod's shim calls it, holding no credential of
+// provisioning's: the fetch goes through the clone's own origin and its credential helper, which
+// the issue's provisioning wrote, and brings that one branch.
+//
+// It runs the steps of Provision that make a workspace of a clone that is there, and none that
+// make or configure the clone. A working copy that is there already is brought up to date as
+// Provision brings an issue's (update-stale, its git worktree entry, and a checkout that never
+// finished, which CheckedOut reads), so a caller calls it for every use of the working copy, and a
+// checkout that a stop or a bound cut short is finished by the next. The issue's own branch is
+// refused: its working copy is Provision's.
+//
+// Two provisions of one working copy take turns on its own lock (lockTaskCopy), which a provision
+// takes first, before any jj or git command on the working copy and before the clone's lock, and
+// holds to its return, through the checkout. A checkout holds jj's lock of the working copy for as
+// long as CheckoutTimeout, and every jj command that may snapshot a working copy takes jj's git
+// import and export lock, one lock of the whole clone, before it waits for that working copy's lock
+// (workspace_helper_with_stats and recover_stale_working_copy in cli/src/cli_util.rs of the jj the
+// worker image pins). A second provision whose update-stale ran during another's checkout would
+// hold that lock of the clone for as long as the checkout ran, and every jj command of the clone
+// that writes a working copy would wait behind it: another provision's workspace add, which holds
+// the clone's lock while it waits, and each role's commands in the issue's working copy. So a second
+// provision waits on the working copy's own lock, holding no other lock and running no command.
+//
+// Under that lock, any stale removal-in-progress directory left by an earlier interrupted reset is
+// cleared (clearStaleAside), and a working copy that is there is brought up to date (update-stale)
+// before the clone's lock is taken: update-stale still waits for jj's lock of the working copy
+// while a jj command of the task's own role holds it, and a provision that waited so with the
+// clone's lock held would keep every other provision and removal of the clone waiting as long.
+// Then, under the clone's lock across processes (CloneLock), which the daemon's store lock takes
+// too, it runs what belongs to the shared clone: prepareCheckoutMarker first checks an existing
+// working copy with CheckedOut (--ignore-working-copy), removing any leftover checkout marker on a
+// whole copy and resetting a marked unfinished copy (resetUnfinishedWorkspace, renaming it aside)
+// so it is provisioned again from nothing; then for an existing copy that was not reset,
+// restoreGitWorktree restores its git worktree entry where a prune deleted it, and for a new or
+// reset copy, the fetch and createWorkspace register it with no files and write the checkout
+// marker; and for both, lockGitWorktree locks its git worktree entry. As in Provision, the restore
+// runs after update-stale and restores git's HEAD where jj left it, so the next jj command does not
+// interpret it as a checkout made in git. Once the clone's lock is let go, any directory renamed
+// aside by a reset is deleted (deleteResetAside), and when a checkout is needed finishCheckout runs
+// `jj sparse reset` and removes the checkout marker.
+//
+// ctx bounds the wait for the working copy's lock and the wait for the clone's lock
+// (CloneLocker.LockContext), each of which ends with ctx and is then refused with ctx's reason, and
+// every command up to the checkout, update-stale among them. The checkout runs under checkout
+// instead, for CheckoutTimeout: a whole checkout of a large repository outlives the bound of the
+// steps before it (CheckoutTimeout says how long one took), so the caller names a context that ends
+// with its own life, not with that bound.
+func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
+	issue, err := locationOf(issueWorkspace)
+	if err != nil {
+		return Workspace{}, err
+	}
+	task, err := taskLocation(issue, branch)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if task.Dir == issue.Dir {
+		return Workspace{}, fmt.Errorf("branch %s is the issue's own, whose working copy %s is provisioned with the issue", branch, issue.Dir)
+	}
+	if log == nil {
+		return Workspace{}, errors.New("the provision of a task's working copy names no log")
+	}
+	if _, err := guardWorkspace(task.Dir, task.Clone, false); err != nil {
+		return Workspace{}, err
+	}
+	if cloned, err := pathExists(filepath.Join(task.Clone, ".jj")); err != nil {
+		return Workspace{}, err
+	} else if !cloned {
+		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
+	}
+
+	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)
+	if err != nil {
+		return Workspace{}, err
+	}
+	defer unlockCopy()
+	if err := clearStaleAside(task.Dir, nil); err != nil {
+		return Workspace{}, err
+	}
+	exists, err := pathExists(task.Dir)
+	if err != nil {
+		return Workspace{}, err
+	}
+	// update-stale can wait for jj's lock of the working copy, held by a jj command of the task's
+	// role, so it runs before the clone's lock is taken, and before the restore of the git worktree
+	// entry, as Provision runs it.
+	if exists {
+		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
+			return Workspace{}, err
+		}
+	}
+
+	// A wait for the lock is told before it begins, so the log says why a provision stands still.
+	lock := CloneLock(task.Clone)
+	if !lock.TryLock() {
+		log(fmt.Sprintf("The shared clone %s is locked by another holder adding or removing a working copy; the working copy of %s waits for its lock", task.Clone, branch))
+		if err := lock.LockContext(ctx); err != nil {
+			return Workspace{}, err
+		}
+	}
+	store := &storeLock{locker: lock, held: true}
+	defer store.unlock()
+	unfinished, marked, err := prepareCheckoutMarker(ctx, run, task, exists, nil)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if marked {
+		exists = false
+	}
+	if exists {
+		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
+			return Workspace{}, err
+		}
+	} else {
+		// The fetch takes no snapshot of the clone's working copy (onClone), as provisioning's own
+		// fetch takes none.
+		if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "fetch", "--branch", exactName(task.Bookmark)); err != nil {
+			return Workspace{}, err
+		}
+		if err := createWorkspace(ctx, run, task, log); err != nil {
+			return Workspace{}, err
+		}
+	}
+	if err := lockGitWorktree(task.Clone, task.Dir); err != nil {
+		return Workspace{}, err
+	}
+	// The checkout writes the working copy alone, and holds jj's lock of it for as long as
+	// CheckoutTimeout, so it runs with the clone's lock let go and the working copy's own held.
+	store.unlock()
+	if marked {
+		if err := deleteResetAside(task.Dir, nil); err != nil {
+			return Workspace{}, err
+		}
+	}
+	if unfinished {
+		if err := finishCheckout(checkout, run, task, CheckoutTimeout, nil); err != nil {
+			return Workspace{}, err
+		}
+	}
+	return task, nil
 }
