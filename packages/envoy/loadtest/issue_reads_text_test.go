@@ -109,3 +109,57 @@ func TestTheRequirementsTextIsOfItsCapturedSize(t *testing.T) {
 	}
 	t.Logf("negative control, a requirement text the version's size cannot hold: %v", err)
 }
+
+// TestAnAskBlockOffersTheOptionsItsAskSelected holds the writes' ask blocks to the selection the
+// capture read of each one's ask (askOptioned): an ask that selected three options gets a block of
+// three options that lets more than one be chosen, so setAskStates can select three, as
+// production's answer of doc-73780 did in run 13 where a two-option block answered two; an ask
+// that selected one keeps the two-option, one-choice block. Its negative control is the blocks
+// without askOptioned, whose first ask block offers two options.
+func TestAnAskBlockOffersTheOptionsItsAskSelected(t *testing.T) {
+	t.Parallel()
+	blocks := []writesBlock{{Type: "ask", Bytes: 400}, {Type: "paragraph", Bytes: 120}, {Type: "ask", Bytes: 400}}
+	asks := []writesAsk{{State: "answered", Selected: 3}, {State: "answered", Selected: 1}}
+	type block struct {
+		multiple string
+		options  int
+	}
+	read := func(markdown string) []block {
+		var out []block
+		for _, part := range strings.Split(markdown, ":::ask{")[1:] {
+			body, _, _ := strings.Cut(part, "\n:::")
+			b := block{multiple: "false"}
+			if strings.Contains(body, `multiple="true"`) {
+				b.multiple = "true"
+			}
+			for _, line := range strings.Split(body, "\n") {
+				if strings.HasPrefix(line, "- ") {
+					b.options++
+				}
+			}
+			out = append(out, b)
+		}
+		return out
+	}
+	for _, row := range []struct {
+		name   string
+		blocks []writesBlock
+		want   []block
+	}{
+		{"three selected: three options, more than one choosable", askOptioned(blocks, asks), []block{{"true", 3}, {"false", 2}}},
+		{"negative control, the blocks without askOptioned: two options", blocks, []block{{"false", 2}, {"false", 2}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, err := structuredMarkdown("PRJA-1/doc-1", 1200, row.blocks, typedIDs("t"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pmdoc.Parse(text); err != nil {
+				t.Fatalf("the text does not parse: %v", err)
+			}
+			if got := read(text); !slices.Equal(got, row.want) {
+				t.Fatalf("ask blocks %+v, want %+v\n%s", got, row.want, text)
+			}
+		})
+	}
+}

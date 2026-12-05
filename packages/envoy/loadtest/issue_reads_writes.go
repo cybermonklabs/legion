@@ -694,7 +694,7 @@ func (w *issueReadsWriter) writeNewest(ctx context.Context) error {
 		if artifact == nil || !artifact.TextTarget {
 			return fmt.Errorf("%s is no text target of the shapes: give issue-reads-shapes writes.json (-text-targets)", ref.refKey())
 		}
-		text, err := structuredMarkdown(ref.refKey(), d.Newest.Bytes, d.Newest.Blocks, documentAttrs(coverage, d, artifact, "t"))
+		text, err := structuredMarkdown(ref.refKey(), d.Newest.Bytes, askOptioned(d.Newest.Blocks, d.Asks), documentAttrs(coverage, d, artifact, "t"))
 		if err != nil {
 			return fmt.Errorf("%s: %w", ref.refKey(), err)
 		}
@@ -709,6 +709,27 @@ func (w *issueReadsWriter) writeNewest(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// askOptioned is blocks with each ask block given, in Rows, the number of options its ask selected
+// where that is two or more (the asks the capture read, in the order of the ask blocks): the ask
+// block then offers that many options and lets more than one be chosen (textBlock.markdown), so
+// setAskStates can select as many as production's answer did. An ask block whose ask selected
+// one option or none keeps its two options. Production's ask with three options selected answered
+// three where the writes' two-option block could answer two (run 13, doc-73780).
+func askOptioned(blocks []writesBlock, asks []writesAsk) []writesBlock {
+	out := slices.Clone(blocks)
+	place := 0
+	for index, block := range out {
+		if block.Type != "ask" {
+			continue
+		}
+		if place < len(asks) && asks[place].Selected >= 2 {
+			out[index].Rows = asks[place].Selected
+		}
+		place++
+	}
+	return out
 }
 
 // coverageByIssue is each coverage target of writes by its issue.

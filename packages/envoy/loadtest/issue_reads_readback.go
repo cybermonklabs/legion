@@ -763,6 +763,20 @@ func (c *movedCensus) issueMoved(e skeletonEntry, shape *seedShape, reasons *[]s
 	if got, has := nodes["$.documents"]; has {
 		if want := arrayFact(len(owned)); !maps.Equal(got, want) {
 			*reasons = append(*reasons, fmt.Sprintf("$.documents: production %s, census %s", factsText(got), factsText(want)))
+		} else if gotNewest, hasNewest := nodes["$.documents[].latest_version"]; hasNewest {
+			// A document's newest version (null for one with none) is the rule's newest version:
+			// production writing a first version of a document the census read with none moves it.
+			want := map[string]int{}
+			for _, a := range owned {
+				if a.Versions > 0 {
+					want["number"]++
+				} else {
+					want["null"]++
+				}
+			}
+			if !maps.Equal(gotNewest, want) {
+				*reasons = append(*reasons, fmt.Sprintf("$.documents[].latest_version: production %s, census %s", factsText(gotNewest), factsText(want)))
+			}
 		}
 	}
 	// The issue's own status is a live field as its children's are: production can change it

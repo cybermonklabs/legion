@@ -1329,3 +1329,46 @@ func TestTheReadbackCountsEveryArtifactTheWritesAdded(t *testing.T) {
 		}
 	}
 }
+
+// TestAKnownDocumentTakesTheRoleItsRowHolds holds a known document to the role its census row
+// holds, null included: production answers a document's role column, and a decisions-md that a
+// rolling deploy left with no role answers role null although the role predicates take it by its
+// slug (run 14's rehearsal, PRJA-212), while the seed's slug is a placeholder. Its negative control
+// is the same row holding the role decisions, which the shape gives it.
+func TestAKnownDocumentTakesTheRoleItsRowHolds(t *testing.T) {
+	t.Parallel()
+	const id = "00000000-0000-4000-8000-000000000021"
+	for _, row := range []struct {
+		name string
+		role any
+		want string
+	}{
+		{"a decisions-md with no role: no role", nil, ""},
+		{"negative control, a decisions-md of role decisions: decisions", "decisions", "decisions"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := rewriteCensus(t, censusSample, func(line map[string]any) bool {
+				if artifact, ok := line["artifact"].(map[string]any); ok && artifact["id"] == id {
+					artifact["slug"], artifact["role"] = "decisions-md", row.role
+				}
+				return true
+			})
+			shapes, _, ph, _ := buildSample(t, path)
+			name := ph.Artifacts[id].Name
+			found := false
+			for _, shape := range shapes {
+				for _, a := range shape.Artifacts {
+					if a.Name == name {
+						found = true
+						if a.Role != row.want {
+							t.Fatalf("%s holds role %q, want %q", name, a.Role, row.want)
+						}
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("no shape holds %s (%s)", name, id)
+			}
+		})
+	}
+}

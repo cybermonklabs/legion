@@ -130,8 +130,17 @@ func (b textBlock) markdown(words *fillerWords) string {
 	}
 	if typedBlockTypes[b.Type] {
 		if b.Type == "ask" {
-			return ":::ask{" + b.attrs + ` multiple="false" urgency="low"}` + "\n" + words.text(max(b.filler, 1)) +
-				"?\n\n- Yes: " + words.text(4) + "\n- No: " + words.text(4) + "\n:::"
+			// Rows, where askOptioned set it, is how many options production's answer selected:
+			// the block offers that many and lets more than one be chosen; else two, one chosen.
+			multiple, options := "false", []string{"- Yes: " + words.text(4), "- No: " + words.text(4)}
+			if b.Rows >= 2 {
+				multiple, options = "true", nil
+				for n := range b.Rows {
+					options = append(options, "- Option "+strconv.Itoa(n+1)+": "+words.text(4))
+				}
+			}
+			return ":::ask{" + b.attrs + ` multiple="` + multiple + `" urgency="low"}` + "\n" + words.text(max(b.filler, 1)) +
+				"?\n\n" + strings.Join(options, "\n") + "\n:::"
 		}
 		return ":::" + b.Type + "{" + b.attrs + "}\n" + words.text(max(b.filler, 1)) + "\n:::"
 	}

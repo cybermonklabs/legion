@@ -525,6 +525,23 @@ func TestMovedCensusLiveFields(t *testing.T) {
 			},
 		},
 		{
+			name: "v1-issue-summary whose documents' newest versions match the census is unmoved",
+			entry: skeletonEntry{
+				Variant: "v1-issue-summary", Route: "/api/v1/issues/{key}/summary", TargetKind: targetIssue, From: "production",
+				Target:   readTarget{Issue: "PRJA-1"},
+				Skeleton: testSkeletonOf(t, `{"documents":[{"latest_version":4},{"latest_version":2}]}`, 0),
+			},
+		},
+		{
+			name: "v1-issue-summary whose document's newest version moved",
+			entry: skeletonEntry{
+				Variant: "v1-issue-summary", Route: "/api/v1/issues/{key}/summary", TargetKind: targetIssue, From: "production",
+				Target:   readTarget{Issue: "PRJA-2"},
+				Skeleton: testSkeletonOf(t, `{"documents":[{"latest_version":null}]}`, 0),
+			},
+			wantMoved: "$.documents[].latest_version",
+		},
+		{
 			name: "v1-issue-read claim holder moved from live to gone",
 			entry: skeletonEntry{
 				Variant: "v1-issue-read", Route: "/api/v1/issues/{key}", TargetKind: targetIssue, From: "production",

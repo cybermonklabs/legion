@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -707,12 +706,12 @@ func (b *shapesBuild) knownArtifact(known *knownArtifact, entry *censusArtifactF
 		Name: ph.Name, Filename: ph.Filename, Kind: row.Kind, Primary: row.Primary && row.Kind == "doc" && row.OwnerKind == "issue",
 		CreatedAt: row.CreatedAt, Versions: row.Versions, Newest: row.Newest, Bytes: row.Bytes,
 	}
-	if row.Kind == "doc" && row.OwnerKind == "issue" {
-		if row.Role != nil {
-			a.Role = *row.Role
-		} else {
-			a.Role = model.RoleOfDocumentSlug(row.Slug)
-		}
+	// The role is the row's own, null included: an issue read answers the column (a document a
+	// rolling deploy left with no role, such as a decisions-md of 2026-11, answers role null though
+	// the role predicates take it by its slug, api's documentRolePredicate), and a seeded slug is a
+	// placeholder, so a role taken from the slug would answer one production does not.
+	if row.Kind == "doc" && row.OwnerKind == "issue" && row.Role != nil {
+		a.Role = *row.Role
 	}
 	if a.Newest < a.Versions {
 		b.adjust("newest below the version count")
