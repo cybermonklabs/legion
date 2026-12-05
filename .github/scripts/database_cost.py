@@ -73,7 +73,11 @@ execution of its own when its events hold one; one whose events hold none (a sta
 no start) is report-only. A package that did not build is a failed execution, not a zero.
 
 What counts as what, from the span kinds:
-  clone        a `create` of database=test, from=template or from=empty
+  clone        a `create` of database=test, from=template or from=empty; background=true ones with
+               no test (a clone a template's stock made before a test asked for it,
+               packages/daemon/internal/testpg/testdb) apart, off every test's path, as background
+               drops are; and the seconds of a `take` (a test's wait for such a clone, on its
+               path), which is no create
   template     a `create` of database=template (made; one with reused=true waited for another
                binary's and is no template made, its seconds still template seconds), the
                `prepare` span of storetest.OpenFrom's callback, and a `rename`
@@ -93,24 +97,25 @@ What counts as what, from the span kinds:
 A span inside another span of the same process, and of the same test and key or of the same
 database, counts in its own kind and is taken out of the outer one (so a store run inside a
 helper's migrate span counts once, and a store run inside a prepare span moves from the
-template's seconds to migrations). A store run names no test: it is the test's whose create
-made its database. A row that a test, or a helper of its own package, writes is that test's own
-time. A migration that a Dispatch or daemon process started by a test runs is that process's,
-and is in the test's time only.
+template's seconds to migrations); a clone made ahead, which runs beside the other work of its
+process, holds and lies inside only spans of its own database. A store run names no test: it is
+the test's whose create made its database, or whose take took it. A row that a test, or a helper
+of its own package, writes is that test's own time. A migration that a Dispatch or daemon process
+started by a test runs is that process's, and is in the test's time only.
 
 Checkpoints requested: two for each create that copies a database (every create of the helpers
-is strategy file_copy; one with reused=true or that failed copies none), and one for each
-database lifetime's drop that succeeds. A lifetime runs from a create of a name to the next
-drop of it that succeeds, kept per server across every binary of the job, a rename carrying it
-to its new name; PostgreSQL requests no checkpoint for a drop that fails or for `drop database
-if exists` of a database already gone. A span's server is its own `server` attribute (a server
-the test started itself, own:<instance id>), else, for a span of a test that read an own
-server's counters, that server where the span starts inside its two readings, else the server
-of the row's postgres entry. The server checkpoints during a binary are the deltas of its row's
-readings (num_done, num_requested, write and sync milliseconds) and of the readings each own
-server's test took (testdbcost.ServerReading), beside the number of other binaries of the job
-on the same server whose windows overlap its own; binaries that overlap share those deltas, so
-no total sums them, while totals do sum the checkpoints requested.
+is strategy file_copy; one with reused=true or that failed copies none, and a take is no
+create), and one for each database lifetime's drop that succeeds. A lifetime runs from a create
+of a name to the next drop of it that succeeds, kept per server across every binary of the job,
+a rename carrying it to its new name; PostgreSQL requests no checkpoint for a drop that fails or
+for `drop database if exists` of a database already gone. A span's server is its own `server`
+attribute (a server the test started itself, own:<instance id>), else, for a span of a test that
+read an own server's counters, that server where the span starts inside its two readings, else
+the server of the row's postgres entry. The server checkpoints during a binary are the deltas of
+its row's readings (num_done, num_requested, write and sync milliseconds) and of the readings
+each own server's test took (testdbcost.ServerReading), beside the number of other binaries of
+the job on the same server whose windows overlap its own; binaries that overlap share those
+deltas, so no total sums them, while totals do sum the checkpoints requested.
 
 The wall share of an execution's database work: its serial tests' database seconds (a test
 with no pause event, and work no test owns), plus its parallel tests' database seconds times its
@@ -165,8 +170,9 @@ The figures S6 reads are those the document shows, to two decimals. The note und
 names the next cost to take and, while the job still passes 480 s with each cost it takes
 taken, what that rest is: carried, the tests' subject, below the line, not needed, and not
 database work. Then, for every job of such a suite, the tests whose clone, seed, migration and
-drop spans explain less than half their elapsed, longest first (each of 1 s or more, the rest
-counted).
+drop spans on their own path explain less than half their elapsed, longest first (each of 1 s or
+more, the rest counted): a clone made ahead or a background drop explains no test's elapsed,
+though its database is the test's that took or made it.
 
 A cut is `--cut <name> <package dir> <job> --before <dir> --after <dir>`, the i-th cut taking
 the i-th --before and --after; each such <dir> is one collected run, or a directory of one or
@@ -221,11 +227,18 @@ only then), names a package the case's controls hold no execution of. Each named
 document names that the artifacts lack fails as a row the artifacts do not give.
 
 `kept` reads one package (an import path or a directory) in one job (a jobs API name or a
-suite) at two collected runs: each executed top-level test and subtest and its result. It reads
-the main tip of each run of both sides as a cut's runs are read, fails as a cut does when they do
-not name one tip, and prints that tip. It prints each test that ran before and not after, each
-new skip and each result that changed, and exits 1 on any, 0 on none; 2 when either side holds no
-execution of the package in that job.
+suite), each occurrence of each test and subtest and its result, in every run on both sides. It
+reads the main tip as a cut does and refuses runs that do not name one tip. UUIDs and loopback
+ports use go_cpu_record's generated-name patterns. A UUID's first group standing alone (8 hex
+digits), a UUID whose last group runs past 12 hex digits, and 64-hex IDs are candidates too, as
+tests name invalid ids built from a generated UUID (TestAnIssuesHandoffBodiesRead's
+planned.ID[:8] and planned.ID + "0"); none is ignored merely for looking generated. Every
+other form stays literal. Only fields that vary between distinct attempts at the same head
+on one side are normalized there; values stable across those attempts on either side stay
+literal. One before/after pair establishes no generated identity. Occurrence counts and outcomes
+are compared separately for every before/after attempt pair, never unioned across attempts.
+New passing occurrences are allowed. A lost occurrence, a new skip or failure, or a changed
+result exits 1, naming the attempts; none exits 0. No execution of the package in a run exits 2.
 
 Exit 2 is a usage error, an unreadable input (runs of a cut, or of kept, that do not name one main
 tip among them) or a gh call that failed outright, with the reason on stderr. Standard library
@@ -243,7 +256,7 @@ import shlex
 import sys
 import time
 import xml.etree.ElementTree as ElementTree
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 # No __pycache__ beside the scripts this one loads: it writes nothing but collect's files.
@@ -335,7 +348,7 @@ RIG_BATCHES = (
 
 COLUMNS = (
     "tests passed", "tests failed", "tests skipped", "subtests",
-    "clones from template", "clones from empty", "clone s",
+    "clones from template", "clones from empty", "clone s", "background clones", "background clone s",
     "templates made", "template s", "largest template bytes",
     "seed s", "migration s", "scratch boot s", "tests that migrated their own database",
     "drops on a test's path", "drop s", "background drops", "background drop s",
@@ -344,10 +357,10 @@ COLUMNS = (
     "elapsed s", "database wall s",
 )
 COUNT_COLUMNS = {"tests passed", "tests failed", "tests skipped", "subtests", "clones from template",
-                 "clones from empty", "templates made", "tests that migrated their own database",
+                 "clones from empty", "background clones", "templates made", "tests that migrated their own database",
                  "drops on a test's path", "background drops", "checkpoints requested"}
-SPAN_COLUMNS = ("clones from template", "clones from empty", "clone s", "templates made", "template s",
-                "largest template bytes", "seed s", "migration s", "scratch boot s",
+SPAN_COLUMNS = ("clones from template", "clones from empty", "clone s", "background clones", "background clone s",
+                "templates made", "template s", "largest template bytes", "seed s", "migration s", "scratch boot s",
                 "tests that migrated their own database",
                 "drops on a test's path", "drop s", "background drops", "background drop s",
                 "checkpoints requested")
@@ -1368,9 +1381,38 @@ def span_end(span: dict) -> float:
     return span["start"] + (span.get("seconds") or 0)
 
 
+def made_ahead(span: dict) -> bool:
+    """A create of a clone a template's stock made before a test asked for it: background=true
+    and no test. The test that takes it records a take."""
+    return span.get("kind") == "create" and bool((span.get("attrs") or {}).get("background")) and not span.get("test")
+
+
+def database_owners(spans: list[dict]) -> tuple[dict[str, str], dict[str, float]]:
+    """Each test database's test, and the moment that test came to hold it: those of its create,
+    or, for a clone made ahead, of the take that took it, whatever the order of their lines."""
+    owner: dict[str, str] = {}
+    held: dict[str, float] = {}
+    takes = []
+    for span in spans:
+        attrs = span.get("attrs") or {}
+        if not attrs.get("db"):
+            continue
+        if span.get("kind") == "create" and attrs.get("database") == "test":
+            owner[attrs["db"]] = top_test(span.get("test") or "")
+            held[attrs["db"]] = span_end(span)
+        elif span.get("kind") == "take":
+            takes.append(span)
+    for span in takes:
+        owner[span["attrs"]["db"]] = top_test(span.get("test") or "")
+        held[span["attrs"]["db"]] = span_end(span)
+    return owner, held
+
+
 def self_seconds(spans: list[dict]) -> dict[int, float]:
     """Rule 4: each span's seconds less the union of the spans inside it of the same process
-    and of the same test and key or of the same database."""
+    and of the same test and key or of the same database; a clone made ahead runs beside the
+    tests' and the template's other work, so it holds and lies inside only spans of its own
+    database."""
     timed = [span for span in spans if span.get("kind") not in ("open", "child", "server_reading")]
     by_pid: dict[object, list[dict]] = defaultdict(list)
     for span in timed:
@@ -1382,6 +1424,7 @@ def self_seconds(spans: list[dict]) -> dict[int, float]:
         for outer in group:
             a, b = outer["start"], span_end(outer)
             database = (outer.get("attrs") or {}).get("db")
+            ahead = made_ahead(outer)
             inner = []
             # The group is sorted by start, so only the spans from the first that starts at a to
             # the last that starts by b can lie inside the outer span.
@@ -1392,8 +1435,9 @@ def self_seconds(spans: list[dict]) -> dict[int, float]:
                     continue
                 if (other.get("seconds") or 0) == (outer.get("seconds") or 0) and other["_index"] < outer["_index"]:
                     continue
-                same = (other.get("test") == outer.get("test") and other.get("key") == outer.get("key")) or (
-                    database and (other.get("attrs") or {}).get("db") == database)
+                same = (database and (other.get("attrs") or {}).get("db") == database) or (
+                    not (ahead or made_ahead(other))
+                    and other.get("test") == outer.get("test") and other.get("key") == outer.get("key"))
                 if same:
                     inner.append((other["start"], span_end(other)))
             out[outer["_index"]] = max(0.0, (outer.get("seconds") or 0) - union_length(inner))
@@ -1505,13 +1549,7 @@ def span_figures(execution: Execution) -> None:
     selfs = self_seconds(spans)
     for column in SPAN_COLUMNS:
         figures[column] = 0
-    creator: dict[str, str] = {}
-    create_end: dict[str, float] = {}
-    for span in spans:
-        attrs = span.get("attrs") or {}
-        if span.get("kind") == "create" and attrs.get("database") == "test" and attrs.get("db"):
-            creator[attrs["db"]] = top_test(span.get("test") or "")
-            create_end[attrs["db"]] = span_end(span)
+    creator, create_end = database_owners(spans)
     first_migration: dict[str, float] = {}
     migrated: dict[str, dict] = {}
     test_db: dict[str, float] = defaultdict(float)
@@ -1528,14 +1566,16 @@ def span_figures(execution: Execution) -> None:
         return creator.get((span.get("attrs") or {}).get("db") or "", "")
 
     def add(kind: str, column: str, span: dict, seconds: float, on_path: bool = True) -> None:
+        # Work off every test's path (a clone made ahead, a background drop) counts in its column
+        # alone: no test waited for it, so it explains no test's elapsed, though its database's
+        # owner is a test.
         nonlocal binary_db
         figures[column] += seconds
+        if not on_path:
+            return
         test = owner(span)
         if test:
             test_spans[test] += seconds
-        if not on_path:
-            return
-        if test:
             test_db[test] += seconds
         else:
             binary_db += seconds
@@ -1554,6 +1594,9 @@ def span_figures(execution: Execution) -> None:
                     if number(attrs.get("bytes")):
                         largest = max(largest, int(attrs["bytes"]))
                 add("templates", "template s", span, seconds)
+            elif made_ahead(span):
+                figures["background clones"] += 1
+                add("background clones", "background clone s", span, seconds, on_path=False)
             else:
                 if attrs.get("from") == "empty":
                     figures["clones from empty"] += 1
@@ -1562,6 +1605,8 @@ def span_figures(execution: Execution) -> None:
                 add("clones", "clone s", span, seconds)
             if not attrs.get("reused") and not span.get("error"):
                 figures["checkpoints requested"] += 2
+        elif kind == "take":
+            add("clones", "clone s", span, seconds)
         elif kind in ("prepare", "rename"):
             add("templates", "template s", span, seconds)
         elif kind == "seed":
@@ -2248,8 +2293,9 @@ class Document:
         self.lines += [
             "Sources: the go test events of each job; the row `.github/scripts/go-cpu-exec.py` writes for each test "
             "binary, with the Postgres checkpoint counters it read before and after the binary; the span lines "
-            "`packages/envoy/testdbcost` writes for each create, drop, migration, seed, template preparation and "
-            "rename a test helper makes, and for each migration a store or pgmigrate applies; and the readings a "
+            "`packages/envoy/testdbcost` writes for each create, drop, migration, seed, template preparation, "
+            "rename and take of a ready clone a test helper makes, and for each migration a store or pgmigrate "
+            "applies; and the readings a "
             "test takes of a server it starts itself. A reading is of a test binary's execution: the go test run "
             "of a package's binary with every copy of itself it starts.",
             "",
@@ -2260,6 +2306,12 @@ class Document:
             "time, so the seed column of a package such as packages/daemon/internal/admit holds only its shared "
             "fixtures. A migration is every migration a test binary applies, whoever calls it; one that a Dispatch "
             "or daemon process started by a test runs is that process's, and is in the test's time only.",
+            "",
+            "A background clone (the columns background clones and background clone s) is a clone a template's "
+            "stock made before a test asked for it (packages/daemon/internal/testpg/testdb): a create with no test, "
+            "off every test's path, as a background drop is. The test that takes it waits a take, whose seconds are "
+            "in its clone seconds and which is no create, so each database counts one create and its two "
+            "checkpoint requests.",
             "",
             "A scratch Dispatch's boot (the column scratch boot s, and the cost scratch Dispatch boots) is the span "
             "of key `daemon scratch dispatch` that scratchDispatch.start in packages/daemon/internal/daemon writes "
@@ -2565,11 +2617,7 @@ def phase_figures(ex: Execution, tests: set[str], which: str) -> dict:
             out["tests skipped"] += 1
     out["subtests"] = sum(1 for name, entry in ex.tests.items() if "/" in name and top_test(name) in tests and entry["result"])
     selfs = self_seconds(ex.spans)
-    creator = {}
-    for span in ex.spans:
-        attrs = span.get("attrs") or {}
-        if span.get("kind") == "create" and attrs.get("database") == "test" and attrs.get("db"):
-            creator[attrs["db"]] = top_test(span.get("test") or "")
+    creator, _ = database_owners(ex.spans)
     for span in ex.spans:
         attrs = span.get("attrs") or {}
         test = top_test(span.get("test") or "") or creator.get(attrs.get("db") or "", "")
@@ -2586,11 +2634,16 @@ def phase_figures(ex: Execution, tests: set[str], which: str) -> dict:
                     out["templates made"] += 1
                     if number(attrs.get("bytes")):
                         out["largest template bytes"] = max(out["largest template bytes"], int(attrs["bytes"]))
+            elif made_ahead(span):
+                out["background clones"] += 1
+                out["background clone s"] += seconds
             else:
                 out["clones from empty" if attrs.get("from") == "empty" else "clones from template"] += 1
                 out["clone s"] += seconds
             if not attrs.get("reused") and not span.get("error"):
                 out["checkpoints requested"] += 2
+        elif kind == "take":
+            out["clone s"] += seconds
         elif kind in ("prepare", "rename"):
             out["template s"] += seconds
         elif kind == "seed":
@@ -2983,6 +3036,140 @@ def named_job_note(table: Table, key: tuple, model: Model) -> str:
     return f" (the artifacts hold no job {cell})" if cell and not cell.startswith("not read") and cell not in names else ""
 
 
+# Candidate fields use the CPU reader's UUID and loopback-port convention, plus the invalid ids a
+# test builds from a generated UUID: its first group alone (a token of exactly 8 hex digits, with
+# no letter, digit, `_` or `-` beside it) and the UUID with hex digits added to its last group.
+# Unlike that reader, kept first requires same-head repeat evidence before replacing any field.
+KEPT_ID = re.compile(
+    f"(?P<uuid>{go_cpu_record.GENERATED_UUID.pattern})|"
+    r"(?P<uuid_long>(?<![0-9a-fA-F])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{13,}(?![0-9a-fA-F]))|"
+    f"(?P<port>{go_cpu_record.GENERATED_PORT.pattern})|"
+    r"(?P<hash>(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F]))|"
+    r"(?P<uuid_prefix>(?<![0-9A-Za-z_-])[0-9a-fA-F]{8}(?![0-9A-Za-z_-]))")
+
+
+def kept_attempt(directory: Path, repo: Repo, package: str, job_name: str) -> dict:
+    """Raw occurrence outcomes, kept apart by job and attempt. Count run/terminal events as
+    go_cpu_record.test_executions does, without its unconditional name replacement: stable IDs
+    must remain literal, and repeated names must not overwrite earlier occurrences."""
+    _, jobs, _, run_id, attempt = read_attempt(directory, repo)
+    tests: dict[tuple[str, str], Counter] = defaultdict(Counter)
+    heads, found = {}, False
+    for job in jobs:
+        if job_name not in (job.name, job.suite):
+            continue
+        heads[job.name] = job.head_sha
+        for path in sorted((directory / f"go-test-events-{job.id}").glob("*.jsonl")):
+            active = set()
+            try:
+                for event in go_cpu_record.json_events(path):
+                    if event.get("Package") != package:
+                        continue
+                    name, action = event.get("Test"), event.get("Action")
+                    if action == "start" and not name:
+                        found = True
+                    if not name or action not in ("run", "pass", "fail", "skip"):
+                        continue
+                    outcomes = tests[job.name, name]
+                    if action == "run":
+                        outcomes["unfinished"] += 1
+                        active.add(name)
+                    else:
+                        if name in active:
+                            outcomes["unfinished"] -= 1
+                            active.remove(name)
+                        outcomes[action] += 1
+            except OSError as error:
+                raise Failure(f"{path} cannot be read: {error}") from error
+    if not found:
+        raise Failure(f"{directory} holds no execution of {package} in {job_name}")
+    return {"directory": directory, "id": (run_id, attempt), "heads": heads, "tests": tests}
+
+
+def kept_names(sides: list[list[dict]]) -> None:
+    """Learn variable fields only within a side's distinct attempts at one head. A token present
+    in every repeat of either head stays literal everywhere, even beside other, variable tokens
+    of the same shape. Counts and outcomes survive replacement of variable tokens."""
+    names = {}
+    for attempts in sides:
+        for sample in attempts:
+            sample["variable"] = set()
+            sample["fields"] = defaultdict(set)
+            for job, name in sample["tests"]:
+                if name not in names:
+                    matches = tuple(KEPT_ID.finditer(name))
+                    shape = KEPT_ID.sub(lambda m: f"<{m.lastgroup}>", name)
+                    names[name] = (shape, matches)
+                shape, matches = names[name]
+                for index, match in enumerate(matches):
+                    sample["fields"][job, shape, index].add(match[0])
+    stable: dict[tuple, set[str]] = defaultdict(set)
+    for attempts in sides:
+        groups = defaultdict(dict)
+        for sample in attempts:
+            if None in sample["id"]:
+                continue
+            for job, head in sample["heads"].items():
+                if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head):
+                    groups[job, head][sample["id"]] = sample
+        for (job, _), repeated in groups.items():
+            if len(repeated) < 2:
+                continue
+            samples = list(repeated.values())
+            common = set.intersection(*(set(sample["fields"]) for sample in samples))
+            for field in common:
+                if field[0] != job:
+                    continue
+                values = [sample["fields"][field] for sample in samples]
+                stable[field].update(set.intersection(*values))
+                if any(value != values[0] for value in values[1:]):
+                    for sample in samples:
+                        sample["variable"].add(field)
+    for attempts in sides:
+        for sample in attempts:
+            normalized: dict[tuple[str, str, tuple], Counter] = defaultdict(Counter)
+            for (job, name), outcomes in sample["tests"].items():
+                shape, matches = names[name]
+                if not matches:
+                    normalized[job, name, ()].update(outcomes)
+                    continue
+                parts, masked, end = [], [], 0
+                for index, match in enumerate(matches):
+                    field = (job, shape, index)
+                    variable = field in sample["variable"] and match[0] not in stable[field]
+                    if variable:
+                        masked.append(index)
+                    value = f"<{match.lastgroup}>" if variable else match[0]
+                    parts.extend((name[end:match.start()], value))
+                    end = match.end()
+                parts.append(name[end:])
+                # Literal "<uuid>" text is not the identity of a replaced UUID field.
+                normalized[job, "".join(parts), tuple(masked)].update(outcomes)
+            sample["tests"] = normalized
+
+
+def kept_differences(before: dict, after: dict) -> list[str]:
+    """Each before occurrence must retain its outcome; only extra passing occurrences are free."""
+    def outcomes(counts):
+        return ", ".join(result if count == 1 else f"{result} x{count}"
+                         for result, count in sorted(counts.items()) if count) or "not run"
+
+    lines = []
+    for key in sorted(before.keys() | after.keys()):
+        _, name, _ = key
+        a, b = before.get(key, Counter()), after.get(key, Counter())
+        count_a, count_b = sum(a.values()), sum(b.values())
+        if count_b < count_a:
+            counts = f" ({count_a} occurrences before, {count_b} after)" if count_a > 1 and count_b else ""
+            lines.append(f"ran before and not after: {name}{counts}")
+        extra, missing = b - a, a - b
+        if extra["skip"]:
+            lines.append(f"a new skip: {name}")
+        elif any(result != "pass" for result in extra) or (count_b >= count_a and missing):
+            lines.append(f"its result changed: {name}: {outcomes(a)} before, {outcomes(b)} after")
+    return lines
+
+
 def kept_command(args: argparse.Namespace) -> int:
     repo = Repo(args.repo)
     target = args.package.strip("/")
@@ -2990,40 +3177,23 @@ def kept_command(args: argparse.Namespace) -> int:
     runs = {"before": run_dirs(args.before), "after": run_dirs(args.after)}
     tip = main_tip(f"{args.package} in {args.job}", runs["before"] + runs["after"])
     print(f"kept: every run of both sides merged its head into main tip {tip}")
-    sides = []
-    for side, path in (("before", args.before), ("after", args.after)):
-        results: dict[str, set[str]] = defaultdict(set)
-        found = False
-        for directory in runs[side]:
-            run = Run(str(directory), repo, None)
-            for ex in run.executions:
-                if ex.package != package or ex.case is not None or args.job not in (ex.job.name, ex.job.suite):
-                    continue
-                found = True
-                for test, entry in ex.tests.items():
-                    if entry["result"]:
-                        results[test].add(entry["result"])
-        if not found:
-            raise Failure(f"{side} side {path} holds no execution of {args.package} in {args.job}")
-        sides.append(results)
-    before, after = sides
-    lines = []
-    for test in sorted(before):
-        if test not in after:
-            lines.append(f"ran before and not after: {test}")
-        elif "skip" in after[test] and "skip" not in before[test]:
-            lines.append(f"a new skip: {test}")
-        elif before[test] != after[test]:
-            lines.append(f"its result changed: {test}: {', '.join(sorted(before[test]))} before, "
-                         f"{', '.join(sorted(after[test]))} after")
-    for test in sorted(after):
-        if test not in before and "skip" in after[test]:
-            lines.append(f"a new skip: {test}")
-    for line in lines:
-        print(f"kept: {line}")
-    if lines:
+    sides = [[kept_attempt(directory, repo, package, args.job) for directory in runs[side]]
+             for side in ("before", "after")]
+    kept_names(sides)
+    failed = False
+    for before in sides[0]:
+        for after in sides[1]:
+            lines = kept_differences(before["tests"], after["tests"])
+            if lines:
+                failed = True
+                print(f"kept: comparing before {before['directory']} with after {after['directory']}")
+                for line in lines:
+                    print(f"kept: {line}")
+    if failed:
         return 1
-    print(f"kept: {len(before)} tests and subtests of {args.package} in {args.job} ran with the same results at both runs")
+    count = max(sum(sum(outcomes.values()) for outcomes in sample["tests"].values()) for sample in sides[0])
+    print(f"kept: {count} test and subtest occurrences of {args.package} in {args.job} retained their results "
+          f"in every before/after attempt comparison")
     return 0
 
 

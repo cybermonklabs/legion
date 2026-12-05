@@ -61,6 +61,8 @@
 #   the scratch boot   c6a/database-cost/none-44491.jsonl, the span file of C6a's test run outside
 #                      the wrapper, with go test events written here around its lines as one
 #                      daemon-go job's (M5am).
+#   the stock          c3a/database-cost/none-12954.jsonl, the span file of C3a's test run outside
+#                      the wrapper, written into a run the same way (M5al).
 #   synthetic runs     jobs, events, rows and span lines written here by tools.py from a spec,
 #                      for the rules no capture holds whole: M5e's lifetimes and shared
 #                      checkpoints, M5i's nested spans, M5ac's 200 ms OpenFrom callback (the
@@ -517,11 +519,11 @@ def reading_delta(args):
     print(readings["after"] - readings["before"])
 
 
-def c6a(args):
-    """c6a <into> <span file> <job seconds>: a collected run of one daemon-go job that ran the
-    test of a span file outside the wrapper (Appendix B item 11): the file as its database-cost/
-    holds it, and the go test events of its package written around the file's lines, each test
-    and subtest from just before its first span to just after its last."""
+def span_run(args):
+    """span-run <into> <span file> <job seconds>: a collected run of one daemon-go job that ran the
+    test of a span file outside the wrapper (Appendix B items 10 and 11): the file as its
+    database-cost/ holds it, and the go test events of its package written around the file's
+    lines, each test and subtest from just before its first span to just after its last."""
     into, source, seconds = Path(args[0]), Path(args[1]), float(args[2])
     spans = [json.loads(line) for line in source.read_text().split("\n") if line.strip()]
     package = spans[0]["package"]
@@ -543,7 +545,7 @@ def c6a(args):
     stream.sort(key=lambda e: epoch(e["Time"]))
     artifact = into / "go-test-events-81"
     (artifact / "database-cost").mkdir(parents=True, exist_ok=True)
-    write_events(artifact / "daemon-c6a.jsonl", stream)
+    write_events(artifact / ("events-" + source.name), stream)
     (artifact / "database-cost" / source.name).write_text(source.read_text())
     start = int(first) - 60
     job = {"id": 81, "run_id": 9000000020, "run_attempt": 1, "name": "daemon-go / daemon-go-race (leg 3)",
@@ -552,6 +554,33 @@ def c6a(args):
     (into / "jobs-page-1.json").write_text(json.dumps({"total_count": 1, "jobs": [job]}))
     (into / "run.json").write_text(json.dumps({"id": 9000000020, "event": "pull_request", "head_sha": "0" * 40,
                                                "run_attempt": 1}))
+
+
+def stock_figures(args):
+    """stock-figures <span file>: what a template's stock wrote, from the span lines alone (Appendix
+    B item 10): the inline clones (a create of database=test that names its test), the clones made
+    ahead (background=true, no test), the takes, how many databases made ahead a take took and how
+    many none did (the spares), how many creates there were beyond one for each database made
+    ahead, the seconds of the inline creates and the takes (the tests' path) and of the creates
+    made ahead (off it), each summed in line order to two decimals, and the checkpoints requested:
+    two for each create that did not fail and one for each drop that did not."""
+    spans = [json.loads(line) for line in Path(args[0]).read_text().split("\n") if line.strip()]
+
+    def inline(span):
+        return span["kind"] == "create" and span.get("attrs", {}).get("database") == "test" and span["test"] != ""
+
+    def ahead(span):
+        return span["kind"] == "create" and span.get("attrs", {}).get("background") is True and span["test"] == ""
+
+    made = [span["attrs"]["db"] for span in spans if ahead(span)]
+    taken = {span["attrs"]["db"] for span in spans if span["kind"] == "take"}
+    on = sum(span["seconds"] for span in spans if inline(span) or span["kind"] == "take")
+    off = sum(span["seconds"] for span in spans if ahead(span))
+    creates = sum(1 for span in spans if span["kind"] == "create" and not span["error"])
+    drops = sum(1 for span in spans if span["kind"] == "drop" and not span["error"])
+    print(sum(1 for span in spans if inline(span)), len(made), sum(1 for span in spans if span["kind"] == "take"),
+          len(taken & set(made)), len(set(made) - taken), len(made) - len(set(made)), f"{on:.2f}", f"{off:.2f}",
+          2 * creates + drops)
 
 
 def drop_job(args):
@@ -605,6 +634,80 @@ def set_head(args):
     run_fields(Path(args[0]), head_sha=args[1])
 
 
+def kept_cases(args):
+    """kept-cases <into> <repo> <checkout log> [variant]: two attempts per side with generated URL
+    UUIDs, loopback ports and credential-request hashes, the truncated and extra-length UUIDs that
+    TestAnIssuesHandoffBodiesRead names (planned.ID[:8], planned.ID + "0"), stable IDs in the same
+    families, and repeated raw names. Only the variant's named case or outcome changes."""
+    into, repo, log = Path(args[0]), args[1], args[2]
+    variant = args[3] if len(args) > 3 else ""
+    stable_uuid = "00000000-0000-4000-8000-000000000001"
+    refused = "TestAnIssuesHandoffBodiesRead/an_id_that_is_not_a_UUID_is_refused"
+    # Each handoff family: how the test builds the id from a generated UUID, and a stable id of its form.
+    handoff = {"prefix": (lambda uuid: uuid[:8], "cafef00d"),
+               "long": (lambda uuid: uuid + "0", "00000000-0000-4000-8000-0000000000010")}
+    for side_n, side in enumerate(("before", "after")):
+        for attempt in (1, 2):
+            after = side == "after"
+            number = 1000 + side_n * 100 + attempt * 10
+            port = 31000 + side_n * 100 + attempt
+            url = f"TestURLs/http://127.0.0.1:{port}/issues/"
+            uuids = [f"{number + n:08x}-0000-4000-8000-{number + n:012x}" for n in range(2)]
+            if variant == "lost-generated" and after and attempt == 2:
+                uuids.pop()
+            if variant == "lost-static-uuid" and after:
+                uuids.append(f"{number + 2:08x}-0000-4000-8000-{number + 2:012x}")
+            else:
+                uuids.append(stable_uuid)
+            names = ["TestURLs", "TestCredential", "TestKept"]
+            names += [url + uuid for uuid in uuids]
+            stable_hash = "b" * 64 if variant == "replace-static-hash" and after else "a" * 64
+            names += [f"TestCredential/request_{number:064x}", f"TestCredential/request_{stable_hash}"]
+            names += ["TestAnIssuesHandoffBodiesRead", refused, f"{refused}/not-a-uuid"]
+            generated = {}
+            for family, (made, stable_id) in handoff.items():
+                uuids = [f"{0xabc00000 + number + n:08x}-0000-4000-8000-{number + n:012x}" for n in (20, 21, 22)]
+                ids = [made(uuid) for uuid in uuids[:2]]
+                if variant == f"lost-{family}" and after and attempt == 2:
+                    ids.pop()
+                generated[family] = f"{refused}/{ids[0]}"
+                ids.append(made(uuids[2]) if variant == f"lost-static-{family}" and after else stable_id)
+                names += [f"{refused}/{id_}" for id_ in ids]
+            if not (variant == "lost-one" and after and attempt == 2):
+                names.append("TestKept/required")
+            if variant == "extra-pass" and after:
+                names.append("TestNewPassing")
+            tests = [{"name": name, "elapsed": 0.01} for name in names]
+            for test in tests:
+                if after and attempt == 2:
+                    for family, result in (("prefix", "fail"), ("long", "skip")):
+                        if variant == f"{result}-{family}" and test["name"] == generated[family]:
+                            test["result"] = result
+                if test["name"] != "TestKept/required":
+                    continue
+                if variant in ("skip-one", "fail-one") and after and attempt == 2:
+                    test["result"] = variant.split("-")[0]
+                if variant == "swapped-outcomes" and ((not after and attempt == 2) or (after and attempt == 1)):
+                    test["result"] = "fail"
+            count = 1 if variant == "lost-raw-repeat" and after and attempt == 2 else 2
+            tests += [{"name": "TestRepeated/required", "at": 2 + n, "elapsed": 0.01} for n in range(count)]
+            head = ("b" if after else "a") * 40
+            if variant == "mixed-heads" and after and attempt == 2:
+                head = "c" * 40
+            spec = {"run": 9000000100 + side_n,
+                    "attempt": 1 if variant == "same-attempt" and after else attempt, "head": head,
+                    "jobs": [{"id": 91, "name": "envoy-go-race-api / envoy-go-race-api (leg 1)",
+                              "start": "2026-12-05T10:00:00Z", "seconds": 20,
+                              "binaries": [{"package": "packages/envoy/internal/dispatch/api", "at": 1, "wall": 10,
+                                            "tests": tests}]}]}
+            directory = into / side / f"run-{attempt}"
+            spec_file = into / f"{side}-{attempt}.json"
+            into.mkdir(parents=True, exist_ok=True)
+            spec_file.write_text(json.dumps(spec))
+            synth([str(directory), str(spec_file), repo])
+            changes([str(directory), "90", log])
+
+
 def section(args):
     """section <doc> <heading>: the lines of the document from the `## <heading>` line to the next
     `## ` line."""
@@ -623,8 +726,8 @@ COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "dr
             "seed-gap": seed_gap, "cell": cell, "set-cell": set_cell, "swap": swap, "keys": keys,
             "seed-tests": seed_tests, "synth": synth, "col": col, "store-run-inside": store_run_inside,
             "add-reading": add_reading, "rows-from": rows_from, "row-with": row_with, "margins": margins,
-            "reading-delta": reading_delta, "c6a": c6a, "drop-job": drop_job, "changes": changes, "rerun": rerun,
-            "set-head": set_head, "section": section}
+            "reading-delta": reading_delta, "span-run": span_run, "stock-figures": stock_figures, "drop-job": drop_job,
+            "changes": changes, "rerun": rerun, "set-head": set_head, "kept-cases": kept_cases, "section": section}
 COMMANDS[sys.argv[1]](sys.argv[2:])
 EOF
 tools() { python3 "$work/tools.py" "$@"; }
@@ -1635,7 +1738,7 @@ check "kept reads the main tip of the pull-request run from its skip counter's l
 
 echo "M5am: a scratch Dispatch's first start is a boot of its own in internal/daemon's row, no migration and no seed (Appendix B item 11)"
 c6a_spans="$fixtures/c6a/database-cost/none-44491.jsonl"
-tools c6a "$work/m5am" "$c6a_spans" 485
+tools span-run "$work/m5am" "$c6a_spans" 485
 printf 'packages/daemon/internal/daemon\tboth\n' >"$work/users-daemon.txt"
 REPORT_RUN=9000000020 report_of "$work/m5am" "$work/users-daemon.txt" "$work/m5am.md"
 daemon_row=(packages/daemon/internal/daemon daemon-go)
@@ -1665,6 +1768,60 @@ tools set-cell "$work/m5am-seed.md" "Database cost by package and job" "seed s" 
 check_of "$work/m5am-seed.md" "$work/users-daemon.txt" "$work/m5am"
 fails_naming "with the build's gap counted as seed time, check names the seed figure" \
   "row packages/daemon/internal/daemon / daemon-go: seed s is '$gap' in the document and '0.00'"
+
+echo "M5al: a clone a template's stock made ahead is one background clone, off the path, and the test's take of it is clone seconds on the path and no create (Appendix B item 10)"
+c3a_spans="$fixtures/c3a/database-cost/none-12954.jsonl"
+tools span-run "$work/m5al" "$c3a_spans" 485
+printf 'packages/daemon/internal/testpg/testdb\tboth\n' >"$work/users-testdb.txt"
+REPORT_RUN=9000000020 report_of "$work/m5al" "$work/users-testdb.txt" "$work/m5al.md"
+testdb_row=(packages/daemon/internal/testpg/testdb daemon-go)
+testdb_cell() { tools cell "$work/m5al.md" "Database cost by package and job" "$1" "${testdb_row[@]}"; }
+costs_on="Database costs on daemon-go / daemon-go-race (leg 3)"
+read -r inline ahead takes taken spares again on off requested <<<"$(tools stock-figures "$c3a_spans")"
+check "the capture holds $ahead databases made ahead, one create each: $taken that tests took and $spares spares that none did" \
+  "$(is "$taken $spares $again $((taken + spares))" "2 2 0 $ahead")"
+check "testdb's row counts its $inline inline creates as clones from template, and each database made ahead once, as a background clone" \
+  "$(is "$(testdb_cell "clones from template") $(testdb_cell "background clones")" "$inline $ahead")"
+check "... the $takes takes as no create, their seconds with the inline creates' on the tests' path: $on s in clone s and in the job's clones cost" \
+  "$(is "$(testdb_cell "clone s") $(tools cell "$work/m5al.md" "$costs_on" seconds packages/daemon/internal/testpg/testdb clones "test database")" "$on $on")"
+check "... and the creates made ahead off it: their $off s in background clone s, and in no cost of the job" \
+  "$(is "$(testdb_cell "background clone s") $(tools col "$work/m5al.md" "$costs_on" cost | grep -c '^background clones$')" "$off 0")"
+check "each database counts one create and its two checkpoint requests, and one for the drop that ends its lifetime, in the row and in the total: $requested" \
+  "$(is "$(testdb_cell "checkpoints requested") $(tools cell "$work/m5al.md" "Database cost by package and job" "checkpoints requested" total)" "$requested $requested")"
+check_of "$work/m5al.md" "$work/users-testdb.txt" "$work/m5al"
+check "check passes the report" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+cp "$work/m5al.md" "$work/m5al-take.md"
+tools set-cell "$work/m5al-take.md" "Database cost by package and job" "clones from template" "$((inline + takes))" "${testdb_row[@]}"
+tools set-cell "$work/m5al-take.md" "Database cost by package and job" "checkpoints requested" "$((requested + 2 * takes))" "${testdb_row[@]}"
+check_of "$work/m5al-take.md" "$work/users-testdb.txt" "$work/m5al"
+fails_naming "with the takes counted as creates, check names both figures" \
+  "row packages/daemon/internal/testpg/testdb / daemon-go: clones from template is '$((inline + takes))' in the document and '$inline'" \
+  "row packages/daemon/internal/testpg/testdb / daemon-go: checkpoints requested is '$((requested + 2 * takes))' in the document and '$requested'"
+
+echo "M5al: a clone made ahead before its test started explains none of that test's elapsed: the test stays listed with its take's seconds alone"
+# TestSlow starts at 10 s, after the producer's 8 s create of its clone ended at 9 s, takes that
+# clone in 0.25 s, then does 10 s of work of its own; the clone's background drop comes after it.
+cat >"$work/m5al-slow.json" <<'EOF'
+{"run": 9000000021, "jobs": [
+ {"id": 64, "name": "envoy-go / envoy-go (leg 5)", "start": "2026-12-04T10:00:00Z", "seconds": 912,
+  "binaries": [{"package": "packages/envoy/internal/dispatch/store", "at": 5, "wall": 30,
+    "tests": [{"name": "TestSlow", "at": 10, "elapsed": 10.5}],
+    "spans": [{"kind": "create", "key": "testdb.Template", "at": 1, "seconds": 8,
+               "attrs": {"database": "test", "from": "template", "db": "ahead1", "background": true}},
+              {"kind": "take", "key": "testdb.Template", "test": "TestSlow", "at": 10.1, "seconds": 0.25,
+               "attrs": {"database": "test", "db": "ahead1"}},
+              {"kind": "drop", "key": "testdb.Template", "at": 21, "seconds": 0.5,
+               "attrs": {"database": "test", "db": "ahead1", "background": true}}]}]}]}
+EOF
+tools synth "$work/m5al-slow" "$work/m5al-slow.json" "$repo"
+REPORT_RUN=9000000021 report_of "$work/m5al-slow" "$work/users-synth.txt" "$work/m5al-slow.md"
+slow_listing="Tests on envoy-go whose spans explain less than half their elapsed"
+check "TestSlow is listed, its 10.50 s explained by its take's 0.25 s alone, not by the 8 s create made ahead or the drop after it" \
+  "$(is "$(tools col "$work/m5al-slow.md" "$slow_listing" "elapsed s" test TestSlow) $(tools col "$work/m5al-slow.md" "$slow_listing" "span s" test TestSlow)" "10.50 0.25")"
+slow_cell() { tools cell "$work/m5al-slow.md" "Database cost by package and job" "$1" packages/envoy/internal/dispatch/store envoy-go; }
+check "... while the row still counts the create made ahead, its seconds, the take's, the background drop and the database's three checkpoint requests" \
+  "$(is "$(slow_cell "background clones") $(slow_cell "background clone s") $(slow_cell "clone s") $(slow_cell "background drops") $(slow_cell "background drop s") $(slow_cell "checkpoints requested")" "1 8.00 0.25 1 0.50 3")"
 
 # ----------------------------------------------------------------------------------- the cuts
 
@@ -1821,6 +1978,86 @@ refuses_naming "an after run merged on another main tip exits 2, naming each run
 reader kept --before "$work/coherent" --after "$work/coherent" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
 refuses_naming "the merge group's coherent run, whose one log shows no merge commit, exits 2 naming that log" \
   "^database_cost.py kept: packages/daemon/internal/workflow in pi-legion: $work/coherent/job-$skips.log holds no .Merge <head> into <base>. line"
+
+echo "M5l: generated IDs vary only with same-head repeat evidence; occurrences and each attempt's outcomes stay separate"
+# generated_kept <name> [variant]: build the small two-attempt fixtures and run the real kept command.
+generated_kept() {
+  tools kept-cases "$work/$1" "$repo" "$tip_a" "${2:-}"
+  reader kept --before "$work/$1/before" --after "$work/$1/after" \
+    --package packages/envoy/internal/dispatch/api --job "envoy-go-race-api / envoy-go-race-api (leg 1)" --repo "$repo"
+}
+generated_kept m5l-generated
+check "UUID URL cases, loopback ports and 64-hex request IDs varying in repeated same-head attempts retain coverage" "$(is "$code" 0)"
+generated_kept m5l-extra extra-pass
+check "new passing tests remain allowed beside generated cases" "$(is "$code" 0)"
+generated_kept m5l-generated-lost lost-generated
+fails_naming "losing one of two generated URL occurrences in only the after re-run fails" \
+  'ran before and not after: TestURLs/.*<uuid> \(2 occurrences before, 1 after\)' \
+  "comparing before .* with after $work/m5l-generated-lost/after/run-2"
+generated_kept m5l-static-uuid lost-static-uuid
+fails_naming "replacing a stable UUID case by a third varying UUID does not hide the lost static case" \
+  'ran before and not after: TestURLs/.*00000000-0000-4000-8000-000000000001'
+generated_kept m5l-static-hash replace-static-hash
+fails_naming "replacing the stable 64-hex case on both after attempts fails despite its generated-looking name" \
+  "ran before and not after: TestCredential/request_$(printf 'a%.0s' {1..64})"
+reader kept --before "$work/m5l-generated/before/run-1" --after "$work/m5l-generated/after/run-1" \
+  --package packages/envoy/internal/dispatch/api --job "envoy-go-race-api / envoy-go-race-api (leg 1)" --repo "$repo"
+fails_naming "one before/after pair alone cannot establish that different UUID or hash names are generated" \
+  'ran before and not after: TestURLs/' 'ran before and not after: TestCredential/request_'
+generated_kept m5l-raw-repeat lost-raw-repeat
+fails_naming "losing a repeated raw name also preserves occurrence multiplicity" \
+  'ran before and not after: TestRepeated/required \(2 occurrences before, 1 after\)'
+generated_kept m5l-one-lost lost-one
+fails_naming "a static case absent only in the after re-run is not unioned with the passing attempt" \
+  '^kept: ran before and not after: TestKept/required$' \
+  "comparing before .* with after $work/m5l-one-lost/after/run-2"
+generated_kept m5l-one-skip skip-one
+fails_naming "a skip only in the after re-run is not hidden by the passing attempt" \
+  '^kept: a new skip: TestKept/required$' \
+  "comparing before .* with after $work/m5l-one-skip/after/run-2"
+generated_kept m5l-one-fail fail-one
+fails_naming "a failure only in the after re-run is not hidden by the passing attempt" \
+  '^kept: its result changed: TestKept/required: pass before, fail after$'
+generated_kept m5l-swapped swapped-outcomes
+fails_naming "the same union of pass and fail on both sides does not hide individual attempt changes" \
+  '^kept: its result changed: TestKept/required: pass before, fail after$' \
+  '^kept: its result changed: TestKept/required: fail before, pass after$'
+generated_kept m5l-mixed-heads mixed-heads
+fails_naming "two after attempts at different heads cannot establish generated-name variation" \
+  'ran before and not after: TestURLs/'
+generated_kept m5l-same-attempt same-attempt
+fails_naming "duplicate attempt identities cannot establish generated-name variation" \
+  'ran before and not after: TestURLs/'
+refused="TestAnIssuesHandoffBodiesRead/an_id_that_is_not_a_UUID_is_refused"
+generated_kept m5l-handoff
+check "truncated and extra-length UUIDs varying in repeated same-head attempts retain coverage" "$(is "$code" 0)"
+generated_kept m5l-prefix-lost lost-prefix
+fails_naming "losing one of two generated truncated UUIDs in only the after re-run fails" \
+  "^kept: ran before and not after: $refused/<uuid_prefix> \(2 occurrences before, 1 after\)\$" \
+  "comparing before .* with after $work/m5l-prefix-lost/after/run-2"
+generated_kept m5l-long-lost lost-long
+fails_naming "losing one of two generated extra-length UUIDs in only the after re-run fails" \
+  "^kept: ran before and not after: $refused/<uuid_long> \(2 occurrences before, 1 after\)\$" \
+  "comparing before .* with after $work/m5l-long-lost/after/run-2"
+generated_kept m5l-prefix-static lost-static-prefix
+fails_naming "a stable 8-hex case replaced by a third varying truncated UUID stays literal and is lost" \
+  "^kept: ran before and not after: $refused/cafef00d\$"
+generated_kept m5l-long-static lost-static-long
+fails_naming "a stable extra-length UUID case replaced by a third varying one stays literal and is lost" \
+  "^kept: ran before and not after: $refused/00000000-0000-4000-8000-0000000000010\$"
+generated_kept m5l-prefix-fail fail-prefix
+fails_naming "a failure of one generated truncated UUID only in the after re-run is not hidden" \
+  "^kept: its result changed: $refused/<uuid_prefix>: pass x2 before, fail, pass after\$" \
+  "comparing before .* with after $work/m5l-prefix-fail/after/run-2"
+generated_kept m5l-long-skip skip-long
+fails_naming "a skip of one generated extra-length UUID only in the after re-run is not hidden" \
+  "^kept: a new skip: $refused/<uuid_long>\$" \
+  "comparing before .* with after $work/m5l-long-skip/after/run-2"
+reader kept --before "$work/m5l-handoff/before/run-1" --after "$work/m5l-handoff/after/run-1" \
+  --package packages/envoy/internal/dispatch/api --job "envoy-go-race-api / envoy-go-race-api (leg 1)" --repo "$repo"
+fails_naming "one before/after pair alone cannot establish that different truncated or extra-length UUIDs are generated" \
+  "^kept: ran before and not after: $refused/abc00406\$" \
+  "^kept: ran before and not after: $refused/abc00406-0000-4000-8000-0000000004060\$"
 
 echo "M5ab: test_assertions.go's harness"
 set +e
