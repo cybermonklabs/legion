@@ -166,24 +166,27 @@ export const outlinerControlsPlugin = $prose(
           if (destroyed || view.isDestroyed || !active || control.hidden) return;
           const dom = view.nodeDOM(active.pos);
           if (!(dom instanceof HTMLElement) || dom.closest("[data-outline-hidden]")) {
-            wrapper.hidden = true;
+            if (!wrapper.hidden) wrapper.hidden = true;
             return;
           }
           const rootPos = view.state.doc.resolve(active.pos + 1).before(1);
           const root = view.nodeDOM(rootPos);
           if (!(root instanceof HTMLElement)) {
-            wrapper.hidden = true;
+            if (!wrapper.hidden) wrapper.hidden = true;
             return;
           }
+          // Read both anchors before style writes can invalidate layout.
           // Nested items share the page margin, not the bullet or checkbox's own slot.
-          wrapper.style.left = `${root.getBoundingClientRect().left}px`;
+          const left = `${root.getBoundingClientRect().left}px`;
           // A block can wrap across many lines. Anchor to its first inline position, not the
           // block's height; CSS centers either target height on that rendered line.
           const firstLine = view.coordsAtPos(
             active.pos + (active.node.type.name === "list_item" ? 2 : 1)
           );
-          wrapper.style.top = `${(firstLine.top + firstLine.bottom) / 2}px`;
-          wrapper.hidden = false;
+          const top = `${(firstLine.top + firstLine.bottom) / 2}px`;
+          if (wrapper.style.left !== left) wrapper.style.left = left;
+          if (wrapper.style.top !== top) wrapper.style.top = top;
+          if (wrapper.hidden) wrapper.hidden = false;
         };
         const schedulePosition = () => {
           if (frame === undefined) frame = window.requestAnimationFrame(position);
