@@ -832,6 +832,14 @@ printf 'err %s\n' "$fixtures/bun-install-503.stderr" > "$d/state/bun.plan"
 run_install "$d" 30
 check "a 503 on both attempts fails after the second" "$(is "$rc|$(bun_calls "$d")" '1|2')"
 
+echo "case: a registry request timeout is tried again"
+d="$work/bun-408-once"
+bun_harness "$d"
+printf 'error: GET http://127.0.0.1/example.tgz - 408\n' > "$d/408.stderr"
+printf 'err %s\nok\n' "$d/408.stderr" > "$d/state/bun.plan"
+run_install "$d" 30
+check "a 408 once passes on the second attempt" "$(is "$rc|$(bun_calls "$d")" '0|2')"
+
 echo "case: the extra arguments reach bun"
 d="$work/bun-arguments"
 bun_harness "$d"
