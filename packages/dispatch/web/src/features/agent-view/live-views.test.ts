@@ -1,8 +1,9 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
+import { QueryClient } from "@tanstack/react-query";
 
 import { realClock } from "../../__tests__/fake-clock";
-import { LiveViews } from "./live-views";
+import { LiveViews, liveViewsOf, liveViewsSignedIn } from "./live-views";
 import { DEFAULT_PANE_SHARE } from "./workspace-width";
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -135,6 +136,34 @@ test("closing drops the draft and place even when the unmount tries to save them
   expect(window.__dispatchLiveViews?.views?.[PLANNER]).toBeUndefined();
 });
 
+// A person's Close drops the view's draft in the tab as well as the page, and an upload pressed
+// before the Close finishes into no draft, also not into the one its next opening is writing.
+test("a Close drops the draft for a reload, and an upload from before it adds nothing once the view reopens", () => {
+  const views = storeOnFakeClock();
+  views.show(PLANNER);
+  const before = views.attachmentTarget(PLANNER);
+  views.setDraft(PLANNER, "unsent");
+  views.startAttachments(PLANNER, 1, before);
+
+  views.close(PLANNER);
+  expect(views.pendingAttachments(PLANNER)).toBe(0);
+  const reloaded = new LiveViews(LOGIN);
+  expect(reloaded.draft(PLANNER)).toBe("");
+  expect(reloaded.hasInterruptedAttachment(PLANNER)).toBe(false);
+
+  views.show(null);
+  views.show(PLANNER);
+  const after = views.attachmentTarget(PLANNER);
+  expect(after).not.toBe(before);
+  views.startAttachments(PLANNER, 1, after);
+  views.finishAttachment(PLANNER, before, (text) => `${text}old.pdf`);
+  expect(views.draft(PLANNER)).toBe("");
+  expect(views.pendingAttachments(PLANNER)).toBe(1);
+  views.finishAttachment(PLANNER, after, (text) => `${text}new.pdf`);
+  expect(views.draft(PLANNER)).toBe("new.pdf");
+  expect(views.pendingAttachments(PLANNER)).toBe(0);
+});
+
 test("a split cannot keep a lingering view when opened, replaced, or reduced to one pane", () => {
   const views = storeOnFakeClock();
   views.show(PLANNER);
@@ -189,22 +218,74 @@ test("reopening either pane keeps the other's original deadline", () => {
   }
 });
 
-test("a reload restores the order and last assignment for that login, but not mounts or drafts", () => {
+test("a reload restores the order, the last assignment and the drafts for that login, but not mounts", () => {
   const views = storeOnFakeClock();
   views.show(PLANNER, REVIEWER);
   views.reorder(REVIEWER, 0);
-  views.setDraft(PLANNER, "only in this page");
+  views.setDraft(PLANNER, "kept for a reload");
 
   const reloaded = new LiveViews();
   reloaded.restore(LOGIN);
   expect(reloaded.opened(LOGIN)).toEqual([REVIEWER, PLANNER]);
   expect(reloaded.lastAssignment(LOGIN)).toEqual({ left: PLANNER, right: REVIEWER });
   expect(reloaded.mounted()).toEqual([]);
-  expect(reloaded.draft(PLANNER)).toBe("");
+  expect(reloaded.draft(PLANNER)).toBe("kept for a reload");
   reloaded.restore(`${LOGIN}-different`);
   expect(reloaded.opened(LOGIN)).toEqual([]);
   expect(reloaded.opened(`${LOGIN}-different`)).toEqual([]);
   expect(reloaded.lastAssignment(`${LOGIN}-different`)).toBeNull();
+  expect(reloaded.draft(PLANNER)).toBe("");
+});
+
+test("an empty draft reloads with an upload warning only for the same login", () => {
+  jest.useFakeTimers();
+  const typedDraft = "a private draft";
+  const client = new QueryClient();
+  liveViewsSignedIn(client, LOGIN);
+  const views = liveViewsOf(client);
+  views.show(PLANNER, REVIEWER);
+  views.startAttachments(PLANNER, 1);
+  expect(views.pendingAttachments(PLANNER)).toBeGreaterThan(0);
+  views.setDraft(REVIEWER, typedDraft);
+
+  const reloadClient = new QueryClient();
+  liveViewsSignedIn(reloadClient, LOGIN);
+  const restored = liveViewsOf(reloadClient);
+  // The registry a sign-in makes restores its login's workspace with its drafts.
+  expect(restored.opened(LOGIN)).toEqual([PLANNER, REVIEWER]);
+  expect(restored.draft(PLANNER)).toBe("");
+  expect(restored.hasInterruptedAttachment(PLANNER)).toBe(true);
+  // Only a pending upload blocks Send; the restored warning does not.
+  expect(restored.pendingAttachments(PLANNER)).toBe(0);
+  expect(restored.draft(REVIEWER)).toBe(typedDraft);
+
+  // Load as another login without signing out first, so storage still holds the first login's
+  // drafts.
+  const nextClient = new QueryClient();
+  liveViewsSignedIn(nextClient, `${LOGIN}-next`);
+  const nextViews = liveViewsOf(nextClient);
+  expect(nextViews.hasInterruptedAttachment(PLANNER)).toBe(false);
+  expect(nextViews.draft(REVIEWER)).toBe("");
+});
+
+test("a sign-out ends the registry: it drops the drafts, and an old callback writes nothing", () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  liveViewsSignedIn(client, LOGIN);
+  const views = liveViewsOf(client);
+  views.show(PLANNER);
+  views.setDraft(PLANNER, "before the sign-out");
+
+  views.signOut(LOGIN);
+  views.setDraft(PLANNER, "after the sign-out");
+  views.restore(LOGIN);
+  expect(views.opened(LOGIN)).toEqual([]);
+  expect(views.draft(PLANNER)).toBe("");
+
+  liveViewsSignedIn(client, LOGIN);
+  const next = liveViewsOf(client);
+  expect(next).not.toBe(views);
+  expect(next.draft(PLANNER)).toBe("");
 });
 
 test("an invalid live address sleeps the views without replacing the last open assignment", () => {

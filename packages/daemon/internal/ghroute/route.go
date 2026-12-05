@@ -47,10 +47,7 @@ import (
 // help call, so that under the shared check that rule was proven against (ReadsProvenCheckSHA256)
 // a caller's guard runs that check alone for it (leakguard.GhRequest.WritesNothing). Such a call
 // sends no file: no grammar names an option of sentFileOptions
-// (TestGhReadGrammarNamesEachOptionAsItsHelpDoes). Verbose is whether the command is `gh api` with
-// its --verbose at true, the last value given deciding as pflag reads it, under which gh prints
-// each request's HTTP exchange on standard output as the call's own output (cli/cli v2.98.0
-// pkg/cmd/api/api.go:392-405), which cmd/legion's runGh counts the call's requests from.
+// (TestGhReadGrammarNamesEachOptionAsItsHelpDoes).
 // PrintsOnly is whether gh only prints for the call (printsOnly), true in no other target, by
 // which a caller leaves a print-only call's arguments as given: no other field tells such a call
 // apart, since a leaf's help call names that leaf as its Command and a leaf naming no owner,
@@ -63,7 +60,6 @@ type Target struct {
 	Command       []string
 	Sent          *leakguard.GhSent
 	WritesNothing bool
-	Verbose       bool
 	PrintsOnly    bool
 }
 
@@ -356,8 +352,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err != nil {
 		return Target{}, err
 	}
-	return Target{Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path, Sent: sent, WritesNothing: reads,
-		Verbose: cmd.isAPI() && parsed.booleans["verbose"]}, nil
+	return Target{Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path, Sent: sent, WritesNothing: reads}, nil
 }
 
 // cannotPlace is TargetOf's refusal of an argument it cannot place: name, what it is, and why,
