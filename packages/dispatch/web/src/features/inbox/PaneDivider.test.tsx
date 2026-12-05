@@ -4,7 +4,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { userPreferenceStorageKey } from "../shell/user-preference-key";
 import { DEFAULT_PANE_WIDTH, PaneDivider, usePaneWidth } from "./PaneDivider";
 
 afterEach(() => {

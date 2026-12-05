@@ -1,0 +1,314 @@
+[
+  {
+    "href": "/issues/CORE-1",
+    "reference": "dispatch://CORE-1"
+  },
+  {
+    "href": "/issues/CORE-1/verification",
+    "reference": "dispatch://CORE-1"
+  },
+  {
+    "href": "/issues/CORE-1/plan",
+    "reference": "dispatch://CORE-1"
+  },
+  {
+    "href": "/issues/CORE-1/steps",
+    "reference": "dispatch://CORE-1"
+  },
+  {
+    "href": "/issues/CORE-1/conversation",
+    "reference": "dispatch://CORE-1"
+  },
+  {
+    "href": "/issues/CORE-1/children",
+    "reference": "dispatch://CORE-1"
+  },
+  {
+    "href": "/issues/CORE-1/artifacts",
+    "reference": "dispatch://CORE-1"
+  },
+  {
+    "href": "/issues/CORE-1/activity",
+    "reference": "dispatch://CORE-1"
+  },
+  {
+    "href": "/issues/CORE-1/collaborators",
+    "reference": "dispatch://CORE-1"
+  },
+  {
+    "href": "/issues/CORE-1#b-ship-it",
+    "reference": "dispatch://CORE-1"
+  },
+  {
+    "href": "/issues/CORE-1/verification#b-ship-it",
+    "reference": "dispatch://CORE-1"
+  },
+  {
+    "href": "/issues/CORE-1/spec",
+    "reference": "dispatch://CORE-1/spec"
+  },
+  {
+    "href": "/issues/CORE-1/spec?v=x",
+    "reference": "dispatch://CORE-1/spec"
+  },
+  {
+    "href": "/issues/CORE-1/artifacts/notes-md",
+    "reference": "dispatch://CORE-1/artifact/notes-md"
+  },
+  {
+    "href": "/issues/CORE-1/artifact/notes-md",
+    "reference": "dispatch://CORE-1/artifact/notes-md"
+  },
+  {
+    "href": "/issues/CORE-1/artifacts/spec",
+    "reference": "dispatch://CORE-1/artifact/spec"
+  },
+  {
+    "href": "/issues/CORE-1/artifact/spec",
+    "reference": "dispatch://CORE-1/artifact/spec"
+  },
+  {
+    "href": "/issues/CORE-1/decisions",
+    "reference": "dispatch://CORE-1/artifact/decisions-md"
+  },
+  {
+    "href": "/issues/CORE-1/decisions?v=2",
+    "reference": "dispatch://CORE-1/artifact/decisions-md"
+  },
+  {
+    "href": "/issues/CORE-1/decisions#b-ship-it",
+    "reference": "dispatch://CORE-1/artifact/decisions-md"
+  },
+  {
+    "href": "/issues/CORE-1/spec?v=3",
+    "reference": "dispatch://CORE-1/artifact/spec@v3"
+  },
+  {
+    "href": "/issues/CORE-1/spec?v=3#b-ship-it",
+    "reference": "dispatch://CORE-1/artifact/spec@v3"
+  },
+  {
+    "href": "/issues/CORE-1/artifacts/notes-md?v=2",
+    "reference": "dispatch://CORE-1/artifact/notes-md@v2"
+  },
+  {
+    "href": "/issues/CORE-1/artifact/notes-md?v=2",
+    "reference": "dispatch://CORE-1/artifact/notes-md@v2"
+  },
+  {
+    "href": "/issues/CORE-1/artifacts/notes-md?v=2#b-ship-it",
+    "reference": "dispatch://CORE-1/artifact/notes-md@v2"
+  },
+  {
+    "href": "/issues/CORE-1/artifacts/spec?v=2",
+    "reference": "dispatch://CORE-1/artifact/spec@v2"
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md",
+    "reference": "dispatch://CORE/artifact/rollout-md"
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md?version=4",
+    "reference": "dispatch://CORE/artifact/rollout-md@v4"
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md?version=4#b-ship-it",
+    "reference": "dispatch://CORE/artifact/rollout-md@v4"
+  },
+  {
+    "href": "/agents/planner-session/artifacts/chart-png",
+    "reference": "dispatch://agent/planner-session/artifact/chart-png"
+  },
+  {
+    "href": "/agents/planner-session/artifacts/chart-png?v=2",
+    "reference": "dispatch://agent/planner-session/artifact/chart-png@v2"
+  },
+  {
+    "href": "/agents/planner-session/artifacts/chart-png#b-ship-it",
+    "reference": "dispatch://agent/planner-session/artifact/chart-png"
+  },
+  {
+    "href": "/issues/CORE-1/spec?comment=c1",
+    "reference": "dispatch://CORE-1/comment/c1"
+  },
+  {
+    "href": "/issues/CORE-1/spec?ask=a1",
+    "reference": "dispatch://CORE-1/ask/a1"
+  },
+  {
+    "href": "/issues/CORE-1/spec?comment=c1#b-ship-it",
+    "reference": "dispatch://CORE-1/comment/c1"
+  },
+  {
+    "href": "/issues/CORE-1/artifacts/notes-md?comment=c1",
+    "reference": "dispatch://CORE-1/comment/c1"
+  },
+  {
+    "href": "/issues/CORE-1/artifacts/notes-md?v=2&ask=a1",
+    "reference": "dispatch://CORE-1/ask/a1"
+  },
+  {
+    "href": "/issues/CORE-1/asks/a1",
+    "reference": "dispatch://CORE-1/ask/a1"
+  },
+  {
+    "href": "/issues/CORE-1/comments/c1",
+    "reference": "dispatch://CORE-1/comment/c1"
+  },
+  {
+    "href": "/issues/CORE-1/messages/m1",
+    "reference": "dispatch://CORE-1/message/m1"
+  },
+  {
+    "href": "/issues/CORE-1/comments/44444444-4444-4444-8444-444444444444",
+    "reference": "dispatch://CORE-1/comment/44444444-4444-4444-8444-444444444444"
+  },
+  {
+    "href": "/issues/CORE-1/comments/c%3A1",
+    "reference": "dispatch://CORE-1/comment/c%3A1"
+  },
+  {
+    "href": "/issues/CORE-1/asks/a:1",
+    "reference": "dispatch://CORE-1/ask/a%3A1"
+  },
+  {
+    "href": "/issues/CORE-1/messages/m+1",
+    "reference": "dispatch://CORE-1/message/m%2B1"
+  },
+  {
+    "href": "/issues/CORE-1/comments/c%401",
+    "reference": "dispatch://CORE-1/comment/c%401"
+  },
+  {
+    "href": "/issues/CORE-1/asks/it%27s",
+    "reference": "dispatch://CORE-1/ask/it's"
+  },
+  {
+    "href": "/issues/CORE-1/comments/c%201",
+    "reference": "dispatch://CORE-1/comment/c%201"
+  },
+  {
+    "href": "/issues/CORE-1/asks/d%C3%A9cision",
+    "reference": "dispatch://CORE-1/ask/d%C3%A9cision"
+  },
+  {
+    "href": "/issues/CORE-1/comments/c%21%7E%2A%28%291",
+    "reference": "dispatch://CORE-1/comment/c!~*()1"
+  },
+  {
+    "href": "/issues/CORE-1/spec?comment=it%27s",
+    "reference": "dispatch://CORE-1/comment/it's"
+  },
+  {
+    "href": "/issues/CORE-1/spec?comment=c+1",
+    "reference": "dispatch://CORE-1/comment/c%201"
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md?ask=a1",
+    "reference": "dispatch://CORE/artifact/rollout-md/ask/a1"
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md?comment=c1",
+    "reference": "dispatch://CORE/artifact/rollout-md/comment/c1"
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md?version=4&ask=a1",
+    "reference": "dispatch://CORE/artifact/rollout-md@v4/ask/a1"
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md?version=4&comment=c1",
+    "reference": "dispatch://CORE/artifact/rollout-md@v4/comment/c1"
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md?comment=c1#b-b2",
+    "reference": "dispatch://CORE/artifact/rollout-md/comment/c1"
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md?ask=a%2Bb",
+    "reference": "dispatch://CORE/artifact/rollout-md/ask/a%2Bb"
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md?comment=d%C3%A9cision",
+    "reference": "dispatch://CORE/artifact/rollout-md/comment/d%C3%A9cision"
+  },
+  {
+    "href": "/issues/CORE-1/spec#b-ship-it",
+    "reference": "dispatch://CORE-1/spec#b-ship-it"
+  },
+  {
+    "href": "/issues/CORE-1/spec#b-q%3A1",
+    "reference": "dispatch://CORE-1/spec#b-q%3A1"
+  },
+  {
+    "href": "/issues/CORE-1/artifacts/notes-md#b-ship-it",
+    "reference": "dispatch://CORE-1/artifact/notes-md#b-ship-it"
+  },
+  {
+    "href": "/issues/CORE-1/artifacts/spec#b-ship-it",
+    "reference": "dispatch://CORE-1/artifact/spec#b-ship-it"
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md#b-ship-it",
+    "reference": "dispatch://CORE/artifact/rollout-md#b-ship-it"
+  },
+  {
+    "href": "/issues/CORE-1/asks/a1#b-b2",
+    "reference": "dispatch://CORE-1/ask/a1#b-b2"
+  },
+  {
+    "href": "/issues/CORE-1/comments/c1#b-b2",
+    "reference": "dispatch://CORE-1/comment/c1#b-b2"
+  },
+  {
+    "href": "/issues/CORE-1/comments/c%401#b-b2",
+    "reference": "dispatch://CORE-1/comment/c%401#b-b2"
+  },
+  {
+    "href": "/issues/CORE-1/messages/m1#b-b2",
+    "reference": "dispatch://CORE-1/message/m1#b-b2"
+  },
+  {
+    "href": "/issues/CORE-1/dashboard",
+    "reference": null
+  },
+  {
+    "href": "/issues/CORE-1/threads",
+    "reference": null
+  },
+  {
+    "href": "/issues/CORE-1/threads/r1",
+    "reference": null
+  },
+  {
+    "href": "/issues/CORE-1/handoffs/h1",
+    "reference": null
+  },
+  {
+    "href": "/issues/CORE-1/spec?comment=c1&ask=a1",
+    "reference": null
+  },
+  {
+    "href": "/issues/CORE-1/artifacts/notes-md?v=0",
+    "reference": null
+  },
+  {
+    "href": "/issues/CORE-1/artifacts/Notes_MD",
+    "reference": null
+  },
+  {
+    "href": "/projects/CORE",
+    "reference": null
+  },
+  {
+    "href": "/projects/CORE/documents",
+    "reference": null
+  },
+  {
+    "href": "/projects/CORE/documents/rollout-md?version=x",
+    "reference": null
+  },
+  {
+    "href": "/inbox",
+    "reference": null
+  }
+]

@@ -3,7 +3,7 @@ import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { issueAsksQuery } from "../../api/queries";
+import { issueMessagesQuery, ownerAsksQuery, ownerCommentsQuery } from "../../api/queries";
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -30,7 +30,6 @@ import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
  * The reader's pins, as links to what they pinned: each pinned ask, comment and message by its
@@ -44,17 +43,17 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
  *
  * The words come from the reads the outline and the history are drawn from, so the list costs
  * no request of its own for a pin they hold: each read here is the outline's, by its definition
- * (the asks' in `api/queries.ts`, the comments' and the messages' in `useIssueTree.ts`) and
- * with its options (`EVENT_FRESH`: kept fresh by events, never read again
- * by its age, and by a window focus only while its last read failed), so it shares the outline's
- * answer and is read again only when the outline's is. A pinned line of the history that the
- * history's own pages do not hold - an event that writes a post, which the history's read leaves
- * out, or one older than the pages read so far - is read by its id once those pages have
- * answered (`fetchPinnedEvents`), as the margin's Pinned tab reads it. A record's line is its
- * one line, as the outline draws a node's (`PinLine`), drawn whole, wrapping rather than cut.
- * Where a read has not answered, has failed, or holds no words for a pin - a handoff - the pin is
- * drawn by the page's word for its kind and never by its id. Until the reader's own state has
- * answered, which pins there are is not known: the section draws its heading alone, and says
+ * (`api/queries.ts`'s `ownerAsksQuery` and `ownerCommentsQuery`, and `useIssueTree.ts`'s
+ * `issueMessagesQuery`) and with its options (`EVENT_FRESH`: kept fresh by events, never read
+ * again by its age, and by a window focus only while its last read failed), so it shares the
+ * outline's answer and is read again only when the outline's is. A pinned line of the history
+ * that the history's own pages do not hold - an event that writes a post, which the history's
+ * read leaves out, or one older than the pages read so far - is read by its id once those pages
+ * have answered (`fetchPinnedEvents`), as the margin's Pinned tab reads it. A record's line is
+ * its one line, as the outline draws a node's (`PinLine`), drawn whole, wrapping rather than
+ * cut. Where a read has not answered, has failed, or holds no words for a pin - a handoff - the
+ * pin is drawn by the page's word for its kind and never by its id. Until the reader's own state
+ * has answered, which pins there are is not known: the section draws its heading alone, and says
  * None only once that state holds no pin.
  *
  * A comment or a message its author corrected carries its mark here as its row in the outline
@@ -81,8 +80,16 @@ export function IssuePins({
   const pins = pinnedConversations([...(dismissed ?? [])]);
   const eventPins = pinnedEventIds([...(dismissed ?? [])]);
   const reading = pins.length > 0;
-  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
+  const asks = useQuery({
+    ...ownerAsksQuery({ issue: issueKey }),
+    ...EVENT_FRESH,
+    enabled: reading,
+  });
+  const comments = useQuery({
+    ...ownerCommentsQuery({ issue: issueKey }),
+    ...EVENT_FRESH,
+    enabled: reading,
+  });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   // The history's own filtered log, under its key (`IssueHistory.tsx`), which the history under
   // this list reads: watched here and never asked for, so a pinned line it holds is drawn from

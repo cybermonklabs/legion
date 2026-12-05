@@ -10,7 +10,13 @@ import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import type { TextSource } from "./text-references";
 import { UnfurlRead } from "./Unfurl";
-import { ATTACH_BATCH, type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
+import {
+  ATTACH_BATCH,
+  EarlyNameReads,
+  type EarlyNames,
+  type PaintMarkdown,
+  useRenderedMarkdown,
+} from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
 /** The first textblock's own inline content (marks intact), plus the flattened plain text of
@@ -319,6 +325,54 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   return hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown;
 }
 
+/** How a body reads raw HTML: as the text it shows (`MarkdownBody`). */
+const BODY_RAW_HTML = "text";
+
+/** Which of a body's links its paint draws, and so which of their names are read before the
+ *  engine draws them (`EarlyNames`): a body with no tree whose references are another text's - a
+ *  whole field, of which this draws one block - has no reading of what this draws, and the
+ *  inline paint draws the links of its first block alone. */
+function bodyEarlyNames({
+  markdown,
+  referenceText = markdown,
+  tree,
+  variant = "block",
+}: MarkdownBodyProps): EarlyNames {
+  return tree === undefined && referenceText !== markdown
+    ? "none"
+    : variant === "inline"
+      ? "first"
+      : "every";
+}
+
+/**
+ * The reads `MarkdownBody` makes for what its text cites as it mounts, made by an element that
+ * draws nothing: the same references read the same way (`useTextReferences`, `bodyEarlyNames`)
+ * and each link's name through the link's own hook (`EarlyNameReads`), under the same keys, so a
+ * body mounted later with the same props finds each read answered or still out and sends none of
+ * its own. What starts the margin's card reads before the margin's code arrives draws these in
+ * the cards' place (`features/margin/MarginCardReads.tsx`). A host that draws no markup draws a
+ * body as its characters, and reads nothing for it.
+ */
+export function MarkdownBodyNames(props: MarkdownBodyProps): ReactNode {
+  const host = useReferenceHost();
+  return hostDrawsMarkup(host) ? <BodyNames {...props} /> : null;
+}
+
+function BodyNames(props: MarkdownBodyProps): ReactNode {
+  const { markdown, referenceText = markdown, source, tree } = props;
+  const references = useTextReferences(referenceText, source);
+  return (
+    <EarlyNameReads
+      earlyNames={bodyEarlyNames(props)}
+      markdown={markdown}
+      rawHtml={BODY_RAW_HTML}
+      references={references}
+      tree={tree}
+    />
+  );
+}
+
 /** The body as a host that draws markup draws it: painted, with its references linked where the
  *  host links them, and the card under a body that is one reference and nothing else. */
 function PaintedBody({
@@ -348,10 +402,11 @@ function PaintedBody({
     tree,
     inline ? paintInline : paintBlock,
     {
+      earlyNames: bodyEarlyNames({ markdown, referenceText, tree, variant }),
       pictures: variant,
       onRendered,
       ...sliceOptions,
-      rawHtml: "text",
+      rawHtml: BODY_RAW_HTML,
       references,
       softBreaks,
     }

@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 
 import { api } from "../../api/client";
+import { ownerSubscribersQuery } from "../../api/queries";
 import type { Subscriber } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
@@ -36,10 +37,8 @@ export interface IssueSubscribers {
 export function useIssueSubscribers(issueKey: string): IssueSubscribers {
   const queryClient = useQueryClient();
   const agentText = useAgentText();
-  const subscribers = useQuery({
-    queryKey: ["subscribers", issueKey],
-    queryFn: () => api.getIssueSubscribers(issueKey),
-  });
+  const subscribersQuery = ownerSubscribersQuery({ issue: issueKey });
+  const subscribers = useQuery(subscribersQuery);
   const rows = subscribers.data ?? [];
   // A fetch of a read that holds no answer clears its failure as it starts, while its line is
   // still drawn: that line goes on saying the failure it said, refilling or not.
@@ -52,7 +51,7 @@ export function useIssueSubscribers(issueKey: string): IssueSubscribers {
     label: (sessionId) =>
       `${agentText.sessionText(sessionId, rows.find((row) => row.session_id === sessionId)?.title)} ${CONTROL_LABELS.unsubscribed_from} ${issueKey}`,
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["subscribers", issueKey] });
+      void queryClient.invalidateQueries({ queryKey: subscribersQuery.queryKey });
     },
   });
   return {

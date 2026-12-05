@@ -226,11 +226,16 @@ export function readProgram(root: string): Program {
   return program;
 }
 
-/** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant. */
+/** The calls that load a component lazily from an `import()` written inside them. */
+const LAZY_CALLS = new Set(["heldLazy", "lazy"]);
+
+/** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant, or the
+ *  same import handed to `heldLazy` (`lib/held-lazy.tsx`), which `app.tsx` loads its route pages
+ *  and `MarginColumn.tsx` the margin by. */
 function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefined {
   if (!ts.isVariableDeclaration(decl) || decl.initializer === undefined) return undefined;
   const init = decl.initializer;
-  if (!ts.isCallExpression(init) || init.expression.getText() !== "lazy") return undefined;
+  if (!ts.isCallExpression(init) || !LAZY_CALLS.has(init.expression.getText())) return undefined;
   let spec: string | undefined;
   const names: string[] = [];
   const visit = (node: ts.Node) => {

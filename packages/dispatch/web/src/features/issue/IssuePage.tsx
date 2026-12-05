@@ -51,6 +51,7 @@ import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
+import { panelDocument } from "./issue-documents";
 import { issuePriority } from "./issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR } from "./PriorityControl";
 import { stateForIssue } from "./pins";
@@ -61,7 +62,7 @@ import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from ".
 
 /** Dashboard, today's first tab, in a chunk of its own that the browser fetches only when the
  *  reader opens the tab (dispatch://INFRA-5702/spec#b-r-today-tab): this is the one import of
- *  today's page that reaches it (R14). */
+ *  today's page that reaches it (dispatch://INFRA-5702 R14). */
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 
 export function IssuePage(): ReactNode {
@@ -513,9 +514,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   }
 
   // The page draws each tab's document as `issueDocuments` chooses it (`drawn`), the choice the
-  // dashboard's pages file is generated from.
+  // dashboard's pages file is generated from, and each panel's live document as `panelDocument`
+  // reads it off that choice.
   const spec = drawn.spec;
   const routeDocument = drawn.artifacts;
+  const documents = { drawn, isPrimaryArtifactRoute };
   if (spec === undefined) {
     return <p className={dangerText}>Could not load this issue&apos;s primary document.</p>;
   }
@@ -582,7 +585,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-spec-panel"
         role="tabpanel"
       >
-        {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
+        {activatedTabs.spec && panelDocument("spec", route, documents) !== undefined ? (
           <SpecDocument
             artifact={spec}
             askId={askId}
@@ -605,7 +608,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         Tab={VerificationTab}
         activated={activatedTabs.verification}
         active={activeTab === "verification"}
-        artifact={drawn.verification}
+        artifact={panelDocument("verification", route, documents)}
         isClosed={isClosed}
         issueKey={issueKey}
         onVersionChange={selectDocumentVersion}
@@ -615,7 +618,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         Tab={PlanTab}
         activated={activatedTabs.plan}
         active={activeTab === "plan"}
-        artifact={drawn.plan}
+        artifact={panelDocument("plan", route, documents)}
         isClosed={isClosed}
         issueKey={issueKey}
         onVersionChange={selectDocumentVersion}

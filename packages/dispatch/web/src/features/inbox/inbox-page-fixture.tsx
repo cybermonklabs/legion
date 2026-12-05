@@ -112,19 +112,26 @@ function DrawerHostedInbox(): ReactNode {
  *  each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
  *  mounts it (`DrawerHostedInbox`): the one screen that draws a question's card in its row, where
  *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
- *  rows that drive a card in its row drive that list. */
+ *  rows that drive a card in its row drive that list. `queryClient` is a client the test has
+ *  already filled, as a landing fills the page's before it draws (`readLanding`); without one,
+ *  the page starts from an empty client of its own. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
     commits,
     pane = true,
+    queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    }),
     runtime,
-  }: { commits?: Commits<null>; pane?: boolean; runtime?: DocumentRuntimeValue } = {}
+  }: {
+    commits?: Commits<null>;
+    pane?: boolean;
+    queryClient?: QueryClient;
+    runtime?: DocumentRuntimeValue;
+  } = {}
 ) {
   const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
   const list = pane ? <Inbox /> : <DrawerHostedInbox />;
   const inbox = (
     <KeymapProvider>

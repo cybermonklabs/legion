@@ -8,13 +8,15 @@ import {
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { askThreadQuery, myRepliesKey } from "../../api/queries";
+import { askThreadQuery, commentQuery, messageQuery, myRepliesKey } from "../../api/queries";
 import type {
   Actor,
   AskRead,
+  Comment,
   CommentRead,
   CommentWithTrees,
   DisplayTree,
+  IssueAskRow,
   MessageRead,
   MessageWithTrees,
   MyReplyRow,
@@ -35,7 +37,7 @@ import { useAgentText } from "../refs/AgentName";
 import { agentsQuery, EMPTY_AGENTS } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { unreadWrites } from "../threads/thread-layout";
@@ -95,6 +97,81 @@ export function threadQuery(
       return { ...messageQuery(issueKey, row.thread_id), ...EVENT_FRESH, select: messageTexts };
     default:
       return { ...commentQuery(row.thread_id), ...EVENT_FRESH, select: commentTexts };
+  }
+}
+
+/** The lists of the issue the page may already hold, each undefined where it holds none: the
+ *  issue's whole comment list (`ownerCommentsQuery`), its message threads (`issueMessagesQuery`)
+ *  and its asks in every state (`ownerAsksQuery`), which the issue's landing seeds. */
+export interface HeldThreadLists {
+  readonly asks: readonly Pick<IssueAskRow, "id" | "question">[] | undefined;
+  readonly comments: readonly Pick<Comment, "ask_id" | "body" | "id" | "reply_to">[] | undefined;
+  readonly messages: readonly MessageRead[] | undefined;
+}
+
+/** The comments of `comments` that `seeds` picks, and every comment replying to one of them
+ *  through `reply_to`, at any depth: the walk the server makes for a thread's own read
+ *  (`replyChainQuery` in `packages/envoy/internal/dispatch/api/comment_queries.go`), whose replies
+ *  are all on the thread's owner, since a reply to a comment or an ask of another owner is
+ *  refused. */
+function replyChain(
+  comments: readonly Pick<Comment, "ask_id" | "body" | "id" | "reply_to">[],
+  seeds: (comment: Pick<Comment, "ask_id" | "id" | "reply_to">) => boolean
+): readonly { readonly body: string }[] {
+  const replies = new Map<string, Pick<Comment, "ask_id" | "body" | "id" | "reply_to">[]>();
+  for (const comment of comments) {
+    if (comment.reply_to == null) continue;
+    replies.set(comment.reply_to, [...(replies.get(comment.reply_to) ?? []), comment]);
+  }
+  const chain = comments.filter(seeds);
+  const walked = new Set(chain.map((comment) => comment.id));
+  for (let at = 0; at < chain.length; at += 1) {
+    for (const reply of replies.get(chain[at]?.id ?? "") ?? []) {
+      if (walked.has(reply.id)) continue;
+      walked.add(reply.id);
+      chain.push(reply);
+    }
+  }
+  return chain;
+}
+
+/**
+ * The texts a thread's own read holds (`threadQuery`), read from the lists of the issue the page
+ * already holds (`held`), or undefined where they hold none of the thread: the root's body - an
+ * ask's question - and each reply's body. A thread's own read answers the same texts as those
+ * lists: a message thread is the list's own entry, read by the one loader both routes call
+ * (`hydrateMessageThreads`); a comment's replies are the comments replying to it, and an ask's
+ * the comments naming it in `ask_id` and those replying to them, which the issue's whole comment
+ * list holds, every comment of the issue in it (`replyChainQuery`). So Dashboard names what a
+ * thread cites from the landing's lists, in the read that names the rest of its items, rather
+ * than once the thread's own read has answered.
+ */
+export function heldThreadTexts(
+  row: Pick<MyReplyRow, "kind" | "thread_id">,
+  held: HeldThreadLists
+): readonly string[] | undefined {
+  const id = row.thread_id;
+  switch (row.kind) {
+    case "ask": {
+      const ask = held.asks?.find((one) => one.id === id);
+      if (ask === undefined || held.comments === undefined) return undefined;
+      return threadTexts(
+        ask.question,
+        replyChain(held.comments, (comment) => comment.ask_id === id)
+      );
+    }
+    case "message": {
+      const read = held.messages?.find((one) => one.message.id === id);
+      return read === undefined ? undefined : messageTexts(read);
+    }
+    default: {
+      const root = held.comments?.find((one) => one.id === id);
+      if (root === undefined || held.comments === undefined) return undefined;
+      return threadTexts(
+        root.body,
+        replyChain(held.comments, (comment) => comment.reply_to === id)
+      );
+    }
   }
 }
 

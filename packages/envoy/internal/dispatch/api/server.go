@@ -255,7 +255,7 @@ type Deps struct {
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster
 	// row), so a test that changes the listener's sessions sees the change at its next read. A
-	// deployment leaves it false.
+	// landing asks once for all of its parts (startLandingRoster). A deployment leaves it false.
 	ListenerRosterUncached bool
 	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
 	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
@@ -784,6 +784,9 @@ type server struct {
 	// liveWriterBeforePick is each live socket's beforePick (live_socket.go): nil outside tests,
 	// and set by a test before the socket it drives opens.
 	liveWriterBeforePick func(socket *liveSocket, takesStream bool)
+	// landingPartWatch sees each database part of every landing this server answers as it reads
+	// (landing.go): nil outside tests, and set by a test before the landing it watches.
+	landingPartWatch landingPartWatch
 	// eventRelay is the live feed every events subscription and the delivery hub read (INFRA-66),
 	// on every server register mounts: it starts its listening connection on the first of them to
 	// subscribe and stops it with the last.

@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -34,6 +36,17 @@ func referenceTargets(t *testing.T, handler http.Handler, references []string) (
 		t.Fatalf("the read carries no ETag: %s", response.Body.String())
 	}
 	return decodeBody[model.ReferenceTargets](t, response).Targets, etag
+}
+
+// citingReferenceTargets is referenceTargets asking for the members a block's words cite too
+// (`cites=1`), as the new issue page's names reads ask.
+func citingReferenceTargets(t *testing.T, handler http.Handler, references []string) []model.ReferenceTarget {
+	t.Helper()
+	response := listRead(t, handler, referenceTargetsOf(references...)+"&cites=1", listReadOptions{})
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %d references with cites=1: status=%d body=%s", len(references), response.Code, response.Body.String())
+	}
+	return decodeBody[model.ReferenceTargets](t, response).Targets
 }
 
 // One request resolves a whole set: a block that exists, a block a later version deleted, an
@@ -578,5 +591,179 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 			t.Errorf("after the delete (the blocks alone) %s answered %#v, want it gone with no name", blocks[index], member)
 		}
 		deleteMarked("the blocks alone", blocks[index], member, editedAt[2*index+1], deletedAt[2*index+1])
+	}
+}
+
+// A block's name is its words, which the new issue page draws from this answer, so what those
+// words cite is answered in the same read, after every member the request named and in the order
+// the words cite them: an address the words write, and an issue key they write bare as that
+// issue's own reference, named or gone. What the request already names is not answered twice, so
+// the members it named keep their places, and a caller that reads them by index reads them as it
+// did.
+func TestReferenceTargetsAnswerWhatABlocksWordsCiteAfterTheRequestsMembers(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issueTitled := func(title string) model.Issue {
+		t.Helper()
+		response := createIssueRequest(t, handler, map[string]any{"project": "CORE", "title": title, "force": true})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	cited := issueTitled("The issue a block's words cite")
+	named := issueTitled("The issue the request names")
+	words := "Build on dispatch://" + cited.Key + " after " + named.Key + " and OTHER-9."
+	issue := createSpecIssue(t, handler, "CORE", words+"\n")
+	id := blockIDsByText(t, handler, issue.PrimaryArtifactID)[words]
+	if id == "" {
+		t.Fatalf("the spec holds no block of the words %q", words)
+	}
+	block := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(id)
+
+	// Asked without cites=1, as every client built before these members asks, the read answers one
+	// member per ref and nothing more.
+	plain, _ := referenceTargets(t, handler, []string{block, "dispatch://" + named.Key})
+	if len(plain) != 2 || plain[0].Ref != block || plain[1].Ref != "dispatch://"+named.Key {
+		t.Fatalf("the read without cites answered %#v, want one member per ref", plain)
+	}
+	targets := citingReferenceTargets(t, handler, []string{block, "dispatch://" + named.Key})
+	answered := make([]string, len(targets))
+	for index, target := range targets {
+		answered[index] = target.Ref
+	}
+	if want := []string{block, "dispatch://" + named.Key, "dispatch://" + cited.Key, "dispatch://OTHER-9"}; !reflect.DeepEqual(answered, want) {
+		t.Fatalf("the read answered %v, want the two members the request named and then the two the block's words cite: %v", answered, want)
+	}
+	if targets[0].Name != words || targets[1].Name != named.Title {
+		t.Errorf("the members the request named answered %#v and %#v, want the block's words and the named issue's title", targets[0], targets[1])
+	}
+	if want := (model.ReferenceTarget{Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title, Status: cited.Status}); !reflect.DeepEqual(targets[2], want) {
+		t.Errorf("the issue the block cites answered %#v, want %#v", targets[2], want)
+	}
+	if want := (model.ReferenceTarget{Ref: "dispatch://OTHER-9", Kind: "issue", Gone: true}); !reflect.DeepEqual(targets[3], want) {
+		t.Errorf("the key no issue holds answered %#v, want %#v", targets[3], want)
+	}
+}
+
+// citingBlock is a spec of one paragraph holding words, on a fresh issue of project CORE, and the
+// reference to that paragraph's block, for a read of what its words cite. The block is the spec's
+// one block, whatever the stored markdown makes of a URL in the words.
+func citingBlock(t *testing.T, handler http.Handler, words string) string {
+	t.Helper()
+	issue := createSpecIssue(t, handler, "CORE", words+"\n")
+	blocks := blockIDsByText(t, handler, issue.PrimaryArtifactID)
+	if len(blocks) != 1 {
+		t.Fatalf("the spec of the words %q holds the blocks %v, want one", words, blocks)
+	}
+	for _, id := range blocks {
+		return "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(id)
+	}
+	return ""
+}
+
+// citedIssues creates one issue of project CORE for each title, forced past the duplicate guard.
+func citedIssues(t *testing.T, handler http.Handler, titles ...string) []model.Issue {
+	t.Helper()
+	issues := make([]model.Issue, len(titles))
+	for index, title := range titles {
+		response := createIssueRequest(t, handler, map[string]any{"project": "CORE", "title": title, "force": true})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		issues[index] = decodeBody[model.Issue](t, response)
+	}
+	return issues
+}
+
+// A block's name is its stored excerpt, cut at refs.BlockExcerptRunes, and the page reads the
+// block's words whole from its tree, so what the words cite past that cut is answered in the same
+// read as what they cite inside it: the read takes the block's whole stored text.
+func TestReferenceTargetsAnswerWhatABlocksWordsCitePastItsExcerpt(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	cited := citedIssues(t, handler, "The issue cited past the excerpt")[0]
+	words := "Count " + strings.Repeat("each wave as it lands on the page, ", 16) + "as dispatch://" + cited.Key + " counts them."
+	if utf8.RuneCountInString(words) <= refs.BlockExcerptRunes+40 {
+		t.Fatalf("the words hold %d runes, want the citation past the %d-rune excerpt", utf8.RuneCountInString(words), refs.BlockExcerptRunes)
+	}
+	block := citingBlock(t, handler, words)
+
+	targets := citingReferenceTargets(t, handler, []string{block})
+	if len(targets) == 0 || strings.Contains(targets[0].Name, cited.Key) {
+		t.Fatalf("the block answered %#v, want a name cut before the citation", targets)
+	}
+	want := []model.ReferenceTarget{
+		targets[0],
+		{Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title, Status: cited.Status},
+	}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("the read answered %#v, want the block and then the issue its words cite past the excerpt: %#v", targets, want)
+	}
+}
+
+// A dashboard URL of this Dispatch that a block's words cite is answered under the dispatch://
+// reference the page asks for it by (citedReferences, which writes buildDispatchReference over
+// the page the URL opens), not as the words write it: an issue's page, and a version of one of
+// its documents.
+func TestReferenceTargetsAnswerADashboardURLABlockCitesInThePagesForm(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issues := citedIssues(t, handler, "The issue a dashboard URL opens", "The issue whose document a URL opens")
+	page, document := issues[0], issues[1]
+	words := "Measured at " + testServerURL + "/issues/" + page.Key + " and " +
+		testServerURL + "/issues/" + document.Key + "/artifacts/notes-md?v=2 together."
+	block := citingBlock(t, handler, words)
+
+	targets := citingReferenceTargets(t, handler, []string{block})
+	answered := make([]string, len(targets))
+	for index, target := range targets {
+		answered[index] = target.Ref
+	}
+	if want := []string{block, "dispatch://" + page.Key, "dispatch://" + document.Key + "/artifact/notes-md@v2"}; !reflect.DeepEqual(answered, want) {
+		t.Fatalf("the read answered %v, want the block and then each URL its words cite as the page asks for it: %v", answered, want)
+	}
+	if want := (model.ReferenceTarget{Ref: "dispatch://" + page.Key, Kind: "issue", Name: page.Title, Status: page.Status}); !reflect.DeepEqual(targets[1], want) {
+		t.Errorf("the issue's page answered %#v, want %#v", targets[1], want)
+	}
+	if targets[2].Kind != "artifact" || !targets[2].Gone {
+		t.Errorf("the version of a document the issue does not hold answered %#v, want it gone", targets[2])
+	}
+}
+
+// A block of another issue that a block the request names cites is answered, where the request
+// asked for trees, with the text_tree a read naming that block answers: the page draws what a
+// cited block says from this one answer, and a cited block with no tree would read as its kind's
+// word, or as nothing.
+func TestReferenceTargetsGiveACitedBlockTheTreeAReadNamingItGives(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	citedWords := "The block another issue's words cite."
+	cited := citingBlock(t, handler, citedWords)
+	block := citingBlock(t, handler, "Build on "+cited+" first.")
+	// readTrees is the members of a read of references with trees, and of what their blocks cite
+	// where cites is set.
+	readTrees := func(target string) []model.ReferenceTarget {
+		t.Helper()
+		return decodeBody[model.ReferenceTargets](t, treesRequest(t, handler, target, true)).Targets
+	}
+
+	targets := readTrees(referenceTargetsOf(block) + "&cites=1")
+	if len(targets) != 2 || targets[1].Kind != "block" || targets[1].Name != citedWords {
+		t.Fatalf("the read answered %#v, want the block the request names and then the block its words cite", targets)
+	}
+	if len(targets[0].TextTree) == 0 {
+		t.Errorf("the block the request names answered %#v, want its text_tree", targets[0])
+	}
+	named := readTrees(referenceTargetsOf(targets[1].Ref))
+	if len(named) != 1 || len(named[0].TextTree) == 0 {
+		t.Fatalf("the read naming the cited block answered %#v, want it with its text_tree", named)
+	}
+	if !reflect.DeepEqual(targets[1], named[0]) {
+		t.Errorf("the cited block answered %#v, want what a read naming it answers, text_tree included: %#v", targets[1], named[0])
 	}
 }

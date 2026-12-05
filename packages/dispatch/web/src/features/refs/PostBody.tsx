@@ -1,7 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 
 import { MarkdownBody } from "./MarkdownBody";
-import { MarkdownPreview } from "./MarkdownPreview";
+import { MarkdownPreview, MarkdownPreviewNames } from "./MarkdownPreview";
 import { DeletedBody } from "./PostMarks";
 import type { PostDeletion } from "./post-marks";
 
@@ -38,4 +38,14 @@ export function PostPreview({
   ) : (
     <DeletedBody className={preview.className} deleted={deleted} />
   );
+}
+
+/** The reads `PostPreview` makes for what a post's text cites as it mounts, made by an element
+ *  that draws nothing (`MarkdownPreviewNames`): none for a deleted post, whose line cites
+ *  nothing. */
+export function PostPreviewNames({
+  deleted,
+  ...preview
+}: ComponentProps<typeof MarkdownPreviewNames> & { deleted: PostDeletion | null }): ReactNode {
+  return deleted === null ? <MarkdownPreviewNames {...preview} /> : null;
 }

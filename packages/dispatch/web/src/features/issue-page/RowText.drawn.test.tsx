@@ -1,17 +1,20 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { api } from "../../api/client";
+import type { Agent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { NOTHING_PUBLISHED } from "../refs/reference-names";
+import { NOTHING_PUBLISHED, type PublishedReferences } from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
+import { Publisher, publishedNames } from "./projection-fixture";
 import { AppProviders } from "./slots/stage-fixtures";
 
 /**
@@ -37,12 +40,18 @@ const MARKED_LINK = "[the **HTTP** rule](https://example.com/x)";
 const MARKED_REFERENCE = "[the **spec** rule](dispatch://CORE-1/spec)";
 
 /** The page's outline of one comment of alice's whose words are `text`, under the page's own
- *  providers and its `issue` scope. */
-function drawComment(text: string): RenderResult {
+ *  providers and its `issue` scope, with `published` published as the page publishes its batched
+ *  read (`useIssueTree.ts`), and `agents`, where given, as the registry's answer. */
+function drawComment(
+  text: string,
+  published: PublishedReferences = NOTHING_PUBLISHED,
+  agents?: readonly Agent[]
+): RenderResult {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  if (agents !== undefined) client.setQueryData(["agents"], agents);
   const root = issueTree([
     node({
       author: { id: "alice", kind: "user" },
@@ -55,6 +64,7 @@ function drawComment(text: string): RenderResult {
   return render(
     <MemoryRouter>
       <AppProviders client={client}>
+        <Publisher published={published} />
         <IssueScope />
         <IssueTree
           artifacts={new Map()}
@@ -64,7 +74,7 @@ function drawComment(text: string): RenderResult {
           holdsEscape={false}
           isClosed={false}
           onEditing={() => {}}
-          published={NOTHING_PUBLISHED}
+          published={published}
           reveal={undefined}
           root={root}
           rootRow
@@ -179,6 +189,83 @@ test("a row's marked reference link is one stop of the f key", async () => {
     ).toEqual(["the spec rule"]);
   } finally {
     getIssueSummary.mockRestore();
+    view.unmount();
+  }
+});
+
+// A dashboard address in a row's words is a link the paint drew, which the body portals a
+// `RefLink` into (`collectReferenceAnchors`). The row names it from the page's published names,
+// as it names a bare reference, so the link reads no target of its own.
+test("a row's dashboard address of an issue is named from the page and reads no summary", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
+  const view = drawComment(`${TEST_ORIGIN}/issues/CORE-1`, {
+    ...publishedNames(new Map([["dispatch://CORE-1", "Core one"]])),
+    statuses: new Map([["dispatch://CORE-1", "in_progress"]]),
+  });
+  try {
+    const row = await commentRow(view);
+    const link = await within(row).findByRole("link", { name: "CORE-1, In progress, Core one" });
+    expect(link.getAttribute("href")).toBe("/issues/CORE-1");
+    expect(link.querySelector("svg[data-status-glyph]")).not.toBeNull();
+    expect(getIssueSummary).toHaveBeenCalledTimes(0);
+  } finally {
+    getIssueSummary.mockRestore();
+    view.unmount();
+  }
+});
+
+/** A session the registry lists as Planner, renamed since a mention of it was written. */
+const planner: Agent = {
+  capabilities: [],
+  dir: "/workspaces/planner",
+  host: "host-a",
+  last_activity: null,
+  last_seen: 1_700_000_000_000,
+  machine_id: "host-a",
+  open_asks: 0,
+  roles: [],
+  session_id: "planner-session",
+  state: "live",
+  title: "Planner",
+};
+
+// A mention is a link whose words are the mention sign and a name, so its party is cited by the
+// link's address alone: the row reads the party from there, as it reads one its words write, and
+// the link draws the mention by the party's current name rather than the words written.
+test("a row's mention reads as its party's current name", async () => {
+  const view = drawComment(
+    "Ask [@Old](dispatch://agent/planner-session) first.",
+    NOTHING_PUBLISHED,
+    [planner]
+  );
+  try {
+    const row = await commentRow(view);
+    const mention = await within(row).findByRole("link", { name: "@Planner" });
+    expect(mention.getAttribute("href")).toBe("/agents/planner-session/live");
+  } finally {
+    view.unmount();
+  }
+});
+
+// A session the registry lists with no title is one Dispatch holds a record of, so a mention of it
+// draws as the mention sign and the session's short form: the words its writer chose never pass
+// for a name the session has (`mentionDrawn`).
+test("a row's mention of a session with no title reads as its short form", async () => {
+  const view = drawComment("Ask [@Old](dispatch://agent/s1) first.", NOTHING_PUBLISHED, [
+    { ...planner, session_id: "s1", title: "" },
+  ]);
+  try {
+    const row = await commentRow(view);
+    const mention = await within(row).findByRole("link", { name: "@agent/session:s1…" });
+    expect(mention.getAttribute("href")).toBe("/agents/s1/live");
+    expect(within(row).queryByText("@Old")).toBeNull();
+  } finally {
     view.unmount();
   }
 });

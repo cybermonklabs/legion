@@ -19,8 +19,15 @@ import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { api } from "../../api/client";
-import { agentMessagesQuery, askThreadQuery, issueQuery, myRepliesKey } from "../../api/queries";
+import {
+  agentMessagesQuery,
+  askThreadQuery,
+  issueMessagesQuery,
+  issueQuery,
+  listOwnerOf,
+  myRepliesKey,
+  ownerCommentsQuery,
+} from "../../api/queries";
 import type {
   Actor,
   CommentWithTrees,
@@ -54,12 +61,12 @@ import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
-import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
+import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { placeInView } from "../doc/readers-place";
+import { placeInView, whatIsDrawnToScroll, whereTheReaderIs } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";
@@ -69,6 +76,7 @@ import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
+import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
@@ -168,6 +176,10 @@ function ThreadTurnView({
   );
 }
 
+/** How far, in pixels, the box carrying a thread may stand from where its last placement left
+ *  it and still read as the reader not having moved, as `use-follow-latest.ts` reads it. */
+const PLACED_TOLERANCE_PX = 1;
+
 /**
  * The thread as it is drawn: the root, the replies in the reader's order with the oldest read
  * ones folded behind **Show N earlier replies**, and the composer at the end of that order, next
@@ -203,6 +215,7 @@ function ThreadTurns({
   const [order] = useThreadOrder();
   const [showEarlier, setShowEarlier] = useState(false);
   const firstUnread = useRef<HTMLDivElement>(null);
+  const drawnThread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
     order,
@@ -216,11 +229,39 @@ function ThreadTurns({
   // scrolls nothing.
   const openedIn = useRef({ order, threadId });
   if (openedIn.current.threadId !== threadId) openedIn.current = { order, threadId };
+  const orderNow = useRef(order);
+  orderNow.current = order;
   const openAt = openAtFirstUnread && openedIn.current.order === "oldest" ? threadId : undefined;
+  // The thread can draw before the Markdown engine's chunk has arrived - a cold Inbox landing
+  // seeds its comments, so it draws in the first commit - and its bodies are then short: still
+  // pending, or empty where a body carries its tree and waits for the engine to draw it. The
+  // column may not scroll yet, and the placement made in the commit the thread opens in lands
+  // nowhere. So while the thread is open, a body of this thread that paints late
+  // (`onMarkdownLatePaint`) places the reader at the first unread message again, for as long as
+  // the box carrying that message (`whatIsDrawnToScroll`) stands where the last placement left
+  // it: a reader who has scrolled since keeps the place they scrolled to. It is the rule Jump to
+  // latest follows (`features/conversation/use-follow-latest.ts`, `followedAt`), less its reading
+  // of a reader at the top of the box as still placed, since the top here is above the first
+  // unread message rather than at it. A late paint while the reader has another order picked
+  // places nothing, as the pick itself scrolls nothing: the order is read as the paint lands
+  // (`orderNow`) rather than made a dependency, which would place them again on a pick back to
+  // Oldest first. It waits for nothing: the late paint is what says the bodies have grown.
   useEffect(() => {
     if (openAt === undefined) return;
     const unreadFrom = firstUnread.current;
-    if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
+    if (unreadFrom === null) return;
+    const box = whatIsDrawnToScroll(unreadFrom);
+    const place = (): number => {
+      placeInView(unreadFrom, { block: "start" });
+      return whereTheReaderIs(box);
+    };
+    let placedAt = place();
+    return onMarkdownLatePaint((element) => {
+      if (orderNow.current !== "oldest") return;
+      if (drawnThread.current?.contains(element) !== true) return;
+      if (Math.abs(whereTheReaderIs(box) - placedAt) > PLACED_TOLERANCE_PX) return;
+      placedAt = place();
+    });
   }, [openAt]);
   /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
@@ -256,7 +297,7 @@ function ThreadTurns({
     />
   );
   return (
-    <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
+    <div className="mt-2 space-y-2" data-inbox-thread={threadId} ref={drawnThread}>
       {root === undefined ? null : turnView(root)}
       {composerFirst ? composer : fold}
       {shown.length === 0 ? null : <div className="space-y-2">{shown.map(turnView)}</div>}
@@ -336,22 +377,16 @@ function CommentThreadBody({
   thread: MyReplyThreadRow;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const markNewest = useThreadRead(
-    thread,
-    owner.kind === "issue" ? { issue: owner.issueKey } : { artifact: owner.artifactId }
-  );
+  // The thread's owner as the reads of an owner's lists name it: its unread threads and its
+  // comments.
+  const listOwner = listOwnerOf(owner);
+  const markNewest = useThreadRead(thread, listOwner);
   const issueKey = owner.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  // The reads the issue's Conversation and the document's margin already hold, under their own
-  // keys: the same request, shared rather than made a second time.
-  const commentsKey = commentListKey(owner);
-  const comments = useQuery({
-    queryKey: commentsKey,
-    queryFn: () =>
-      owner.kind === "issue"
-        ? api.listComments(owner.issueKey)
-        : api.listArtifactComments(owner.artifactId),
-  });
+  // The read the issue's Conversation and the document's margin already hold, under the key all
+  // of them take from the one factory: the same request, shared rather than made a second time.
+  const commentsQuery = ownerCommentsQuery(listOwner);
+  const comments = useQuery(commentsQuery);
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -398,7 +433,7 @@ function CommentThreadBody({
             mutationKey={threadSendKey(thread.thread_id)}
             onClose={noReturn}
             onSent={() => {
-              void queryClient.invalidateQueries({ queryKey: commentsKey });
+              void queryClient.invalidateQueries({ queryKey: commentsQuery.queryKey });
               void queryClient.invalidateQueries({ queryKey: myRepliesKey });
             }}
             owner={owner}
@@ -462,11 +497,8 @@ function MessageThreadBody({
   const queryClient = useQueryClient();
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
-  const messagesKey = ["issue-messages", issueKey];
-  const messages = useQuery({
-    queryKey: messagesKey,
-    queryFn: () => api.listIssueMessages(issueKey),
-  });
+  const messagesKey = issueMessagesQuery(issueKey).queryKey;
+  const messages = useQuery(issueMessagesQuery(issueKey));
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;

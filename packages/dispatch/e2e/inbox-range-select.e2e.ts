@@ -1,10 +1,9 @@
 /** @stack real each range ends in a dismiss, a restore or a snooze the server takes and the list
  *  reads again; a thread arrives live inside a run, and another tab's dismiss reaches the open
  *  page */
-import type { MyRepliesResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
-import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
+import { firstDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
 import { listTrigger, openDisplayMenu, openFilterPanel, pickFromList } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
 import { drawer } from "./inbox-drawer";
@@ -486,9 +485,7 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     // sight too: 300 dismissed threads, a first page of 200, and a run of the first 150 of them.
     const drill = await createIssue({ project: "CORE", title: "Dismissed drill" });
     await seedDismissedThreads({ count: 300, issueKey: drill.key, prefix: "Drill" });
-    const firstPage = page.waitForResponse((response) => isDismissedPage(response));
-    await page.goto("/?show=dismissed");
-    const loadedIds = pageIds((await (await firstPage).json()) as MyRepliesResponse);
+    const loadedIds = pageIds(await firstDismissedPage(page));
     expect(loadedIds).toHaveLength(200);
     const span = loadedIds.slice(0, 150);
     const spanFirst = span[0] ?? "";

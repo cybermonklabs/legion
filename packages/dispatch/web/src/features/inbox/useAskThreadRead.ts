@@ -37,8 +37,9 @@ export function useAskThreadRead({
   initialThreadUpdatedAt,
 }: UseAskThreadReadOptions): AskThreadQuery {
   const queryClient = useQueryClient();
-  // A thread invalidated while its Inbox snapshot was in flight bypasses that snapshot, and so
-  // does every thread on an issue whose claim or route moved while it was in flight.
+  // A thread invalidated while the Inbox body it would mount from was older than the event
+  // bypasses that body, and so does every thread on an issue whose claim or route moved while
+  // that body stood (`ask-thread-freshness.ts`).
   const refreshInitialThread =
     initialThread !== undefined && hasPendingAskThreadInvalidation(queryClient, ask);
   // A view that reads this thread with no seed (the reading column's thread, `ThreadPane`) may

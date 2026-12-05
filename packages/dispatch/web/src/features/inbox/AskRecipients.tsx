@@ -8,6 +8,7 @@ import {
   removedEvenIfGone,
   type WriteBounds,
 } from "../../api/client";
+import { type ListOwner, ownerSubscribersQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
@@ -40,38 +41,60 @@ type AskOwner = Pick<Ask, "artifact_id" | "issue_key">;
 /** The topic family an ask's owner routes through: the issue's or the document's, as a press of
  *  the card's Unsubscribe carries it. */
 interface OwnerSubscription {
-  id: string;
   label: string;
-  list: () => Promise<Subscriber[]>;
   noun: "issue" | "document";
+  owner: ListOwner;
   remove: (sessionId: string, bounds: WriteBounds) => Promise<void>;
 }
 
 /** The subscribers list shared with the owner's header: the issue's Subscribed agents panel
- *  (`IssueHeader`) or the project document page. Same key, so a removal from either surface
- *  refreshes both, and a `subscription.removed` on the live event feed refreshes this card too. */
+ *  (`IssueHeader`) or the project document page. Same key, which all three take from
+ *  `ownerSubscribersQuery` by the `owner` named here, so a removal from either surface refreshes
+ *  both, and a `subscription.removed` on the live event feed refreshes this card too. */
 function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
   if (owner.issue_key !== null) {
     const key = owner.issue_key;
     return {
-      id: key,
       label: key,
-      list: () => api.getIssueSubscribers(key),
       noun: "issue",
+      owner: { issue: key },
       remove: (sessionId, bounds) => api.unsubscribeIssueSession(key, sessionId, bounds),
     };
   }
   if (owner.artifact_id !== undefined && owner.artifact_id !== null) {
     const id = owner.artifact_id;
     return {
-      id,
       label: "this document",
-      list: () => api.getArtifactSubscribers(id),
       noun: "document",
+      owner: { artifact: id },
       remove: (sessionId, bounds) => api.unsubscribeArtifactSession(id, sessionId, bounds),
     };
   }
   return undefined;
+}
+
+/** The read of the subscribers of the ask's owner that the card makes for its recipients, under
+ *  its key and its freshness, for the card and for a host that starts it before the card mounts:
+ *  the Inbox's column, whose decision block draws the card only once the editor has drawn the
+ *  block. `human` is whether the sign-in read says the principal is a user (`useIsHuman`). */
+export function askSubscribersQuery(
+  owner: AskOwner,
+  human: boolean
+): ReturnType<typeof ownerSubscribersQuery> & { enabled: boolean; staleTime: number } {
+  const subscription = ownerSubscription(owner);
+  // Same key as the issue header (`IssueHeader`) and the project document page
+  // (`DocumentPage`), so an Inbox of cards on one issue shares one fetch with its header. Each
+  // fetch is two Envoy listener round trips (interests + sessions), so it is held fresh for a
+  // while rather than refetched on every mount and focus; the event feed's invalidation still
+  // refreshes it. An ask with no owner has no list to read, and `enabled` holds the read. The
+  // subscribers endpoints need the `person` scope, which a signed-in browser holds, so the read
+  // waits until the principal is known to be a user, and nothing without the scope cycles on a
+  // 403.
+  return {
+    ...ownerSubscribersQuery(subscription?.owner),
+    enabled: subscription !== undefined && human,
+    staleTime: 30_000,
+  };
 }
 
 export interface AskRecipientsProps {
@@ -255,28 +278,11 @@ export function AskRecipients({
 }: AskRecipientsProps): ReactNode {
   const queryClient = useQueryClient();
   const subscription = ownerSubscription(owner);
-  // The subscribers endpoints need the `person` scope, which a signed-in browser holds; the card
-  // only asks once the sign-in read says the principal is a user, so nothing without the scope
-  // cycles on a 403.
   const human = useIsHuman();
-  const readsSubscribers = subscription !== undefined && human;
-  // Same key as the issue header (`IssueHeader`) and the project document page
-  // (`DocumentPage`), so an Inbox of cards on one issue shares one fetch with its header. Each
-  // fetch is two Envoy listener round trips (interests + sessions), so it is held fresh for a
-  // while rather than refetched on every mount and focus; the event feed's invalidation still
-  // refreshes it.
-  const subscribersQuery = useQuery({
-    enabled: readsSubscribers,
-    queryKey: ["subscribers", subscription?.id],
-    queryFn: () => {
-      if (subscription === undefined) {
-        throw new Error("Ask recipients query requires an owner.");
-      }
-      return subscription.list();
-    },
-    staleTime: 30_000,
-  });
-  const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
+  const subscribersOptions = askSubscribersQuery(owner, human);
+  const readsSubscribers = subscribersOptions.enabled;
+  const subscribersRead = useQuery(subscribersOptions);
+  const subscriberRows = subscribersRead.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
@@ -293,7 +299,7 @@ export function AskRecipients({
   // an ask on neither an issue nor a document has no subscribers to read. The sign-in check
   // (`human`) holds back no read in the app, since `AuthGate` (`app.tsx`) draws the dashboard
   // only for a signed-in person.
-  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
+  const counted = !readsSubscribers || (!subscribersRead.isPending && !subscribersRead.isError);
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const [open, setOpen] = useState(false);
   // Each is a `DELETE`: made again after one that landed, it finds the session off the ask
@@ -312,10 +318,7 @@ export function AskRecipients({
   // well. The hold is the press's the write began under (`pressOfWrite`), never a later press of
   // the reader's on the card.
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
-  const [unsubscribeUnsettled, holdUnsubscribeThrough] = useReadBound([
-    "subscribers",
-    subscription?.id,
-  ]);
+  const [unsubscribeUnsettled, holdUnsubscribeThrough] = useReadBound(subscribersOptions.queryKey);
   const unsettled = unfollowUnsettled ?? unsubscribeUnsettled;
   const unfollow = useKeyedWrite({
     method: "DELETE",
@@ -348,7 +351,10 @@ export function AskRecipients({
     onMutate: pressOfWrite,
     onSuccess: (_result, press, writePress: WritePress) =>
       holdUnsubscribeThrough(
-        invalidateWaitingForPaused(queryClient, ["subscribers", press.subscription?.id]),
+        invalidateWaitingForPaused(
+          queryClient,
+          ownerSubscribersQuery(press.subscription?.owner).queryKey
+        ),
         writePress
       ),
   });
@@ -359,7 +365,7 @@ export function AskRecipients({
     followers.length === 0 &&
     issueRows.length === 0 &&
     subscribers.length === 0 &&
-    !subscribersQuery.isError
+    !subscribersRead.isError
   ) {
     return null;
   }
@@ -485,13 +491,13 @@ export function AskRecipients({
           )}
         </>
       )}
-      {subscribersQuery.isError ? (
+      {subscribersRead.isError ? (
         <div className="mt-2">
           <QueryError
-            error={subscribersQuery.error}
+            error={subscribersRead.error}
             message="Subscribers unavailable — Envoy listener unreachable."
-            onRetry={() => subscribersQuery.refetch()}
-            retrying={subscribersQuery.isFetching}
+            onRetry={() => subscribersRead.refetch()}
+            retrying={subscribersRead.isFetching}
           />
         </div>
       ) : null}
