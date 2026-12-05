@@ -545,13 +545,15 @@ func TestARunPlannedAgainFailsOnlyWhereItsPlanningReadClaims(t *testing.T) {
 	})
 }
 
-// parallelSettings make a plan parallel on a small table, with the leader out of the scan
-// (parallel_leader_participation off): on a busy runner a leader that scans can read every block
-// before its worker starts, and the test would then count no worker's rows.
 const parallelSettings = "set local parallel_setup_cost = 0; set local parallel_tuple_cost = 0; " +
 	"set local min_parallel_table_scan_size = 0; set local max_parallel_workers_per_gather = 1; " +
-	"set local parallel_leader_participation = off; " +
 	"set local enable_indexscan = off; set local enable_indexonlyscan = off; set local enable_bitmapscan = off"
+
+// workersAloneSettings keep the leader out of the scan (parallel_leader_participation off) and plan
+// two workers, so the plan stays parallel without the leader's share: on a busy runner a leader
+// that scans can read every block before its worker starts, and a count of the workers' rows would
+// then count none.
+const workersAloneSettings = "set local parallel_leader_participation = off; set local max_parallel_workers_per_gather = 2"
 
 // Each parallel statement is named by ParallelNodes and counts its worker's rows, which the
 // leader's own counter does not hold.
@@ -568,12 +570,13 @@ func TestAParallelStatementCountsItsWorkersRows(t *testing.T) {
 			pool := onePool(t, Copy(t, template), nil)
 			inTx(t, pool, meter, func(tx pgx.Tx) {
 				exec(t, tx, parallelSettings)
+				exec(t, tx, workersAloneSettings)
 				query(t, tx, c.sql, "p")
 			})
 			for _, measured := range onlyStatement(t, meter).Measured {
 				gathers := ParallelNodes(t, measured.Plan)
-				if len(gathers) != 1 || gathers[0].Type != c.gather || gathers[0].WorkersLaunched != 1 {
-					t.Fatalf("the %s plan's parallel nodes = %v, want one %s with one worker", measured.Form, gathers, c.gather)
+				if len(gathers) != 1 || gathers[0].Type != c.gather || gathers[0].WorkersLaunched < 1 {
+					t.Fatalf("the %s plan's parallel nodes = %v, want one %s with a worker", measured.Form, gathers, c.gather)
 				}
 				if measured.RowsRead != 20000 || measured.LeaderRowsRead >= 20000 {
 					t.Errorf("the %s plan read %d rows, %d in the leader; want the table's 20,000, fewer in the leader", measured.Form, measured.RowsRead, measured.LeaderRowsRead)

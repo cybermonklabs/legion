@@ -114,8 +114,14 @@ func claimsReads(t *testing.T, sent []tracedStatement) []claimsRead {
 			continue
 		}
 		read := claimsRead{tracedStatement: statement}
-		for _, found := range matcher.Match(statement.SQL) {
-			read.lines = append(read.lines, inventoryLine{key: found.Key(), kind: kinds[found.Key()]})
+		found := matcher.Match(statement.SQL)
+		if len(found) == 0 {
+			// A function that writes one of several clauses by a condition sends a text the walk
+			// read one variant of; everything before that clause still names it.
+			found = matcher.Nearest(statement.SQL, 200)
+		}
+		for _, line := range found {
+			read.lines = append(read.lines, inventoryLine{key: line.Key(), kind: kinds[line.Key()]})
 		}
 		if len(read.lines) == 0 {
 			t.Errorf("a statement of claims that is no line of the inventory was sent:\n%s", statement.SQL)

@@ -34,4 +34,18 @@ func TestTheClaimsMatcherNamesEachStatementAsItIsSent(t *testing.T) {
 	if found := matcher.Match("select key, tree from issues where key = $1"); len(found) != 0 {
 		t.Errorf("a statement of issues matches %v, want none", found)
 	}
+	// A statement whose function writes a clause by a condition, of which the walk read another:
+	// PausePodHoldsSince with the issue set the walk read no variant of.
+	const holds = "internal/store Store.PausePodHoldsSince 1"
+	at := slices.IndexFunc(result.Statements, func(s claimwalk.Statement) bool { return s.Key() == holds })
+	if at < 0 {
+		t.Fatalf("the walk found no %s", holds)
+	}
+	sent := unread.ReplaceAllString(result.Statements[at].Text, "x") + " and h.issue = any($5::text[])"
+	if found := matcher.Match(sent); len(found) != 0 {
+		t.Fatalf("a variant the walk did not read matches %v whole: this case proves nothing", found)
+	}
+	if found := matcher.Nearest(sent, 200); len(found) != 1 || found[0].Key() != holds {
+		t.Errorf("the nearest statement of the variant is %v, want %s alone", found, holds)
+	}
 }

@@ -47,6 +47,7 @@
   - TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot  # 0.1 s
   - TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns  # 1.1 s
   - TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain  # 6.0 s
+  - TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep
   - TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools  # 0.2 s
   - TestAClimbLeavesTheOtherFollowersOnTheirLadders  # 1.6 s
   - TestAComeBackWithATaskStillPendingGivesNoSecondCopy  # 0.9 s
@@ -118,6 +119,7 @@
   - TestALaunchsRecordOfTheSamePodLeavesARoundsRecordWhole  # 0.4 s
   - TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog  # 0.3 s
   - TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck  # 0.7 s
+  - TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead
   - TestALeftPodWithNoLiveClaimKeepsADiskADeclineSaysHoldsWork  # 0.5 s
   - TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree  # 1.5 s
   - TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst  # 0.6 s
@@ -222,6 +224,7 @@
   - TestARepositoryRecoveryLeavesOutAnUnreadableEventLogAndFailsOnARefusal  # 2.5 s
   - TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt  # 0.8 s
   - TestARepositoryWithoutTheWebhookAppIsWorkedAndNamed  # 0.7 s
+  - TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims
   - TestARereadSkipsARootWhoseChainItCannotRead  # 0.1 s
   - TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded  # 0.1 s
   - TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening  # 0.6 s
@@ -231,6 +234,7 @@
   - TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore  # 0.4 s
   - TestARetargetedPullRequestDoesNotBounceBetweenBases  # 0.3 s
   - TestARetireLookRowRetiresOnlyThatLooksTask  # 2.9 s
+  - TestARetiredClaimIsRetriedAfterARestart
   - TestARetriedStallNoticeOfATreeArchitectCopiesTheControllerOnlyWhenItFailedTheClaimOverAnUnconfirmedStop  # 2.1 s
   - TestARetroAfterACloseSurvivesARestart  # 0.1 s
   - TestARetroBoundRowEndsTheRetroAfterItsClose  # 0.3 s
@@ -265,6 +269,7 @@
   - TestAStaleEventOfAMovedAncestorBringsBackNoAncestryHold  # 0.1 s
   - TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep  # 0.6 s
   - TestAStartBlockedOnTheRuntimeHoldsOnlyItsOwnIssuesLifecycleLane  # 0.3 s
+  - TestAStartOfARetiredRoleAfterARestartRetriesItsClaim
   - TestAStartReadThatFailsHandsTheHeadToItsBase  # 0.2 s
   - TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt  # 1.2 s
   - TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce  # 0.3 s
@@ -309,6 +314,8 @@
   - TestAnEditOfAnUnrecordedIssuesRepositoryDuringARecoveryIsApplied  # 0.4 s
   - TestAnEventReadsDispatchOnlyThroughTheSeedOfEachStepItCues  # 4.1 s
   - TestAnIdleReleaseKeepsAKeptVolumesSandbox  # 3.7 s
+  - TestAnIdleTickThatWritesNoRowTakesNoFactLock
+  - TestAnIdleTickWritesTheDecisionItReadsAfterTheLock
   - TestAnIssueBranchRowOfALeftRunFinishesWithoutACreate  # 0.1 s
   - TestAnIssueCloseEndsItsPodOnlyWhenTheStoreAuthorizedIt  # 0.4 s
   - TestAnIssueThatRanBeforeTheReleaseGoesOn  # 26.1 s
@@ -324,6 +331,7 @@
   - TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart  # 0.3 s
   - TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow  # 0.4 s
   - TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept  # 0.3 s
+  - TestAnUnownedPodWhoseSandboxIsGoneReadsNoClaimAndTakesNoFactLock
   - TestAnUnreadEventIsAcknowledgedSoTheBootAdmitsRootsOnServedRepositories  # 0.5 s
   - TestAnUnrecordedIssuesLaunchWorksItsResolvedRepository  # 0.1 s
   - TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt  # 0.2 s
@@ -349,6 +357,7 @@
   - TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree  # 0.5 s
   - TestEachClaimAReleaseLeavesIsReadInTheRecordWithItsReason  # 0.9 s
   - TestEachDoorShortensAClaimsSessionWithAHandoffAndSendsTheOwedTaskOnce  # 1.9 s
+  - TestEachIdleRuleReportsOnlyItsLastDecision
   - TestEachReadingKindWritesItsBlockers  # 1.2 s
   - TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn  # 0.1 s
   - TestEveryArchitectIsToldTheProjectsProductionCheck  # 1.1 s
@@ -400,6 +409,7 @@
   - TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratchDispatch  # 9.2 s
   - TestPhaseHoldsAnswersFromTheIssuesCurrentPhase  # 1.0 s
   - TestPluginManifestPathIsWhereOhMyPiResolvesItsPluginsRoot  # 2.0 s
+  - TestPodPathsReadOnlyTheirIssuesClaims
   - TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBound  # 0.2 s
   - TestPodUpdateAskTheEarlierReleaseQueuedAndMarkedIsDeliveredOnceAfterTheCutover  # 0.3 s
   - TestPodUpdateAsksAClaimOnceItsAgentIsReady  # 0.3 s
@@ -526,6 +536,7 @@
   - TestTheByIssueReplacementWaitsForAMachineInADecision  # 0.2 s
   - TestTheCloseEventTakesTheIssueOutAfterItsWriteWasRefused  # 0.1 s
   - TestTheControllerSweepKindProofBuildsItsRuntimeFromItsConfiguration  # 0.1 s
+  - TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired
   - TestTheControllersAddressingGainsTheReachItsAppGives  # 0.6 s
   - TestTheControllersLaunchNamesTheProjectsWatchedWorkflows  # 0.4 s
   - TestTheControllersTerminalStatesNeverReachTheWorkflow  # 0.1 s
@@ -561,6 +572,7 @@
   - TestTheObservedViewIsOneSnapshot  # 0.3 s
   - TestTheOperatorsPodReachesTheSandboxRuntime  # 0.1 s
   - TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes  # 0.3 s
+  - TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired
   - TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt  # 2.2 s
   - TestThePerIssueReadFindsThePullRequestOfTheIssuesBranch  # 0.1 s
   - TestThePerIssueReadFollowsAStaleRecordedHead  # 0.1 s
@@ -581,6 +593,7 @@
   - TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch  # 0.1 s
   - TestTheReadyOfTheLaunchAnAskWasDeliveredToSendsNothing  # 0.2 s
   - TestTheReconcileThatRecordsAnUnreadHistorySettlesOnItUnlessAnotherIsPending  # 0.2 s
+  - TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims
   - TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains  # 17.1 s
   - TestTheRenamePassAndTheEventAfterItNamingTheOldNameCorrectNothingAndReplaceNoPod  # 0.2 s
   - TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames  # 0.3 s
@@ -606,6 +619,7 @@
   - TestTheStateReadsEveryClaimOfTheProjectInOneStatement
   - TestTheStateRoutesStatementBoundEndsWithItsTransaction  # 0.1 s
   - TestTheStatusRepairWritesNothingOverAStatusTheDaemonNeverSaw  # 0.1 s
+  - TestTheStrandedReportReadsTheProjectsClaimsInOneStatement
   - TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid  # 0.3 s
   - TestTheSweepDeletesACarriedChildsOwnSandboxOnceItLeavesTheLine  # 0.4 s
   - TestTheTmuxBootGateReadsAMemoryRolesWholeValue  # 0.0 s

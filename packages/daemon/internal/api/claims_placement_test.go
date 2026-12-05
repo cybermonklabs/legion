@@ -69,10 +69,15 @@ func TestTheGrantFindsItsClaimAmongTenThousandRetiredClaims(t *testing.T) {
 	}
 }
 
-// claimOfPod is a claim of issue whose locator names pod, in state, recording contract.
-func claimOfPod(token claim.Token, issue, pod string, state supervise.ClaimState, contract int) supervise.Claim {
+// claimOfPod is role's claim of issue, its locator naming pod, in state, recording contract.
+func claimOfPod(t *testing.T, issue string, role claim.Role, pod string, state supervise.ClaimState, contract int) supervise.Claim {
+	t.Helper()
+	token, err := claim.NewToken(testProject, issue, role)
+	if err != nil {
+		t.Fatal(err)
+	}
 	c := claimInPod(token, pod, contract)
-	c.Project, c.Tree, c.Issue, c.Role, c.Generation, c.State = testProject, issue, issue, claim.RoleImplementer, 1, state
+	c.Project, c.Tree, c.Issue, c.Role, c.Generation, c.State = testProject, issue, issue, role, 1, state
 	return c
 }
 
@@ -91,14 +96,16 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 	long := "LEGION-" + strings.Repeat("7", 70)
 	const longPod, controllerPod = "uid-long", "uid-controller"
 	controller := claim.ControllerToken(testProject)
+	controllerLocator := claimInPod(controller, controllerPod, processReadContract).Locator
+	controllerLocator.Sandbox.Container = runtime.ControllerPodContainer
 	for _, c := range []supervise.Claim{
-		claimOfPod("legion-legion-long-planner", long, longPod, supervise.StateReady, processReadContract),
-		claimOfPod("legion-legion-long-implementer", long, longPod, supervise.StateRetired, 103),
+		claimOfPod(t, long, claim.RolePlanner, longPod, supervise.StateReady, processReadContract),
+		claimOfPod(t, long, claim.RoleImplementer, longPod, supervise.StateRetired, 103),
 		// Another issue's claim whose stale locator names the same pod: a read of the pod's issue
 		// does not reach it.
-		claimOfPod("legion-legion-legion-44-implementer", "LEGION-44", longPod, supervise.StateRetired, ServingFloor),
+		claimOfPod(t, "LEGION-44", claim.RoleImplementer, longPod, supervise.StateRetired, ServingFloor),
 		{Token: controller, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateReady,
-			PluginContract: processReadContract, Locator: claimInPod(controller, controllerPod, processReadContract).Locator},
+			PluginContract: processReadContract, Locator: controllerLocator},
 	} {
 		if err := h.store.PutClaim(h.ctx, c); err != nil {
 			t.Fatalf("put %s: %v", c.Token, err)

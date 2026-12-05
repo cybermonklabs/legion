@@ -104,6 +104,30 @@ func (m *Matcher) Match(sql string) []Statement {
 	return found
 }
 
+// Nearest is each statement whose text, up to its first part the walk could not read, begins sql
+// once flattened, of those whose such beginning is the longest, and nothing where none begins it
+// with at least minPrefix bytes: a statement whose function writes one of several clauses by a
+// condition, of which the walk reads one, is still named by everything before that clause.
+func (m *Matcher) Nearest(sql string, minPrefix int) []Statement {
+	flat := flatten(sql)
+	var found []Statement
+	longest := minPrefix
+	for _, statement := range m.statements {
+		prefix := statement.Text
+		if at := unread.FindStringIndex(prefix); at != nil {
+			prefix = prefix[:at[0]]
+		}
+		switch {
+		case len(prefix) < longest || !strings.HasPrefix(flat, prefix):
+		case len(prefix) > longest:
+			longest, found = len(prefix), []Statement{statement}
+		default:
+			found = append(found, statement)
+		}
+	}
+	return found
+}
+
 // Walk lists every statement of the non-test Go files under root that sends a fragment of table,
 // every call of a method named in methods, and every method declaration.
 func Walk(root, table string, methods ...string) (Result, error) {

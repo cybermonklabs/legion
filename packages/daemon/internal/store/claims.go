@@ -870,17 +870,18 @@ func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 // token, which answers no claim of another project, as the list of every claim of the project
 // does.
 func (s *Store) ClaimOfProject(ctx context.Context, project string, token claim.Token) (supervise.Claim, bool, error) {
-	claims, err := s.readClaimsOnly(ctx, "read claim "+string(token), " where c.token = $1 and c.project = $2", string(token), project)
-	if err != nil || len(claims) == 0 {
-		return supervise.Claim{}, false, err
-	}
-	return claims[0], true, nil
+	return firstClaim(s.readClaimsOnly(ctx, "read claim "+string(token), " where c.token = $1 and c.project = $2", string(token), project))
 }
 
 // ClaimOfProjectTx is ClaimOfProject through tx's snapshot: the record route's read of the
 // controller's claim, which places a caller in the controller's pod.
 func (s *Store) ClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string, token claim.Token) (supervise.Claim, bool, error) {
-	claims, err := readClaims(ctx, tx, " where c.token = $1 and c.project = $2", string(token), project)
+	return firstClaim(readClaims(ctx, tx, " where c.token = $1 and c.project = $2", string(token), project))
+}
+
+// firstClaim is the first of claims and true, or the zero claim and false where a read answered
+// none or failed.
+func firstClaim(claims []supervise.Claim, err error) (supervise.Claim, bool, error) {
 	if err != nil || len(claims) == 0 {
 		return supervise.Claim{}, false, err
 	}
@@ -899,13 +900,9 @@ func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session st
 	if storetext.Changes(issue) || storetext.Changes(tree) || session == "" {
 		return supervise.Claim{}, false, nil
 	}
-	claims, err := s.readClaimsOnly(ctx, "read the claim of a session on "+issue,
+	return firstClaim(s.readClaimsOnly(ctx, "read the claim of a session on "+issue,
 		" where c.issue = $1 and c.project = $2 and c.tree = $3 and md5(c.session) = md5($4) and c.session = $4 and c.session <> ''",
-		issue, project, tree, session)
-	if err != nil || len(claims) == 0 {
-		return supervise.Claim{}, false, err
-	}
-	return claims[0], true, nil
+		issue, project, tree, session))
 }
 
 // ClaimsPage is one page of the claims of project, in byte order of their tokens (the order of
