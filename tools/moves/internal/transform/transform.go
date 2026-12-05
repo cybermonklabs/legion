@@ -43,8 +43,12 @@ func Apply(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) 
 
 // Compose applies each map of ms to tree in order, the first map first, and returns the result.
 func Compose(ctx context.Context, r *gitx.Repo, tree string, ms []manifest.Loaded) (string, error) {
+	tracked, _ := ctx.Value(splitEntriesKey{}).(SplitEntries)
 	for _, m := range ms {
 		next, err := Apply(ctx, r, tree, m.Manifest)
+		if err == nil {
+			err = tracked.invalidateChangedPaths(ctx, r, tree, next, m.Manifest)
+		}
 		if err != nil {
 			return "", fmt.Errorf("map %s: %w", m.ID, err)
 		}
