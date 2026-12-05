@@ -720,6 +720,10 @@ func (items goingSchemaItemsOf) value(s *goingSchemaSeed, tool string) goingSche
 		case "read_replies[]":
 			return items.sessionReply
 		case "session", "add[]", "remove[]":
+			if tool == "dispatch_stop_agent_turn" {
+				// A stop names its session by its UUID (400 SESSION_ID_INPUT otherwise).
+				return "0190c7d2-1111-7222-8333-444444444444"
+			}
 			return goingPlanner
 		case "sessions[]":
 			return fmt.Sprintf("schema-session-%d", s.next())
@@ -1074,6 +1078,11 @@ func (items goingSchemaItemsOf) repair(tool string, arguments map[string]any) {
 				arguments[name] = value
 			}
 		}
+		// k1 is a before_merge check, whose pass states its negative control (400
+		// NEGATIVE_CONTROL_REQUIRED otherwise).
+		if arguments["verdict"] == "pass" && !has("negative_control") {
+			arguments["negative_control"] = "Removed the guard and the test failed."
+		}
 	case "dispatch_artifact":
 		goingSchemaOwner(arguments, items.issue, "", "")
 		delete(arguments, "artifact")
@@ -1176,6 +1185,7 @@ var goingSchemaStateOnly = map[string]string{
 	"dispatch_unsubscribe_document":    "a session's subscription is an interest the Envoy listener holds, and the stand-in listener holds none (404 SUBSCRIBER_NOT_FOUND)",
 	"dispatch_accept_message_delivery": "an accept takes the latest attempt of a direct message whose person asked the session to take it as its own turn, a request no route of the seed makes (409 ACCEPT_SUPERSEDED)",
 	"dispatch_rebuild_document":        "a rebuild takes a document whose history does not load, which no route makes (409 DOCUMENT_LOADS)",
+	"dispatch_stop_agent_turn":         "a stop is answered by the session's own process over the agent stream's relay, which this rig does not run (503 STREAM_UNAVAILABLE), after the route has taken the session id and the turn id",
 }
 
 // goingSchemaRuleRefuses names, for each write tool whose rule refuses on purpose a call its schema

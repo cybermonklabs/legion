@@ -402,8 +402,11 @@ func goingRowCases(f goingRowFixtures) map[string]goingRowCase {
 			"issue": f.issue, "artifact": f.planSlug, "version": f.planVersion,
 		}},
 		"dispatch_result POST /api/v1/results/{id}/retract": {arguments: map[string]any{"retract": f.result, "reason": "Recorded at the wrong commit."}},
+		// A pass of k1, a before_merge check, states its negative control, or the route refuses
+		// it (400 NEGATIVE_CONTROL_REQUIRED).
 		"dispatch_result POST /api/v1/issues/{key}/results": {arguments: map[string]any{
 			"issue": f.issue, "check": "k1", "role": "implementer", "verdict": "pass", "commit": headCommit,
+			"negative_control": "Removed the guard and the test failed.",
 		}},
 		"dispatch_artifact POST /api/v1/issues/{key}/artifacts": {arguments: map[string]any{
 			"issue": f.issue, "name": "extra.md", "content": "# Extra\n\nMore words.\n",
