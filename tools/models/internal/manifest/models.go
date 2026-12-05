@@ -132,7 +132,26 @@ type Property struct {
 	Name, Kind, Theorem, GoTest, Stage, Timeout string
 	Temporal                                    bool
 	Depths                                      []string
+	// Quint, on a property bound to exhaustive, is its own Quint call: the zero value keeps the
+	// stage's entry, Quint's init and step, and TLC.
+	Quint Invocation
 }
+
+// Invocation is a property's own exhaustive check (properties[].quint). Main and Module replace
+// the stage's entry where set, Init and Step name the initializer and step action, and Backend is
+// "" or "tlc" for TLC and "apalache" for a bounded Apalache check of Steps steps, where an explicit
+// zero is a bound of its own.
+type Invocation struct {
+	Main, Module, Init, Step, Backend string
+	Steps                             json.Number
+}
+
+// Bounded reports a property checked by Apalache within its own step bound, not by TLC.
+func (i Invocation) Bounded() bool { return i.Backend == "apalache" }
+
+// The initializer and step action of a check, as Quint takes them when no flag names one.
+const DefaultInit, DefaultStep = "init", "step"
+
 type GoTest struct {
 	Name, Module, Package, Run, Fuzz string
 	Tags                             []string
@@ -140,8 +159,24 @@ type GoTest struct {
 	Parallel                         int
 }
 
-// Timeout, when set, replaces the fault kind's TLC bound for this fault's run.
-type Fault struct{ Name, Patch, Violates, Stage, Timeout string }
+// Timeout, when set, replaces the fault kind's TLC bound for this fault's run. Checks is the closed
+// set of a fault's additional observations beyond its primary Violates detection.
+type Fault struct {
+	Name, Patch, Violates, Stage, Timeout string
+	Checks                                []Check
+}
+
+// Check is one additional observation a fault makes (faults[].checks): the hold property it
+// observes, the stage it runs in, and, where the fault is permitted to also violate it, the reason.
+// An empty CoViolation means the observation must hold on the patched tree; a non-empty one names
+// why this fault may violate it, which the report then records as observed-or-not, not a detection.
+type Check struct {
+	Property, Stage, CoViolation string
+}
+
+// Permitted reports a check the fault is allowed to violate, by the reason it states.
+func (c Check) Permitted() bool { return c.CoViolation != "" }
+
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
 	Generate                          []string
@@ -206,7 +241,8 @@ func (m Manifest) Models() []Model {
 			Lean:  Lean{l.text("exe"), l.text("proofs"), l.text("axioms_script"), l.text("exe_env")},
 			Properties: array(o, "properties", func(p object) Property {
 				return Property{Name: p.text("name"), Kind: p.text("kind"), Theorem: p.text("theorem"), GoTest: p.text("go_test"),
-					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Depths: texts(p, "depths")}
+					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Depths: texts(p, "depths"),
+					Quint: invocation(p.obj("quint"))}
 			}),
 			GoTests: array(o, "go_tests", func(t object) GoTest {
 				parallel, _ := strconv.Atoi(number(t, "parallel").String())
@@ -224,7 +260,10 @@ func (m Manifest) Models() []Model {
 				return in
 			}),
 			Faults: array(o, "faults", func(t object) Fault {
-				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout")}
+				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout"),
+					Checks: array(t, "checks", func(c object) Check {
+						return Check{Property: c.text("property"), Stage: c.text("stage"), CoViolation: c.text("co_violation")}
+					})}
 			}),
 			Depths: profiles, root: root,
 		}
@@ -289,4 +328,10 @@ func texts(o object, key string) []string {
 func number(o object, key string) json.Number {
 	value, _ := o.get(key).(json.Number)
 	return value
+}
+
+// invocation reads a property's quint object; an absent one is the zero Invocation.
+func invocation(o object) Invocation {
+	return Invocation{Main: o.text("main"), Module: o.text("module"), Init: o.text("init"), Step: o.text("step"),
+		Backend: o.text("backend"), Steps: number(o, "steps")}
 }

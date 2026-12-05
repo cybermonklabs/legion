@@ -1,0 +1,230 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+)
+
+// boundedDir is the fixture the bounded checks run, beside the runner's tests.
+var boundedDir = filepath.Join("..", "..", "internal", "runner", "testdata", "bounded")
+
+// boundedProperties are the fixture's checks, each with its own Quint call where it has one.
+func boundedProperties() []any {
+	apalache := func(name, kind, init, step string, steps int) map[string]any {
+		call := map[string]any{"backend": "apalache", "steps": steps}
+		if init != "" {
+			call["init"] = init
+		}
+		if step != "" {
+			call["step"] = step
+		}
+		return map[string]any{"name": name, "kind": kind, "stage": "exhaustive", "timeout": "300s", "quint": call}
+	}
+	tlc := func(name, kind string, call map[string]any) map[string]any {
+		return map[string]any{"name": name, "kind": kind, "stage": "exhaustive", "quint": call}
+	}
+	checked := apalache("noThreeChecked", "violate", "checksInit", "checksStep", 1)
+	checked["quint"].(map[string]any)["main"] = "bounded_checks.qnt"
+	checked["quint"].(map[string]any)["module"] = "bounded_checks"
+	return []any{
+		map[string]any{"name": "noThree", "kind": "hold"},
+		tlc("noThreeStaying", "hold", map[string]any{"init": "inductiveInit", "step": "stay"}),
+		map[string]any{"name": "neverThree", "kind": "hold", "temporal": true},
+		tlc("noThreeFromAnyStart", "violate", map[string]any{"init": "inductiveInit"}),
+		tlc("oneReachedFromAnyStart", "witness", map[string]any{"init": "inductiveInit"}),
+		apalache("noThreeInOneStep", "violate", "inductiveInit", "", 1),
+		apalache("noThreeAtStart", "hold", "inductiveInit", "", 0),
+		apalache("noThreeWhenStaying", "hold", "inductiveInit", "stay", 1),
+		apalache("noThreeFromZero", "hold", "inductiveInit", "fromZero", 1),
+		apalache("noThreeCounting", "hold", "", "", 3),
+		apalache("someStart", "violate", "inductiveInit", "", 0),
+		apalache("someEmptyStart", "violate", "emptyInit", "", 0),
+		apalache("noThreeFromNothing", "hold", "emptyInit", "", 1),
+		checked,
+	}
+}
+
+func boundedFaults() []any {
+	fault := func(name, patch, violates string) map[string]any {
+		return map[string]any{"name": name, "patch": "tests/models/bounded/faults/" + patch + ".patch", "violates": violates}
+	}
+	late := fault("three-step-late", "three-step", "noThreeCounting")
+	late["timeout"] = "1ms"
+	return []any{
+		fault("three-step", "three-step", "noThreeCounting"),
+		fault("malformed", "malformed", "noThreeCounting"),
+		late,
+		fault("stay-moves", "stay-moves", "noThreeStaying"),
+		fault("disabled-part", "three-step", "noThreeFromZero"),
+	}
+}
+
+// boundedRoot writes a repository that holds the bounded fixture as its one model, with these
+// properties and faults, and the files the command reads to install and name the pinned tools.
+func boundedRoot(t *testing.T, properties, faults []any) string {
+	t.Helper()
+	repo, err := manifest.Root(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	copyFile := func(from, to string) {
+		t.Helper()
+		data, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(to, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"tools/go.mod", ".github/ci-tools.yaml", ".github/scripts/ci-tools.sh", ".github/actions/install-model-tools/install.sh"} {
+		copyFile(filepath.Join(repo, name), filepath.Join(root, name))
+	}
+	for _, name := range []string{"README.md", "bounded.qnt", "bounded_checks.qnt", "faults/three-step.patch", "faults/malformed.patch", "faults/stay-moves.patch"} {
+		copyFile(filepath.Join(boundedDir, name), filepath.Join(root, "tests/models/bounded", name))
+	}
+	exhaustive := map[string]any{"workers": 1, "heap": "1G"}
+	model := map[string]any{
+		"id": "bounded", "kind": "quint", "protocol": "A counter that the bounded checks run.", "owner": "INFRA-6540",
+		"dir": "tests/models/bounded", "code": []any{}, "quint": map[string]any{"main": "bounded.qnt", "module": "bounded", "tests": []any{}},
+		"properties": properties, "faults": faults, "inputs": []any{},
+		"depths": map[string]any{"ci": map[string]any{"limit": "5m", "exhaustive": exhaustive}, "deep": map[string]any{"exhaustive": exhaustive}},
+	}
+	data, err := json.Marshal(map[string]any{"schema": 1, "models": []any{model}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, manifest.Path), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// boundedRow is one printed result row of the bounded model: its status, check and detail.
+var boundedRow = regexp.MustCompile(`(?m)^(PASS|FAIL|NORESULT|NOTRUN|DEFERRED) bounded (?:(\S+) )?(?:fault (\S+) )?(\S+): (.*) \[backend=([^;]*); bounds=([^;]*);`)
+
+type boundedResult struct{ status, property, fault, stage, detail, backend, bounds string }
+
+func boundedRun(t *testing.T, root string, args ...string) (int, []boundedResult, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := execute(root, append([]string{"run", "bounded", "--depth", "ci"}, args...), &stdout, &stderr)
+	var rows []boundedResult
+	for _, m := range boundedRow.FindAllStringSubmatch(stdout.String(), -1) {
+		rows = append(rows, boundedResult{m[1], m[2], m[3], m[4], m[5], m[6], m[7]})
+	}
+	t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	return code, rows, stderr.String()
+}
+
+func boundedRequire(t *testing.T) {
+	t.Helper()
+	if os.Getenv("MODELS_JAVA") != "1" {
+		t.Skip("needs MODELS_JAVA=1 and the pinned tools in MODELS_TOOLS_DIR, as in a build Job")
+	}
+}
+
+// Each property's own initializer, step and backend reach the check: the ordinary start of the
+// counter never reaches 3, while one step from inductiveInit does, and only Apalache's bound of
+// one step finds it. Zero steps stay zero, another step operator stays clean, a start with no state
+// fails its control, and a fault is caught only by a counterexample to its property: a source that
+// does not parse, a bound that ends before the check and a step that is not enabled decide none.
+func TestBoundedChecksThroughTheCommand(t *testing.T) {
+	boundedRequire(t)
+	root := boundedRoot(t, boundedProperties(), boundedFaults())
+	for _, jobs := range []string{"1", "3"} {
+		t.Run("jobs "+jobs, func(t *testing.T) {
+			code, rows, _ := boundedRun(t, root, "--jobs", jobs)
+			if code != 1 {
+				t.Errorf("exit %d, want 1 for the failing start control and the faults that decide nothing", code)
+			}
+			want := []struct{ status, property, fault, stage, detail string }{
+				{"PASS", "", "", "typecheck", "Quint checked types and effects"},
+				{"PASS", "", "", "typecheck", "Quint checked types and effects"},
+				{"PASS", "noThree", "", "exhaustive", "no violation of noThree found"},
+				{"PASS", "noThreeStaying", "", "exhaustive", "no violation of noThreeStaying found"},
+				{"PASS", "neverThree", "", "exhaustive", "no violation of neverThree found"},
+				{"PASS", "noThreeFromAnyStart", "", "exhaustive", "noThreeFromAnyStart was violated"},
+				{"PASS", "oneReachedFromAnyStart", "", "exhaustive", "observed oneReachedFromAnyStart"},
+				{"PASS", "noThreeInOneStep", "", "exhaustive", "noThreeInOneStep was violated"},
+				{"PASS", "noThreeAtStart", "", "exhaustive", "no violation of noThreeAtStart found"},
+				{"PASS", "noThreeWhenStaying", "", "exhaustive", "no violation of noThreeWhenStaying found"},
+				{"PASS", "noThreeFromZero", "", "exhaustive", "no violation of noThreeFromZero found"},
+				{"PASS", "noThreeCounting", "", "exhaustive", "no violation of noThreeCounting found"},
+				{"PASS", "someStart", "", "exhaustive", "someStart was violated"},
+				{"FAIL", "someEmptyStart", "", "exhaustive", "no violation of someEmptyStart found"},
+				{"PASS", "noThreeFromNothing", "", "exhaustive", "no violation of noThreeFromNothing found"},
+				{"PASS", "noThreeChecked", "", "exhaustive", "noThreeChecked was violated"},
+				{"PASS", "noThreeCounting", "three-step", "exhaustive", "caught: noThreeCounting was violated"},
+				{"NORESULT", "noThreeCounting", "malformed", "exhaustive", ""},
+				{"NORESULT", "noThreeCounting", "three-step-late", "exhaustive", ""},
+				{"PASS", "noThreeStaying", "stay-moves", "exhaustive", "caught: noThreeStaying was violated"},
+				{"FAIL", "noThreeFromZero", "disabled-part", "exhaustive", "fault escaped: no violation of noThreeFromZero found"},
+			}
+			if len(rows) != len(want) {
+				t.Fatalf("%d rows, want %d: %+v", len(rows), len(want), rows)
+			}
+			for i, w := range want {
+				r := rows[i]
+				if r.status != w.status || r.property != w.property || r.fault != w.fault || r.stage != w.stage || !strings.HasPrefix(r.detail, w.detail) {
+					t.Errorf("row %d = %+v, want %+v", i, r, w)
+				}
+			}
+			for _, r := range rows {
+				if r.fault == "malformed" && !strings.Contains(r.detail, "verif") {
+					t.Errorf("malformed fault: %q does not say that quint did not verify", r.detail)
+				}
+				if r.fault == "three-step-late" && !strings.Contains(r.detail, "1ms") && !strings.Contains(r.detail, "0.001s") {
+					t.Errorf("late fault: %q does not name its bound", r.detail)
+				}
+			}
+			apalache := slices.IndexFunc(rows, func(r boundedResult) bool { return r.property == "noThreeInOneStep" })
+			if apalache < 0 || !strings.HasPrefix(rows[apalache].backend, "Apalache ") ||
+				!strings.Contains(rows[apalache].bounds, "steps=1 ") || !strings.Contains(rows[apalache].bounds, " init=inductiveInit step=step") {
+				t.Errorf("the Apalache row does not give its backend, bound and selectors: %+v", rows[max(apalache, 0)])
+			}
+		})
+	}
+}
+
+// A translation is the entry's with its initializer and step: whichever check transpiles the
+// entry first, the other does not reuse it. The default start holds neverThree, inductiveInit
+// breaks it in one step.
+func TestBoundedTranslationsKeepTheirSelectorsInEitherOrder(t *testing.T) {
+	boundedRequire(t)
+	var never, start map[string]any
+	for _, p := range boundedProperties() {
+		switch p := p.(map[string]any); p["name"] {
+		case "neverThree":
+			never = p
+		case "noThreeFromAnyStart":
+			start = p
+		}
+	}
+	for name, order := range map[string][]any{"default first": {never, start}, "inductiveInit first": {start, never}} {
+		t.Run(name, func(t *testing.T) {
+			root := boundedRoot(t, order, []any{})
+			code, rows, _ := boundedRun(t, root, "--jobs", "1", "--stage", "exhaustive")
+			if code != 0 || len(rows) != 2 {
+				t.Fatalf("exit %d with %d rows, want 0 with 2: %+v", code, len(rows), rows)
+			}
+			for _, r := range rows {
+				if r.status != "PASS" {
+					t.Errorf("%+v, want PASS", r)
+				}
+			}
+		})
+	}
+}
