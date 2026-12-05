@@ -911,6 +911,10 @@ func main() {
 		Lifetime:       ctx,
 		AnswersLatency: answersLatency,
 	}
+	// AssetStore, above, is the static handler's fallback for another build's asset, read before
+	// any request has a viewer, on the system pool. The API reads the source maps of the same
+	// table on the request pool, as dispatch_app under its request's viewer.
+	built.RequestAssetStore = dashboard.NewStore(requests.Pool)
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow).
 	built.MergeWindowRepos = mergeWindow
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -147,6 +147,53 @@ function CurrentRoute() {
   return <div data-testid="current-route">{location.pathname}</div>;
 }
 
+/** The margin as the probe beside the document last read it (`useMargin`). */
+interface ProbedMargin {
+  blockFilterId: string | undefined;
+  focusBlock(blockId: string): void;
+  documentBridge:
+    | {
+        focusMark(markId: string): void;
+        setActiveMarks(markIds: string[]): void;
+        whenSent(timeoutMs: number): Promise<void>;
+      }
+    | undefined;
+  focusRequest: { markId: string; seq: number } | undefined;
+  hoveredMarkId: string | undefined;
+  markPlacements: ReadonlyMap<string, MarkPlacement>;
+  composes: ReadonlyMap<
+    string,
+    {
+      open: { anchor: ComposerAnchor; kind: "ask" | "comment" | "suggestion" } | undefined;
+      seq: number;
+    }
+  >;
+  cancelCompose(artifact: string, seq: number): void;
+}
+
+/** The page `renderProofDocument` drew, as a suite drives it: the fake runtime it runs on, the
+ *  margin, the toolbar the document reports upward, and the render. Written out, since the type
+ *  the returned object infers names `@testing-library/dom`, which this package does not depend
+ *  on, and the fake's connection, which `document-runtime` does not export, so the declaration
+ *  could not be written (TS2742, TS4058). */
+interface RenderedProofDocument extends FakeDocumentRuntime {
+  margin: { current: ProbedMargin | undefined };
+  /** Draws the document again, with `next` in place of the props it was drawn with. */
+  rerender(next: {
+    highlightTerm?: string;
+    isClosed?: boolean;
+    showDiff?: boolean;
+    version?: number;
+  }): void;
+  /** Syncs the server's document into the page's connection, once the lazy transport has
+   *  resolved and opened it. */
+  sync(): Promise<void>;
+  toolbar: { current: DocumentToolbar | undefined };
+  /** Every value the document reported upward, so a suite can assert it reported none at all. */
+  toolbarChanges: (DocumentToolbar | undefined)[];
+  view: RenderResult;
+}
+
 export function renderProofDocument({
   document = artifact,
   fake = fakeDocumentRuntime({ text: "The live document" }),
@@ -172,35 +219,9 @@ export function renderProofDocument({
   showDiff?: boolean;
   surface?: "page" | "pane";
   version?: number;
-} = {}) {
-  const margin = {
-    current: undefined as
-      | {
-          blockFilterId: string | undefined;
-          focusBlock(blockId: string): void;
-          documentBridge:
-            | {
-                focusMark(markId: string): void;
-                setActiveMarks(markIds: string[]): void;
-                whenSent(timeoutMs: number): Promise<void>;
-              }
-            | undefined;
-          focusRequest: { markId: string; seq: number } | undefined;
-          hoveredMarkId: string | undefined;
-          markPlacements: ReadonlyMap<string, MarkPlacement>;
-          composes: ReadonlyMap<
-            string,
-            {
-              open: { anchor: ComposerAnchor; kind: "ask" | "comment" | "suggestion" } | undefined;
-              seq: number;
-            }
-          >;
-          cancelCompose(artifact: string, seq: number): void;
-        }
-      | undefined,
-  };
+} = {}): RenderedProofDocument {
+  const margin: { current: ProbedMargin | undefined } = { current: undefined };
   const toolbar: { current: DocumentToolbar | undefined } = { current: undefined };
-  /** Every value the document reported upward, so a suite can assert it reported none at all. */
   const toolbarChanges: (DocumentToolbar | undefined)[] = [];
   const onToolbarChange = (next: DocumentToolbar | undefined) => {
     toolbarChanges.push(next);

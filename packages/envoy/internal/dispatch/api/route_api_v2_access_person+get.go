@@ -15,7 +15,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:     s.getPersonAccessAnswer,
 		Resource:    "person", Kind: kindSingleton,
 		Query: personAccessAnswerParams{},
-		Shape: routeShape{Status: http.StatusOK, Response: model.PersonAnswer{}},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: model.PersonAnswer{},
+			NoETag: "Its as_of is the database's now(), read in the statement that reads the member kind (access.PersonAnswer).",
+		},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, accessAccountRefusal, databaseUnavailableRefusal,
 			{Condition: apicode.AccessPersonMissing, Code: apicode.InvalidQuery}},
 	}

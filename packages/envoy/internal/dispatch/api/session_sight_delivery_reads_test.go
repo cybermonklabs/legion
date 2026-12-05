@@ -213,14 +213,7 @@ func (w *sendsWorld) receiptsRead(t *testing.T, login, project, kind, id string)
 	t.Helper()
 	events := decodeBody[[]model.Event](t, w.asOK(t, login, http.MethodGet, "/api/v1/issues/"+w.issue[project]+"/events", nil, http.StatusOK))
 	key := map[string]string{"comment.delivery": "comment_id", "message.delivery": "message_id", "message.withdrawn": "message_id"}[kind]
-	receipts := []map[string]any{}
-	for _, event := range events {
-		payload, _ := event.Payload.(map[string]any)
-		if event.Type == kind && payload[key] == id {
-			receipts = append(receipts, payload)
-		}
-	}
-	return receipts
+	return payloadsAbout(events, kind, key, id)
 }
 
 // asIDOf writes session's id as <id> in text, so a read about one id and a read about another
@@ -326,13 +319,14 @@ func noHiddenTitle(t *testing.T, what, body string) {
 // to its writer (M6), and the answers route answers its id as it answers an id that does not exist
 // (M7). A live socket's events view, subscribed again after the access change that ended it, reads
 // the delivery as a missing one, in its replay and as it is relayed live, where its payloads list
-// their keys as the missing id's do too (M8); a kept list answer is served only to a viewer of the
-// same sight (M9); a mention of a role whose holder the reader does not see reads as a mention of a
-// role nobody holds (M10); the payloads of an edited or a deleted comment, suggestion or message
-// about such a session or such a role list their keys as the same post's about a missing id or a
-// role nobody holds do (M11); the frame Dispatch sends a mentioned session, or a role's holder,
-// carries another session its reader does not see as the same frame about a missing id does, and
-// truly once its reader sees it (M12). A stop of the session's turn answers as a stop of an id
+// their keys as the missing id's do too (M8); each reader of an issue's comment list and feed reads
+// the mention as its own sight reads it, whichever reader reads first (M9); a mention of a role
+// whose holder the reader does not see reads as a mention of a role nobody holds (M10); the
+// payloads of an edited or a deleted comment, suggestion or message about such a session or such a
+// role list their keys as the same post's about a missing id or a role nobody holds do (M11); the
+// frame Dispatch sends a mentioned session, or a role's holder, carries another session its reader
+// does not see as the same frame about a missing id does, and truly once its reader sees it (M12).
+// A stop of the session's turn answers as a stop of an id
 // that does not exist, and sends the session no stop request (M13); a stop's withdrawal is stored
 // as the session made it, of messages its stopper need not author or see, while its answer names
 // only the messages he sees and answers one he does not see as an id no message holds, he reads
@@ -626,7 +620,7 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 				payloadsOf(t, live.events, kind, liveHidden), payloadsOf(t, live.events, kind, liveMissing), keyOrder(t))
 		}
 	})
-	t.Run("M9_a_kept_list_answer_is_kept_per_viewer", func(t *testing.T) {
+	t.Run("M9_each_reader_reads_its_own_sight_whichever_reads_first", func(t *testing.T) {
 		t.Parallel()
 		// M4's world: rlsOwner sees sendsHidden and rlsMember does not.
 		w := newSendsWorld(t, hiddenReadsSessions, nil)
@@ -644,7 +638,6 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		}
 		for _, order := range [][2]string{{rlsOwner, rlsMember}, {rlsMember, rlsOwner}} {
 			first, second := order[0], order[1]
-			// A new mention moves both lists' validators, so neither holds an answer kept before.
 			comment := w.mention(t, rlsOwner, rlsOpen, "session:"+sendsHidden, "btw")
 			for _, list := range []struct {
 				name string
@@ -655,16 +648,11 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 					return receiptSent(w.receiptsRead(t, login, rlsOpen, "comment.delivery", comment))
 				}},
 			} {
-				if got := list.read(first); got != (first == rlsOwner) {
-					t.Fatalf("%s: %s reads the mention sent %t, want %t: the row proves nothing", list.name, first, got, first == rlsOwner)
-				}
-				kept := w.served.listAnswers.answered()
-				list.read(first)
-				if w.served.listAnswers.answered() == kept {
-					t.Fatalf("%s: %s's second read was not answered from a kept answer: the row proves nothing", list.name, first)
-				}
-				if got := list.read(second); got != (second == rlsOwner) {
-					t.Errorf("%s, read by %s after %s: the mention reads sent %t, want %t, as %s sees %s", list.name, second, first, got, second == rlsOwner, second, sendsHidden)
+				for _, login := range []string{first, second} {
+					if got := list.read(login); got != (login == rlsOwner) {
+						t.Errorf("%s, read by %s with %s reading first: the mention reads sent %t, want %t, as %s sees %s",
+							list.name, login, first, got, login == rlsOwner, login, sendsHidden)
+					}
 				}
 			}
 		}

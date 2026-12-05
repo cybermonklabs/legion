@@ -308,6 +308,16 @@ func (s *rlsServer) asOK(t *testing.T, login, method, target string, body any, w
 	return response
 }
 
+// readHolding is login's GET of target, holding etag in If-None-Match where it is not empty.
+func (s *rlsServer) readHolding(t *testing.T, login, target, etag string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := withPerson(brokerRequest(t, http.MethodGet, target, nil, "", ""), login)
+	if etag != "" {
+		request.Header.Set("If-None-Match", etag)
+	}
+	return s.serve(t, request)
+}
+
 // bearer is one request presenting token as a bearer: a personal token, or the shared token.
 func (s *rlsServer) bearer(t *testing.T, token, method, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()

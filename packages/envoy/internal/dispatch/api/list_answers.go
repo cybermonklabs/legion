@@ -38,6 +38,15 @@ import (
 // is what goes on the wire, and one shared entry would mean compressing on every gzip read or
 // expanding on every read without it, which is the work the cache exists to remove. The cost is
 // one body held twice at most, under a bound that holds whole answers anyway.
+//
+// Both shortcuts, the 304 under a validator of metadata and the kept bytes, are for a reader that
+// sees every project (model.Viewer.SeesEveryProject) alone. Any other reader's list holds what its
+// sight decides outside the list's own rows: each delivery to a session it does not see is masked
+// (maskCommentDeliveryReads, maskDeliveryEvents), and an ask event's referenced_by_count leaves out
+// the backlinks from projects it does not see (attachAskEventFields). Its sight moves with no
+// write that either validator reads - a session acts in another project, a project is made
+// private, an access list changes - so such a reader's list is read whole on every request and
+// goes out under a validator of its own bytes (sightBound, writeSightBoundListAnswer).
 
 // listAnswerCacheBytes bounds the answers kept here. 64 MiB holds the warm lists of a few
 // thousand issues at the size the trees make them, which is every list a deployment's readers
@@ -48,10 +57,11 @@ import (
 const listAnswerCacheBytes = 64 << 20
 
 // listAnswerEntryBytes is what one entry costs beyond the answer's buffer and the bytes of the
-// key's own strings: the map's slot, the list's element, the entry and the key inside it, and the
-// four string headers among them. It is a round number above what those come to on a 64-bit
-// build, because the figure it keeps honest is the memory a flood of tiny answers under keys a
-// caller chooses takes, and that flood is all entry and no answer.
+// key's own strings: the map's slot, the list's element and the entry (bytelru), the key held in
+// both the map's slot and the entry, each copy with the three string headers of route, owner and
+// etag, and the entry's slice header of the answer. It is a round number above what those come to
+// on a 64-bit build, because the figure it keeps honest is the memory a flood of tiny answers
+// under keys a caller chooses takes, and that flood is all entry and no answer.
 const listAnswerEntryBytes = 256
 
 // The lists kept here, each named by its route, so one issue's comment list and its activity
@@ -76,16 +86,13 @@ const (
 // holds it (listAnswerEntrySize) and an answer for an owner no row holds is never kept at all
 // (writeListAnswer).
 //
-// viewer is the request's viewer, encoded, where it does not see every project: such a reader's
-// answer masks each delivery to a session it does not see (maskCommentDeliveryReads,
-// maskDeliveryEvents), which no ETag carries, so an answer kept for one such viewer is handed to no
-// other. It is "" for a viewer that sees every project, whose answers are every such reader's.
+// It names no viewer: only a reader that sees every project is written a kept answer or keeps one
+// (sightBound), and such an answer is every such reader's.
 type listAnswerKey struct {
-	route  string
-	owner  string
-	etag   string
-	gzip   bool
-	viewer string
+	route string
+	owner string
+	etag  string
+	gzip  bool
 }
 
 // listAnswerBytes is one answer exactly as it goes on the wire, under the coding its key names.
@@ -136,7 +143,7 @@ func (c *listAnswerCache) keep(key listAnswerKey, body listAnswerBytes) {
 // answer alone would let a caller keep three-byte lists under keys of a megabyte until the
 // process died, with the cache counting kilobytes.
 func listAnswerEntrySize(key listAnswerKey, body listAnswerBytes) int64 {
-	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.etag)+len(key.viewer)) + listAnswerEntryBytes
+	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.etag)) + listAnswerEntryBytes
 }
 
 // answered is how many answers this cache has written since the process started.
@@ -192,6 +199,33 @@ func (s *server) writeListAnswer(w http.ResponseWriter, key listAnswerKey, encod
 	writeListAnswerBytes(w, gzipped, body)
 }
 
+// sightBound reports whether the request's viewer does not see every project, so that its list
+// answer holds what its sight decides (list_answers.go's header): such a reader takes neither
+// shortcut, the 304 under a validator of metadata or the kept bytes, and its list is read fresh and
+// written by writeSightBoundListAnswer.
+func sightBound(r *http.Request) bool {
+	viewer, ok := store.ViewerFrom(r.Context())
+	return ok && !viewer.SeesEveryProject()
+}
+
+// writeSightBoundListAnswer writes encoded, a list read fresh for a sight-bound reader
+// (sightBound), and keeps it under no key. On /api/v2 it sets no ETag, so the conditional-read
+// layer tags it with the hash of the bytes it sends and answers a reader that holds that tag 304
+// (tagAnswers). On /api/v1, where that layer is not mounted, it goes out under an ETag that hashes
+// its own bytes, closed with the lines every list ETag carries (listETag), and a reader whose
+// If-None-Match names that ETag is answered 304 (answerNotModified). On either version the
+// validator moves whenever the reader's sight changes what the answer holds.
+func (s *server) writeSightBoundListAnswer(w http.ResponseWriter, r *http.Request, encoded listAnswerBytes, trees bool) {
+	if requestAPIVersion(r) == apiV1 {
+		hash := sha256.New()
+		_, _ = hash.Write(encoded)
+		if answerNotModified(w, r, s.listETag(hash, trees)) {
+			return
+		}
+	}
+	writeListAnswerBytes(w, false, encoded)
+}
+
 // writePastListAnswer writes encoded as a list answer at cut, the comment list's or the feed's.
 // Its ETag hashes the cut and the answer's own bytes, closed with the lines both lists' ETags
 // carry (listETag): an answer at a cut can move with no write its validator of metadata reads (a
@@ -243,25 +277,11 @@ func gzipListAnswer(encoded listAnswerBytes) (listAnswerBytes, error) {
 // the answer it is sent and which form the entry holds.
 func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey {
 	return listAnswerKey{
-		route:  route,
-		owner:  owner,
-		etag:   etag,
-		gzip:   AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding),
-		viewer: listAnswerViewer(r),
+		route: route,
+		owner: owner,
+		etag:  etag,
+		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding),
 	}
-}
-
-// listAnswerViewer is the viewer part of a list answer's key (listAnswerKey): the request's viewer
-// encoded where it does not see every project, and "" otherwise.
-func listAnswerViewer(r *http.Request) string {
-	viewer, ok := store.ViewerFrom(r.Context())
-	if !ok || viewer.SeesEveryProject() {
-		return ""
-	}
-	// Strings, booleans, lists of strings and a credential of strings: json.Marshal has nothing
-	// here to fail on.
-	encoded, _ := json.Marshal(viewer)
-	return string(encoded)
 }
 
 // listETag closes a hash with the three lines both lists' ETags and an issue's references read's
@@ -289,12 +309,24 @@ func (s *server) listETag(hash hash.Hash, trees bool) string {
 }
 
 // answerNotModified answers a request whose If-None-Match names etag, and reports whether it did.
-// The ETag goes on the answer either way, as RFC 9110 §15.4.5 asks of a 304, and so do the two
-// Vary headers every route carries (varyOnDisplayTrees, compressAnswers), which the layers above
-// this one have already set on both answers.
+// On /api/v1 the field names etag only where its first field line is exactly etag (Header.Get),
+// so that each /api/v1 status stays as it is: `*`, the tag marked weak, a list that names it, and
+// a second field line that names it after another first line answer 200 there. On /api/v2 the
+// field is read as every /api/v2 route reads it, by RFC 9110 §13.1.2 (ifNoneMatchMatches): a list
+// of tags, compared weakly, or `*`. The ETag goes on the answer either way, as RFC 9110 §15.4.5
+// asks of a 304, and so do the two Vary headers every route carries (varyOnDisplayTrees,
+// compressAnswers), which the layers above this one have already set on both answers. On a /api/v2
+// route the conditional-read layer passes both answers through with this ETag and adds their
+// Cache-Control (tagAnswers).
 func answerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	w.Header().Set("ETag", etag)
-	if r.Header.Get("If-None-Match") != etag {
+	var matches bool
+	if requestAPIVersion(r) == apiV1 {
+		matches = r.Header.Get("If-None-Match") == etag
+	} else {
+		matches = ifNoneMatchMatches(r.Header.Values("If-None-Match"), etag)
+	}
+	if !matches {
 		return false
 	}
 	w.WriteHeader(http.StatusNotModified)
