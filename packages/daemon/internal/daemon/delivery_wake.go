@@ -275,40 +275,29 @@ func (r *outbox) launchParked(held supervise.ClaimView, detail string) error {
 }
 
 // wakeableIssue is the record of issue key, and whether its released claim token can be woken:
-// the issue is in the workflow and its tree does not linger (liveIssue), or a retro after a close
-// holds the pod for that claim (retroHoldsClaim). A claim of an issue that has left the workflow,
-// or whose tree lingers, is otherwise a close's to stop, not a wake's to bring back. An issue the
-// daemon keeps no record of is an error, as outbox.issue says.
+// the issue is in the workflow and its tree does not linger (pods.InWorkflowNotLingering), or a
+// retro after a close holds the pod for that claim (retroHoldsClaim). A claim of an issue that has
+// left the workflow, or whose tree lingers, is otherwise a close's to stop, not a wake's to bring
+// back. An issue the daemon keeps no record of is an error, as outbox.issue says.
 func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Token) (record.Issue, bool, error) {
-	issue, root, live, err := r.liveIssue(ctx, key)
+	issue, err := r.issue(ctx, key)
 	if err != nil {
 		return record.Issue{}, false, err
 	}
-	if !live && root != nil {
+	root, err := r.root(ctx, issue)
+	if err != nil {
+		return record.Issue{}, false, err
+	}
+	if root == nil {
+		return issue, false, nil
+	}
+	live := pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow)
+	if !live {
 		if live, err = r.retroHoldsClaim(ctx, issue, token); err != nil {
 			return record.Issue{}, false, err
 		}
 	}
 	return issue, live, nil
-}
-
-// liveIssue is the record of issue key, its tree root's (nil where the daemon keeps none), and
-// whether the issue is in the workflow and its tree does not linger (pods.InWorkflowNotLingering);
-// an issue whose root the daemon keeps no record of is not. An issue the daemon keeps no record of
-// is an error, as outbox.issue says.
-func (r *outbox) liveIssue(ctx context.Context, key string) (record.Issue, *record.Issue, bool, error) {
-	issue, err := r.issue(ctx, key)
-	if err != nil {
-		return record.Issue{}, nil, false, err
-	}
-	root, err := r.root(ctx, issue)
-	if err != nil {
-		return record.Issue{}, nil, false, err
-	}
-	if root == nil {
-		return issue, nil, false, nil
-	}
-	return issue, root, pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow), nil
 }
 
 // retroHoldsClaim is whether a retro after a close holds issue's pod for its released claim token

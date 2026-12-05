@@ -91,7 +91,7 @@ func startRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.Supe
 // (its generation fence), each with the claim stored suspended by the project release. Every
 // other row the repair ends alone: one whose claim the daemon suspended, one whose root lingers
 // and one whose issue left the workflow, whatever the row's generation.
-func TestAHeldStartWhosePhaseTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
+func TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
 	rows := []releaseFenceRow{
 		{name: "a tester the project release stopped", root: "LEGION-910", key: "LEGION-911", generation: 1,
 			by: supervise.SuspendedByProjectRelease, started: true,
@@ -126,7 +126,7 @@ func TestAHeldStartWhosePhaseTheIssueLeftStillStartsTheClaimTheProjectReleaseSto
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			if owed := owedStarts(t, pool, row.key); len(owed) != 0 {
-				t.Fatalf("the starts %s owes after the pass = %+v, want none: the repair ends a held start whose phase the issue has left", row.key, owed)
+				t.Fatalf("the starts %s owes after the pass = %+v, want none: the repair ends a held start whose phase or generation the issue has left", row.key, owed)
 			}
 			starts := startRequests(t, pool, row.key)
 			if !row.started {

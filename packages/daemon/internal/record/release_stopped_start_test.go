@@ -300,7 +300,7 @@ func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t
 // place of (the daemon's releaseStoppedInRun). Each, taken out by a start of the other role,
 // leaves its stopped claim a start: the architect's at the tree's run 2, and the tester's at the
 // root's generation 3.
-func TestEnqueueStartHoldsTheRowItTakesOutToItsOwnRolesGenerationOnATreeRoot(t *testing.T) {
+func TestEnqueueStartLeavesTheStoppedClaimAStartAtItsRolesGenerationNowOnATreeRoot(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

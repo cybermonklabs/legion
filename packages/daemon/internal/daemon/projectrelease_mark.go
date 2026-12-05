@@ -252,11 +252,11 @@ var errProjectReleased = wait.Routine(wait.New(api.ProjectReleaseHeldSentence))
 const roleTakenMargin = 15 * time.Second
 
 // releaseStoppedClaims holds claims this process's boot found stopped by a project release whose
-// sessions do not hold their roles yet. The boot starts eligible claims through outbox rows,
-// paced in turn (workflow's booted). A started claim then reads as any claim coming up does.
-// This set distinguishes it from a claim no release stopped, so a delivery waits for its session
-// to hold its role (comingBack). Before that start, bootStartComing decides whether the boot
-// starts the claim at all. A queued or lingering tree leaves it to promotion or re-admission.
+// sessions do not hold their roles yet. The boot starts such a claim again through an outbox start
+// (workflow's startReleaseStopped), which the wake pacing lets out in its turn (workflow's booted).
+// A started claim then reads as any claim coming up does. This set distinguishes it from a claim
+// no release stopped, so a delivery waits for its session to hold its role (comingBack). Before
+// that start, bootStartComing decides whether the boot starts the claim at all.
 //
 // Every boot builds the set again from the store (readReleaseStoppedClaims), so a claim an earlier
 // boot started is in it after a restart for as long as its session has not held its role. A claim
@@ -371,9 +371,7 @@ func (s *releaseStoppedClaims) settled(token claim.Token) {
 // by a listener that keeps such a publish for one hour, which can end before the claim's session
 // holds the role, or, refused by a listener that keeps nothing for it, would end at the row's own
 // hour, which does not run while this wait stands (publishKeptToRole, wakeComing).
-// bootStartComing decides which claims wait. An issue in the workflow must belong to a running
-// tree, and the boot must not leave the claim to its stopped task's restart. A claim of a queued
-// or lingering tree waits for no boot start. Its promotion or re-admission starts it instead.
+// Which claims wait is bootStartComing's decision.
 //
 // A role message reads only this call (roleMessage), so the park of a claim coming back is read
 // here as well. Every other delivery reads the same decision through its claim's one read
@@ -396,12 +394,12 @@ func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, 
 // gives a claim the project release stopped (awaitsBootStart, claimWake.bootStart), and until, the
 // moment a claim that stands ready holds its role by, zero for none. Two claims wait:
 //
-//   - A claim still stopped by the release (supervise.Claim.ProjectReleased) waits only where
-//     the boot starts it (workflow's startReleaseStopped). Its issue must be in the workflow,
-//     its tree must run (inRunningTree), and no stopped task must hold its start (leftToTaskRestart).
-//     An issue out of the workflow waits only where bootStartsOutOfWorkflow starts its claim.
-//     A queued or lingering tree leaves its claim to promotion or re-admission. No delivery
-//     waits for those starts, or for the restart of a stopped task.
+//   - one that still reads stopped by the release (supervise.Claim.ProjectReleased), where the
+//     boot starts it: its issue stands in the workflow under a tree that runs (inRunningTree) and
+//     the boot does not leave the claim to its stopped task's restart (leftToTaskRestart), or its
+//     issue has left the workflow and the boot starts that claim (bootStartsOutOfWorkflow). A
+//     claim of a tree that waits in the line or lingers is left to the promotion or the
+//     re-admission that starts it, and no delivery waits on that, nor on a stopped task's restart;
 //   - one a boot found stopped by the release, from its start until its session holds its role
 //     (releaseStoppedClaims.comingBack): while the wake pacing holds that start, when the row
 //     runs again at the start's turn or parkedWakeBound on, whichever comes first, as every
@@ -419,18 +417,16 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	runs, err := r.inRunningTree(ctx, issue)
-	switch {
-	case err != nil:
-		return time.Time{}, false, err
-	case runs:
-		left, err := r.leftToTaskRestart(ctx, issue, held.Role)
-		return time.Time{}, err == nil && !left, err
-	case record.InWorkflow(issue):
-		return time.Time{}, false, nil
+	if !record.InWorkflow(issue) {
+		waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
+		return time.Time{}, waits, err
 	}
-	waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
-	return time.Time{}, waits, err
+	runs, err := r.inRunningTree(ctx, issue)
+	if err != nil || !runs {
+		return time.Time{}, false, err
+	}
+	left, err := r.leftToTaskRestart(ctx, issue, held.Role)
+	return time.Time{}, err == nil && !left, err
 }
 
 // inRunningTree checks whether issue is in the workflow and its tree runs, as the boot requires

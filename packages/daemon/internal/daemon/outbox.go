@@ -5970,7 +5970,9 @@ func (r *outbox) startsReleaseStopped(token claim.Token, payload record.Supervis
 func (r *outbox) releaseStoppedInRun(ctx context.Context, token claim.Token, payload record.SuperviseRequest, issue record.Issue,
 	finished, serves string, fields ...any) (record.SuperviseRequest, bool, error) {
 	runs := false
-	if r.startsReleaseStopped(token, payload) {
+	// The workflow test reads nothing, and an issue out of the workflow is finished whatever its
+	// claim, so it comes before the claim's read under its machine's lock (startsReleaseStopped).
+	if record.InWorkflow(issue) && r.startsReleaseStopped(token, payload) {
 		var err error
 		if runs, err = r.inRunningTree(ctx, issue); err != nil {
 			return payload, false, fmt.Errorf("outbox start of the %s: %w", payload.Role, err)

@@ -4862,7 +4862,7 @@ func (a *Admission) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // which is due at once and stands in no part of the waiting line. So is a row of another
 // generation than a start of its role serves now whose own claim the project release stopped,
 // where the boot would start that claim: its issue is in the workflow and its tree runs
-// (record.TreeRuns, read through record.RunningRoots as the boot reads it), the claims the
+// (record.TreeRuns of its root, over the pass's facts, the rule the boot reads), the claims the
 // outbox's generation fence starts (the daemon's releaseStoppedInRun). A next change raises the
 // issue's generation and deletes no queued row, so such a row may be the claim's one start. Either
 // start is written at the generation a start of its role serves now (record.Issue.GenerationOf).
@@ -4929,7 +4929,6 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		})
 		return nil
 	}
-	running := record.RunningRoots(issues, facts)
 	kept := make([]owedRow, 0, len(facts.OwedRows))
 	var moved []owedRow
 	for _, owed := range facts.OwedRows {
@@ -4947,9 +4946,10 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		}
 		// A row of another generation than a start of its role serves now is weighed as one whose
 		// phase the issue left where the boot would start its claim: the issue is in the workflow
-		// and its tree runs (record.TreeRuns, read through record.RunningRoots as the boot reads it).
-		if _, treeRuns := running[issue.Tree]; recorded && treeRuns && record.InWorkflow(issue) &&
-			owed.Generation != issue.GenerationOf("start", owed.Role) {
+		// and its tree runs (record.TreeRuns of its root, over the pass's facts, the rule the boot
+		// reads), asked of the one root only for a row of a stale generation.
+		if recorded && rooted && record.InWorkflow(issue) && owed.Generation != issue.GenerationOf("start", owed.Role) &&
+			claim.IsTreeRoot(root.Key, root.Tree) && record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
 			moved = append(moved, owedRow{owed: owed})
 			continue
 		}
