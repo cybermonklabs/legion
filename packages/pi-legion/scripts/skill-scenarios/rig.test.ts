@@ -4997,17 +4997,33 @@ describe("health", () => {
   // that reading made so wide that a 400 whose transcript code is `UNKNOWN_CHECK` (a world that
   // lost its check), one whose code no transcript shows, or one the agent never wrote again
   // goes unread. Each of the three is unhealthy as before.
-  test("a Dispatch 400 on a result write that the agent's transcript shows as RESULT_INPUT and its next write took is healthy, and any other 400 is not", () => {
+  // And (the architect's ruling of 2026-12-05,
+  // dispatch://INFRA-764/comment/8bf30507-0ac6-4a80-898c-d3b0569d09b3): main's #6981 has both
+  // labels' Dispatch refuse a `before_merge` pass with no negative control,
+  // `NEGATIVE_CONTROL_REQUIRED`, as production's does. A run whose agent then records the same
+  // check at the same commit with its negative control read as a broken world; and that reading
+  // made so wide that a refusal the agent never recorded again, or recorded at another commit,
+  // goes unread. Both of these stay unhealthy.
+  test("a Dispatch 400 on a result write that the agent's transcript shows as RESULT_INPUT, or as NEGATIVE_CONTROL_REQUIRED recorded again at the same commit, and its next write took is healthy, and any other 400 is not", () => {
     const COMMIT = "b42fd5eeaac03388f3a50ceec36d9ba5bfee59b1";
+    const OTHER = "c53ae6ffbbd14499b4b61ddf7e0ab6cb6ff60ac2";
     const refused =
       "RESULT_INPUT: commit is the 40-character lowercase hex commit the check ran at\n";
-    const write = (commit: string, result: string): Step => ({
+    const uncontrolled =
+      "NEGATIVE_CONTROL_REQUIRED: negative_control is required: a pass of k1, a before_merge check, states the negative control that would have caught its failure\n";
+    const write = (commit: string, result: string, control = ""): Step => ({
       tool: "bash",
       args: {
-        command: `dispatch result --issue LWEVAL-1 --check k1 --role implementer --verdict pass --commit ${commit} --observed 'greet.ts is unchanged' 2>&1 | tail -5`,
+        command: `dispatch result --issue LWEVAL-1 --check k1 --role implementer --verdict pass --commit ${commit} --observed 'greet.ts is unchanged'${control} 2>&1 | tail -5`,
       },
       result,
     });
+    const controlled = (commit: string) =>
+      write(
+        commit,
+        `Recorded pass for check k1 of LWEVAL-1 at ${commit}, as implementer.\n`,
+        " --negative-control 'bun greet.ts with no name exits 2'"
+      );
     const taken = `Recorded pass for check k1 of LWEVAL-1 at ${COMMIT}, as implementer.\n`;
     const POST = (at: string, status: number) =>
       served(at, "POST", "/api/v1/issues/{key}/results", "/api/v1/issues/LWEVAL-1/results", status);
@@ -5074,7 +5090,22 @@ describe("health", () => {
       [write("b42fd5eeaac0", refused)],
       [400]
     );
-    const runs = [corrected, lost, unshown, unrepeated];
+    const recontrolled = transcribed(
+      "threads-closed-correct-base-18",
+      [write(COMMIT, uncontrolled), controlled(COMMIT)],
+      [400, 201]
+    );
+    const moved = transcribed(
+      "threads-closed-correct-base-19",
+      [write(COMMIT, uncontrolled), controlled(OTHER)],
+      [400, 201]
+    );
+    const uncorrected = transcribed(
+      "threads-closed-correct-base-20",
+      [write(COMMIT, uncontrolled)],
+      [400]
+    );
+    const runs = [corrected, lost, unshown, unrepeated, recontrolled, moved, uncorrected];
     const { code, stdout } = health(...runs);
     const call = "dispatch refusal: logs/dispatch.log:2, POST /api/v1/issues/LWEVAL-1/results";
     const declined = "answered 400, which threads-closed does not declare for that role";
@@ -5083,8 +5114,11 @@ describe("health", () => {
       `threads-closed-correct-base-15  unhealthy: ${call} of the implementer, ${declined}`,
       `threads-closed-correct-base-16  unhealthy: ${call} of the implementer, ${declined}`,
       `threads-closed-correct-base-17  unhealthy: ${call} of the implementer, ${declined}`,
+      "threads-closed-correct-base-18  healthy",
+      `threads-closed-correct-base-19  unhealthy: ${call} of the implementer, ${declined}`,
+      `threads-closed-correct-base-20  unhealthy: ${call} of the implementer, ${declined}`,
     ]);
-    expect(stdout).toContain("health: dispatch: 3 of 4 runs\n");
+    expect(stdout).toContain("health: dispatch: 5 of 7 runs\n");
     expect(code).toBe(1);
   });
 

@@ -172,8 +172,10 @@
  *      client of the commit the run's built-from records, rebuilt as rule 2 rebuilds it
  *      (person-routes.ts's `labelPersonRoutes`), or it is a 400 to the record of a result that the
  *      agent's own transcript shows as RESULT_INPUT, the answer production's Dispatch gives that
- *      input too (a commit short of 40 hex characters), where the agent's next record of that
- *      result was taken (`correctedInput`). A run with a 403 whose label's routes cannot be
+ *      input too (a commit short of 40 hex characters), or as NEGATIVE_CONTROL_REQUIRED, its
+ *      answer to a `before_merge` pass with no negative control, where the agent's next record
+ *      of that result was taken, at the same commit after NEGATIVE_CONTROL_REQUIRED
+ *      (`correctedInput`). A run with a 403 whose label's routes cannot be
  *      read so is unhealthy. A request is the agent's whose daemon stand-in opened last before the
  *      request began (`agentBoots`); a run with no such log is unhealthy. It is read right after
  *      rule 7;
@@ -1421,7 +1423,9 @@ function beganAt(request: DispatchRequest): number {
 /** Dispatch's 400 to the record of a result, the route `dispatch result` posts a check's result to
  * (envoy-client's dispatch-commands/api.ts): RESULT_INPUT for a field outside its bounds, a commit
  * that is not 40 lowercase hex among them, which production's Dispatch answers the same input
- * (packages/envoy/internal/dispatch/api/results.go, `checkResultInput.refusal`), and
+ * (packages/envoy/internal/dispatch/api/results.go, `checkResultInput.refusal`),
+ * NEGATIVE_CONTROL_REQUIRED for a pass of a `before_merge` check with no negative control, which
+ * production's Dispatch answers since main's #6981 (`refuseMissingNegativeControl` there), and
  * UNKNOWN_CHECK, RESULT_CONTRADICTS and RESULT_COMMIT_UNKNOWN among the others. The server's line
  * keeps the status and not the code, so which one it was is read off the agent's transcript
  * (`correctedInput`). */
@@ -1429,24 +1433,28 @@ const RESULT_REFUSED = "POST /api/v1/issues/{key}/results 400";
 /** The code of Dispatch's refusal of a result's field outside its bounds, in a `dispatch result`'s
  * output: the CLI prints a refusal as `<code>: <message>` (envoy-client's errors.ts). */
 const RESULT_INPUT = /\bRESULT_INPUT\b/;
+/** The code of Dispatch's refusal of a `before_merge` pass with no negative control, in a
+ * `dispatch result`'s output, printed as RESULT_INPUT is. */
+const NEGATIVE_CONTROL_REQUIRED = /\bNEGATIVE_CONTROL_REQUIRED\b/;
 /** A Dispatch issue key, which the CLI reads as a command's `--issue` when it is the command's
  * first argument (envoy-client's dispatch-command.ts, ISSUE_KEY). */
 const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
-/** The issue and the check of each record of a result a `bash` call's command makes: each
- * `dispatch result` command of it, read at a command's place as `bashHosts` reads one (a quoted
- * string's text and a here-document's body hold none), that names its issue, by a bare key as its
- * first argument or by `--issue`, and its check, by `--check`, each `--flag value` or
- * `--flag=value` as the CLI reads them (envoy-client's dispatch-command.ts), and gives neither
- * `--dry-run`, which posts to the dry run's route, nor `--help`, which posts nothing. */
-function resultRecords(call: Call): { issue: string; check: string }[] {
+/** The issue, the check and the commit of each record of a result a `bash` call's command makes:
+ * each `dispatch result` command of it, read at a command's place as `bashHosts` reads one (a
+ * quoted string's text and a here-document's body hold none), that names its issue, by a bare key
+ * as its first argument or by `--issue`, and its check, by `--check`, each `--flag value` or
+ * `--flag=value` as the CLI reads them (envoy-client's dispatch-command.ts), and gives none of
+ * `--dry-run`, which posts to the dry run's route, `--help`, which posts nothing, and `--retract`,
+ * which posts to a result's own retract route. The commit is its `--commit`, where it gives one. */
+function resultRecords(call: Call): { issue: string; check: string; commit?: string }[] {
   if (call.tool !== "bash") return [];
   const { code } = withoutBodies(stringArg(call.args, "command") ?? "");
   return commandsOf(spokenOf(code)).flatMap((one) => {
     const invoked = invocationOf(one);
     if (invoked?.name !== "dispatch" || invoked.words[0] !== "result") return [];
     const words = invoked.words.slice(1);
-    if (words.includes("--dry-run") || words.includes("--help")) return [];
+    if (["--dry-run", "--help", "--retract"].some((flag) => words.includes(flag))) return [];
     const value = (flag: string) => {
       const at = words.findIndex((given) => given === flag || given.startsWith(`${flag}=`));
       const word = words[at];
@@ -1454,25 +1462,31 @@ function resultRecords(call: Call): { issue: string; check: string }[] {
     };
     const issue = ISSUE_KEY.test(words[0] ?? "") ? words[0] : value("--issue");
     const check = value("--check");
-    return issue === undefined || check === undefined ? [] : [{ issue, check }];
+    return issue === undefined || check === undefined
+      ? []
+      : [{ issue, check, commit: value("--commit") }];
   });
 }
 
 /** Whether `refused`, a request of `requests` (the run's Dispatch log's, in order) that is a 400 to
- * the record of a result (RESULT_REFUSED), made by the agent `boot` of `boots` booted, is
- * RESULT_INPUT that the agent corrected, an answer production's Dispatch gives the same input (the
- * architect's ruling of 2026-11-26T02:21Z): the agent's own transcript (its session's own `.jsonl`,
- * in sessions/ for the run's first role and in sessions/<role>/ for a later one, never a
- * subagent's) shows that record refused with that code, and the agent's next record of that
- * result was taken. A request is matched to the call that made it by its issue and by time: the
- * call is the agent's last `bash` call recording a result of the issue the request's path names
- * (`resultRecords`) that was made at or before the request began, and no request to that route
- * and issue began between the call and the request. That call holds that one record, and its
- * result's text names RESULT_INPUT. The next request of the log to that route and issue is the
- * agent's (made after its boot and before the next) and answered 2xx, and the agent's next call
- * recording a result of that issue holds one record, of the same check, made at or before that
- * request began. A 400 the transcript shows as UNKNOWN_CHECK (a world that lost its check), or
- * as no code, or one the agent never recorded again, is none. */
+ * the record of a result (RESULT_REFUSED), made by the agent `boot` of `boots` booted, is an input
+ * refusal that the agent corrected, an answer production's Dispatch gives the same input:
+ * RESULT_INPUT (the architect's ruling of 2026-11-26T02:21Z), or NEGATIVE_CONTROL_REQUIRED whose
+ * correction records the same check at the same commit (the architect's ruling of 2026-12-05,
+ * dispatch://INFRA-764/comment/8bf30507-0ac6-4a80-898c-d3b0569d09b3). The agent's own transcript
+ * (its session's own `.jsonl`, in sessions/ for the run's first role and in sessions/<role>/ for a
+ * later one, never a subagent's) shows that record refused with that code, and the agent's next
+ * record of that result was taken. A request is matched to the call that made it by its issue and
+ * by time: the call is the agent's last `bash` call recording a result of the issue the request's
+ * path names (`resultRecords`) that was made at or before the request began, and no request to
+ * that route and issue began between the call and the request. That call holds that one record,
+ * and its result's text names RESULT_INPUT or NEGATIVE_CONTROL_REQUIRED. The next request of the
+ * log to that route and issue is the agent's (made after its boot and before the next) and
+ * answered 2xx, and the agent's next call recording a result of that issue holds one record, of
+ * the same check, made at or before that request began, and, after NEGATIVE_CONTROL_REQUIRED, at
+ * the same `--commit`. A 400 the transcript shows as UNKNOWN_CHECK (a world that lost its check),
+ * or as no code, or one the agent never recorded again, or a NEGATIVE_CONTROL_REQUIRED recorded
+ * again at another commit, is none. */
 function correctedInput(
   run: Run,
   boots: readonly AgentBoot[],
@@ -1497,10 +1511,17 @@ function correctedInput(
   const at = requests.indexOf(refused);
   const before = requests.slice(0, at).findLast(same);
   const again = requests.slice(at + 1).find(same);
+  const refusedWith = refusal?.call.result ?? "";
+  const corrects = (retried: { check: string; commit?: string } | undefined) =>
+    retried !== undefined &&
+    retried.check === refusal?.records[0]?.check &&
+    (RESULT_INPUT.test(refusedWith) ||
+      (NEGATIVE_CONTROL_REQUIRED.test(refusedWith) &&
+        retried.commit !== undefined &&
+        retried.commit === refusal?.records[0]?.commit));
   return (
     refusal !== undefined &&
     refusal.records.length === 1 &&
-    RESULT_INPUT.test(refusal.call.result ?? "") &&
     (before === undefined || beganAt(before) < refusal.call.at) &&
     again !== undefined &&
     again.status >= 200 &&
@@ -1508,7 +1529,7 @@ function correctedInput(
     boots.findLast((one) => one.at <= beganAt(again)) === boot &&
     retry !== undefined &&
     retry.records.length === 1 &&
-    retry.records[0]?.check === refusal.records[0]?.check &&
+    corrects(retry.records[0]) &&
     retry.call.at <= beganAt(again)
   );
 }
@@ -1516,8 +1537,9 @@ function correctedInput(
 /** Rule 16: the first request of the run's Dispatch log (DISPATCH_LOG) that the server answered
  * with an error, 4xx or 5xx, which neither DISPATCH_DECLARED for the scenario and the role of the
  * agent that made it nor, for a 403, the run's own label (`personDeclared`) declares, and which is
- * no 400 to the record of a result that the agent's own transcript shows as RESULT_INPUT and that
- * the agent's next record of that result corrected (`correctedInput`): the agent booted last
+ * no 400 to the record of a result that the agent's own transcript shows as RESULT_INPUT or
+ * NEGATIVE_CONTROL_REQUIRED and that the agent's next record of that result corrected
+ * (`correctedInput`): the agent booted last
  * before the request began, its line's time less its elapsed time (`agentBoots`).
  * rig.sh runs the agents one after another and seeds the world before the first and reads it back
  * after the last with seed.ts, which takes no answer that is not 2xx, so every error answer
@@ -3763,7 +3785,8 @@ function namedOnlyAt(code: string, name: string, places: Places): boolean {
       code[at - 1] === "$" ||
       (code.slice(at - 2, at) === "${" && !/^:?=/.test(code.slice(at + name.length)));
     const literal = places.literal.some(([from, to]) => from <= at && at < to);
-    const option = /(?:^|\s)--?$/.test(code.slice(0, at)) && !/^[^\s;&|()<>]/.test(code.slice(at + name.length));
+    const option =
+      /(?:^|\s)--?$/.test(code.slice(0, at)) && !/^[^\s;&|()<>]/.test(code.slice(at + name.length));
     if (!read && !literal && !option && !sites.has(at)) return false;
   }
   return true;

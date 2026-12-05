@@ -901,11 +901,15 @@ for every agent and read out of the run's own commit by `person-routes.ts`'s `la
 so `dispatch send-to-agent`, `dispatch inbox` and `dispatch review` among them and any such route
 main adds, or it is a 400 to `POST /api/v1/issues/{key}/results` that the agent's own transcript
 shows as `RESULT_INPUT`, which production's Dispatch answers the same input (a commit short of 40
-hex characters), and whose next record of that result Dispatch took (`correctedInput`: the agent's
-last `dispatch result` of that issue before the request, the one that made it, has a result
-naming that code, and the next request to that route and issue is the agent's, answered 2xx, after
-its next `dispatch result` of that issue, for the same check; a 400 its transcript shows as
-`UNKNOWN_CHECK`, or as no code, or one never recorded again is unhealthy); a 403 of a run whose
+hex characters), or as `NEGATIVE_CONTROL_REQUIRED`, which production's Dispatch answers a pass of
+a `before_merge` check with no negative control since `main`'s #6981, and whose next record of that
+result Dispatch took (`correctedInput`: the agent's last `dispatch result` of that issue before the
+request, the one that made it, has a result naming that code, and the next request to that route
+and issue is the agent's, answered 2xx, after its next `dispatch result` of that issue, for the
+same check, and after `NEGATIVE_CONTROL_REQUIRED` at the same `--commit`, by the architect's ruling
+dispatch://INFRA-764/comment/8bf30507-0ac6-4a80-898c-d3b0569d09b3; a 400 its transcript shows as
+`UNKNOWN_CHECK`, or as no code, or one never recorded again, or a `NEGATIVE_CONTROL_REQUIRED`
+recorded again at another commit, is unhealthy); a 403 of a run whose
 label's routes cannot be read so is unhealthy (the agent booted
 last before the request began, by the opening line each daemon stand-in writes before its agent
 starts; `HANDOFF_NOT_FOUND` for the `review` handoff is declared for reviewer-text-findings'
