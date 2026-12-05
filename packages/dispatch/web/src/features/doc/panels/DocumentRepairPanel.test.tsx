@@ -83,6 +83,7 @@ test("N3: a closed issue refuses both picking and dropping a file", async () => 
 
   const file = new File(["# Repaired\n"], "replacement.md", { type: "text/markdown" });
   await user.upload(input, file);
+  // user-event has no drop: it sends no DragEvent and carries no dataTransfer.
   fireEvent.drop(button, { dataTransfer: { files: [file] } });
   expect(screen.queryByText(file.name)).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Summary (optional)")).not.toBeInTheDocument();

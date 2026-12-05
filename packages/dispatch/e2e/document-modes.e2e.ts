@@ -231,6 +231,8 @@ async function openPane(page: Page, item: string): Promise<void> {
 }
 
 async function stepToward(page: Page, from: string, to: string): Promise<void> {
+  await expect(inboxList(page).locator(`[data-inbox-row="${to}"]`)).toBeVisible();
+  // Both rows are listed now and were seeded before the page opened, so their order is settled.
   const ordered = await inboxList(page)
     .locator("[data-inbox-row]")
     .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-inbox-row")));

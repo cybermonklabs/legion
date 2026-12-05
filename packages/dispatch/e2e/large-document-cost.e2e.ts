@@ -543,6 +543,7 @@ async function typeDuringBurst(page: Page, bob: Page, target: Target, remote: Ta
     for (const key of REMOTE_KEYS) {
       const started = performance.now();
       await bob.keyboard.press(key);
+      // Paces Bob's remote keys at one each 50 ms, the burst rate this phase measures.
       await delay(Math.max(0, 50 - (performance.now() - started)));
     }
   };
@@ -561,7 +562,10 @@ async function typeDuringBurst(page: Page, bob: Page, target: Target, remote: Ta
     while (keys.length < TYPED_KEYS || arrivals !== REMOTE_KEYS.length) {
       if (remoteFailure) throw remoteFailure;
       const rest = nextPress - performance.now();
-      if (rest > 0) await delay(rest);
+      if (rest > 0) {
+        // Holds the reader's presses to one each 100 ms, the typing rate this phase measures.
+        await delay(rest);
+      }
       // Read before pressing: even if the final remote edit arrived between presses, it is in the window.
       arrivals = await page.evaluate(() => window.__largeDocumentCost.arrivalCount());
       if (
@@ -626,6 +630,7 @@ async function scrollAndType(page: Page) {
     );
     await page.mouse.move(start.x, start.y);
     await page.mouse.wheel(0, delta);
+    // The page function waits until the wheel leaves two still frames, so it reads a settled scroll.
     const click = await editor.evaluate(
       async (editor, { last, top, x, y }) => {
         const port = document.scrollingElement;
@@ -737,6 +742,7 @@ async function timePhase(
   }
   const { start, presses, longTasks, arrivals, finalText } = result;
   if (profileDir && phase !== "bare element" && phase !== "static page") {
+    // The measured phase has ended above, so the commit recorder holds every commit it records.
     const react = await page.evaluate(() => window.__largeDocumentReact?.finish());
     if (react === undefined || react.rendererCount === 0) {
       console.log(`large document ${reading}: React commits unavailable`);

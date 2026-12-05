@@ -1002,6 +1002,7 @@ function summaryWithSpec(): IssueReferenceSummary {
 function openHoverCard(linkName: string): HTMLElement {
   jest.useFakeTimers();
   try {
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(screen.getByRole("link", { name: linkName }), { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
