@@ -1,5 +1,6 @@
 /** These rows read real code colours and clipboard text, document-room updates, indexed
  * search hits and streamed agent turns. A stub cannot prove these browser/process effects. */
+import { setTimeout as sleep } from "node:timers/promises";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -353,4 +354,37 @@ test("a document opened from search keeps the term marked inside code once its c
   releaseWorker();
   await expect(block.locator(".proof-code-token").first()).toBeAttached();
   await expect.poll(() => documentSearchMarks(page)).toEqual(["zebrawombat"]);
+});
+
+/** The highlighter's lazily loaded chunks: its engine, its themes and the two grammars below. */
+const HIGHLIGHTER_CHUNK = /\/assets\/(wasm|github-[a-z-]+|python|c)-[A-Za-z0-9_-]{8}\.js$/;
+
+// SLOW(>=2s): an ask whose two code blocks wait on a highlighter whose first load takes six seconds.
+test("every known block is coloured when the highlighter's first load is slow", async ({
+  page,
+  context,
+}) => {
+  let slowed = false;
+  await context.route(HIGHLIGHTER_CHUNK, async (route) => {
+    if (!slowed) {
+      slowed = true;
+      await sleep(6000);
+    }
+    await route.continue();
+  });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Slow first load", spec: "Spec." });
+  const ask = await createAsk(issue.key, {
+    question: `Which?\n\n\`\`\`python\n${samples[5][1]}\n\`\`\`\n\n\`\`\`c\n${samples[1][1]}\n\`\`\``,
+  });
+  await page.goto(`/issues/${issue.key}/asks/${ask.id}`);
+  const scope = page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
+  await expect(scope).toContainText("def answer");
+  await expect.poll(() => slowed).toBe(true);
+  for (const language of ["python", "c"]) {
+    await expect(
+      scope.locator(`pre[data-language="${language}"] .proof-code-token`).first(),
+      `${language} coloured`
+    ).toBeAttached({ timeout: 20_000 });
+  }
 });
