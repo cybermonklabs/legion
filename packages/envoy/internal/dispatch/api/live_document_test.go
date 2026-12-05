@@ -833,9 +833,10 @@ func TestADocumentViewRereadsAPruneAndReappendAtOneHead(t *testing.T) {
 
 // residentEditHold is how long the resident-room row holds this process's appends of the room's
 // browser updates (docs.Service.HoldRoomPersistence): past the row's steps from the keystroke to
-// the reread's frame, which the row checks, and short enough that the held append, which the
-// room's close at the row's end waits for, ends soon after.
-const residentEditHold = 15 * time.Second
+// the reread's frame, which the row checks, and short of the service shutdown's drain at the row's
+// end (docs.ShutdownDrainBudget), which waits for the held append and fails the shutdown when its
+// budget ends first. The hold has no release: an append already waiting keeps the deadline it read.
+const residentEditHold = 5 * time.Second
 
 // Plan item 6's reread and section 4.1's R1 (a lost notice): an edit this process's resident room
 // took and has not stored yet moves neither the document's stamp nor any notice, and the reread

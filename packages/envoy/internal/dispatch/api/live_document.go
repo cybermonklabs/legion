@@ -35,8 +35,10 @@ import (
 // reads again when the document service wakes it (docs.API.WatchDocument: a notice of the
 // document's head, its change, its removal or its editors, and the listener's LISTEN standing
 // again), when a subscription joins, and every documentViewReread while it watches; wakes inside
-// documentViewLinger are one read. The reread reads the artifact row, the document's stamp and the
-// count, and renders the text only when the stamp moved since the last render. No subscription
+// documentViewLinger are one read. The reread reads the artifact row, the document's stamp, the
+// mark of this process's resident room of it (docs.API.ResidentRoomMark) and the count, and renders
+// the text only when the stamp, the mark or whether a room is resident moved since the last render:
+// an edit the resident room holds and has not stored yet moves no stamp. No subscription
 // queues a frame value: the watch writes each read's state into every subscription's slot, a
 // subscription whose state differs from what it last sent marks itself ready once on the socket's
 // stream queue (a deferred entry), and the socket's writer asks it for its frame as it writes
@@ -415,11 +417,13 @@ type documentWatch struct {
 	wakes  uint64
 	render bool
 
-	// The loop's own, read and written by it alone: the last rendered state and the stamp it was
-	// rendered at.
+	// The loop's own, read and written by it alone: the last rendered state, and the stamp and
+	// the resident room's mark and residency it was rendered at.
 	rendered bool
 	last     documentViewState
 	stamp    docs.DocumentStamp
+	room     docs.RoomMark
+	resident bool
 }
 
 func (w *documentWatch) add(subscription *documentViewSub) {
@@ -542,8 +546,10 @@ func (w *documentWatch) failed(err error) {
 }
 
 // read is one read of the document: through the server's beforeDocumentViewRead where a test set
-// one, the access the text read reads (textDocument), the document's stamp, the text where render
-// asks for it or the stamp moved since the last render, and the editor count.
+// one, the access the text read reads (textDocument), the document's stamp and the mark of this
+// process's resident room of it, the text where render asks for it or the stamp, the mark or the
+// room's residency moved since the last render, and the editor count. The stamp and the mark are
+// read before the text, so a change after them moves them past what the render records.
 func (w *documentWatch) read(ctx context.Context, render bool) (documentViewState, error) {
 	s := w.hub.server
 	if before := s.beforeDocumentViewRead; before != nil {
@@ -558,14 +564,15 @@ func (w *documentWatch) read(ctx context.Context, render bool) (documentViewStat
 	if err != nil {
 		return documentViewState{}, err
 	}
+	room, resident := s.deps.Docs.ResidentRoomMark(w.artifactID)
 	state := w.last
-	if render || !w.rendered || stamp != w.stamp {
+	if render || !w.rendered || stamp != w.stamp || room != w.room || resident != w.resident {
 		text, err := s.documentText(ctx, w.artifactID, false, false)
 		if err != nil {
 			return documentViewState{}, err
 		}
 		state = documentViewState{token: text.Token, unsettled: text.Unsettled, version: text.Version}
-		w.rendered, w.last, w.stamp = true, state, stamp
+		w.rendered, w.last, w.stamp, w.room, w.resident = true, state, stamp, room, resident
 	}
 	editors, err := s.deps.Docs.EditorCount(ctx, w.artifactID)
 	if err != nil {

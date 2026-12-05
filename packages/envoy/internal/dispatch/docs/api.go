@@ -72,6 +72,9 @@ type API interface {
 	WatchDocument(artifactID string) (wake <-chan struct{}, stop func())
 	// DocumentStamp names the document's stored state now.
 	DocumentStamp(ctx context.Context, artifactID string) (DocumentStamp, error)
+	// ResidentRoomMark names the state of the room this process holds of a document that its
+	// DocumentStamp does not name, false where this process holds no room of it.
+	ResidentRoomMark(artifactID string) (RoomMark, bool)
 }
 
 // VersionResult is a written document version together with what its markdown moved in the
