@@ -222,9 +222,12 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 	decided := m.claim.decidedFromOutside()
 	m.log.Info(continuedFromOutsideLine, "starting", slices.Contains(unready, m.claim.State), "detail", observation.Detail)
 	m.recordDisplaced(ctx, observation, endFromOutside, true)
-	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
+	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory, holdEndDeath); err != nil {
 		return err
 	}
+	// The process is gone, so a held prompt of a task no turn confirmed, which the take-back
+	// leaves, ends here too, before the replacement, which can be parked (died says why).
+	m.endHold(holdEndDeath)
 	var written error
 	if !decided {
 		m.claim.DeathCharged = true
@@ -585,7 +588,7 @@ func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOf
 // the task as taken from that process's turn, which the let-go that follows records
 // (Machine.cutTurnOf), here or at the parked launch's turn.
 func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string) error {
-	if err := m.interrupted(ctx, interruption, outOfMemory); err != nil {
+	if err := m.interrupted(ctx, interruption, outOfMemory, holdEndLetGo); err != nil {
 		return err
 	}
 	if m.held != nil {

@@ -25,13 +25,19 @@
 #                                  the open look's task is recorded against that look, also when
 #                                  the turn match fails, and the daemon then stops sending that task
 #                                  and clears the claim's prompt counts. Part 1, the look-2 send
-#                                  runs out of its deadline after the prompt reached the agent, its
-#                                  later sends are answered busy and its late turn reports; part 2,
-#                                  the daemon restarts between that prompt and its turn; part 3, an
+#                                  runs out of its deadline after the prompt reached the agent; at
+#                                  the head the daemon holds that prompt and
+#                                  matches its late turn, and at the base its later sends are
+#                                  answered busy and its late turn reports; part 2, the daemon
+#                                  restarts between that prompt and its turn; part 3, an
 #                                  implementer's check seeded as one opened before the rule that the
-#                                  tester checks production; part 4, on the wall clock, an
-#                                  acknowledged prompt whose turn starts while its next send is in
-#                                  flight
+#                                  tester checks production, driving the same held sequence at the
+#                                  head; part 4, on the wall clock, an acknowledged prompt whose
+#                                  turn starts while its next send is in flight; part 5, which keeps
+#                                  c-late-turn's "also when the turn match fails" and its counts
+#                                  clause at the head, the look-2 task answered busy before a turn
+#                                  of the agent's own starts, leaving it unconfirmed with one
+#                                  seeded prompt retirement until the report clears it
 #   testing turn behind the close  c-no-id: a tester's testing turn that starts while the first
 #                                  look's task is in flight sends a pass with no look id, with a look
 #                                  id it made up and with no check_opened_at; each is refused and
