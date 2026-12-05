@@ -60,6 +60,10 @@ const (
 	// WaitsForCap: every other rule frees it, and the merge queue has no place for it at its
 	// rank under the repository's queue cap.
 	WaitsForCap
+	// WaitsForLayer: every other rule frees it, and under the repository's queue cap it waits for
+	// a layer below it in its stack that is neither in the merge queue nor freed, since GitHub's
+	// merge queue takes a stack bottom layer first: it waits for that layer, not for the cap.
+	WaitsForLayer
 )
 
 // Holder is a ready pull request of higher rank that a pull request's merge would add a conflict
@@ -71,7 +75,8 @@ type Holder struct {
 }
 
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
-// summary. Wait is what a pull request that waits for the queue cap waits on.
+// summary. Wait is what a pull request the queue cap makes wait waits on (WaitsForCap,
+// WaitsForLayer).
 type PullRequestVerdict struct {
 	Number  int
 	Kind    VerdictKind
@@ -81,10 +86,11 @@ type PullRequestVerdict struct {
 	Line    string
 }
 
-// CapWait is what a pull request that waits for the queue cap waits on: the queue's length and
-// its cap when it was judged, how many pull requests, ready or not, wait above it, and Below, the
-// number of a layer below it in its stack that is neither in the queue nor freed, which it cannot
-// enter before (0 where it waits for a place alone).
+// CapWait is what a pull request the queue cap makes wait waits on. One that waits for the cap
+// (WaitsForCap) carries the queue's length and its cap when it was judged, and how many pull
+// requests, ready or not, wait above it, and Below is 0. One that waits for a layer below it in
+// its stack (WaitsForLayer) carries Below alone: the number of that layer, neither in the queue
+// nor freed, which it cannot enter before.
 type CapWait struct{ Length, Cap, Above, Below int }
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
@@ -109,12 +115,13 @@ type Evaluation struct {
 }
 
 // Admission is one pull request of the admission list, at its head: Free where its head gets a
-// success, WaitsForCap where it waits for a place, NotJudged where the cap could not judge it or
-// its head's check is Not judged, and Held where its head's check is held by another pull request
-// at it; a pull request at a head kept as published (HeadVerdict.Kept) has none. Reason says why,
-// in the words of its line. Rank is its effective rank, each rank it counts at with its board
-// rank; Readiness is its readiness as its line says it; Since is when it became ready (zero where
-// no time is recorded). The pass's log carries all of it (admissionLog).
+// success, WaitsForCap where it waits for a place, WaitsForLayer where it waits for a layer below
+// it in its stack, NotJudged where the cap could not judge it or its head's check is Not judged,
+// and Held where its head's check is held by another pull request at it; a pull request at a head
+// kept as published (HeadVerdict.Kept) has none. Reason says why, in the words of its line. Rank
+// is its effective rank, each rank it counts at with its board rank; Readiness is its readiness
+// as its line says it; Since is when it became ready (zero where no time is recorded). The pass's
+// log carries all of it (admissionLog).
 type Admission struct {
 	Number          int
 	Head            string
@@ -449,8 +456,8 @@ func (w *window) needed() []conflicts.Question {
 	return needed
 }
 
-// judgement is one subject's own verdict before its head is judged, and, where it waits for the
-// queue cap, what it waits on.
+// judgement is one subject's own verdict before its head is judged, and, where the queue cap
+// makes it wait, for a place or for a layer below it, what it waits on.
 type judgement struct {
 	kind          VerdictKind
 	holders       []Holder
@@ -661,7 +668,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	for k, i := range h.members {
 		j := h.judged[k]
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread, Wait: j.wait}
-		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap {
+		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap || j.kind == WaitsForLayer {
 			verdict.Conclusion = "failure"
 		}
 	}

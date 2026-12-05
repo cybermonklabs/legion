@@ -179,9 +179,10 @@ func headKind(h headJudgement) VerdictKind {
 // would let it in the moment it turns ready while a ready one waits. Under a cap, a layer of a
 // stack is never freed while a layer below it (capCandidate.below) is neither queued nor freed in
 // the same pass: where that layer is freed, it was freed earlier in the pass and took its own
-// place; where it cannot be, the layer above waits for it, its wait naming that layer, and while
-// the line still runs it holds no place and stops no one. With a cap and the queue not read, the
-// queue's length is not known, and every head is Not judged, naming the queue.
+// place; where it cannot be, the layer above waits for that layer, not for the cap (WaitsForLayer),
+// even behind the head that found too few, and while the line still runs it holds no place and
+// stops no one. With a cap and the queue not read, the queue's length is not known, and every head
+// is Not judged, naming the queue.
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
@@ -335,9 +336,14 @@ func (w *window) blocked(candidates []capCandidate, freed map[int]bool) []int {
 	return blocked
 }
 
-// wait judges candidate c's head as waiting for the cap on wait, and adds its pull requests to
-// admissions with the reason their line gives.
+// wait judges candidate c's head as waiting on wait, and adds its pull requests to admissions with
+// the reason their line gives: for wait.Below, a layer below it that is neither queued nor freed,
+// where one is (WaitsForLayer, carrying that layer alone), else for the queue cap (WaitsForCap).
 func (w *window) wait(admissions []Admission, h headJudgement, c capCandidate, wait CapWait) []Admission {
+	if wait.Below != 0 {
+		w.judgeFree(h, judgement{kind: WaitsForLayer, wait: CapWait{Below: wait.Below}})
+		return w.admitted(admissions, h, c, WaitsForLayer, "waits for "+layerWaitText(wait.Below))
+	}
 	w.judgeFree(h, judgement{kind: WaitsForCap, wait: wait})
 	return w.admitted(admissions, h, c, WaitsForCap, "waits for the queue cap: "+capWaitText(wait))
 }

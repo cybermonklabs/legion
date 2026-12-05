@@ -124,7 +124,7 @@ func requireKind(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, kind m
 	}
 	wantConclusion := "success"
 	if slices.ContainsFunc(head.PullRequests, func(p mergewindow.PullRequestVerdict) bool {
-		return p.Kind == mergewindow.Held || p.Kind == mergewindow.NotJudged || p.Kind == mergewindow.WaitsForCap
+		return p.Kind == mergewindow.Held || p.Kind == mergewindow.NotJudged || p.Kind == mergewindow.WaitsForCap || p.Kind == mergewindow.WaitsForLayer
 	}) {
 		wantConclusion = "failure"
 	}

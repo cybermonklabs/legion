@@ -183,11 +183,12 @@ type passCost struct {
 }
 
 // admissionLog is the admission list as a pass's log line carries it, in its order: each pull
-// request's number, whether its head is freed, waits for the queue cap, is not judged or is held,
-// its effective rank with its board ranks, its readiness, when it became ready, and why, so the log
-// alone shows whether a higher-ranked ready pull request waited while another was freed.
+// request's number, whether its head is freed, waits (for the queue cap or for a layer below it in
+// its stack, as its reason says), is not judged or is held, its effective rank with its board
+// ranks, its readiness, when it became ready, and why, so the log alone shows whether a
+// higher-ranked ready pull request waited while another was freed.
 func admissionLog(admissions []Admission) []string {
-	words := map[VerdictKind]string{Free: "free", WaitsForCap: "waits", NotJudged: "not judged", Held: "held"}
+	words := map[VerdictKind]string{Free: "free", WaitsForCap: "waits", WaitsForLayer: "waits", NotJudged: "not judged", Held: "held"}
 	logged := make([]string, len(admissions))
 	for k, a := range admissions {
 		since := "unknown"
@@ -603,7 +604,8 @@ type change struct {
 }
 
 // capWait is whether c patches the numbers of a wait for the queue cap, which keeps its title as
-// the queue moves (headTitle).
+// the queue moves (headTitle). A wait for a layer below it (layerWaitPrefix) has no such numbers,
+// so a patch of it is any other patch.
 func (c change) capWait() bool {
 	return !c.create && strings.HasPrefix(c.verdict.Title, queueCapPrefix)
 }

@@ -10,11 +10,12 @@ import (
 
 // The copy of the merge-window check run: its titles, and each pull request's line of its
 // summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix,
-// queueCapPrefix).
+// queueCapPrefix, layerWaitPrefix).
 const (
 	heldPrefix      = "Held by "
 	notJudgedPrefix = "Not judged: "
 	queueCapPrefix  = "Waiting for the queue cap: "
+	layerWaitPrefix = "Waiting for #"
 	mergeGroupTitle = "Merge group: the queued pull requests land"
 )
 
@@ -25,10 +26,11 @@ const MaxSummaryBytes = 60_000
 const maxTitleBytes = 255
 
 // headTitle is the title for a head with no queued pull request: a hold names every holder;
-// else an unread fact names the first; else a wait for the queue cap names the first that waits
-// and either the layer below it it waits for or the cap, and nothing that moves as the queue does,
-// so a new queue length or count above is a patch of the summary, never a new run that wakes a
-// merger; else a pass names a pull request, preferring a top one.
+// else an unread fact names the first; else the first pull request that waits gives the title,
+// naming the layer below it in its stack where it waits for that layer, and itself and the cap
+// where it waits for the queue cap; else a pass names a pull request, preferring a top one. No
+// wait's title names anything that moves as the queue does, so a new queue length or count above
+// is a patch of the summary, never a new run that wakes a merger.
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {
@@ -52,10 +54,10 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		}
 	}
 	for _, v := range verdicts {
-		switch {
-		case v.Kind == WaitsForCap && v.Wait.Below != 0:
-			return fmt.Sprintf("%s#%d waits for #%d, a layer below it", queueCapPrefix, v.Number, v.Wait.Below)
-		case v.Kind == WaitsForCap:
+		switch v.Kind {
+		case WaitsForLayer:
+			return fmt.Sprintf("%s%d, a layer below it, to enter first", layerWaitPrefix, v.Wait.Below)
+		case WaitsForCap:
 			return fmt.Sprintf("%s#%d waits for a place in a queue capped at %d", queueCapPrefix, v.Number, v.Wait.Cap)
 		}
 	}
@@ -129,14 +131,17 @@ func aboveText(n int) string {
 }
 
 // capWaitText is what a pull request that waits for the queue cap waits on, as its line says it:
-// a layer below it that is neither queued nor freed, where one is, then the queue's length, its
-// cap and how many pull requests wait above it.
+// the queue's length, its cap and how many pull requests wait above it.
 func capWaitText(w CapWait) string {
-	numbers := fmt.Sprintf("the queue holds %s and its cap is %d, and %s above it", entriesText(w.Length), w.Cap, aboveText(w.Above))
-	if w.Below == 0 {
-		return numbers
-	}
-	return fmt.Sprintf("#%d, a layer below it in its stack, is neither in the merge queue nor freed, and it cannot enter before that layer; %s", w.Below, numbers)
+	return fmt.Sprintf("the queue holds %s and its cap is %d, and %s above it", entriesText(w.Length), w.Cap, aboveText(w.Above))
+}
+
+// layerWaitText is what a pull request that waits for below, a layer below it in its stack, waits
+// for, as its line and its admission say it after "waits for ": that layer, and that it cannot
+// enter the merge queue before that layer. It names no queue length, cap or count above: the wait
+// is not for the cap, and a line with no number that moves is never patched as the queue moves.
+func layerWaitText(below int) string {
+	return fmt.Sprintf("#%d, a layer below it, to enter first: that layer of its stack is neither in the merge queue nor freed, and it cannot enter the merge queue before that layer", below)
 }
 
 // summary is the lines of a head's pull requests, one each, within MaxSummaryBytes: the lines
@@ -260,6 +265,8 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, strings.Join(v.Unread, "; "), shared)
 	case WaitsForCap:
 		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), shared)
+	case WaitsForLayer:
+		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.Wait.Below), shared)
 	}
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + shared
 }

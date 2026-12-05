@@ -446,12 +446,12 @@ func TestQueueCapKeepsThePlaceOfAPullRequestOnItsWayIntoTheQueue(t *testing.T) {
 }
 
 // requireKept fails the test unless the head of #n is kept as it was published, nothing posted
-// there, and #n is neither freed nor given a wait for the cap: no admission names it.
+// there, and #n is neither freed nor given a wait by the cap: no admission names it.
 func requireKept(t *testing.T, e mergewindow.Evaluation, n int) {
 	t.Helper()
 	v, p := verdictOf(t, e.Heads, n)
-	if !v.Kept || p.Kind == mergewindow.WaitsForCap {
-		t.Fatalf("#%d's head = %+v, #%d %+v; want the head kept as published and no wait for the cap", n, v, n, p)
+	if !v.Kept || p.Kind == mergewindow.WaitsForCap || p.Kind == mergewindow.WaitsForLayer {
+		t.Fatalf("#%d's head = %+v, #%d %+v; want the head kept as published and no wait for the cap or a layer", n, v, n, p)
 	}
 	if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == n }) {
 		t.Fatalf("admissions %+v name #%d, which the cap does not judge while its move waits for a read", e.Admissions, n)
@@ -568,19 +568,27 @@ func TestQueueCapChargesAPullRequestAtAMovingHeadByItsOwnVerdict(t *testing.T) {
 }
 
 // requireBelow fails the test unless #n waits for #below, a layer under it that is neither queued
-// nor freed: its title names the wait and that layer, stable as the queue moves, and its line
-// names the layer too.
+// nor freed, and not for the cap: its title names that layer alone, stable as the queue moves, and
+// its line names the layer and that #n cannot enter the queue before it, and names no queue
+// length, cap or count above, so it never moves as the queue does.
 func requireBelow(t *testing.T, verdicts []mergewindow.HeadVerdict, n, below int) {
 	t.Helper()
-	requireKind(t, verdicts, n, mergewindow.WaitsForCap, fmt.Sprintf("Waiting for the queue cap: #%d waits for #%d, a layer below it", n, below))
-	requireLine(t, verdicts, n, fmt.Sprintf("#%d, a layer below it in its stack, is neither in the merge queue nor freed", below))
+	requireKind(t, verdicts, n, mergewindow.WaitsForLayer, fmt.Sprintf("Waiting for #%d, a layer below it, to enter first", below))
+	requireLine(t, verdicts, n, fmt.Sprintf("waits for #%d, a layer below it, to enter first", below), "cannot enter the merge queue before that layer")
+	_, v := verdictOf(t, verdicts, n)
+	for _, word := range []string{"queue holds", "cap"} {
+		if strings.Contains(v.Line, word) {
+			t.Fatalf("#%d's line %q says %q: a wait for a layer below it names nothing of the queue cap", n, v.Line, word)
+		}
+	}
 }
 
 // A layer of a stack enters the queue only after every layer below it, so the cap never frees an
 // upper layer while a lower layer of its landing run is neither queued nor freed in the same pass.
-// Where the lower layer cannot be freed at all, here one with no approval, the upper layer waits,
-// holds no place and stops no one: the place goes to the next pull request. A repository with no
-// cap judges the upper layer as before.
+// Where the lower layer cannot be freed at all, here one with no approval, the upper layer waits
+// for that layer, not for the cap, holds no place and stops no one: the place goes to the next
+// pull request, and the upper layer's admission names the layer and no queue cap. A repository
+// with no cap judges the upper layer as before.
 func TestQueueCapNeverFreesAnUpperLayerWhoseLowerLayerCannotEnter(t *testing.T) {
 	t.Parallel()
 	lower := pull(30, issueRank(2, "ACME", "M"), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
@@ -590,6 +598,10 @@ func TestQueueCapNeverFreesAnUpperLayerWhoseLowerLayerCannotEnter(t *testing.T) 
 		e := evaluate(capped(limit, inQueue(1, 2), append(queuedPulls(1, 2), lower, upper, other)...))
 		requireBelow(t, e.Heads, 31, 30)
 		requireKind(t, e.Heads, 40, mergewindow.Free, freeTitle(40))
+		if k := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 31 }); k < 0 || e.Admissions[k].Kind != mergewindow.WaitsForLayer ||
+			!strings.HasPrefix(e.Admissions[k].Reason, "waits for #30, a layer below it, to enter first") || strings.Contains(e.Admissions[k].Reason, "queue cap") {
+			t.Fatalf("at a cap of %d, admissions %+v; want #31 waiting for #30, its reason starting \"waits for #30, a layer below it, to enter first\" and naming no queue cap", limit, e.Admissions)
+		}
 	}
 	requireKind(t, evaluate(capped(0, inQueue(1, 2), append(queuedPulls(1, 2), lower, upper, other)...)).Heads, 31, mergewindow.Free, freeTitle(31))
 }
