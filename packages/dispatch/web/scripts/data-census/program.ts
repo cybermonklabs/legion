@@ -396,9 +396,7 @@ function censusCompiler(options: ts.CompilerOptions): {
   readonly host: ts.CompilerHost;
 } {
   const compilerOptions: ts.CompilerOptions = {
-    ...Object.fromEntries(
-      Object.entries(options).filter(([name]) => !isBuildOutputOption(name))
-    ),
+    ...Object.fromEntries(Object.entries(options).filter(([name]) => !isBuildOutputOption(name))),
     declaration: false,
     noEmit: true,
     skipDefaultLibCheck: true,

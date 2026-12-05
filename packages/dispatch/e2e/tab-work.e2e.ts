@@ -32,6 +32,9 @@
  * more, and goes on with the call and with every other tab; where every tab answers, the bound's
  * passing is the run's own failure, and the row throws naming the call. `judgeLost`
  * (`e2e/tab-work/bounds.ts`) judges each loss.
+ *
+ * @stack real the server's own answers before and after each window, its event feed, the test
+ * hook that publishes an event of each type, and its sockets, which no recording can give
  */
 
 import { createHash, randomUUID } from "node:crypto";
