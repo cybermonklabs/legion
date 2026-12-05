@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 import { DocumentPageReads } from "../document/DocumentPageReads";
 import { IssuePageReads } from "../issue/IssuePageReads";
 import { useIssuePageChoice } from "../issue-page/choice";
+import { OutlinePageReads } from "../issue-page/OutlinePageReads";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 
 /**
@@ -19,9 +20,10 @@ import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-r
  * own rules from what the cache holds, under the keys and through the hooks they read them by,
  * so the page finds each answered or still out and sends none of its own. The address is read by
  * the router's own parses (`features/refs/page-routes.ts`), as `app.tsx` and the issue page draw
- * it: an issue's address is today's issue page for a reader who did not choose the new one
- * (`IssuePageReads`), and nothing but its not-found page at an address of the new page alone
- * (`unknownToShell`); a project's document address is the document page (`DocumentPageReads`).
+ * it: an issue's address is the new issue page for a reader who chose it (`OutlinePageReads`),
+ * and today's issue page for every other reader (`IssuePageReads`), whose page draws nothing but
+ * its not-found page at an address of the new page alone (`unknownToShell`); a project's document
+ * address is the document page (`DocumentPageReads`).
  * Every other address reads nothing here. It draws nothing.
  */
 export function PageReads(): ReactNode {
@@ -29,9 +31,8 @@ export function PageReads(): ReactNode {
   const [choice] = useIssuePageChoice();
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
-    return choice === "outline" || unknownToShell(pathname) ? null : (
-      <IssuePageReads route={issue} />
-    );
+    if (choice === "outline") return <OutlinePageReads route={issue} />;
+    return unknownToShell(pathname) ? null : <IssuePageReads route={issue} />;
   }
   const project = parseProjectPath(pathname, search);
   return project?.kind === "document" ? <DocumentPageReads route={project} /> : null;

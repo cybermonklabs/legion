@@ -43,7 +43,7 @@ import { expectTimeout } from "./expect-timeout";
 import { isLanding } from "./landing";
 import { type Landing, landingsOf, openLanding, PAGES, seedWorld } from "./landing-reads-seed";
 import { type Read, recordReads, stamp, waterfall, wavesOf } from "./landing-waves";
-import { type Browser, type BrowserContext, expect, type Request, test } from "./test";
+import { type Browser, type BrowserContext, expect, type Request, type Route, test } from "./test";
 
 /** How long the network must stay quiet - no request in flight but what the load holds, and none
  *  started - before the held load lets its chunks go, and before the free load stops recording.
@@ -110,22 +110,40 @@ function isWrite(request: Request): boolean {
   return request.method() !== "GET" && isServerPath(new URL(request.url()).pathname);
 }
 
+/** The writes a load holds (`holdWrites`): each by method and path, and the end of the hold. */
+interface HeldWrites {
+  /** Each write the page made, by method and path, in the order it made them. */
+  readonly writes: readonly string[];
+  /** Ends the hold: aborts every write still held and every write made after, so none reaches
+   *  the server once the load's routes go. */
+  readonly abort: () => Promise<void>;
+}
+
 /**
- * Holds every write `context`'s page makes from now on, until the context closes, so none reaches
- * the server; returns the writes it holds, by method and path.
+ * Holds every write `context`'s page makes from now on, so none reaches the server: each stays
+ * stalled while the load runs, and `abort` ends every one of them before the load takes its routes
+ * down.
  *
  * A cold landing writes nothing to draw, but a page left on the screen does: a thread's read mark
  * once its newest reply has been on the screen for a second (`useMarkThreadRead`, `DWELL_MS` in
  * `web/src/features/shell/useDwell.ts`), and an issue's once its outline's end has. Each load here
  * stays on the screen past that second - the held load for `QUIET_MS` before its chunks go, the
  * free load for as long after its content shows - so a write let through could change what the
- * next load of the same reader opens, and its answer starts reads (`invalidateQueries`) that no
- * landing makes: a read again of the reader's threads, which the landing carried, would stand as
- * waste. Held, every load opens the world the seed left, and a landing's two loads are compared
- * over the same reads. A held write is left unhandled, which stalls it until the context closes.
+ * next load of the same reader opens: the held load would open a thread already read, which reads
+ * no unread set, and an issue read through a later event, whose unread boundary is another read.
+ * Its answer would also start reads (`invalidateQueries`) that no landing makes: a read again of
+ * the reader's threads, which the landing carried, would stand as waste. Held, every load opens
+ * the world the seed left, and a landing's two loads are compared over the same reads.
+ *
+ * A held write is left stalled rather than refused while the load runs, since the page reads a
+ * refusal and could read again on it. Stalled, it would go on to the server once the load's routes
+ * are taken down, so `abort` refuses each before that, and every write made after it at once,
+ * when the page's reads are no longer recorded.
  */
-async function holdWrites(context: BrowserContext): Promise<readonly string[]> {
-  const held: string[] = [];
+async function holdWrites(context: BrowserContext): Promise<HeldWrites> {
+  const writes: string[] = [];
+  const stalled: Route[] = [];
+  let ended = false;
   await context.route(
     (url) => isServerPath(url.pathname),
     async (route) => {
@@ -134,11 +152,25 @@ async function holdWrites(context: BrowserContext): Promise<readonly string[]> {
         await route.continue();
         return;
       }
+      // A write made once the hold has ended, while the load takes its routes down, is refused
+      // at once: stalled, it would go on to the server with them.
+      if (ended) {
+        await route.abort().catch(() => undefined);
+        return;
+      }
       const { pathname, search } = new URL(request.url());
-      held.push(`${request.method()} ${pathname}${search}`);
+      writes.push(`${request.method()} ${pathname}${search}`);
+      stalled.push(route);
     }
   );
-  return held;
+  return {
+    abort: async () => {
+      ended = true;
+      // A route the page's own close already ended has nothing left to abort.
+      await Promise.all(stalled.map((route) => route.abort().catch(() => undefined)));
+    },
+    writes,
+  };
 }
 
 /** The quiet of a load's network, as `watchQuiet` reads it. */
@@ -214,8 +246,9 @@ interface FreeLoad {
 /** Loads `landing` with every chunk free and records what it sends. */
 async function freeLoad(browser: Browser, landing: Landing): Promise<FreeLoad> {
   const { context, tab } = await openLanding(browser, landing, { withHold: false });
+  let held: HeldWrites | undefined;
   try {
-    const writes = await holdWrites(context);
+    held = await holdWrites(context);
     const network = watchQuiet(context, isWrite);
     const from = performance.now();
     const reads = recordReads(tab, from);
@@ -228,8 +261,9 @@ async function freeLoad(browser: Browser, landing: Landing): Promise<FreeLoad> {
     // quiet, when each has its answer, as the landing row groups its reads after theirs; an answer
     // that came after the close comes after every read of the window started, so it cuts no wave.
     const waves = wavesOf(reads.filter((read) => read.startedAt <= until)).slice(0, 2);
-    return { quiet, sent: [...reads], waves, writes: [...writes] };
+    return { quiet, sent: [...reads], waves, writes: [...held.writes] };
   } finally {
+    await held?.abort();
     await context.unrouteAll({ behavior: "ignoreErrors" });
     await context.close();
   }
@@ -256,8 +290,9 @@ interface HeldLoad {
  *  answered, and records what it sends before it lets them go. */
 async function heldLoad(browser: Browser, landing: Landing, entry: Entry): Promise<HeldLoad> {
   const { context, tab } = await openLanding(browser, landing, { withHold: false });
+  let holding: HeldWrites | undefined;
   try {
-    const writes = await holdWrites(context);
+    holding = await holdWrites(context);
     const release = Promise.withResolvers<void>();
     const chunks: string[] = [];
     await context.route(
@@ -294,8 +329,9 @@ async function heldLoad(browser: Browser, landing: Landing, entry: Entry): Promi
       landing.content(tab),
       `${neverDrew(landing)} once its held chunks were let go`
     ).toBeVisible();
-    return { chunks: held, landedAt, quiet, releasedAt, sent, writes: [...writes] };
+    return { chunks: held, landedAt, quiet, releasedAt, sent, writes: [...holding.writes] };
   } finally {
+    await holding?.abort();
     await context.unrouteAll({ behavior: "ignoreErrors" });
     await context.close();
   }

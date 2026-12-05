@@ -79,12 +79,12 @@ import { type DwellRef, useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
-import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 import { Avatar } from "./Avatar";
 import { type ReplyTarget, replyParentOf } from "./composer-model";
 import {
+  askTurnThread,
   buildConversations,
   type CommentDeliveryAttempt,
   type Conversation,
@@ -120,6 +120,7 @@ import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { CarriedBlockIds } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
+import { useMessageThreadRead } from "./thread-mark";
 import { useFollowLatest } from "./use-follow-latest";
 import { useAgents } from "./useAgents";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
@@ -334,15 +335,11 @@ function Thread({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  // The shared thread read mark: the thread is read once its newest reply has been on screen.
-  // It watches that reply's own element, so a thread taller than the screen still clears.
+  // The shared thread read mark (`useMessageThreadRead`): the thread is read once its newest
+  // reply has been on screen. It watches that reply's own element, so a thread taller than the
+  // screen still clears.
   const newest = root.replies.at(-1);
-  const markRef = useMarkThreadRead({
-    enabled: true,
-    newestShownAt: newest?.created_at,
-    owner: { issue: issueKey },
-    threadId: root.root.id,
-  }).ref;
+  const markRef = useMessageThreadRead(issueKey, root).ref;
   // A thread in the Conversation folds nothing: the reader's order alone places its replies
   // (`features/threads/thread-layout.ts`).
   const [threadOrder] = useThreadOrder();
@@ -1632,7 +1629,7 @@ export function ConversationTab({
                   <AskCard
                     ask={item.ask}
                     currentReplyId={currentReplyId}
-                    initialThread={{ ask: item.ask, ...item.ask.thread }}
+                    initialThread={askTurnThread(item.ask)}
                     initialThreadUpdatedAt={asks.dataUpdatedAt}
                     markRead
                     thread="collapsed"
