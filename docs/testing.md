@@ -277,6 +277,13 @@ itself, whose tests import its sources by relative path.
   default (`requireStartedAtDefault` in the same file). A skip there would leave `go test` green
   with nothing proved, since CI runs it without `-v`.
 
+- A Go test of `packages/daemon` that reads the kernel's list of locks, `/proc/locks`, to see a process wait on a flock calls `testkernel.RequireFlockList(t)` right after its `t.Parallel()`, before it provisions anything or starts a child (`TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses` in `packages/daemon/internal/daemon`), and reads the list with `testwait.WaitsOnAFlock`.
+  gVisor, the pod's kernel and the build cluster's `build` class, has no such file, so the probe skips the test there and fails it under `GITHUB_ACTIONS`, whose runners have it; a build Job runs it on a class with no gVisor.
+  A wait that tries a lock at each tick (`workspace.CloneLocker.LockContext`, and the wait for the lock of a task's working copy, `workspace.lockTaskCopy`) never waits in the kernel, so `/proc/locks` never lists it.
+  The line a waiter logs before such a wait shows only that it found the lock held, not that it waited.
+  A test of such a wait proves the wait by what the waiter does not do while the lock is held: in `TestTwoProvisionsOfOneCloneTakeTurns` (`packages/daemon/internal/workspace`), the waiter runs no git and no jj while another process holds the clone's lock, and wrappers of git and jj log each run.
+  `TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpNoOther`, beside it, proves the wait for the lock of a task's working copy the same way, and first proves that the other process holds the lock jj takes: a `jj status` in that working copy has not ended within its bound.
+
 - Start a container with `docker run --rm` and register its removal the moment `docker run` returns,
   not once the whole start has succeeded: a start that throws half-way has already made the
   container. Remove it with `docker rm -f
@@ -769,10 +776,10 @@ another tag included, since it runs in some lane), calls `t.Parallel()` as its f
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
-  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api` and
-  `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, the agent-secrets helper's
-  `internal/cipher/helper`, and the 20 smaller packages of "A test in Dispatch's smaller packages
-  runs beside the others" below, with `internal/dispatch/refs`;
+  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api`, `cmd/cipherd`
+  and `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
+  agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "A test in
+  Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -901,6 +908,10 @@ and runs beside the others. It makes the pending request (`pendingJudgeable`) be
 fake stands nearly an hour ahead of the wall clock. `landedWait` takes only its length from the
 machine's `Clock`, half of what is left of the run, and the server's `lock_timeout` ends its wait,
 so moving the fake ends nothing.
+
+`internal/cipher/natscallout` holds to the same rule with no `TestMain`, so go test runs 4 of its
+tests at once on CI's runner (its default `-parallel`, `GOMAXPROCS`); its tests that write a
+package variable, or hold a wall-clock bound, stay serial and say which.
 
 ## A test in `packages/daemon/internal/workspace` keeps its runner's state local
 
