@@ -492,7 +492,8 @@ func startedFrom(lines string) (tasks []string, joined bool) {
 // d's first step names a and c, in the order d's block names them, and the joined work of the two;
 // e's and c's first steps each name their one need, and that task's work alone. The sentence
 // stands right after the task's steps. d's second step names no task, nor does the first step of a
-// or of b, which need nothing. The step of a plan of one task is told what it was told before.
+// or of b, which need nothing. The first step of a plan of one task names no task either: its
+// lines are its task, its step and its steps, with Legion's retro and merge, and nothing after.
 //
 // The fault it catches is the agent of a first step told nothing of the tasks whose work its task
 // starts from, which then reads its working copy as the issue's work alone (its control:
@@ -533,7 +534,8 @@ func TestTheFirstStepOfATaskWithNeedsNamesThem(t *testing.T) {
 // Only the task that merges is told that Legion's retro and merge follow its steps. Of the plan of
 // exampleTextPlan, e, the one task no task needs, is told them at its step, at its retro
 // and at its merge; each other task is done when its last step passes, and its steps line ends with
-// that step, at each of its steps. The one task of a plan of one merges, and is told them as before.
+// that step, at each of its steps. The one task of a plan of one merges, and its steps line ends
+// with Legion's retro and merge at each of its steps.
 //
 // The fault it catches is the agent of a task that does not merge told that a retro and a merge
 // follow its last step, which then waits for a merge that never comes or reads its last step as

@@ -52,7 +52,8 @@ const joinWaitOutbox = `select kind || ' ' || coalesce(payload->>'kind', coalesc
 //
 // The fault it catches is a way back that keeps its version row, which leaves the roll forward
 // nothing to add the columns with (its control: the way back without the delete of the version row,
-// under which the columns are not there after the roll forward and the assertion of them fails).
+// under which the assertion of the version rows after the way back fails, timesRecorded answering 1,
+// before the roll forward runs).
 func TestMigrationJoinWaitLeavesEveryTaskWithNoJoinAndItsWayBackDropsTheColumns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

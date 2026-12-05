@@ -85,9 +85,10 @@ func claimRuleReads(t *testing.T, issue record.Issue, stored *record.StoredPlan,
 // came last: a's implementer runs on the implementer's own claim, b's implementer-2 and c's impl-x
 // on their names' claims, c's retro on impl-x's, the step of its last implementation, b's
 // acceptance on the issue's own architect's and c's tester, which the plan's write gave no name, on
-// the tester's own. Where claims do not go by task, task c alone, every answer stays: c's impl-x
-// step runs on the implementer's own claim (stepToken), its worker is the claim the implementer's
-// row names (taskStepWorker, record.StepWorkerClaim), and the place keeps its role's name.
+// the tester's own. Where claims do not go by task, task c alone, no answer is the claim of the
+// step's agent: c's impl-x step runs on the implementer's own claim (stepToken), its worker is the
+// claim the implementer's row names (taskStepWorker, record.StepWorkerClaim), and the place keeps
+// its role's name.
 //
 // The fault it catches is record.StepToken giving an agent whose name is not its step's role its
 // role's own claim where claims go by task, while taskWorker gives it its name's (its control:
@@ -152,7 +153,8 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 			"agentOf":                agentClaim(t, issue.Key, "implementer"),
 		} {
 			if reads[reader] != want {
-				t.Errorf("%s of c's impl-x step on a plan of one task = %s, want %s, as before", reader, reads[reader], want)
+				t.Errorf("%s of c's impl-x step on a plan of one task = %s, want %s: where claims do not go by task, the step runs on its role's claim and its worker is the claim its role's row names",
+					reader, reads[reader], want)
 			}
 		}
 	})

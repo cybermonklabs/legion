@@ -110,8 +110,8 @@ func roleBlock(id, role, text string, needs ...string) plan.Task {
 // (Engine.moveTask, record.Store.WaitForJoin) where its branch is not the issue's own or it needs
 // other tasks, and the start queues the task's task_branch row and keeps the wait, so nothing of
 // the step starts until the end of the join (intake.TaskJoined) starts it. A task that holds the
-// issue's own branch and needs none queues no row, and its step starts at once, as an issue of one
-// task starts today.
+// issue's own branch and needs none queues no row, and its step starts at once, as the one task of
+// a plan of one does (TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch).
 //
 // The fault it catches is a first step whose entry is raised before the join of its needs ended
 // (its control: Engine.moveTask without its write of the wait for a join, so d's step starts at once
