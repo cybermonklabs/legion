@@ -58,12 +58,20 @@ export async function openSpecAndAwaitHeadingIds(
   return after;
 }
 
+/** The accessible name of the control that opens the page's Version list: the list's name, then
+ *  what the control shows (`MultiSelect.tsx`'s single pick). `backlink-count-pages.e2e.ts`'s
+ *  watch of a named version presses the same control in the page. */
+export const VERSIONS_TRIGGER = /^Version(?: |$)/;
+
+/** The accessible name of the page's Version list (`MultiSelect.tsx`'s `<label> options`). */
+export const VERSIONS_LIST = "Version options";
+
 /** Opens the page's Version list - the issue Spec tab's, or a document page's header's - and
  *  answers the list, which its text box narrows: its options are the document's versions and
  *  its current text. */
 export async function openVersions(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: /^Version(?: |$)/ }).click();
-  return page.getByRole("listbox", { name: "Version options" });
+  await page.getByRole("button", { name: VERSIONS_TRIGGER }).click();
+  return page.getByRole("listbox", { name: VERSIONS_LIST });
 }
 
 /** Picks `version` of the document from the page's Version list, or its current text for null,

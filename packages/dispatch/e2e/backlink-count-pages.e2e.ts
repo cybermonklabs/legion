@@ -58,7 +58,29 @@ import {
   type TestInfo,
   test,
 } from "./corpus-test";
-import { blockId, connectedDot, documentEditor, openVersions, typeAtEnd } from "./editor";
+import {
+  byCss,
+  byRole,
+  byTestId,
+  cssString,
+  type DrawnStamps,
+  type DrawnTarget,
+  type DrawnWhen,
+  toBeHidden,
+  toBeVisible,
+  toContainText,
+  toHaveCount,
+  toHaveValue,
+  watchDrawn,
+} from "./drawn-watch";
+import {
+  blockId,
+  connectedDot,
+  documentEditor,
+  typeAtEnd,
+  VERSIONS_LIST,
+  VERSIONS_TRIGGER,
+} from "./editor";
 import {
   awaitEventFeedFlush,
   awaitPreparationQuiet,
@@ -87,6 +109,8 @@ import {
   openedRecord,
   recordBox,
   SEND,
+  SELECTORS as THREAD_SELECTORS,
+  THREADS,
   threadsList,
 } from "./issue-page-threads";
 import { type LiveSockets, watchLiveSockets } from "./live-socket-watch";
@@ -896,8 +920,10 @@ test("the load's layout shift is at most 0.1 @corpus @phone", async ({
 // its counted relations (its children, the issues that wait on it, its documents). A run makes
 // what its act needs afresh, through `e2e/api.ts` or through the page where the API has no such
 // write, loads the page, and waits for it to draw what the act starts from; only the act's last
-// input - the click, key or paste that saves - to the drawn saved result is timed, here, or in the
-// page's own clock for an act whose result needs reads the page does not hold (`PageClock`). The
+// input - the click, key or paste that saves - to the drawn saved result is timed, by the page's
+// own clock for every act on both pages: a watch in the page stamps the input event and the frame
+// that draws the result (`drawn-watch.ts`, `PreparedAct.drawnWhen`). An act whose result needs
+// reads the page does not hold is held to three limits read in that clock too (`PageClock`). The
 // issues a run makes for itself are in the corpus's first project, whose next key is past the
 // seed's.
 
@@ -950,9 +976,9 @@ const READ_LIMITS = {
   sign_ms: "from the click to the page showing it took the act",
 } as const;
 
-/** What an act's page clock reads: its three limits (`READ_LIMITS`), and `total_ms`, from the
- *  click to the drawn result, which is the act's time on both servers. */
-type PageClockKey = keyof typeof READ_LIMITS | "total_ms";
+/** What an act's page clock reads: its three limits (`READ_LIMITS`). The act's own time is the
+ *  drawn watch's, as every act's is (`PreparedAct.drawnWhen`). */
+type PageClockKey = keyof typeof READ_LIMITS;
 
 /** What an act's page clock read, in ms of the page's `performance.now()`. */
 interface PageClockTimes {
@@ -962,7 +988,7 @@ interface PageClockTimes {
   readonly missing: Readonly<Partial<Record<PageClockKey, string>>>;
 }
 
-/** Times an act in the page's own clock, so its limits and its total are read from one clock. */
+/** Reads an act's three limits (`READ_LIMITS`) in the page's own clock, the drawn watch's. */
 interface PageClock {
   /** Starts the page's recorder, untimed, just before the save. */
   readonly install: () => Promise<void>;
@@ -985,10 +1011,15 @@ interface PreparedAct {
   readonly ready?: () => Promise<void>;
   /** The act's last input. */
   readonly save: () => Promise<void>;
-  /** Resolves once the page draws the saved result the row names. */
+  /** The act's own locator expects of the saved result the row names, run once the watch of
+   *  `drawnWhen` has seen it drawn, so they resolve at once and time nothing. */
   readonly drawn: () => Promise<void>;
-  /** Where the act's result needs reads the page does not hold, the page's own clock, which
-   *  times the act in place of the save to the drawn result here and holds it to `READ_LIMITS`. */
+  /** The saved result the row names, as the condition the page's own watch evaluates
+   *  (`drawn-watch.ts`): the condition `drawn` expects, every part of it. The act's time runs
+   *  from its input event to the frame that draws the result, both on the page's clock. */
+  readonly drawnWhen: DrawnWhen;
+  /** Where the act's result needs reads the page does not hold, the page's recorder of the three
+   *  limits it is held to (`READ_LIMITS`), on the same clock as the watch. */
   readonly pageClock?: PageClock;
   /** What the act moves on the large issue. */
   readonly moves: ArmMoves;
@@ -1064,6 +1095,36 @@ function conversationTurn(page: Page, words: string): Locator {
     .getByRole("list", { name: "Conversation turns" })
     .locator(":scope > li")
     .filter({ hasText: words });
+}
+
+// The new page's parts as the drawn watch reads them, each as the e2e helper named beside it
+// reads it with a locator.
+
+/** The new page's root (`issue-page-g.ts`'s `issuePage`). */
+const NEW_PAGE = byCss("[data-issue-page]");
+/** Its header (`issue-page-p.ts`'s `issueHeader`). */
+const NEW_HEADER = byCss("header[data-issue-header]", { within: NEW_PAGE });
+/** Its outline (`issue-page-g.ts`'s `tree`). */
+const OUTLINE = byRole("tree", { has: CONTROL_LABELS.tree }, { within: NEW_PAGE });
+/** The record opened in its Threads view (`issue-page-threads.ts`'s `openedRecord`). */
+const OPENED_RECORD = byCss(THREAD_SELECTORS.record, {
+  within: byRole("region", { exact: THREADS }, { within: NEW_PAGE }),
+});
+
+/** A row of the outline, by its node's id (`issue-page-g.ts`'s `nodeRow`). */
+function nodeRowTarget(id: string): DrawnTarget {
+  return byCss("[data-node-row]", {
+    holding: byCss(`:scope[data-node-id=${cssString(id)}]`),
+    within: NEW_PAGE,
+  });
+}
+
+/** A row of Details, by its label's words (`issue-page-h.ts`'s `detailsRow`). */
+function detailsRowTarget(label: string): DrawnTarget {
+  return byCss("[data-margin-section] > div > div", {
+    holding: byCss("*", { text: { exact: label } }),
+    within: byTestId("issue-margin"),
+  });
 }
 
 /** Shuts today's review panel where it is open over the page at 390 px, as
@@ -1222,17 +1283,21 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         pageKind === "today"
           ? {
               box: issueDetailsRow(page, "parent").getByLabel("Parent", { exact: true }),
+              drawnScope: byTestId("issue-details-parent", { within: byTestId("issue-header") }),
               open: "None, set parent issue",
               save: "Save parent",
               scope: issueDetailsRow(page, "parent"),
+              where: "the header Details' Parent row",
             }
           : {
               box: detailsRow(page, PROPERTY_LABELS.parent).getByLabel(PROPERTY_LABELS.parent, {
                 exact: true,
               }),
+              drawnScope: detailsRowTarget(PROPERTY_LABELS.parent),
               open: CONTROL_LABELS.set_parent,
               save: CONTROL_LABELS.save_parent,
               scope: detailsRow(page, PROPERTY_LABELS.parent),
+              where: "Details' Parent row",
             };
       if (pageKind === "today") await openIssueDetails(page);
       else await openDetails(page);
@@ -1241,6 +1306,12 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       return {
         drawn: () =>
           expect(row.scope.getByRole("link", { exact: true, name: PRIMARY_ISSUE })).toBeVisible(),
+        drawnWhen: {
+          name: `the parent's link ${PRIMARY_ISSUE} shown in ${row.where}`,
+          parts: [
+            toBeVisible(byRole("link", { exact: PRIMARY_ISSUE }, { within: row.drawnScope })),
+          ],
+        },
         moves: { alone: true, arms: { children: 1 } },
         save: () => row.scope.getByRole("button", { exact: true, name: row.save }).click(),
         setup: NOTHING,
@@ -1261,6 +1332,18 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       return {
         drawn: () =>
           expect(row.getByRole("link", { exact: true, name: PRIMARY_ISSUE })).toBeVisible(),
+        drawnWhen: {
+          name: `the blocker's link ${PRIMARY_ISSUE} shown in Details' Blocked by row`,
+          parts: [
+            toBeVisible(
+              byRole(
+                "link",
+                { exact: PRIMARY_ISSUE },
+                { within: detailsRowTarget(PROPERTY_LABELS.blocked_by) }
+              )
+            ),
+          ],
+        },
         moves: { alone: true, arms: { blocked_issues: 1 } },
         save: () =>
           row.getByRole("button", { exact: true, name: CONTROL_LABELS.save_blocked_by }).click(),
@@ -1306,6 +1389,17 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         ).toBeVisible();
         return {
           drawn: () => expect(conversationTurn(page, said)).toBeVisible(),
+          drawnWhen: {
+            name: `the comment's turn "${said}" shown in the Conversation`,
+            parts: [
+              toBeVisible(
+                byCss(":scope > li", {
+                  text: { has: said },
+                  within: byRole("list", { has: "Conversation turns" }),
+                })
+              ),
+            ],
+          },
           moves: COMMENT_CITATION,
           save: () => composer.getByRole("button", { exact: true, name: "Send" }).click(),
           setup: NOTHING,
@@ -1316,6 +1410,14 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await field.fill(`${said} ${CITATION}.`);
       return {
         drawn: () => expect(nodeRows(page).filter({ hasText: said }).first()).toBeVisible(),
+        drawnWhen: {
+          name: `the comment's row "${said}" shown in the outline`,
+          parts: [
+            toBeVisible(
+              byCss("[data-node-row]", { first: true, text: { has: said }, within: NEW_PAGE })
+            ),
+          ],
+        },
         moves: COMMENT_CITATION,
         save: () => field.press("Enter"),
         setup: NOTHING,
@@ -1337,6 +1439,7 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await loadIssue(page, pageKind, host.key);
       if (pageKind === "today") {
         const card = page.locator(`[data-turn="comment:${comment.id}"]`);
+        const cardTarget = byCss(`[data-turn=${cssString(`comment:${comment.id}`)}]`);
         await card.getByRole("button", { name: "Expand thread" }).click();
         await card.getByRole("button", { exact: true, name: "Edit" }).click();
         const field = card.getByRole("textbox", { name: "Edit comment" });
@@ -1347,6 +1450,13 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
           drawn: async () => {
             await expect(field).toHaveCount(0);
             await expect(card.filter({ hasText: `${said} now cites` }).first()).toBeVisible();
+          },
+          drawnWhen: {
+            name: `the comment's card closed its edit box and shows "${said} now cites"`,
+            parts: [
+              toHaveCount(byRole("textbox", { has: "Edit comment" }, { within: cardTarget }), 0),
+              toBeVisible({ ...cardTarget, first: true, text: { has: `${said} now cites` } }),
+            ],
           },
           moves: COMMENT_CITATION,
           save: () => card.getByRole("button", { exact: true, name: "Save" }).click(),
@@ -1363,6 +1473,12 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await field.fill(edited);
       return {
         drawn: () => expect(nodeRow(page, comment.id).first()).toContainText(`${said} now cites`),
+        drawnWhen: {
+          name: `the comment's row holds "${said} now cites"`,
+          parts: [
+            toContainText({ ...nodeRowTarget(comment.id), first: true }, `${said} now cites`),
+          ],
+        },
         moves: COMMENT_CITATION,
         save: () => field.press("Enter"),
         setup: NOTHING,
@@ -1398,6 +1514,10 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await expect(send).toBeEnabled();
       return {
         drawn: () => expect(openedRecord(page)).toContainText(said),
+        drawnWhen: {
+          name: `the opened record holds "${said}"`,
+          parts: [toContainText(OPENED_RECORD, said)],
+        },
         moves: { alone: true, arms: { mentions: 1, message_block_links: 1 } },
         save: () => send.click(),
         setup: NOTHING,
@@ -1424,11 +1544,19 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       if (pageKind === "today") {
         await loadIssue(page, "today", host.key);
         const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
+        const turnTarget = byCss(`[data-turn=${cssString(`ask:${ask.id}`)}]`);
         await turn.getByLabel(ASK_FORM_WORDS.your_answer).fill(`${said} ${CITATION}.`);
         return {
           drawn: async () => {
             await expect(turn).toContainText("Answered by alice");
             await expect(turn).toContainText(said);
+          },
+          drawnWhen: {
+            name: `the question's turn holds "Answered by alice" and "${said}"`,
+            parts: [
+              toContainText(turnTarget, "Answered by alice"),
+              toContainText(turnTarget, said),
+            ],
           },
           moves: { alone: true, arms: { ask_block_links: 1 } },
           save: () =>
@@ -1444,6 +1572,16 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         drawn: async () => {
           await expect(openedRecord(page)).toContainText(said);
           await expect(recordBox(page, "foot")).toHaveCount(1);
+        },
+        drawnWhen: {
+          name: `the opened record holds "${said}" and one reply box at its foot`,
+          parts: [
+            toContainText(OPENED_RECORD, said),
+            toHaveCount(
+              byCss(`${THREAD_SELECTORS.box}[data-thread-box="foot"]`, { within: OPENED_RECORD }),
+              1
+            ),
+          ],
         },
         moves: { alone: true, arms: { ask_block_links: 1 } },
         save: () => body.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }).click(),
@@ -1468,6 +1606,16 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
               .getByRole("form", { name: "Comment composer" })
               .getByRole("textbox", { name: "Comment" })
           : composerField(page);
+      // `field`, as the page's drawn watch reads it (`issue-page-l.ts`'s `composerField` on the
+      // new page).
+      const fieldTarget =
+        pageKind === "today"
+          ? byRole(
+              "textbox",
+              { has: "Comment" },
+              { within: byRole("form", { has: "Comment composer" }) }
+            )
+          : byCss("textarea", { visible: true, within: byTestId("issue-composer") });
       await field.click();
       await field.fill("");
       const name = `awaited-${tag}.png`;
@@ -1482,6 +1630,10 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         },
         afterMoves: { alone: true, arms: { issue_artifacts: -1, issue_versions: -1 } },
         drawn: () => expect(field).toHaveValue(reference),
+        drawnWhen: {
+          name: `the ${pageKind === "today" ? "Comment composer's" : "box at the foot's"} field holds the reference of ${name}`,
+          parts: [toHaveValue(fieldTarget, reference)],
+        },
         moves: { alone: true, arms: { issue_artifacts: 1, issue_versions: 1 } },
         save: () => pastePicture(field, name),
         setup: NOTHING,
@@ -1517,6 +1669,10 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         afterMoves: NOTHING,
         drawn: () =>
           expect(page.getByTestId(`artifact-${name.replace(".", "-")}`)).toContainText(name),
+        drawnWhen: {
+          name: `the uploaded document's row holds ${name}`,
+          parts: [toContainText(byTestId(`artifact-${name.replace(".", "-")}`), name)],
+        },
         moves: NOTHING,
         save: () => upload.click(),
         setup: NOTHING,
@@ -1548,6 +1704,10 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await expect(remove).toBeVisible();
       return {
         drawn: () => expect(row).toHaveCount(0),
+        drawnWhen: {
+          name: `the document's row artifact-${slug} gone from the Artifacts tab`,
+          parts: [toHaveCount(byTestId(`artifact-${slug}`), 0)],
+        },
         moves: NOTHING,
         save: () => remove.click(),
         setup: NOTHING,
@@ -1564,7 +1724,10 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
   // (`docs.DefaultSettle`), and the dialog is filled at once, inside that time. The Version list
   // is the shared single pick (`SpecToolbar.tsx`'s `MultiSelect`, main's #3729), whose closed
   // trigger shows the version on screen and not the list: the named version is read in the
-  // open list, as `doc.e2e.ts` reads it (`openVersions`), on both servers alike.
+  // open list, as `doc.e2e.ts` reads it (`openVersions`), on both servers alike. The page's own
+  // watch opens that list, by the control `openVersions` presses, at the first frame where the
+  // dialog is gone (`DrawnWhen.opens`), so that press stands inside the timed span on both
+  // servers alike, and no poll from Node of the dialog comes before it.
   "new-version-or-rebuild": {
     prepare: async ({ page, tag }) => {
       const said = `Awaited save ${tag}`;
@@ -1573,14 +1736,25 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await expect(documentEditor(page)).toContainText(said);
       await expect(connectedDot(page)).toHaveText("connected");
       const dialog = page.getByRole("dialog", { name: "Name this version" });
+      const dialogGone = toHaveCount(byRole("dialog", { has: "Name this version" }), 0);
       return {
         // The list opened to read the named version closes before the next run loads its page.
         after: async () => {
           await page.keyboard.press("Escape");
         },
+        // The watch opened the list, so its expects read the open list rather than press its
+        // control again, which would close it.
         drawn: async () => {
           await expect(dialog).toHaveCount(0);
-          await expect(await openVersions(page)).toContainText(said);
+          await expect(page.getByRole("listbox", { name: VERSIONS_LIST })).toContainText(said);
+        },
+        drawnWhen: {
+          name: `the Name this version dialog gone, and the Version list lists "${said}"`,
+          opens: {
+            press: byRole("button", { pattern: VERSIONS_TRIGGER.source }),
+            when: [dialogGone],
+          },
+          parts: [dialogGone, toContainText(byRole("listbox", { has: VERSIONS_LIST }), said)],
         },
         moves: { alone: false, arms: {} },
         ready: async () => {
@@ -1665,6 +1839,10 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         await composer.getByRole("textbox").fill(words);
         return {
           drawn: () => expect(composer).toBeHidden(),
+          drawnWhen: {
+            name: `the form Change ${heading} hidden`,
+            parts: [toBeHidden(byRole("form", { has: `Change ${heading}` }))],
+          },
           moves: COMMENT_CITATION,
           save: () => composer.getByRole("button", { name: "Send change" }).click(),
           setup: NOTHING,
@@ -1680,6 +1858,17 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await row.getByLabel(CONTROL_LABELS.your_change).fill(words);
       return {
         drawn: () => expect(row.locator("button[data-row-action]")).toHaveCount(0),
+        drawnWhen: {
+          name: "the decision's row offers no Keep and no Change",
+          parts: [
+            toHaveCount(
+              byCss("button[data-row-action]", {
+                within: { ...nodeRowTarget(decision), first: true },
+              }),
+              0
+            ),
+          ],
+        },
         moves: COMMENT_CITATION,
         save: () =>
           row.getByRole("button", { exact: true, name: CONTROL_LABELS.send_change }).click(),
@@ -1694,7 +1883,7 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
   // Request changes and its "Changes requested", `ApprovalChip.tsx`). The review answers the
   // request's ask with the reason, which is one more link of the ask's parts. On the new page the
   // dialog closes only once the reads the review makes stale have landed, so the page's own clock
-  // times it there (`requestChangesClock`).
+  // holds it there to three limits too (`requestChangesClock`).
   "request-changes-approval": {
     prepare: async ({ page, pageKind, tag }) => {
       const host = await awaitedIssue(tag, {
@@ -1704,6 +1893,7 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await requestApproval(primaryDocument(host), {}, ASKER);
       await loadIssue(page, pageKind, host.key);
       const header = pageKind === "today" ? page.getByTestId("issue-header") : issueHeader(page);
+      const headerTarget = pageKind === "today" ? byTestId("issue-header") : NEW_HEADER;
       if (pageKind === "new") await expectHeaderDrawn(page);
       await header.getByRole("button", { exact: true, name: "Request changes" }).click();
       const dialog = page.getByRole("dialog", { name: "Request changes" });
@@ -1712,6 +1902,13 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         drawn: async () => {
           await expect(dialog).toHaveCount(0);
           await expect(header.getByRole("button", { name: "Changes requested" })).toBeVisible();
+        },
+        drawnWhen: {
+          name: "the Request changes dialog gone, and Changes requested shown in the header",
+          parts: [
+            toHaveCount(byRole("dialog", { has: "Request changes" }), 0),
+            toBeVisible(byRole("button", { has: "Changes requested" }, { within: headerTarget })),
+          ],
         },
         moves: { alone: true, arms: { ask_block_links: 1 } },
         ...(pageKind === "new" ? { pageClock: requestChangesClock(page) } : {}),
@@ -1724,7 +1921,8 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
 
 /** What `requestChangesClock`'s recorder holds in the page, by the page's `performance.now()`. */
 interface RequestChangesRecord {
-  /** The click on the dialog's submit. */
+  /** The click on the dialog's submit, by the click event's own `timeStamp`, the stamp the drawn
+   *  watch takes of every act's input (`CLICK_STAMP`). */
   click: number | null;
   /** The moment no Request changes dialog is left on the page. */
   closed: number | null;
@@ -1748,13 +1946,14 @@ interface ApiEntry {
 
 /**
  * The page clock of the new page's Request changes, whose dialog closes only once the reads its
- * review makes stale have landed (`ApprovalChip.tsx`'s `onSuccess` returns them). A recorder in
- * the page stamps, by `performance.now()`: the click on the dialog's submit, by a capturing
- * listener on `document`, which runs before React's own listener on its root, so the act keeps
- * the same real click as every other act and on both servers; the first moment the dialog shows
- * it took the act while its write is out, its Reason box read-only and its Cancel reading Close
+ * review makes stale have landed (`ApprovalChip.tsx`'s `onSuccess` returns them), and which is
+ * held to the three limits that span them (`READ_LIMITS`). A recorder in the page stamps, on the
+ * clock of `performance.now()`: the click on the dialog's submit, by a capturing listener on
+ * `document`, which runs before React's own listener on its root, at the click event's own
+ * `timeStamp`, as the drawn watch stamps every act's input; the first moment the dialog shows it
+ * took the act while its write is out, its Reason box read-only and its Cancel reading Close
  * (`RequestChangesDialog`); and the moment the dialog leaves the page. The API's requests are the
- * page's resource entries, on the same clock.
+ * page's resource entries, on the same clock. The act's own time is the drawn watch's.
  */
 function requestChangesClock(page: Page): PageClock {
   return {
@@ -1776,7 +1975,6 @@ function requestChangesClock(page: Page): PageClock {
             );
           };
           const onClick = (event: MouseEvent) => {
-            const at = performance.now();
             const button = event.target instanceof Element ? event.target.closest("button") : null;
             if (
               record.click === null &&
@@ -1784,7 +1982,7 @@ function requestChangesClock(page: Page): PageClock {
               dialog.contains(button) &&
               button.textContent?.trim() === "Request changes"
             ) {
-              record.click = at;
+              record.click = event.timeStamp;
             }
           };
           const sign = new MutationObserver(() => {
@@ -1846,7 +2044,7 @@ function requestChangesClock(page: Page): PageClock {
   };
 }
 
-/** The limits and the total of the new page's Request changes from what its recorder read
+/** The three limits of the new page's Request changes from what its recorder read
  *  (`requestChangesClock`). The save is the first entry under `/reviews` sent after the click, the
  *  review's POST: an entry names no method, and a read of the reviews goes after the save's
  *  answer. The re-reads are the API requests sent after the save's answer: the first of them sent
@@ -1905,7 +2103,6 @@ function requestChangesTimes(
         [click, noClick],
         [sign, "the dialog never showed it took the act: Reason read-only and Cancel reading Close"]
       ),
-      total_ms: span("total_ms", [click, noClick], [closed, noClosed]),
     },
     missing,
   };
@@ -1954,8 +2151,47 @@ async function suggestionDecision(
           name: names.new,
         });
   await expect(control).toBeVisible();
+  const drawnWhen: DrawnWhen =
+    pageKind === "today"
+      ? {
+          name: `${names.today} gone from the suggestion's card`,
+          parts: [
+            toHaveCount(
+              byRole(
+                "button",
+                { has: names.today },
+                {
+                  within: byTestId(`margin-comment-${suggestionId}`, {
+                    within: byCss(`[data-turn=${cssString(`comment:${suggestionId}`)}]`),
+                  }),
+                }
+              ),
+              0
+            ),
+          ],
+        }
+      : {
+          // `issue-page-m.ts`'s `focusedRowFacts` reads the facts in `issue-page.ts`'s
+          // `marginShell`.
+          name: `${names.new} gone from the focused row's facts in Details`,
+          parts: [
+            toHaveCount(
+              byRole(
+                "button",
+                { exact: names.new },
+                {
+                  within: byTestId("focused-node-facts", {
+                    within: byTestId("desktop-margin-shell"),
+                  }),
+                }
+              ),
+              0
+            ),
+          ],
+        };
   return {
     drawn: () => expect(control).toHaveCount(0),
+    drawnWhen,
     moves: { alone: false, arms: {} },
     save: () => control.click(),
     setup: NOTHING,
@@ -2005,6 +2241,7 @@ function statusMoveAct(): AwaitedAct {
       });
       let childDrawn: Locator;
       let closed: Locator;
+      let drawnWhen: DrawnWhen;
       if (pageKind === "today") {
         await loadIssue(page, "today", parent, "children");
         const header = page.getByTestId("issue-header");
@@ -2013,6 +2250,22 @@ function statusMoveAct(): AwaitedAct {
           .getByRole("link", { name: `${child.key} · ${child.title}` });
         closed = header.getByRole("button", { exact: true, name: "Reopen issue" });
         await expect(childDrawn).toBeVisible();
+        drawnWhen = {
+          name: `Reopen issue shown in the header, and ${child.key}'s link gone from the Children tab`,
+          parts: [
+            toBeVisible(
+              byRole("button", { exact: "Reopen issue" }, { within: byTestId("issue-header") })
+            ),
+            toHaveCount(
+              byRole(
+                "link",
+                { has: `${child.key} · ${child.title}` },
+                { within: byCss("#issue-children-panel") }
+              ),
+              0
+            ),
+          ],
+        };
         await header.getByRole("button", { exact: true, name: "Close issue" }).click();
       } else {
         await loadIssue(page, "new", parent);
@@ -2020,6 +2273,17 @@ function statusMoveAct(): AwaitedAct {
         childDrawn = childRow(page, child.key);
         closed = issueHeader(page).getByText(STATE_LINES.closed, { exact: true });
         await expect(childDrawn.first()).toBeVisible();
+        drawnWhen = {
+          name: `the header's line "${STATE_LINES.closed}" shown, and ${child.key}'s row gone from the outline`,
+          parts: [
+            // `getByText`'s exact text, which `IssueHeader.tsx` draws as a `p`.
+            toBeVisible(byCss("p", { text: { exact: STATE_LINES.closed }, within: NEW_HEADER })),
+            toHaveCount(
+              byCss(`[data-node-row][data-node-id=${cssString(child.key)}]`, { within: OUTLINE }),
+              0
+            ),
+          ],
+        };
         // The new page's Status offers no Done: its header's actions menu closes an issue
         // (`IssueHeader.tsx`'s close action, `issue-page-p.e2e.ts`'s actions menu).
         const header = issueHeader(page);
@@ -2037,6 +2301,7 @@ function statusMoveAct(): AwaitedAct {
           await expect(closed).toBeVisible();
           await expect(childDrawn).toHaveCount(0);
         },
+        drawnWhen,
         moves: NOTHING,
         save: () => unlink.click(),
         setup: NOTHING,
@@ -2046,8 +2311,9 @@ function statusMoveAct(): AwaitedAct {
   };
 }
 
-/** Fails, naming the run `run`, at once where its page clock lacks a value: on every run of
- *  either side, since a run whose act the clock could not time measured nothing. */
+/** Fails, naming the run `run`, at once where its page clock lacks one of its three limits
+ *  (`READ_LIMITS`): on every run of either side, since a run whose limits the clock could not
+ *  read measured nothing it is held to. */
 function requireClockValues(run: string, { missing }: PageClockTimes): void {
   const lacking = Object.entries(missing);
   if (lacking.length > 0) {
@@ -2243,13 +2509,15 @@ test.describe("awaited saves", () => {
             AWAITED_MARK_STATS && scheduled.set !== "warm"
               ? await quietMarkStats(`${name} before the click`)
               : null;
+          // The new page's Request changes is held to three limits read in the page's own clock
+          // (`PageClock`), whose recorder starts here, untimed.
           await prepared.pageClock?.install();
 
           // The API requests the page sends inside the request window, each with when it was sent
           // and how long its answer took, so a slow run names what it waited for. For today's
-          // page (Verification v38), the request window stays open past `drawn()` until the event
-          // feed's 100 ms batch carrying the act's last event has flushed and every `/api/` read
-          // it started has answered.
+          // page (Verification v38), the request window stays open past the drawn result until the
+          // event feed's 100 ms batch carrying the act's last event has flushed and every `/api/`
+          // read it started has answered.
           const sent: WindowApiRequest[] = [];
           const inFlight = new Set<Request>();
           const finishedAt = new Map<Request, number>();
@@ -2288,26 +2556,36 @@ test.describe("awaited saves", () => {
           const logOffset = serverLogOffset();
           const noticesFrom = liveSockets.received.length;
           let noticesTo = noticesFrom;
-          let savedMs = 0;
+          let stamps: DrawnStamps | undefined;
+          let playwrightMs = 0;
           let clock: PageClockTimes | undefined;
           let elapsedMs: number | null = null;
           let taken: readonly AccessLine[] = [];
           let saveMs = 0;
           let marks: MarksSpent | null = null;
           let requestWindow: RequestWindowRecord | undefined;
+          // The page's own watch of the act's drawn result, installed untimed as the last step
+          // before the timed span (`drawn-watch.ts`).
+          const watch = await watchDrawn(page, name, prepared.drawnWhen);
           const started = performance.now();
           try {
             await prepared.save();
+            // The act's time, for every act on both pages and both servers: from its input
+            // event's own `timeStamp` to the frame that draws its result, both stamped by the
+            // page's own clock, and read with no poll.
+            stamps = await watch.read();
+            elapsedMs = stamps.drawn_at - stamps.input_at;
+            // The act's own locator expects, which resolve at once now, and then the watch's
+            // condition once more, so a condition that drifted from them fails the run. Node's
+            // time to them is recorded (`playwright_ms`) and decides nothing.
             await prepared.drawn();
-            savedMs = performance.now() - started;
+            playwrightMs = performance.now() - started;
+            await watch.agree();
             if (pageKind !== "today") {
               noticesTo = liveSockets.received.length;
               detachRequestWatchers();
             }
-            // An act the page's own clock times takes its click to its drawn result there as its
-            // time, on both servers.
             clock = await prepared.pageClock?.read();
-            elapsedMs = clock === undefined ? savedMs : clock.limits.total_ms;
             // The save's time is its writes' time at the server: each write the window sent, read
             // from the server's own line of it.
             const writes = sent
@@ -2401,7 +2679,19 @@ test.describe("awaited saves", () => {
                 .slice(noticesFrom, noticesTo)
                 .filter((type) => type === "backlink_count").length,
               page: pageKind,
+              page_clock:
+                stamps === undefined
+                  ? undefined
+                  : {
+                      changed_at: hundredths(stamps.changed_at),
+                      click_stamp: stamps.click_stamp,
+                      drawn: stamps.drawn,
+                      drawn_at: hundredths(stamps.drawn_at),
+                      input: stamps.input,
+                      input_at: hundredths(stamps.input_at),
+                    },
               page_issue: /^\/issues\/([^/]+)/.exec(new URL(page.url()).pathname)?.[1] ?? null,
+              playwright_ms: hundredths(playwrightMs),
               preparation_quiet: preparationQuiet,
               quiet_before_ms: hundredths(quietBeforeMs),
               request_window: requestWindow,
@@ -2428,8 +2718,12 @@ test.describe("awaited saves", () => {
           }
           // Soft, so every run is measured and printed before the case fails.
           if (clock === undefined) {
+            const ms = elapsedMs ?? Number.NaN;
             expect
-              .soft(savedMs, `${name} took ${savedMs.toFixed(1)} ms, want <= 200 ms`)
+              .soft(
+                ms,
+                `${name} took ${ms.toFixed(1)} ms from its input to the frame that draws its result, want <= 200 ms`
+              )
               .toBeLessThanOrEqual(200);
           } else {
             expectReadLimits(name, clock);
