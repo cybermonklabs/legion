@@ -60,10 +60,14 @@
 #       It takes no argument, as `stage` does, and it refuses the job where no curl is on PATH
 #       for the stand-in to run.
 #       It logs one line per fetch to $RUNNER_TEMP/ci-tools-proof/curl.log — the seconds it
-#       took, the decision, the host, curl's exit and the name CI_TOOLS_PROOF_FULL_LADDER
-#       carries — and of the arguments only the host of the request, never the rest of its URL
-#       and never another argument, because .github/scripts/ci-tools.sh hands curl its
-#       credentials as arguments.
+#       took, the decision, the host, curl's exit, the HTTP status of the answer the fetch
+#       ended on (000 for none) and the name CI_TOOLS_PROOF_FULL_LADDER carries — and of the
+#       arguments only the host of the request, never the rest of its URL and never another
+#       argument, because .github/scripts/ci-tools.sh hands curl its credentials as arguments.
+#       The status is read from the response headers curl dumps: to a call that names no
+#       header file of its own the stand-in appends `--dump-header` with a file of its own,
+#       which changes neither the request nor anything curl prints on standard output or
+#       standard error, and a call that names one keeps it and has it read.
 #       It exists because this job spent 1952 s of its 1994 s inside retry ladders the proof
 #       does not read: a case here is a refusal this rig arranged, and a refusal arranged is a
 #       ladder nobody reads (dispatch://INFRA-2621). One case keeps the ladder, and
@@ -213,8 +217,11 @@
 #
 #   ladder-report
 #       Every fetch the stand-in above measured, printed as the host, the decision, curl's
-#       exit, the seconds it took and the name that fetch carried, and then the reading that
-#       holds the one measurement this job keeps.
+#       exit, the HTTP status, the seconds it took and the name that fetch carried, and then
+#       the reading that holds the one measurement this job keeps.
+#       A fetch served the bytes where curl exited 0 on an answer below 400, which is what
+#       curl's exit 0 alone said while .github/scripts/ci-tools.sh ran it with `--fail`; it
+#       runs it without, so the curl the stand-in ran exits 0 on a 404 or a 502 as well.
 #       Every run that reads the log through, whether that reading passes or refuses, also
 #       prints the count of the fetches that carried CI_TOOLS_PROOF_FULL_LADDER, beside the
 #       LADDER_RECORDS below that bounds it. Three refusals stop before the count is taken:
@@ -232,9 +239,9 @@
 #       LADDER_RECORDS below, which is a second step's `env:` carrying that variable, or a
 #       kept case that makes more requests than it did; where a fetch the stand-in left on the
 #       pinned ladder spent one and then failed, which is a fault shape its rule did not
-#       recognise; where a fetch the stand-in shortened exited 0, which is a fetch this job
-#       means to succeed and not one it arranged to fail; and where a line of the log is not
-#       the five-field line the stand-in writes.
+#       recognise; where a fetch the stand-in shortened served the bytes, which is a fetch this
+#       job means to succeed and not one it arranged to fail; and where a line of the log is
+#       not the six-field line the stand-in writes.
 #       A fetch that spent a ladder and served the bytes is the ladder doing the work it is
 #       kept for, and it is printed as a warning that refuses nothing.
 #
@@ -984,15 +991,45 @@ if [ -z "${CI_TOOLS_PROOF_FULL_LADDER:-}" ] &&
   decision=shortened
 fi
 
+# The status of the answer the fetch ended on is read from the response headers curl dumps, so
+# that what the caller's curl prints on stdout and stderr stays as it was: a `-w` of this
+# script's own would replace the caller's, which ci_tools_curl, ci_tools_registry_head and the
+# probe verb each read. A caller that names its own header file (`-D <file>`, as
+# ci_tools_registry_head does) keeps it, and that file is read once curl ends; every other call
+# is handed a file of this script's own with `--dump-header`, appended after the arguments, and
+# that file is removed once read. curl writes there the status line of every answer in order, a
+# redirect it followed, a 1xx and a proxy's answer to CONNECT among them, so the last one is the
+# answer the fetch ended on: a refused CONNECT reads the proxy's 504 with curl's exit 56, as the
+# probe verb reads it. 000 stands where curl got no answer at all, and where the caller sent its
+# headers somewhere this script cannot read after the fact (`-D -`, which no caller passes).
+dump=""
+next_is_dump=""
+for argument in "$@"; do
+  if [ -n "$next_is_dump" ]; then
+    dump=$argument
+    next_is_dump=""
+    continue
+  fi
+  case $argument in
+    -D | --dump-header) next_is_dump=1 ;;
+    -D?*) dump=${argument#-D} ;;
+  esac
+done
+appended=()
+own_dump=""
+# A file that cannot be made leaves the status at 000 and the call as it was handed in; the
+# message mktemp would print is dropped, since it would land in the caller's stderr.
+if [ -z "$dump" ] && own_dump=$(mktemp "${curl_log%/*}/headers.XXXXXX" 2>/dev/null); then
+  dump=$own_dump
+  appended+=(--dump-header "$own_dump")
+fi
+# curl reads the last word on --retry-max-time, so this bound wins over the helper's own
+# --retry-max-time 120. It is appended after the arguments and changes nothing else of them.
+[ "$decision" != shortened ] || appended+=(--retry-max-time 1)
+
 started=$(printf '%(%s)T' -1)
 status=0
-if [ "$decision" = shortened ]; then
-  # curl reads the last word on --retry-max-time, so this bound wins over the helper's own
-  # --retry-max-time 120. It is appended after the arguments and changes nothing else of them.
-  "$real_curl" "$@" --retry-max-time 1 || status=$?
-else
-  "$real_curl" "$@" || status=$?
-fi
+"$real_curl" "$@" ${appended[@]+"${appended[@]}"} || status=$?
 ended=$(printf '%(%s)T' -1)
 # Both of those times are readings of the wall clock. A clock stepped back during the fetch
 # would make this difference negative, and the ladder-report verb refuses a line that holds a
@@ -1000,11 +1037,21 @@ ended=$(printf '%(%s)T' -1)
 elapsed=$((ended - started))
 [ "$elapsed" -ge 0 ] || elapsed=0
 
-# The one line per fetch the ladder-report verb reads, and the whole of what this script writes
+http=000
+if [ -n "$dump" ] && [ -f "$dump" ]; then
+  while IFS= read -r header || [ -n "$header" ]; do
+    if [[ $header =~ ^HTTP/[0-9.]+\ +([0-9]{3}) ]]; then
+      http=${BASH_REMATCH[1]}
+    fi
+  done < "$dump"
+fi
+[ -z "$own_dump" ] || rm -f -- "$own_dump"
+
+# The one line per fetch the ladder-report verb reads, and the whole of what this script keeps
 # of its own: curl's stdout and stderr pass through untouched, because the probe verb parses
 # what curl printed.
-printf 'seconds=%s decision=%s host=%s exit=%s full-ladder=%s\n' \
-  "$elapsed" "$decision" "$host" "$status" \
+printf 'seconds=%s decision=%s host=%s exit=%s http=%s full-ladder=%s\n' \
+  "$elapsed" "$decision" "$host" "$status" "$http" \
   "${CI_TOOLS_PROOF_FULL_LADDER:-none}" >> "$curl_log"
 exit "$status"
 SH
@@ -1671,7 +1718,7 @@ ladder_report() {
     die "ladder-report: there is no fetch at all in $curl_log, so the stand-in curl the shorten-ladder step above writes never ran: read that step for the directory it adds to this job's PATH, because a job that runs the runner's own curl rides the pinned ladder for every one of its refusals"
   local problems=0 names="" longest=0 bypass_records=0 unrecognised="" rode_out="" served=""
   local kept measured who
-  local seconds decision host status bypass line
+  local seconds decision host status http bypass line fetched
   note "every fetch the stand-in curl of the shorten-ladder step measured"
   while IFS= read -r line || [ -n "$line" ]; do
     # Every line is matched whole against the shape write_stand_in's printf writes, and a line
@@ -1679,13 +1726,24 @@ ladder_report() {
     # three, so each [ … -le … ], [ … -lt … ], [ … -gt … ] and [ … -eq … ] below reads a number
     # bash can hold; a value past that limit makes such a test fail with `integer expression
     # expected` and read false, which would pass the job with no refusal. Each key carries its
-    # `=`, and the `$` anchor ends the line at the fifth field.
+    # `=`, and the `$` anchor ends the line at the sixth field.
     # The `|| [ -n "$line" ]` of the loop header reads a last line that has no newline, which a
     # plain `read` drops.
-    [[ $line =~ ^seconds=([0-9]{1,6})\ decision=(full|shortened)\ host=([^ ]+)\ exit=([0-9]{1,3})\ full-ladder=([^ ]+)$ ]] ||
-      die "ladder-report: this line of $curl_log is not the five-field line write_stand_in's printf writes (seconds= decision= host= exit= full-ladder=, each value without a space): $line"
-    seconds=${BASH_REMATCH[1]} decision=${BASH_REMATCH[2]} host=${BASH_REMATCH[3]} status=${BASH_REMATCH[4]} bypass=${BASH_REMATCH[5]}
-    printf '  %s: %s, curl exit %s, %ss, full-ladder %s\n' "$host" "$decision" "$status" "$seconds" "$bypass"
+    [[ $line =~ ^seconds=([0-9]{1,6})\ decision=(full|shortened)\ host=([^ ]+)\ exit=([0-9]{1,3})\ http=([0-9]{3})\ full-ladder=([^ ]+)$ ]] ||
+      die "ladder-report: this line of $curl_log is not the six-field line write_stand_in's printf writes (seconds= decision= host= exit= http= full-ladder=, each value without a space): $line"
+    seconds=${BASH_REMATCH[1]} decision=${BASH_REMATCH[2]} host=${BASH_REMATCH[3]} status=${BASH_REMATCH[4]} http=${BASH_REMATCH[5]} bypass=${BASH_REMATCH[6]}
+    printf '  %s: %s, curl exit %s, HTTP %s, %ss, full-ladder %s\n' "$host" "$decision" "$status" "$http" "$seconds" "$bypass"
+    # Whether the fetch served what it asked for: curl exited 0 on an answer below 400. That is
+    # what curl's exit 0 alone said while ci_tools_curl ran `curl -f`, which exits 22 on a 400 or
+    # above. ci_tools_curl now runs curl without `--fail`, so that a 404 is one request, and
+    # returns 22 itself for such an answer, while the curl this stand-in ran exited 0 on it. A
+    # 3xx counts, as it did under `-f`: ci_tools__curl_held follows no redirect, returns 0 on one,
+    # and the blob request fetches what it names, so a 3xx is the source answering; and no
+    # refusal this rig arranges is a 3xx.
+    fetched=false
+    if [ "$status" -eq 0 ] && [[ $http == [23][0-9][0-9] ]]; then
+      fetched=true
+    fi
     if [ "$bypass" != none ]; then
       bypass_records=$((bypass_records + 1))
       case " $names " in
@@ -1694,23 +1752,24 @@ ladder_report() {
       esac
       [ "$seconds" -le "$longest" ] || longest=$seconds
     elif [ "$decision" = full ] && [ "$seconds" -ge "$LADDER_FLOOR" ]; then
-      # curl's exit status is what tells the two apart. A fetch that spent a whole ladder and
-      # failed is a refusal this job arranged whose shape the stand-in's rule did not
-      # recognise, and that sleep is what this change exists to take out. A fetch that spent as
-      # long and served the bytes rode out a flap of its source, which is the work the pinned
-      # ladder is kept for, so refusing that one would be the opposite of what this change is
-      # for.
-      if [ "$status" -eq 0 ]; then
+      # Whether the fetch served what it asked for is what tells the two apart. A fetch that
+      # spent a whole ladder and failed is a refusal this job arranged whose shape the
+      # stand-in's rule did not recognise, and that sleep is what this change exists to take
+      # out. A fetch that spent as long and served the bytes rode out a flap of its source,
+      # which is the work the pinned ladder is kept for, so refusing that one would be the
+      # opposite of what this change is for.
+      if [ "$fetched" = true ]; then
         rode_out="$rode_out $host"
       else
         unrecognised="$unrecognised $host"
       fi
-    elif [ "$decision" = shortened ] && [ "$status" -eq 0 ]; then
-      # A fetch this job arranged to fail cannot serve the bytes: the fault proxy refuses every
-      # request for a host it holds, the dead address answers none, and a dead proxy carries
-      # none. So a shortened fetch that exited 0 is a fetch this job meant to succeed, and
-      # shortening it took the retries that ride out a flap of that source off a required job,
-      # which is the opposite of what this rig claims below.
+    elif [ "$decision" = shortened ] && [ "$fetched" = true ]; then
+      # A fetch this job arranged to fail cannot serve the bytes: the fault proxy answers every
+      # request for a host it holds with a 504 and one for an address it cannot reach with a
+      # 502, the dead address answers none, and a dead proxy carries none. So a shortened fetch
+      # that served what it asked for is a fetch this job meant to succeed, and shortening it
+      # took the retries that ride out a flap of that source off a required job, which is the
+      # opposite of what this rig claims below.
       served="$served $host"
     fi
   done < "$curl_log"
@@ -1749,7 +1808,7 @@ ladder_report() {
     problems=$((problems + 1))
   fi
   if [ -n "$served" ]; then
-    echo "::error::ci-tools-proof: the fetch of$served was shortened and then served the bytes, so it is no refusal this job arranged: the shortening took the pinned ladder off a fetch this job means to succeed, and a flap of that source now reddens this job where the ladder rode it out. Read the point the shorten-ladder step runs at against the fetches this job makes before its fault is up." >&2
+    echo "::error::ci-tools-proof: the fetch of$served was shortened and then served the bytes, curl exiting 0 on an answer below 400, so it is no refusal this job arranged: the shortening took the pinned ladder off a fetch this job means to succeed, and a flap of that source now reddens this job where the ladder rode it out. Read the point the shorten-ladder step runs at against the fetches this job makes before its fault is up." >&2
     problems=$((problems + 1))
   fi
 

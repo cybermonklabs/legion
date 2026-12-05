@@ -201,6 +201,31 @@ run_check "$root"
 check "a composite action anywhere in the tree is reached" "$(is "$status" 1)"
 check "names that file" "$(contains "$out" 'tools/deep/setup/action.yml')"
 
+# A test's fixture is read by that test, not run by a job: a captured copy of a past `.github/`
+# under a `testdata` directory may name setup-bun directly, as the wrapper itself does.
+direct_call_action() {
+  mkdir -p "$(dirname "$1")"
+  cat > "$1" <<'YAML'
+name: captured
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version-file: .bun-version
+YAML
+}
+root=$(fixture testdata-copy)
+direct_call_action "$root/.github/scripts/testdata/heads/abc/.github/actions/install-x/action.yml"
+run_check "$root"
+check "a direct call in a captured copy under testdata passes" "$(is "$status" 0)"
+
+root=$(fixture real-action-direct)
+direct_call_action "$root/.github/actions/install-x/action.yml"
+run_check "$root"
+check "the same call in a real action still fails" "$(is "$status" 1)"
+check "names that action" "$(has_text "$out" '.github/actions/install-x/action.yml')"
+
 root=$(fixture wrapper-literal)
 sed -i 's/        bun-version-file: .bun-version/        bun-version: 1.4.2/' \
   "$root/.github/actions/setup-bun/action.yml"
