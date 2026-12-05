@@ -2635,17 +2635,17 @@ def by_name_job(path: Path) -> str:
 # holds the answers of the reads it times, their shape under each plan (the statements, the round
 # trips and the event probes) and each form's buffers on the generic plan against the plan for its
 # values, and prints their times, which c-both-forms' step, outside CI, holds to the bound, and the
-# other three hold answers, walks and buffer ratios. So they stay in that run's
-# rows that measure no time, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The bound's test
+# other three hold answers, walks and buffer ratios. So they stay in that run's rows that hold no
+# bound on the wall clock, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The bound's test
 # reads each statement's database time from pg_stat_statements and stops where the server does not
 # preload it, and the four are checks whose server is a Postgres of the image CI pins started with
 # shared_preload_libraries=pg_stat_statements and max_connections=200 (INFRA-5791's verification). A
 # server loads that module only at its start, and every Postgres service starts on the one command
 # line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7), which
 # preloads nothing, so the job's service cannot be that server. So that step runs these tests in a
-# go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the service's own image that the
-# job's step before it starts so (PG_STAT_STATEMENTS_STEP), and any other row of their package it
-# holds on the service. They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
+# go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the service's own image that
+# PG_STAT_STATEMENTS_STEP starts so, and any other row of their package it holds on the service.
+# They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
 # named here that does not carry the tag, or whose tests are not exactly the names here, is refused
 # (race_impossible_tests_of), and so is a row whose file the lane's walk never reads
 # (race_impossible_tests).
@@ -2777,7 +2777,7 @@ def race_impossible_tests(root, packages=None) -> dict:
     return found
 
 
-def race_impossible_script(workdir, packages, preloaded=None) -> str:
+def race_impossible_script(workdir, packages, preloaded=None, pool=None) -> str:
     """A plain run of the tests the detector makes impossible, from the module at `workdir`: one
     `go test` per package of `packages` (race_impossible_tests) under .github/scripts/go-test.sh,
     each naming that package's own tests, anchored and sorted, in its -run, under a 10-minute
@@ -2790,7 +2790,13 @@ def race_impossible_script(workdir, packages, preloaded=None) -> str:
     reason. `preloaded` maps a package to those of its tests that run on PG_STAT_STATEMENTS_URL
     (pg_stat_statements_packages): they are a `go test` of their own, after the package's other
     tests, under the same detector as those, with DISPATCH_TEST_DATABASE_URL naming that Postgres
-    set before go-test.sh, so the go test it runs and the test binary read it."""
+    set before go-test.sh, so the go test it runs and the test binary read it.
+
+    `pool` is the path to the harness pool from the step's working directory. Pass it when none
+    of the tests holds a bound on the wall clock, so the commands can run beside each other:
+    each line is `pool start <name>` before go-test.sh, named as the package and, for the
+    preloaded tests, `-pg-stat`, and the step ends on `exec pool wait`, the step's verdict,
+    which names each command that failed."""
     preloaded = preloaded or {}
     lines = []
     for under, names in packages.items():
@@ -2798,24 +2804,36 @@ def race_impossible_script(workdir, packages, preloaded=None) -> str:
         detector = f"{CLEANUP_DETECTOR} " if under in CLEANUP_DETECTOR_PACKAGES else ""
         for selected, database in ((names - own, ""), (own, f"DISPATCH_TEST_DATABASE_URL='{PG_STAT_STATEMENTS_URL}' ")):
             if selected:
-                lines.append(database + under_runner(workdir, f"go test -count=1 {detector}-timeout 10m "
-                                                              f"-run '^({'|'.join(sorted(selected))})$' ./{under}"))
+                name = "race-impossible-" + under.replace("/", "-") + ("-pg-stat" if database else "")
+                start = f"{pool} start {name} " if pool else ""
+                lines.append(database + start + under_runner(workdir, f"go test -count=1 {detector}-timeout 10m "
+                                                                      f"-run '^({'|'.join(sorted(selected))})$' ./{under}"))
+    if pool:
+        lines.append(f"exec {pool} wait")
     return "\n".join(lines)
 
 
 # The step as the lane and packages/envoy's own source make it, so a test added under
-# `//go:build !race` or behind raceEnabled changes this text and ci.yaml stops matching it. Its
-# rows that measure time need a runner nothing else loads, and run in envoy-go-alone
+# `//go:build !race` or behind raceEnabled changes this text and ci.yaml stops matching it. The
+# rows that need a runner nothing else loads run in envoy-go-alone
 # (RACE_IMPOSSIBLE_ALONE_*): every xid window test, which judges the statement-free gaps of a
 # window against a bound; the xid rig's own tests (internal/dispatch/store/storetest), which read
 # the thread clocks those gaps come from; the API's 200 ms bound on the issue list
 # (TestAPriorityListAnswersWithinItsBoundOnEveryPlan); and the auth service's restart storm, whose
-# five hundred connections must all be admitted within the callout's deadline. The rest, the bus's
-# allocation count, the claim model's control (TestTheClaimModelCatchesEachBrokenSender), the
-# priorities read's tests (PG_STAT_STATEMENTS_TESTS), the API's two counts of the work of the walks
-# of the list of terms (spec_form_terms_work_test.go) and the documents package's memory bounds
-# and render storms, measure no time and run in envoy-go-race-impossible, those on the Postgres
-# that job's step before this one starts (PG_STAT_STATEMENTS_STEP).
+# five hundred connections must all be admitted within the callout's deadline. The rest hold no
+# bound on the wall clock, so envoy-go-race-impossible starts their go tests at once through the
+# harness pool. They include the bus's allocation count, the claim model's control
+# (TestTheClaimModelCatchesEachBrokenSender), the priorities read's tests
+# (PG_STAT_STATEMENTS_TESTS), the API's two counts of the work of the walks of the list of terms
+# (spec_form_terms_work_test.go) and its 1 MB bound on the read route's
+# judgment (spec_form_bound_plain_test.go), and the documents package's memory bounds, render
+# storms, upload past the decode cap and settlement past ygo's default queue. The priorities
+# tests use the Postgres that PG_STAT_STATEMENTS_STEP starts.
+# The 1 MB bound compares two judgments by the ratios of its own thread's CPU time and its own
+# process's heap allocation. The heap ratio reads only this process's allocations. The CPU ratio,
+# which load on the cores can move, read 1.1 times the work against the bound of 3 while the step's
+# four go tests ran at once (envoy-go-race-impossible job 145210735110), so the test needs no runner
+# of its own.
 RACE_IMPOSSIBLE_STEP = "Test what the race build cannot run at all or at full size"
 RACE_IMPOSSIBLE_ALONE_STEP = "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone"
 RACE_IMPOSSIBLE_ALONE_PREFIX = "TestXidWindow"
@@ -2846,7 +2864,10 @@ RACE_IMPOSSIBLE_ALONE_RUN = {under: {n for n in names if race_impossible_alone(u
 RACE_IMPOSSIBLE_PACKAGES = {under: {n for n in names if not race_impossible_alone(under, n)}
                             for under, names in RACE_IMPOSSIBLE_ALL.items()
                             if any(not race_impossible_alone(under, n) for n in names)}
-RACE_IMPOSSIBLE_SCRIPT = race_impossible_script(ENVOY, RACE_IMPOSSIBLE_PACKAGES, pg_stat_statements_packages())
+RACE_IMPOSSIBLE_SCRIPT = race_impossible_script(
+    ENVOY, RACE_IMPOSSIBLE_PACKAGES, pg_stat_statements_packages(),
+    pool=f"{up_to_root(ENVOY)}/.github/scripts/harness-pool.sh",
+)
 RACE_IMPOSSIBLE_ALONE_SCRIPT = race_impossible_script(ENVOY, RACE_IMPOSSIBLE_ALONE_RUN)
 
 

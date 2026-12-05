@@ -73,13 +73,19 @@
 # grows, and fails the step when the peak passes RACE_MEM_LIMIT_KB although every test passed.
 #
 # JSONFILE, gotestsum's --jsonfile, is GO_TEST_JSONFILE, a path ending in .jsonl, where a script
-# that reads it afterwards names it, else EVENTS/<GITHUB_JOB>-<n>.jsonl, n the next number free
-# there, so no two go test runs of one job share a file. EVENTS is GO_TEST_EVENTS_DIR, else
-# $RUNNER_TEMP/go-test-events on a runner, else ${TMPDIR:-/tmp}/go-test-events. gotestsum appends
-# every attempt's events to the one jsonfile, and the rerun report goes beside it. Both stay there
-# for the job's step .github/actions/go-test-events-upload, after its last go test step, which
-# uploads the directory as the artifact go-test-events-<check run id> (docs/testing.md, "Which
-# tests a CI job ran").
+# that reads it afterwards names it, else a file of EVENTS that this run creates itself, with the
+# shell's noclobber, so no two go test runs of one job share a file, those that run at once in a
+# harness pool included. A run .github/scripts/harness-pool.sh started, whose HARNESS_POOL_NAME is
+# letters, digits, dots, underscores and hyphens alone, takes the pool entry's name,
+# EVENTS/<HARNESS_POOL_NAME>.jsonl, else <HARNESS_POOL_NAME>-<n>.jsonl, n the first number whose
+# file it creates, since the job's other records name the run by its entry: the --invocation of
+# postgres-roundtrips.sh, and the rows of go_cpu_record.py, which names each run by its jsonfile's
+# name. Any other run takes EVENTS/<GITHUB_JOB>-<n>.jsonl, n the first number whose file it
+# creates. EVENTS is GO_TEST_EVENTS_DIR, else $RUNNER_TEMP/go-test-events on a runner, else
+# ${TMPDIR:-/tmp}/go-test-events. gotestsum appends every attempt's events to the one jsonfile, and
+# the rerun report goes beside it. Both stay there for the job's step
+# .github/actions/go-test-events-upload, after its last go test step, which uploads the directory
+# as the artifact go-test-events-<check run id> (docs/testing.md, "Which tests a CI job ran").
 #
 # After gotestsum ends it reads the jsonfile (.github/scripts/go-test.jq, no_test_failures) and
 # fails the step on a package that failed in an attempt with no test failing, none left running
@@ -89,26 +95,32 @@
 # read finds no such attempt: the check's `TestMain check failed: ` line, which --as-go reads
 # (above), is what stops the rerun.
 #
+# go takes a command-line -exec over GOFLAGS' -exec (goflags_exec). For this repository's
+# go-cpu-exec.py recorder alone, this script keeps both: it appends GOFLAGS' value to the command's
+# -exec value, whether tracing is on or off. The cleanup detector therefore runs as env, then
+# go-cpu-exec.py, then the test binary: GODEBUG reaches only the test side, and the recorder sees
+# the .test binary, not env, so its CPU row remains class `test` (docs/testing.md, "The CPU time of
+# each test binary"). Other inherited executors keep go's command-line override rule: arbitrary
+# executors, such as a simulator or a remote runner, need not compose.
+#
 # Under GitHub Actions (GITHUB_ACTIONS=true) every test binary runs in a cgroup of its own, keyed to
 # one bpftrace this script starts for the whole run before gotestsum (go-test-trace.bt), through go
-# test's -exec: FLAGS get `-exec '<this directory>/go-test-trace.sh'`, or, where the command names an
-# -exec program already, that program behind the wrapper in the same value, at its place. go takes a
-# command-line -exec over the one GOFLAGS gives it, so where the command names none and GOFLAGS does,
-# FLAGS get one -exec whose value is the wrapper and then GOFLAGS' value (goflags_exec): envoy-go's
-# jobs set GOFLAGS to `-exec=<workspace>/.github/scripts/go-cpu-exec.py`, and the wrapper starts
-# go-cpu-exec.py, which starts the test binary and writes the binary's CPU row, a row of the class
-# `test` (docs/testing.md, "The CPU time of each test binary"). The wrapper records what the binary
-# and every process under it read of the repository in the `reads` directory beside the jsonfile
-# (GO_TEST_READS_DIR), which the job's artifact uploads and .github/actions/go-test-events-upload
-# holds to the filters (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary). bpftrace stops no
+# test's -exec: FLAGS get `-exec '<this directory>/go-test-trace.sh'`, or that wrapper before the
+# command's existing -exec value, at its place. With no explicit -exec, the wrapper precedes
+# GOFLAGS' value where one exists. With both the cleanup detector and the CPU recorder, the order
+# is tracer, env, go-cpu-exec.py, test binary. The wrapper records what the binary and every process
+# under it read of the repository in the `reads` directory beside the jsonfile (GO_TEST_READS_DIR),
+# which the job's artifact uploads and .github/actions/go-test-events-upload holds to the filters
+# (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary). bpftrace stops no
 # process, so the binary's status, signals, timeouts and timing are as they are untraced, and
 # gotestsum, the retry and the jsonfile read the run as before. Before it starts the tracer, this
 # script runs `go-test-trace.sh --preflight`, which fails the step naming sudo, cgroup v2, the pinned
 # bpftrace or BTF where one is missing, so a runner without them runs no test untraced; after
 # gotestsum it stops the tracer and fails the step where the tracer died or lost an event, so no run
-# passes on a partial trace. GO_TEST_TRACE=off turns the trace off and GO_TEST_TRACE=on turns it on,
-# on any machine: a harness whose fixture repository is no checkout of this one, as go-test.test.sh's,
-# sets off.
+# passes on a partial trace. GO_TEST_TRACE=off turns the trace off and nothing else: go-cpu-exec.py
+# still goes behind the command's -exec program, as above. GO_TEST_TRACE=on turns the trace on. Either
+# holds on any machine: a harness whose fixture repository is no checkout of this one, as
+# go-test.test.sh's, sets off.
 #
 # It exits with the status of what it ran - gotestsum's, or under --race-memory race_memory.py's,
 # which is gotestsum's where that failed, 2 where RACE_MEM_LIMIT_KB is no number of kB, else 1
@@ -347,6 +359,15 @@ while [ $# -gt 0 ]; do
 done
 [ "${#packages[@]}" -gt 0 ] || usage "the go test command names no package"
 
+# Compose only this repository's CPU recorder; other executors keep go's override rule.
+if [ -n "$exec_at" ] && inherited=$(goflags_exec); then
+  case "$inherited" in
+    "$here/go-cpu-exec.py" | "'$here/go-cpu-exec.py'" | "\"$here/go-cpu-exec.py\"")
+      flags[exec_at]+=" $inherited"
+      ;;
+  esac
+fi
+
 retry=false
 case "${GO_TEST_RETRY:-}" in
   "") [ "${GITHUB_EVENT_NAME:-}" = merge_group ] && retry=true ;;
@@ -387,15 +408,30 @@ if [ -n "${GO_TEST_JSONFILE:-}" ]; then
   jsonfile=$GO_TEST_JSONFILE
   [[ "$jsonfile" == *.jsonl ]] || usage "GO_TEST_JSONFILE is \"$jsonfile\", not a path ending in .jsonl"
   mkdir -p "$(dirname "$jsonfile")"
+  # A file an earlier run left under this name is no part of this run.
+  rm -f "$jsonfile"
 else
   mkdir -p "$events"
-  n=1
-  while [ -e "$events/${GITHUB_JOB:-go-test}-$n.jsonl" ]; do n=$((n + 1)); done
-  jsonfile="$events/${GITHUB_JOB:-go-test}-$n.jsonl"
+  # The pool entry's name or the job's, as the header says. Created here, empty, with noclobber,
+  # which fails where the file exists: a run beside this one that creates the same name first
+  # leaves this one the next number. A create that fails while no file holds the name (a
+  # directory this run cannot write) ends the run here.
+  if [[ ${HARNESS_POOL_NAME:-} =~ ^[A-Za-z0-9._-]+$ ]]; then
+    stem=$HARNESS_POOL_NAME n=0
+    jsonfile="$events/$stem.jsonl"
+  else
+    stem=${GITHUB_JOB:-go-test} n=1
+    jsonfile="$events/$stem-$n.jsonl"
+  fi
+  until (set -C; : > "$jsonfile") 2>/dev/null; do
+    [ -e "$jsonfile" ] ||
+      { echo "::error::go-test.sh: cannot create $jsonfile" >&2; exit 1; }
+    n=$((n + 1))
+    jsonfile="$events/$stem-$n.jsonl"
+  done
 fi
 rerun_report="${jsonfile%.jsonl}.rerun-fails.txt"
-# A file an earlier run left under this name is no part of this run.
-rm -f "$jsonfile" "$rerun_report"
+rm -f "$rerun_report"
 if [ "$trace" = true ]; then
   # The records of the wrapper beside the jsonfile, in the directory the job's artifact uploads.
   export GO_TEST_READS_DIR

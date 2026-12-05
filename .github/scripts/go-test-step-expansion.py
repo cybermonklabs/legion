@@ -136,6 +136,9 @@ How a step is read, which is go_test_steps' reading of it:
     changes which test functions run, nor does an `-exec 'env GODEBUG=…'` among the go test flags,
     which hands a variable to the test binary alone. A value holding `$`, a wrapper that tuple does
     not name and an `env` that no xargs runs are refused rather than guessed at;
+  * a line that queues its command with `harness-pool.sh start [--minutes <n>] <name>` (the form
+    envoy-go-race-impossible's step writes) is the command it queues, and the pool's `wait`,
+    with or without `exec`, is passed over, since it runs no test;
   * a step of a matrix job that writes `${{ matrix.<key> }}` in its run: is one step per row of
     the job's matrix, each with the row's value written in, since each row is a job of its own:
     a legs job's go test step (`go_legs.py … ${{ matrix.leg }} ${{ strategy.job-total }} |

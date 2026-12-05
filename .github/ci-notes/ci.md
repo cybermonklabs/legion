@@ -279,8 +279,9 @@ and hands go test `-exec go-test-trace.sh`,
 which runs the test binary in a cgroup of its own, keyed to that tracer, stopping no process,
 and records each tracked file the binary or any process under it opened, stat-ed, checked with access, read the link of or executed, and the writes that make a path its own output,
 but for the reads that are not the test's (below).
-Where the step's command or GOFLAGS names an -exec program, that program runs behind the wrapper and starts the binary:
-envoy-go's jobs name `.github/scripts/go-cpu-exec.py` in GOFLAGS, so each of their test binaries runs under the trace and writes its CPU row
+Where the step's command or GOFLAGS names an -exec program, that program runs behind the wrapper and starts the binary.
+envoy-go's jobs name `.github/scripts/go-cpu-exec.py` in GOFLAGS, and go-test.sh preserves that recorder behind an explicit -exec too:
+with the cleanup detector, the trace wrapper starts `env GODEBUG=checkfinalizers=1`, then the CPU recorder, then the test binary, so the CPU row names the test binary, not env
 ([below](#the-cpu-time-of-each-envoy-go-test-binary)).
 The record is `reads/<package directory>/<n>.json` beside the run's jsonfile,
 one per attempt, in the job's `go-test-events-<check run id>` artifact.
@@ -3494,8 +3495,14 @@ queue their fourteen stack suites the same way, each leg its own, after the cont
 all import and, in the leg whose suites build them, the build of the Go commands that the go-envoy
 entry does not hold (#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
 
-Each job that queues harnesses also keeps a record of when each line of each harness's log was
-written. GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only
+The envoy-go-race-impossible test step starts its four Go test commands, not shell harnesses,
+through the pool and ends with the pool's wait in the same step, since every step those tests need
+comes before it. That job uploads no harness-times record: each command's go test events file
+already holds the start and the end of each test it ran (docs/testing.md#which-tests-a-ci-job-ran).
+
+Each job that queues shell harnesses (envoy-go-checks, envoy-session-stall and test)
+also keeps a record of when each line of each harness's log was written.
+GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only
 when the wait prints it at the end, so the job's log says when the wait printed each line and
 nothing about when the harness wrote it: every shell row of the weekly test inventory had no
 seconds for that reason. The pool starts .github/scripts/harness_line_times.py beside each
@@ -3520,8 +3527,8 @@ failure to write it cannot end the recorder, the harness runs in a subshell of i
 `times` is the harness's CPU alone (`?` where that cannot be read, never 0), and a stamper that
 fails leaves an incomplete record, which the reader reports as UNKNOWN, and its error output in
 the entry's recorder log, which the wait prints in the harness's group. The upload step has
-`continue-on-error: true` in each job that queues harnesses: an upload that fails is a red mark
-on that step, the job and its ci-ok report keep the harnesses' verdict, and the reader's UNKNOWN
+`continue-on-error: true` in each of those jobs: an upload that fails is a red mark on that step,
+the job and its ci-ok report keep the harnesses' verdict, and the reader's UNKNOWN
 for a job with no artifact covers the lost record. The one thing the
 pool changes for a harness is PYTHONUNBUFFERED=1, so that a Python program's lines reach the log
 when it prints them rather than when it ends and carry their own times.
@@ -4069,13 +4076,15 @@ to one area's code can run that area's legs:
   and Dispatch's other packages with the rest of the module. The step kept go test's four `-p` slots: a leg is slot-bound as the
   one step was, so more slots on one runner would add load where more runners add none.
 - envoy-go's other steps, which ran one after another before the unit step and after it, each on a
-  runner of its own beside the legs: envoy-go-alone, the rows that measure time; envoy-go-race-impossible,
-  the rest of the plain run the race build cannot make (the bus's allocation count, the priorities
-  read's four tests over its corpus of production's counts and the documents package's memory
-  bounds and render storms), the four (`PG_STAT_STATEMENTS_TESTS`) on a second Postgres that
-  preloads pg_stat_statements, started by the job on port 5433 for them; envoy-go-skips, the skip
-  counter's own test, the store-form count and the two vets; and envoy-go-natslive, the
-  container-backed matrix, the integration suite and the callout check.
+  runner of its own beside the legs: envoy-go-alone, the rows that a load on the runner can fail;
+  envoy-go-race-impossible, the rest of the plain run the race build cannot make (the bus's
+  allocation count, the priorities read's four tests over its corpus of production's counts, the
+  API's two counts of the work of the walks of the list of terms and its 1 MB bound on the read
+  route's judgment, and the documents package's memory bounds, render storms, upload past the
+  decode cap and settlement past ygo's default queue), the four (`PG_STAT_STATEMENTS_TESTS`) on a
+  second Postgres that preloads pg_stat_statements, started by the job on port 5433 for them;
+  envoy-go-skips, the skip counter's own test, the store-form count and the two vets; and
+  envoy-go-natslive, the container-backed matrix, the integration suite and the callout check.
 - envoy-go-race's step in six legs: the listener's tests in two, a group each
   (`.github/go-legs/packages/envoy/cmd/listener.yaml`, written by `.github/scripts/go_legs_groups.py`
   as the daemon's are), the bus with the registry store, the session cache, kvwatch, the NATS
@@ -4097,7 +4106,7 @@ texts and the legs' `-skip` are both built from:
   package of the module. Each line of the step "Test the rows whose bound is on time, alone" is
   its package's own `-run`, built from that list, so a row added there and missing from the step
   fails the ci-filters job naming the step;
-- the rows of the plain run the race build cannot make that measure time
+- the rows of the plain run the race build cannot make that a load on the runner can fail
   (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, which judges the statement-free gaps of a
   window against a bound; the xid rig's own tests, which read the thread clocks those gaps come
   from; the API's 200 ms bound on the issue list; and the auth service's restart storm, whose five
@@ -4241,19 +4250,30 @@ to the root workspace.
 
 The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible
 (.github/workflows/ci-job-envoy-go.yaml) runs the tests the race detector makes impossible that
-measure no time, which the race job of each of these packages therefore cannot make, so envoy-go
-keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations, which the race
-runtime's own allocations would be counted into; the API's claim model searches its broken senders
-for the breaks they must show (TestTheClaimModelCatchesEachBrokenSender), which the detector slows
-about sevenfold; the API's priorities read's four tests run over a corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy work, and the
-bound's test prints read times, which the detector stretches; and the documents package measures the
-heap a room keeps, which the detector's shadow memory and instrumentation move. Those are out of the
-race build altogether (//go:build !race), and the two render-reuse storms run fewer seeds and fewer
-edits under it (raceEnabled), so this is their full-size run. The API's two tests of the work of the
-walks of the list of terms read raceEnabled too: the race build walks each of their sizes and holds
-what each walk found, and the API's first line in the step counts each walk's statements in a build
-of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
-Postgres. The API's second line runs the four on the
+hold no bound on the wall clock, which the race job of each of these packages therefore cannot
+make, so envoy-go keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations,
+which the race runtime's own allocations would be counted into; the API's claim model searches
+its broken senders for the breaks they must show (TestTheClaimModelCatchesEachBrokenSender), which
+the detector slows about sevenfold; the API's priorities read's four
+tests run over a corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy
+work, and the bound's test prints read times, which the detector stretches; the API's read route
+judges a document of 1 MB in bounded work
+(TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork, spec_form_bound_plain_test.go), a ratio
+of the judging thread's CPU time and of the process's heap allocation between a broken document and
+a clean one, which the detector's shadow memory and instrumentation change; and the documents
+package measures the heap a room keeps, which the detector's shadow memory and instrumentation
+move, and holds two regressions at a size that cannot shrink: an upload past the decode cap of
+1 << 20 items (TestAnUploadPastTheDecodeCapRebuildsTheDocument), which took 150.3 s and peaked at
+1.6 GiB under the detector, and a settlement that stamps 150,000 blocks, more than ygo's default
+pending queue of 100,000 (TestASettlementStampsMoreBlocksThanYgosDefaultQueue), which grew the
+binary by about 2.7 GB under it. Neither of the two starts a goroutine of its own, and the parallel
+tests of their code stay in the race build. Those are out of the race build altogether
+(//go:build !race), and the two render-reuse storms run fewer seeds and fewer edits under it
+(raceEnabled), so this is their full-size run. The API's two tests of the work of the walks of the
+list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
+walk found, and the API's first line in the step counts each walk's statements in a build of the
+package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
+Postgres, and runs the 1 MB bound. The API's second line runs the four on the
 Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
 (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
 pg_stat_statements, which a server loads only at its start, and the service starts on the one
@@ -4272,9 +4292,13 @@ package's line runs its test binary under Go's cleanup detector, go test's
 -exec 'env GODEBUG=checkfinalizers=1', as envoy-go-race-docs' run of the rest of it does, since it is
 the one package that registers a cleanup (ci_job_reads.py's CLEANUP_DETECTOR, which says why the
 detector is not GODEBUG on the go command), and under .github/scripts/go-test.sh, whose gotestsum log
-prints its TestMain's count of services left alive. The rows of
-that run that measure time (the xid window tests, the xid rig, the API's issue-list bound and the
-auth service's restart storm) run alone in envoy-go-alone. The search of the API's mention sender as
+prints its TestMain's count of services left alive. The rows of that run that a load on the runner
+can fail (the xid window tests, the xid rig, the API's issue-list bound and the auth service's
+restart storm) run alone in envoy-go-alone.
+The 1 MB bound stays here: its heap ratio reads only its own process's allocations, its CPU ratio,
+which load on the cores can move, read 1.1 times the work against its bound of 3 while the step's
+four commands ran at once (job 145210735110), and go test runs it, a serial test, before any
+parallel test of its package starts. The search of the API's mention sender as
 built is out of the race build too, and runs in a job of its own, envoy-go-claim-model, beside this
 one; the API's source
 guards, and one_expression_guard_test.go beside them, carry that tag as well and are deliberately
@@ -4283,7 +4307,15 @@ and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave exactly those
 step rather than have each of them run twice. The -run lists are derived in
 .github/scripts/ci_job_reads.py from the race lane's own packages and those files' //go:build !race
 and raceEnabled, so a test added to either and missing from the step fails the ci-filters job naming
-it. 10 minutes each is ample.
+it.
+
+The step starts its four Go test commands at the same time through .github/scripts/harness-pool.sh.
+That is safe because none of their tests holds a bound on the wall clock, and the rows that a load
+on the runner can fail stay in envoy-go-alone, as above. Each moved row is still a serial test in
+its own test process, so no other test runs in that process while the row reads its heap or its
+thread's CPU time. Each command keeps its own events file, `-run`, 10-minute `-timeout`, GODEBUG
+and database URL. The pool's wait prints each command's log in its own group, names each command
+that failed and fails the step if any did.
 
 ## Why envoy-go-race-impossible starts a second Postgres
 
@@ -4308,6 +4340,7 @@ It then starts one sampler per service, with a round trip on each path every 200
 The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
 `pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
 The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
+The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation by the events file of its package whose time window holds the row's start, and where two windows of one package overlap, as the two `internal/dispatch/api` commands of envoy-go-race-impossible's pooled step do, by the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test; a row still ambiguous or unmatched makes the reader exit 1.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
 
 The `round-trips` choice defaults to `default`, the mode used on pull requests, merge groups and the daily run.
@@ -4338,11 +4371,18 @@ exits as the binary did; its header says what it passes on and what a row holds.
 On a runner a go test that `.github/scripts/go-test.sh` runs also runs its binaries under the trace
 ([the trace of each Go test binary](#the-trace-of-each-go-test-binary)), whose `-exec` goes on the
 command line, and go takes a command-line `-exec` over the one GOFLAGS gives it. So go-test.sh puts
-GOFLAGS' program behind its trace's wrapper, in the one `-exec` value it hands go test: go runs
-`go-test-trace.sh`, which runs `go-cpu-exec.py` in the binary's cgroup, which runs the test binary. The
-row is the test binary's, of the class `test` (docs/testing.md, "The CPU time of each test
-binary"), as it is untraced; its `go_pid` is the wrapper (go-test-trace.sh) rather than go.
-`.github/scripts/go-test.test.sh` holds go-test.sh to that, with a copy that drops GOFLAGS' program.
+GOFLAGS' program behind its trace's wrapper, in the one `-exec` value it hands go test.
+Where the command also names an executor, go-test.sh preserves this repository's `go-cpu-exec.py`
+recorder after the explicit value: with the cleanup detector, the trace wrapper starts
+`env GODEBUG=checkfinalizers=1`, then the CPU recorder, then the test binary.
+The recorder sees the `.test` binary rather than env, so the row is class `test`
+(docs/testing.md, "The CPU time of each test binary"); its `go_pid` is the trace wrapper rather than go.
+`GO_TEST_TRACE=off` removes only the tracer: env still starts the recorder, which starts the binary.
+This composition applies only when GOFLAGS names the recorder beside go-test.sh, as a bare path
+or a single- or double-quoted path, with no arguments; other inherited executors keep go's
+command-line override rule.
+`.github/scripts/go-test.test.sh` covers both executors with tracing off and, where the real
+tracer is available, on, with controls that drop the recorder or put it before env.
 `database-skips.test.sh` sets GOFLAGS itself at fourteen call sites, which run 23 times
 (control 1's loop over four packages runs two of them four times each, and the loop over the two
 variables, each unset and then empty, runs one four times), each replacing the job's, so it puts
@@ -4385,11 +4425,9 @@ too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok r
 `timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
 and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
 from failing the job or its tests, since no test result may depend on the record. Each job's
-`timeout-minutes` and `JOB_TIMEOUT_MINUTES` grew by those 3: the
-legs and envoy-go-skips from 35 to 38, envoy-go-race-impossible from 45 to 48, envoy-go-natslive from 50 to 53 and
-envoy-go-alone from 175 to 178. envoy-go-checks, which runs no go test, runs the same two steps, its
-report printing the usage line alone (`rows: "false"`, with no Postgres and no upload), and its
-limit went from 30 to 33.
+`timeout-minutes` and `JOB_TIMEOUT_MINUTES` include those 3. envoy-go-checks, which runs no go
+test, runs the same two steps, its report printing the usage line alone (`rows: "false"`, with no
+Postgres and no upload).
 
 With `-exec` go caches no test result, so a go test that `-count=1` did not already keep from the
 cache runs its binary every time: the `go test -list .` that `database-skips.sh` runs under a
@@ -4480,9 +4518,10 @@ package the lane runs, each package under a tree's directory among them, since
 `.github/scripts/ci_job_reads.py#hold_envoy_legs` refuses a package added under a tree that no
 race leg lists (`unlisted` would otherwise run it plain); and the one other plain run it keeps
 of them is the step named "Test what the race build cannot run at all or at full size"
-(envoy-go-race-impossible) and, for the rows that measure time, the step "Test the xid window
-rows, the API's issue-list bound and the auth service's storm, alone" (envoy-go-alone), which
-run the handful of assertions the detector makes impossible or shrinks and nothing else.
+(envoy-go-race-impossible) and, for the rows that a load on the runner can fail, the step "Test
+the xid window rows, the API's issue-list bound and the auth service's storm, alone"
+(envoy-go-alone), which run the handful of assertions the detector makes impossible or shrinks
+and nothing else.
 
 The lane is three jobs: envoy-go-race (delivery, the Dispatch store, the bus, the listener,
 the registry store, the session cache, kvwatch, natscred, the NATS auth service, the sign-in
@@ -4564,7 +4603,8 @@ to print, prints here too, since gotestsum's standard-verbose format prints the 
 output (`docs: 1286 services built, 0 still alive`), and fails the run as it
 did there. What the race
 build cannot run or runs shrunk runs plain, under the cleanup detector too: the room-memory
-bounds and the full-size render-reuse storms in envoy-go-race-impossible's step "Test what the
+bounds, the upload past the decode cap, the settlement that stamps more blocks than ygo's default
+queue and the full-size render-reuse storms in envoy-go-race-impossible's step "Test what the
 race build cannot run at all or at full size", and the xid window tests, whose gap bound only a
 plain build judges, in envoy-go-alone's step "Test the xid window rows, the API's issue-list
 bound and the auth service's storm, alone", on a runner nothing else loads.
@@ -4955,9 +4995,12 @@ retry (.github/actions/ci-ok-retries, .github/scripts/ci-ok-retries.sh). databas
 backend-count.sh run their go test under the same script and count each test by the last attempt
 that ran it (.github/scripts/go-test.jq's last_attempt_results), so a test that failed once and
 passed on its rerun is counted as passed. packages/envoy/infra/scripts/natslive.sh runs its three
-go tests under it at once, so it names each one's jsonfile itself (GO_TEST_JSONFILE, a file mktemp
-makes in that directory): go-test.sh's own choice, the next free `<job>-<n>.jsonl`, could give two
-runs that start together the same file.
+go tests under it at once and names each one's jsonfile itself (GO_TEST_JSONFILE, a file mktemp
+makes in that directory). go-test.sh's own choice takes the first `<job>-<n>.jsonl` it creates
+itself, so runs that start together get a file each; a run the harness pool started takes the pool
+entry's name instead, `<entry>.jsonl`, or `<entry>-<n>.jsonl` where that file is taken, since the
+job's other records name the run by its entry (postgres-roundtrips.sh's --invocation, and the rows
+of go_cpu_record.py, which names each run by its jsonfile's name).
 
 ## What the ci-filters job holds every filter and every workflow file to
 
