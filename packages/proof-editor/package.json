@@ -40,6 +40,7 @@
       "default": "./src/raw-html.ts"
     },
     "./block-nesting": "./src/block-nesting.ts",
+    "./code-highlighting": "./src/code-highlighting.ts",
     "./style.css": "./src/lib.css"
   },
   "main": "src/lib.ts",
@@ -86,6 +87,7 @@
     "remark-inline-links": "^7.0.0",
     "remark-parse": "^11.0.0",
     "remark-stringify": "^11.0.0",
+    "shiki": "4.5.0",
     "unified": "^11.0.0",
     "y-prosemirror": "1.3.7",
     "y-protocols": "^1.0.5",

@@ -1,3 +1,4 @@
+import { drawCodeHighlights } from "@legion/proof-editor/code-highlighting";
 import type { DOMSerializer, Node as ProseMirrorNode } from "prosemirror-model";
 import {
   type ReactNode,
@@ -751,13 +752,18 @@ export function useRenderedMarkdown(
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
         setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
-        drawing.current = drawMermaidDiagrams(
+        const stopHighlighting = drawCodeHighlights(element);
+        const stopDiagrams = drawMermaidDiagrams(
           element,
           parsed,
           markdown,
           (source) => engine.parse(source, softBreaks, rawHtml),
           openFence
         );
+        drawing.current = () => {
+          stopHighlighting();
+          stopDiagrams();
+        };
         notifyRendered();
       };
       const layoutBatch = (): void => {

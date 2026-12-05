@@ -1,0 +1,17 @@
+/* Loaded with the highlighter client, including pages that open no document editor. */
+:is(.milkdown, .dispatch-markdown) pre:has(.proof-code-token) {
+  background: #f6f8fa;
+  color: #24292e;
+}
+.proof-code-token {
+  color: var(--code-light);
+}
+@media (prefers-color-scheme: dark) {
+  :is(.milkdown, .dispatch-markdown) pre:has(.proof-code-token) {
+    background: #0d1117;
+    color: #e1e4e8;
+  }
+  .proof-code-token {
+    color: var(--code-dark);
+  }
+}

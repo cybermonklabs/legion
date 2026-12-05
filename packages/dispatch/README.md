@@ -33,6 +33,21 @@ Every attempt of one press sends that one token, because the idempotency key cov
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
 
+## Code in Markdown
+
+Documents, comments, asks, messages, agent turns and compact previews share one syntax highlighter.
+Fenced blocks support Lean 4, C, C++, Rust, Go, Python, TypeScript, JavaScript, JSON, YAML, TOML, Bash, diff, SQL, Markdown and Coq.
+Common aliases include `lean`, `py`, `ts`, `js`, `sh` and `yml`.
+Unmarked blocks and unknown languages stay plain code.
+Mermaid keeps its diagram renderer.
+Inline code keeps its formatting in every paragraph.
+
+The shared client in `packages/proof-editor/src/code-highlighting.ts` loads a worker only for a known language.
+The worker uses Shiki and loads each grammar on demand.
+The first draw does not wait for the worker.
+Both colour themes use the same token ranges.
+The editor applies those ranges as ProseMirror decorations, which write no document text or collaboration updates.
+
 ## Development
 
 Run commands from this package:

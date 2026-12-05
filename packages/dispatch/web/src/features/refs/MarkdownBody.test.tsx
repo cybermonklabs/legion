@@ -1280,18 +1280,22 @@ test("two references in one body each resolve their own inline link and title, r
   }
 });
 
-test("the inline variant drops a later paragraph's code span instead of leaking it as a bare linkifiable ref", async () => {
+test("inline bodies retain code marks in every paragraph and never link their literal references", async () => {
   const view = render(
     <MarkdownBody
-      markdown={"First line.\n\nSecond `dispatch://CORE-1` paragraph."}
+      markdown={"First `one`.\n\nSecond `dispatch://CORE-1`.\n\n- Third `three`"}
       variant="inline"
     />
   );
-
   try {
-    await waitFor(() => expect(view.container).toHaveTextContent("First line."));
-    expect(view.container.textContent).not.toContain("dispatch://CORE-1");
+    await waitFor(() => expect(view.container.querySelectorAll("code")).toHaveLength(3));
+    expect([...view.container.querySelectorAll("code")].map((code) => code.textContent)).toEqual([
+      "one",
+      "dispatch://CORE-1",
+      "three",
+    ]);
     expect(view.container.querySelector("a")).toBeNull();
+    expect(view.container.textContent).toBe("First one. Second dispatch://CORE-1. Third three");
   } finally {
     view.unmount();
   }

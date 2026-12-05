@@ -93,6 +93,7 @@ import { arrowCommentPlugin } from 'proof-sdk-upstream/src/editor/plugins/arrow-
 import { findHighlightsPlugin } from 'proof-sdk-upstream/src/editor/plugins/find-highlights';
 import { markdownLinkClickPlugin } from 'proof-sdk-upstream/src/editor/plugins/markdown-link-click';
 import { mermaidCodeBlockPlugin } from './mermaid-code-block-view';
+import { codeHighlightingPlugin } from './code-highlighting-plugin';
 import type { MermaidDrawer } from './mermaid-svg';
 import { taskCheckboxesPlugin } from 'proof-sdk-upstream/src/editor/plugins/task-checkboxes';
 import { tableKeyboardPlugin } from 'proof-sdk-upstream/src/editor/plugins/table-keyboard';
@@ -690,6 +691,7 @@ async function theConstruction(
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(codeHighlightingPlugin)
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)

@@ -100,6 +100,11 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 33. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
 
+34. `src/lib.ts` installs `codeHighlightingPlugin` from `./code-highlighting-plugin`.
+    It colours code with view decorations, without changing document nodes.
+    `src/lib.css` removes the unused Prism token rules.
+    The editor and read-only Markdown load `src/code-highlighting.css` through the shared highlighting client.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

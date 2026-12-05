@@ -221,6 +221,9 @@ export default defineConfig({
         new URL("../../contracts/src/http-status.ts", import.meta.url)
       ),
       "@legion/contracts": fileURLToPath(new URL("../../contracts/src/index.ts", import.meta.url)),
+      "@legion/proof-editor/code-highlighting": fileURLToPath(
+        new URL("../../proof-editor/src/code-highlighting.ts", import.meta.url)
+      ),
       "@legion/proof-editor/document-json": fileURLToPath(
         new URL("../../proof-editor/src/document-json.ts", import.meta.url)
       ),
