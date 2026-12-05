@@ -282,9 +282,18 @@ test("an agent session's close names the session on the withdrawn decision", asy
     await patchIssue(
       seeded.key,
       { status: "done" },
-      { actor: { id: "closer-session", kind: "session" }, as: "agent" }
+      {
+        actor: {
+          id: "closer-session",
+          kind: "session",
+          origin: { session_title: "Closing agent" },
+        },
+        as: "agent",
+      }
     );
-    await expectWithdrawn(opened, seeded, "session:closer-s…");
+    // A session is named by its title; one with no title is "An agent", never its short address,
+    // which names nobody (the design's Part 2, 9.2 rows 4 and 12; step 9's review, fix 25).
+    await expectWithdrawn(opened, seeded, "Closing agent");
   } finally {
     await opened.page.context().close();
   }

@@ -182,13 +182,6 @@ async function phonePage(user: BrowserContext): Promise<Page> {
   return page;
 }
 
-/** The opened item's More, in its strip. */
-function moreControl(page: Page): Locator {
-  return readingView(page)
-    .locator("[data-inbox-reading-bar]")
-    .getByRole("button", { exact: true, name: "More" });
-}
-
 /** A phone's page on the Inbox at `path`, once its list draws `rows` rows. */
 async function openPhoneInbox(user: BrowserContext, path = "/", rows = 3): Promise<Page> {
   const page = await phonePage(user);
@@ -654,12 +647,14 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
   }
 });
 
-// More takes Escape wherever the focus is, so with More open the search bar `$mod+k` opened under
-// it lost its first Escape to More, and stayed open. The bar opening from outside More closes More
-// first, and a Snooze's list in More with it, as it closes every shared panel: the bar's Escape
-// then closes the bar alone, and the focus goes back to More, not to the body.
-// SLOW(>=2s): a question seeded, then its More opened twice under the bar's key.
-test("on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only", async ({
+// The search bar `$mod+k` opened under an open panel of the item lost its first Escape to that
+// panel and stayed open. The bar opening from outside closes every shared panel first - a
+// Snooze's list among them - and its own Escape then closes the bar alone, with the focus back
+// on the control the list belongs to, not on the body. The item's controls are the card's own
+// frame head now, and the view draws no More for a panel that would hold nothing (the design's
+// Part 2, 9.4; step 9's review, fix 5), so the head's Snooze is where the panel stands.
+// SLOW(>=2s): a question seeded, then its Snooze opened twice under the bar's key.
+test("on a phone the search bar's key over an open Snooze list closes the list first, and the bar's Escape closes the bar alone with the focus on Snooze @phone @phone-only", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -669,15 +664,16 @@ test("on a phone the search bar's key over an open More closes More first, and a
   try {
     const page = await openPhoneInbox(alice, "/", 1);
     await selectRow(page, ask.id);
-    const more = moreControl(page);
+    await expect(
+      readingView(page).locator("[data-inbox-more]"),
+      "the view draws a More"
+    ).toHaveCount(0);
     const snooze = readingView(page).locator("[data-inbox-snooze]");
     const list = page.getByRole("listbox", { name: /^Snooze .* options$/ });
     const bar = page.getByRole("dialog", { name: "Search" });
     const mod = await modKey(page);
-    for (const from of ["More", "a Snooze's list in More"] as const) {
-      await more.click();
-      await expect(more).toHaveAttribute("aria-expanded", "true");
-      if (from === "More") {
+    for (const from of ["the head's Snooze", "a Snooze's open list"] as const) {
+      if (from === "the head's Snooze") {
         await snooze.focus();
       } else {
         await snooze.click();
@@ -686,27 +682,29 @@ test("on a phone the search bar's key over an open More closes More first, and a
       await page.keyboard.press(`${mod}+k`);
       await expect(bar).toBeVisible();
       await expect(
-        more,
-        `from ${from}: the bar opened and left More open under it`
-      ).toHaveAttribute("aria-expanded", "false");
-      await expect(list).toHaveCount(0);
+        list,
+        `from ${from}: the bar opened and left the list open under it`
+      ).toHaveCount(0);
 
       await page.keyboard.press("Escape");
       await expect(bar, `from ${from}: the bar's Escape left the bar open`).toHaveCount(0);
-      await expect(more).toHaveAttribute("aria-expanded", "false");
-      await expect(more, `from ${from}: the bar's Escape left the focus off More`).toBeFocused();
+      await expect(
+        snooze,
+        `from ${from}: the bar's Escape left the focus off Snooze`
+      ).toBeFocused();
     }
   } finally {
     await alice.close();
   }
 });
 
-// Request changes is drawn inside More, and its Escape reached More first, which hid with the
-// dialog in it and left the dialog open. While a dialog drawn in More stands open, Escape is the
-// dialog's: it closes the dialog alone, More stays open, and the focus goes back to Request
-// changes.
-// SLOW(>=2s): a document's approval requested, then its item's Request changes opened in More.
-test("on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only", async ({
+// Request changes opens a dialog over the item, and that Escape reached the panel around it
+// first, which hid with the dialog in it and left the dialog open. While the dialog stands open
+// Escape is the dialog's: it closes the dialog alone, the item stays open under it, and the
+// focus goes back to Request changes. The control is the request's own in the card now
+// (`ApprovalState`; the design's Part 2, 9.4 and 9.6 row 4), not a control of a More panel.
+// SLOW(>=2s): a document's approval requested, then its item's Request changes opened.
+test("on a phone Escape in Request changes closes the dialog alone, and the item stays open with the focus on Request changes @phone @phone-only", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -716,33 +714,29 @@ test("on a phone Escape in Request changes opened from More closes the dialog al
   try {
     const page = await openPhoneInbox(alice, "/", 1);
     await selectRow(page, requested.ask.id);
-    const head = await headControls(page);
-    const more = moreControl(page);
-    const request = head.getByRole("button", { exact: true, name: "Request changes" });
+    const card = readingView(page).locator("[data-ask-card]").first();
+    const request = card.getByRole("button", { exact: true, name: "Request changes" });
     await request.click();
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     await expect(dialog.getByLabel("Reason")).toBeFocused();
 
     await page.keyboard.press("Escape");
     await expect(dialog, "Escape in Request changes left the dialog open").toHaveCount(0);
-    await expect(more, "Escape in Request changes closed More").toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
-    await expect(readingView(page).locator("[data-inbox-more-menu]")).toBeVisible();
+    await expect(card, "Escape in Request changes closed the item under it").toBeVisible();
     await expect(request, "the dialog's Escape left the focus off Request changes").toBeFocused();
   } finally {
     await alice.close();
   }
 });
 
-// Request changes and the approval chip, among More's controls, open their dialogs inside More.
-// Safari focuses no button a pointer presses, so the focus stayed on More as a dialog opened, and
-// the dialog's Escape gave it back to More rather than to the control that opened it. Each control
-// takes the focus as it opens its dialog. The row presses each as Safari does, its mousedown taking
-// no focus.
-// SLOW(>=2s): a document's approval requested, then two dialogs opened from More and closed.
-test("on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only", async ({
+// The approval chip and Request changes open their dialogs over the item. Safari focuses no
+// button a pointer presses, so the focus stayed where it was as a dialog opened, and the
+// dialog's Escape gave it back there rather than to the control that opened it. Each control
+// takes the focus as it opens its dialog. The row presses each as Safari does, its mousedown
+// taking no focus. Both stand in the request's own card (`ApprovalState`; the design's Part 2,
+// 9.4 and 9.6 row 4).
+// SLOW(>=2s): a document's approval requested, then two dialogs opened from the card and closed.
+test("on a phone the approval chip and Request changes, pressed as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -752,12 +746,12 @@ test("on a phone the approval chip and Request changes, pressed in More as Safar
   try {
     const page = await openPhoneInbox(alice, "/", 1);
     await selectRow(page, requested.ask.id);
-    const head = await headControls(page);
+    const card = readingView(page).locator("[data-ask-card]").first();
     // The chip first: its Escape leaves the focus on the chip, where Request changes' own press
     // must still move it.
     const openers = [
-      [head.getByRole("button", { name: /^Awaiting approval/ }), "Reviews"],
-      [head.getByRole("button", { exact: true, name: "Request changes" }), "Request changes"],
+      [card.getByRole("button", { name: /^Awaiting approval/ }), "Reviews"],
+      [card.getByRole("button", { exact: true, name: "Request changes" }), "Request changes"],
     ] as const;
     for (const [opener, name] of openers) {
       await opener.evaluate((button) =>

@@ -305,7 +305,14 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         // the parent's title in its name instead (Verification v60, row 33; row 28's clause).
         ["the parent", header.getByRole("link", { name: new RegExp(`^${seeded.parentKey}\\b`) })],
         ["the key", band.getByText(seeded.key, { exact: true }), seeded.key],
-        ["the copy control", header.getByRole("button", { name: /^Copy issue key / })],
+        // The copy control beside the key is drawn from 768 px up; below it the "⋯" menu's
+        // Copy reference is the header's copy (`IssueIdentityRow`'s `max-md:hidden`; the
+        // design's 11.3 and the architect's ruling 4).
+        ...(width < 768
+          ? []
+          : ([
+              ["the copy control", header.getByRole("button", { name: /^Copy issue key / })],
+            ] as const)),
         [
           "the actions menu",
           header.getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),

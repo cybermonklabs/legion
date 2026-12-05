@@ -253,6 +253,10 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
       "P0"
     );
     await expect(page.getByRole("button", { name: "P0 (2)" })).toBeVisible();
+    // A list banded by priority draws no priority tag at all - the band says it - so the tag is
+    // read in a list banded otherwise (`Inbox.tsx`'s `RowPriorityTag`; the design's Part 2,
+    // 10.1 row 2).
+    await page.goto("/?group=waiting-on");
     const tag = inboxRow(page, childAsk.id).getByTitle(`P0, from ${tree.root}`);
     await expect(tag, "the child's priority tag").toHaveText("P0");
     await expect(tag, "the child's priority tag").toHaveAccessibleName(`P0, from ${tree.root}`);

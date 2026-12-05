@@ -102,19 +102,19 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     await expect(inboxRow(page, medium.id).getByText("Medium", { exact: true })).toHaveCount(1);
 
     const blockingCard = await askCard(page, blocking.id);
-    // The ask's own reference is in the head's "⋯" menu, which the card draws closed as hidden
-    // (`AskFrameHead`'s `AskMoreMenu`; the design's Part 2, 9.2), and the session's own handles
-    // - its ID, its title, its tmux target - fold behind the author chip on the provenance
-    // line, so the line fits a phone and a 280 px margin without pushing the reference out of
-    // reach (LEGION-67).
+    // The ask's own reference and the session's handles - its ID, its title, its tmux target -
+    // all stand in the head's "⋯" menu, which the card draws closed as hidden (`AskMoreMenu`;
+    // the design's Part 2, 9.2), so the card's line fits a phone and a 280 px margin without
+    // pushing any of them out of reach (LEGION-67).
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
     await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(0);
-    await blockingCard.getByRole("button", { expanded: false, name: /e2e-session/ }).click();
+    await blockingCard.locator("[data-ask-more]").first().click();
     const copyButtons = blockingCard.getByRole("button", { name: /^Copy / });
-    await expect(copyButtons).toHaveCount(3);
+    await expect(copyButtons).toHaveCount(4);
     expect(
       await copyButtons.evaluateAll((buttons) => buttons.map((button) => button.ariaLabel))
     ).toEqual([
+      `Copy reference ${reference}`,
       "Copy session ID e2e-session",
       "Copy session title e2e-session-title",
       "Copy tmux target dev:4.7",
@@ -125,15 +125,7 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
       .getByRole("button", { name: "Copy session title e2e-session-title" })
       .click();
     await blockingCard.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
-    // The reference's own copy stands in the head's "⋯", which the card draws closed as hidden
-    // (`AskFrameHead`'s `AskMoreMenu`; the design's Part 2, 9.2), so it is the one Copy the
-    // card offers that the provenance line does not.
-    await blockingCard.locator("[data-ask-more]").first().click();
-    const copyReference = blockingCard.getByRole("button", {
-      name: `Copy reference ${reference}`,
-    });
-    await expect(copyReference).toHaveCount(1);
-    await copyReference.click();
+    await blockingCard.getByRole("button", { name: `Copy reference ${reference}` }).click();
     await expect.poll(copied).toEqual(["e2e-session", "e2e-session-title", "dev:4.7", reference]);
     await page.screenshot({ fullPage: true, path: testInfo.outputPath("askcard-1280.png") });
   } finally {
@@ -1891,7 +1883,12 @@ test("an ask card's time stays with its author, never opening a line of its own 
       const box = await locator.boundingBox();
       return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
     };
-    const chip = card.getByRole("button", { name: /Reviewing PR #1489/ });
+    // A session is one `[data-agent-name]` span - its state mark, its name, its attribution -
+    // and its handles stand in the head's "⋯" menu, not behind a chip of its own (`AgentName`).
+    const chip = card
+      .locator("[data-agent-name]")
+      .filter({ hasText: /Reviewing PR #1489/ })
+      .first();
     const time = card.locator("time").first();
     await expect(chip).toBeVisible();
     await expect(time).toBeVisible();

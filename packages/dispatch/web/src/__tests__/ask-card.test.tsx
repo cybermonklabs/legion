@@ -1541,13 +1541,15 @@ test("a form refusal keeps focus on the reason field when the reader moves there
 
   try {
     const card = within(view.getByTestId("ask-ask-1"));
-    await user.click(await card.findByRole("radio", { name: "Approve" }));
-    const submit = card.getByRole("button", { name: "Answer" });
+    // The card answers an approval with its own two controls and no option rows, so Approve is
+    // the press that sends it (the design's Part 2, 9.2 row 10d) and the box beside it takes a
+    // note until a refusal makes it the reason.
+    const approve = await card.findByRole("button", { name: "Approve" });
     const reason = card.getByRole("textbox", { name: "Reason" });
-    await user.click(submit);
+    await user.click(approve);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-    expect(submit).toHaveAttribute("aria-disabled", "true");
-    expect(submit).toHaveFocus();
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+    expect(approve).toHaveFocus();
     await user.click(reason);
     expect(reason).toHaveFocus();
 
@@ -1556,7 +1558,7 @@ test("a form refusal keeps focus on the reason field when the reader moves there
     });
 
     expect((await card.findByRole("alert")).textContent).toBe(cardRefusal);
-    await card.findByRole("button", { name: "Answer" });
+    await card.findByRole("button", { name: "Send request for changes" });
     expect(reason).toHaveFocus();
   } finally {
     view.unmount();

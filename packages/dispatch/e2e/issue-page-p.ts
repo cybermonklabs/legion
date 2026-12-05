@@ -576,11 +576,17 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
           .map((button): [string, Element] => [(button.textContent ?? "").trim(), button])
           .filter(([words]) => actions.some((action) => action.test(words))),
       ];
-      return named
-        .filter(([, control]) => control !== null)
-        .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
-        .filter(([, height]) => height < 24 - 0.5)
-        .map(([name, height]) => `${name}: ${height.toFixed(1)} px`);
+      return (
+        named
+          .filter(([, control]) => control !== null)
+          // A control the width does not draw is no control held to 24 px: below 768 px the
+          // control that copies the key is hidden and the "⋯" menu's Copy reference stands for it
+          // (`IssueIdentityRow`'s `max-md:hidden`; the design's 11.3).
+          .filter(([, control]) => (control?.getClientRects().length ?? 0) > 0)
+          .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
+          .filter(([, height]) => height < 24 - 0.5)
+          .map(([name, height]) => `${name}: ${height.toFixed(1)} px`)
+      );
     },
     { actionWords, key }
   );

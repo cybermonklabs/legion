@@ -82,6 +82,7 @@ import {
   RouteProbe,
   renderInbox,
   rowIds,
+  shortRow as rowOf,
   selectedIds,
   setWindowWidth,
   shortRow,
@@ -227,6 +228,7 @@ test("a cold Inbox hydrates every ask thread from its one list response", async 
 });
 
 test("an unchanged old Inbox cache does not refetch every thread on remount", async () => {
+  const user = userEvent.setup();
   const row = issueAsk({
     id: "ask-old",
     thread: {
@@ -276,6 +278,8 @@ test("an unchanged old Inbox cache does not refetch every thread on remount", as
   );
 
   try {
+    // The reply stands in the row's card, which one press opens (the design's Part 2, 9.1).
+    await openCard(user, "ask-old");
     await screen.findByText("Still current.");
     await waitFor(() => expect(getAsk).toHaveBeenCalledTimes(0));
   } finally {
@@ -367,6 +371,7 @@ test("Inbox puts every ask waiting on the viewer under Waiting on you", async ()
 });
 
 test("Inbox keeps rows waiting on agents below Waiting on you without duplicating rows", async () => {
+  const user = userEvent.setup();
   const askA = issueAsk({ id: "ask-a" });
   const askB = issueAsk({
     id: "ask-b",
@@ -407,6 +412,8 @@ test("Inbox keeps rows waiting on agents below Waiting on you without duplicatin
     expect(headings).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
     // The card names a session with no title by its word, never by its short id (the design's
     // Part 2, 9.2 row 4; `AgentName`'s `unnamedAs`).
+    // The turn's words are the card's, so the row is opened for them (the design's Part 2, 9.1).
+    await openCard(user, "ask-b");
     expect(screen.getByText(wholeText(`Waiting on ${ASK_CARD_WORDS.unnamed_agent}`))).toBeTruthy();
     // No `?agent=`, so no agent filter to clear.
     expect(screen.queryByRole("button", { name: "Clear agent filter" })).not.toBeInTheDocument();
@@ -418,6 +425,7 @@ test("Inbox keeps rows waiting on agents below Waiting on you without duplicatin
 });
 
 test("Inbox keeps an agent's latest reply on its Waiting-on-you row", async () => {
+  const user = userEvent.setup();
   const askA = issueAsk({
     id: "ask-a",
     last_reply: {
@@ -458,6 +466,7 @@ test("Inbox keeps an agent's latest reply on its Waiting-on-you row", async () =
 
   try {
     await screen.findByText("Which approach?");
+    await openCard(user, "ask-a");
     // A session with no title is named by the page's word, never by its id (root R22; step 9's
     // review, fix 25), so the chip reads the word and "replied".
     expect(screen.getByText(wholeText("An agent replied"))).toBeTruthy();
@@ -469,6 +478,7 @@ test("Inbox keeps an agent's latest reply on its Waiting-on-you row", async () =
 });
 
 test("Inbox partitions by waiting_on: an agent's progress note keeps its ask under Waiting on agents", async () => {
+  const user = userEvent.setup();
   const noted = issueAsk({
     id: "ask-noted",
     last_reply: {
@@ -502,6 +512,7 @@ test("Inbox partitions by waiting_on: an agent's progress note keeps its ask und
 
   try {
     await screen.findByText("Which auditor?");
+    await openCard(user, "ask-noted");
     const headings = screen
       .getAllByRole("heading", { level: 2 })
       .map((heading) => heading.textContent);
@@ -559,15 +570,13 @@ test("Inbox preserves server priority order within Waiting on you", async () => 
 
   try {
     await screen.findByRole("heading", { name: "Waiting on you (2)" });
+    // The band's order, read off the rows themselves: the drawer draws a card for the one row
+    // it has open (the design's Part 2, 9.1), and every other row is the short row.
     expect(
-      screen
-        .getAllByTestId(/^ask-ask-/)
-        .filter(
-          (card) =>
-            card.closest("[data-inbox-section]")?.getAttribute("data-inbox-section") === "human"
-        )
-        .map((card) => card.dataset.testid)
-    ).toEqual(["ask-ask-p0", "ask-ask-p2"]);
+      [...document.querySelectorAll("[data-inbox-row]")]
+        .filter((row) => row.getAttribute("data-inbox-section") === "human")
+        .map((row) => row.getAttribute("data-inbox-row"))
+    ).toEqual(["ask-p0", "ask-p2"]);
     // The banner is gone from this page; the row's own needs-you control carries its count, and
     // its accessible name carries every word the banner said (INFRA-3135, R7).
     expect(screen.getByRole("button", { name: "Blocked on you: 2 items, oldest 2d" })).toBeTruthy();
@@ -611,11 +620,12 @@ test("j enters a band at its first row instead of its heading", async () => {
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
 
   try {
-    await screen.findByTestId("ask-ask-first");
+    // The drawer draws a card for the one row it has open (the design's Part 2, 9.1), so the
+    // list is read by the rows themselves: what the keys walk here is rows, not cards.
+    await screen.findByText("First");
     const heading = screen.getByRole("button", { name: "Waiting on you (3)" });
-    const aboveRow = screen.getByTestId("ask-ask-above").closest<HTMLElement>("[data-inbox-row]");
-    const firstRow = screen.getByTestId("ask-ask-first").closest<HTMLElement>("[data-inbox-row]");
-    if (aboveRow === null || firstRow === null) throw new Error("Inbox row missing");
+    const aboveRow = rowOf("ask-above");
+    const firstRow = rowOf("ask-first");
 
     await user.keyboard("j");
     expect(aboveRow).toHaveFocus();
@@ -640,7 +650,7 @@ test("k enters a band at its last row instead of its heading", async () => {
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
 
   try {
-    await screen.findByTestId("ask-ask-first");
+    await screen.findByText("First");
     const heading = screen.getByRole("button", { name: "Waiting on you (3)" });
     const lastRow = rowIds().at(-1);
     const belowRow = document.querySelector<HTMLElement>(`[data-inbox-row="${lastRow}"]`);
@@ -1048,7 +1058,9 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
     expect(within(emptyState).getByText("No open asks from session:idle-ses…")).toBeTruthy();
     expect(screen.queryByText("Which approach?")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Clear agent filter" }));
-    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/"));
+    // The row the reading column shows stays in the address through every narrowing: `?item=`
+    // is the page's whole memory of that selection (`inbox-route.ts`).
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/?item=ask-a"));
   } finally {
     view.unmount();
     listAgents.mockRestore();
@@ -1179,7 +1191,9 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
     await user.click(chip);
     // The agent, the Type narrowing and the banding go; who the list is for and the text stay.
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/?q=Planner&assignee=everyone")
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/?item=ask-planner&q=Planner&assignee=everyone"
+      )
     );
     expect(screen.queryByLabelText("Clear agent filter")).not.toBeInTheDocument();
     // The press pushed an entry, as following a link does: Back gives the agent's asks back.
@@ -1267,7 +1281,7 @@ test("a row being typed into stays under Waiting on you when an agent's note fli
   );
 
   try {
-    const card = await screen.findByTestId("ask-ask-b");
+    const card = await openCard(user, "ask-b");
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     const field = within(card).getByLabelText("Your answer");
     await user.clear(field);
@@ -1395,7 +1409,7 @@ test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, 
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
 
   try {
-    const card = await screen.findByTestId("ask-ask-b");
+    const card = await openCard(user, "ask-b");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("ask-b row missing");
     // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
@@ -1495,7 +1509,7 @@ test("an ask answered elsewhere stays in place with its recorded answer while th
   );
 
   try {
-    const card = await screen.findByTestId("ask-ask-b");
+    const card = await openCard(user, "ask-b");
     const field = within(card).getByLabelText("Your answer");
     await user.clear(field);
     await user.click(field);
@@ -1525,7 +1539,7 @@ test("an ask answered elsewhere stays in place with its recorded answer while th
     if (otherRow === null) throw new Error("ask-a row missing");
     act(() => otherRow.focus());
     await waitFor(() => expect(screen.queryByTestId("ask-ask-b")).not.toBeInTheDocument());
-    expect(screen.getByTestId("ask-ask-a")).toBeTruthy();
+    expect(rowOf("ask-a")).toBeTruthy();
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -1579,7 +1593,7 @@ test("an ask answered elsewhere while the reader's focus is in its form hands th
   );
 
   try {
-    const card = await screen.findByTestId("ask-ask-b");
+    const card = await openCard(user, "ask-b");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("ask-b row missing");
     const field = within(card).getByLabelText("Your answer");
@@ -1655,7 +1669,7 @@ test("in the list, an ask answered elsewhere under the reader's focus keeps it o
   const { queryClient, unmount } = renderInbox("/", { pane: false });
 
   try {
-    const card = await screen.findByTestId("ask-ask-b");
+    const card = await openCard(user, "ask-b");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("ask-b row missing");
     const field = within(card).getByLabelText("Your answer");
@@ -1732,7 +1746,7 @@ test("the reader's own answer leaves the Inbox at once, even though their focus 
   );
 
   try {
-    const card = await screen.findByTestId("ask-ask-b");
+    const card = await openCard(user, "ask-b");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("ask-b row missing");
     // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
@@ -1744,7 +1758,7 @@ test("the reader's own answer leaves the Inbox at once, even though their focus 
     answer.focus();
 
     await waitFor(() => expect(screen.queryByTestId("ask-ask-b")).not.toBeInTheDocument());
-    expect(screen.getByTestId("ask-ask-a")).toBeTruthy();
+    expect(rowOf("ask-a")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -1785,6 +1799,9 @@ test("a priority pick that takes the row under the reader's hand out of the prio
   let notifications: HeldNotifications | undefined;
   try {
     await screen.findByText("Ship it at P1?");
+    // The priority's control is the card's head; a closed row wears the priority as a tag alone
+    // (`RowPriorityTag`; the design's Part 2, 10.1 row 2), so the row is opened first.
+    await openCard(user, "ask-p1");
     const row = rowOf("ask-p1");
     // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
     fireEvent.pointerOver(row);
@@ -1834,6 +1851,7 @@ test("a priority pick that moves the row under the reader's hand out of a band i
   const { queryClient, unmount } = renderInbox("/", { pane: false });
   try {
     await screen.findByText("Ship it at P2?");
+    await openCard(user, "ask-p2");
     const row = rowOf("ask-p2");
     const trigger = within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") });
     await user.click(trigger);
@@ -1939,7 +1957,7 @@ test("a server edit that takes the row under the reader's hand out of the typed 
   const getAsk = mockAskReads([askA, askB]);
   const { queryClient, unmount } = renderInbox("/?q=ship", { pane: false });
   try {
-    const card = await screen.findByTestId("ask-ask-a");
+    const card = await openCard(user, "ask-a");
     const draft = within(card).getByLabelText("Your answer");
     await user.clear(draft);
     await user.click(draft);
@@ -1979,7 +1997,8 @@ test("a priority pick on a row held after a server edit took it out of the typed
   const { queryClient, unmount } = renderInbox("/?q=ship", { commits, pane: false });
   let notifications: HeldNotifications | undefined;
   try {
-    await screen.findByTestId("ask-ask-p1");
+    await waitFor(() => expect(rowIds()).toContain("ask-p1"));
+    await openCard(user, "ask-p1");
     // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
     fireEvent.pointerOver(rowOf("ask-p1"));
     getInbox.mockResolvedValue([renamed, other]);
@@ -2031,7 +2050,7 @@ test("a row held after a server edit took it out of the typed search goes once t
   const getAsk = mockAskReads([askA, askB]);
   const { queryClient, unmount } = renderInbox("/?q=ship", { pane: false });
   try {
-    await screen.findByTestId("ask-ask-a");
+    await waitFor(() => expect(rowIds()).toContain("ask-a"));
     // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
     fireEvent.pointerOver(rowOf("ask-a"));
     getInbox.mockResolvedValue([{ ...askA, question: "Rename it?" }, askB]);
@@ -2085,7 +2104,7 @@ test("after the reader's own answer fails, an answer from elsewhere still holds 
   );
 
   try {
-    const card = await screen.findByTestId("ask-ask-b");
+    const card = await openCard(user, "ask-b");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("ask-b row missing");
     const field = within(card).getByLabelText("Your answer");
@@ -2139,10 +2158,12 @@ test("an ask card offers backlinks only when the batched count says it has some"
   const { unmount } = renderInbox("/", { pane: false });
 
   try {
-    const citedCard = await screen.findByTestId("ask-ask-cited");
-    const uncitedCard = screen.getByTestId("ask-ask-uncited");
-    expect(within(citedCard).getByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
+    // One row is open at a time in the drawer (the design's Part 2, 9.1), so each card is read
+    // with its own row open: the cited question offers its backlinks and the uncited one none.
+    const uncitedCard = await openCard(user, "ask-uncited");
     expect(within(uncitedCard).queryByText(/Referenced by/)).not.toBeInTheDocument();
+    const citedCard = await openCard(user, "ask-cited");
+    expect(within(citedCard).getByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
     // The count came with the list: no card fetches the graph until the reader opens one.
     await waitFor(() => expect(mocks.getReferences).toHaveBeenCalledTimes(0));
 
@@ -2164,7 +2185,7 @@ test("an unavailable backlink list stays quiet beside an ask card", async () => 
   const { unmount } = renderInbox("/", { pane: false });
 
   try {
-    const card = await screen.findByTestId("ask-ask-backlink");
+    const card = await openCard(user, "ask-backlink");
     await user.click(within(card).getByRole("button", { name: "Referenced by (1)" }));
     expect(await within(card).findByText("Referenced by unavailable.")).toBeTruthy();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -2248,11 +2269,18 @@ function stackRows() {
   };
 }
 
-/** One listed row by its ask id, for the controls that sit on it. */
-function rowOf(askId: string): HTMLElement {
-  const row = screen.getByTestId(`ask-${askId}`).closest<HTMLElement>("[data-inbox-row]");
-  if (row === null) throw new Error(`${askId} row missing`);
-  return row;
+/** The card of `askId`, opened where the list draws none for it yet. In the drawer one row is
+ *  open at a time and a closed row is the short row (the design's Part 2, 9.1), so a case that
+ *  reads a question's card presses its row open first, as the browser rows do
+ *  (`e2e/inbox-drawer.ts`'s `openDrawerRow`). The press lands on the row's own age, the one
+ *  part of a short row that is neither its owner link nor a control; a row already open is left
+ *  alone, since a press on it would close it. */
+async function openCard(user: UserEvent, askId: string): Promise<HTMLElement> {
+  if (screen.queryByTestId(`ask-${askId}`) === null) {
+    const row = await waitFor(() => rowOf(askId));
+    await user.click(row.querySelector("time") ?? row);
+  }
+  return await screen.findByTestId(`ask-${askId}`);
 }
 
 /** The reader, the other person, the issue nobody holds and a document question - every side of
@@ -2640,9 +2668,9 @@ test("a failed people read says so and leaves the assignee filter working from t
 
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
     await user.click(within(listbox).getByRole("option", { name: /carol/ }));
-    expect(screen.getByTestId("location").textContent).toBe("/?assignee=everyone");
+    expect(screen.getByTestId("location").textContent).toBe("/?item=ask-1&assignee=everyone");
     await user.click(within(listbox).getByRole("option", { name: /Unassigned/ }));
-    expect(screen.getByTestId("location").textContent).toBe("/?assignee=unassigned");
+    expect(screen.getByTestId("location").textContent).toBe("/?item=ask-1&assignee=unassigned");
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -2803,6 +2831,9 @@ test("Assign to me PATCHes the viewer's lowercase login and keeps its row until 
   const { unmount } = renderInbox("/?assignee=unassigned", { pane: false });
   try {
     await screen.findByText("Orphan question?");
+    // The card's head carries Assign to me, so the question's row is opened first (the design's
+    // Part 2, 9.1 and 9.2 row 1).
+    await openCard(user, "ask-orphan");
     await user.click(screen.getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
@@ -2861,6 +2892,7 @@ test("a refused Assign to me keeps its row under the Unassigned filter, with the
   const { unmount } = renderInbox("/?assignee=unassigned", { pane: false });
   try {
     await screen.findByText("Orphan question?");
+    await openCard(user, "ask-orphan");
     await user.click(screen.getByRole("button", { name: "Assign to me" }));
     // Assigned optimistically, the row matches nothing this filter lists - and stays.
     await waitFor(() =>
@@ -2905,13 +2937,15 @@ function drawnChanges(commits: readonly { readonly drawn: string }[]): string[] 
     .filter((drawn, at, all) => at === 0 || all[at - 1] !== drawn);
 }
 
-/** What the row of `askId` draws of its Assign to me for `issueKey`: the button, held
- *  (`aria-disabled`, `held-press.ts`) or free, and its words; `(no button)`, or `(no row)` while
- *  the list draws no such row. */
-function drawnAssign(askId: string, issueKey: string): string {
+/** What the row of `askId` draws of its Assign to me: the button, held (`aria-disabled`,
+ *  `held-press.ts`) or free, and its words; `(no button)`, or `(no row)` while the list draws
+ *  no such row. */
+function drawnAssign(askId: string): string {
   const row = document.querySelector(`[data-inbox-row="${askId}"]`);
   if (row === null) return "(no row)";
-  const button = row.querySelector(`button[aria-label="Assign ${issueKey} to me"]`);
+  // The card's head names the control "Assign to me": the head names the issue beside it, where
+  // a short row's own control names the issue it takes (`AssignToMe`'s `look`).
+  const button = row.querySelector('button[aria-label="Assign to me"]');
   if (button === null) return "(no button)";
   const held = button.getAttribute("aria-disabled") === "true" ? "held" : "free";
   return `${held} ${button.textContent}`;
@@ -2937,11 +2971,12 @@ test("Assign to me stays held until it goes with its row, in the commit that dra
   const getAsk = mockAskReads([orphan]);
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
-  const commits = recordCommits<null>(() => drawnAssign("ask-orphan", "CORE-3"));
+  const commits = recordCommits<null>(() => drawnAssign("ask-orphan"));
   const { unmount } = renderInbox("/?assignee=unassigned", { commits, pane: false });
   try {
     await screen.findByText("Orphan question?");
-    const button = screen.getByRole("button", { name: "Assign CORE-3 to me" });
+    await openCard(user, "ask-orphan");
+    const button = screen.getByRole("button", { name: "Assign to me" });
     const fromPress = commits.markAt(button, "click");
     await user.click(button);
     await waitFor(() =>
@@ -3001,6 +3036,7 @@ test("a refused hand-on keeps its row in the reader's own list, with the reason 
   const { unmount } = renderInbox("/", { pane: false });
   try {
     await screen.findByText("Hand this on?");
+    await openCard(user, "ask-mine");
     await handOnTo(user, rowOf("ask-mine"), "bob");
     await waitFor(() => expect(handAskTo).toHaveBeenCalledWith("ask-mine", "bob", keyedAttempt));
     // Handed on optimistically, the row waits on somebody else - and stays.
@@ -3061,6 +3097,7 @@ test("a press on a card's Asked of badge closes the open Filter panel, and anoth
     screen.queryAllByRole("listbox", { name: "Hand this question to options" });
   try {
     await screen.findByText("Second question?");
+    await openCard(user, "ask-a");
     await openFilterFields(user);
     expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
     await user.click(badge("ask-a"));
@@ -3071,12 +3108,13 @@ test("a press on a card's Asked of badge closes the open Filter panel, and anoth
     await waitFor(() => expect(handOnLists()).toHaveLength(1));
     const first = handOnLists()[0];
 
+    // The drawer holds one row open at a time (the design's Part 2, 9.1), so the other
+    // question's badge is reached by opening its own card: the list of the card that closes
+    // goes with it, and the badge pressed there leaves exactly one list open.
+    await openCard(user, "ask-b");
+    expect(first, "the first card's list stood open after its card closed").not.toBeInTheDocument();
     await user.click(badge("ask-b"));
-    expect(
-      first,
-      "a press on another card's badge left the first list open"
-    ).not.toBeInTheDocument();
-    expect(handOnLists()).toHaveLength(1);
+    await waitFor(() => expect(handOnLists()).toHaveLength(1));
     expect(badge("ask-b")).toHaveAttribute("aria-expanded", "true");
   } finally {
     unmount();
@@ -3115,7 +3153,8 @@ test("a sibling ask of the same issue leaving the list does not drop an in-fligh
   const { queryClient, unmount } = renderInbox("/?assignee=everyone", { pane: false });
   try {
     await screen.findByText("Question A?");
-    const rowA = () => screen.getByTestId("ask-ask-a").closest<HTMLElement>("[data-inbox-row]");
+    await openCard(user, "ask-a");
+    const rowA = () => rowOf("ask-a");
     await user.click(within(rowA() as HTMLElement).getByRole("button", { name: "Assign to me" }));
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     // Both rows are the viewer's optimistically, so B loses its own control; A's write is live.
@@ -3216,16 +3255,18 @@ test("the needs-you control narrows the list to what waits on the reader and off
     await user.click(screen.getByRole("button", { name: /Blocked on you: 1 item/ }));
 
     // The press writes the section and takes the assignee parameter off, so the list is the
-    // reader's own again (INFRA-3135, R7).
+    // reader's own again (INFRA-3135, R7). The row the reading column shows stays in the
+    // address beside it: `?item=` is the page's whole memory of that selection
+    // (`inbox-route.ts`), and the narrowing is no reason to drop it.
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/?section=needs-you")
+      expect(screen.getByTestId("location").textContent).toBe("/?item=ask-mine&section=needs-you")
     );
     expect(rowIds()).toEqual(["ask-mine"]);
 
     // The narrowing is a chip like any other, so **Clear filters** is the way back out of it.
     expect(screen.getByRole("button", { name: "Remove Waiting on you filter" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
-    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/"));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/?item=ask-mine"));
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -3252,7 +3293,7 @@ test("the needs-you control takes the fields and the search off, so the list hol
 
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe(
-        "/?section=needs-you&sort=urgency&group=waiting-on"
+        "/?item=ask-urgent&section=needs-you&sort=urgency&group=waiting-on"
       )
     );
     expect([...rowIds()].sort()).toEqual(["ask-mine", "ask-urgent"]);
@@ -3291,8 +3332,8 @@ test("Snooze folds a row into Later until the reader un-snoozes it", async () =>
     expect(headings()).toEqual(["Waiting on you (2)"]);
     expect(screen.getByRole("button", { name: /Blocked on you: 2 items/ })).toBeTruthy();
 
-    const row = screen.getByTestId("ask-ask-b").closest<HTMLElement>("[data-inbox-row]");
-    if (row === null) throw new Error("ask-b row missing");
+    await openCard(user, "ask-b");
+    const row = rowOf("ask-b");
     // The moment the reader picks is held still, so the snooze the pick writes is a moment the
     // row can name: 09:00 the next morning in the reader's own timezone. Held until the row
     // ends, so every reading of the clock the fold makes is that same moment.
@@ -3316,11 +3357,11 @@ test("Snooze folds a row into Later until the reader un-snoozes it", async () =>
     expect(body?.snoozed_until).toBe(nextMorning.toISOString());
 
     await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
-    const later = screen.getByTestId("ask-ask-b").closest<HTMLElement>("[data-inbox-row]");
-    expect(later?.getAttribute("data-inbox-section")).toBe("later");
+    const later = rowOf("ask-b");
+    expect(later.getAttribute("data-inbox-section")).toBe("later");
 
     await user.click(
-      within(later as HTMLElement).getByRole("button", { name: "Un-snooze CORE-2: Which format?" })
+      within(later).getByRole("button", { name: "Un-snooze CORE-2: Which format?" })
     );
     await waitFor(() => expect(headings()).toEqual(["Waiting on you (2)"]));
     expect(unsnoozeAsk).toHaveBeenCalledWith("ask-b", keyedAttempt);
@@ -3376,7 +3417,7 @@ test("an agent's reply on a snoozed row leaves it in Later and off Waiting on yo
 
     // Opening the band shows it there, still deferred, with its return time.
     await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
-    const row = await screen.findByTestId("ask-ask-snoozed");
+    const row = await openCard(user, "ask-snoozed");
     expect(row.closest("[data-inbox-section]")?.getAttribute("data-inbox-section")).toBe("later");
   } finally {
     unmount();
@@ -3428,6 +3469,9 @@ test("a snooze still saving says Snoozing…, not Un-snoozing…, in the band it
   const { unmount } = renderInbox("/", { pane: false });
   try {
     await screen.findByText("Which format?");
+    // The card's head carries Snooze (the design's Part 2, 9.2 row 3), so the row is opened
+    // first: a closed row of the drawer draws none.
+    await openCard(user, "ask-b");
     const snooze = screen.getByLabelText("Snooze CORE-1: Which format?");
     await pickIn(user, () => snooze, "Tomorrow");
 
@@ -3472,6 +3516,7 @@ test("a refused snooze rolls the row back and says why, where the reader can sti
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
   try {
     await screen.findByText("Which format?");
+    await openCard(user, "ask-b");
     const snooze = screen.getByLabelText("Snooze CORE-1: Which format?");
     await pickIn(user, () => snooze, "Tomorrow");
 
@@ -3493,6 +3538,7 @@ test("a refused snooze rolls the row back and says why, where the reader can sti
 // neither says it failed nor shows the stopped write's own words, which are a composer's and
 // speak of a message: it says what its Retry does with the snooze.
 test("a snooze the reader stopped says what Retry does, not a message's words", async () => {
+  const user = userEvent.setup();
   const row = issueAsk({ id: "ask-b", question: "Which format?" });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
   const snoozeAsk = answerAskSnoozes().mockRejectedValue(
@@ -3502,6 +3548,7 @@ test("a snooze the reader stopped says what Retry does, not a message's words", 
   const { queryClient, unmount } = renderInbox("/?group=waiting-on", { pane: false });
   try {
     await screen.findByText("Which format?");
+    await openCard(user, "ask-b");
     jest.useFakeTimers();
     const snooze = screen.getByLabelText("Snooze CORE-1: Which format?");
     await pickIn(userOnFakeClock(), () => snooze, "Tomorrow");
@@ -3694,6 +3741,7 @@ test("a Snooze pick keeps its row in its band, held, through the commit after it
   try {
     await screen.findByText("Which format?");
     const bands = headings();
+    await openCard(user, "ask-b");
     const band = rowOf("ask-b").getAttribute("data-inbox-group");
     const trigger = within(rowOf("ask-b")).getByLabelText("Snooze CORE-2: Which format?");
     act(() => trigger.focus());
@@ -3766,6 +3814,7 @@ test("an Un-snooze press keeps its button held in Later through the commit after
     await screen.findByText("Which approach?");
     await user.click(screen.getByRole("button", { name: /^Waiting on you \(1\)/ }));
     await user.click(screen.getByRole("button", { name: /^Later \(2\)/ }));
+    await openCard(user, "ask-b");
     const button = await screen.findByRole("button", { name: "Un-snooze CORE-2: Which format?" });
     act(() => button.focus());
     const fromPress = commits.markAt(button, "click");
@@ -4211,6 +4260,9 @@ function heldReadsAndSnoozes(rows: readonly InboxRow[]) {
 
 /** Picks Tomorrow from the row's own Snooze of the ask `askId`, named for `label`. */
 async function snoozeRow(user: UserEvent, askId: string, label: string): Promise<void> {
+  // Snooze is the card's own head control, so the row is opened first (the design's Part 2,
+  // 9.1 and 9.2 row 3).
+  await openCard(user, askId);
   await pickIn(user, () => within(rowOf(askId)).getByLabelText(`Snooze ${label}`), "Tomorrow");
 }
 
@@ -4277,7 +4329,7 @@ test("a row's Snooze that lands while the reads are held names its row until a r
     await inbox.land("ask-a");
     await waitFor(() => expect(rowIds()).toEqual(["ask-b", "ask-c"]));
 
-    const card = screen.getByTestId("ask-ask-b");
+    const card = await openCard(user, "ask-b");
     // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     await user.click(within(card).getByRole("button", { name: "Answer" }));
@@ -4555,7 +4607,7 @@ test("an answer that lands and takes its row away from above the focused row let
   const { unmount } = renderInbox("/?group=none", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual(rows.map((row) => row.id)));
-    const card = screen.getByTestId("ask-ask-c");
+    const card = await openCard(user, "ask-c");
     // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     await user.click(within(card).getByRole("button", { name: "Answer" }));
@@ -5392,6 +5444,7 @@ test("Escape onto a row whose own snooze is saving leaves the focus on the body 
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
   try {
     await screen.findByText("Which owner?");
+    await openCard(user, "ask-b");
     const trigger = within(rowOf("ask-b")).getByLabelText("Snooze CORE-2: Which format?");
     act(() => trigger.focus());
     await pickIn(user, () => trigger, "Tomorrow");
@@ -5430,6 +5483,7 @@ test("Escape onto a row whose own snooze is saving leaves the focus on the body 
 // is where they saw it the whole time - held while the write is out, its Snooze list given back
 // once the stopped write is decided, with that write's note.
 test("a snooze whose write never answers keeps its row where it was, and the stop at the deadline gives its Snooze list back with the stopped write's note", async () => {
+  const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -5450,6 +5504,7 @@ test("a snooze whose write never answers keeps its row where it was, and the sto
   const { queryClient, unmount } = renderInbox("/?group=waiting-on", { pane: false });
   try {
     await screen.findByText("Which format?");
+    await openCard(user, "ask-b");
     jest.useFakeTimers();
     await pickIn(
       userOnFakeClock(),
@@ -5497,6 +5552,7 @@ test("a refused snooze keeps its row where it was while it is out, and leaves it
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
   try {
     await screen.findByText("Which format?");
+    await openCard(user, "ask-b");
     await pickIn(
       user,
       () => within(rowOf("ask-b")).getByLabelText("Snooze CORE-2: Which format?"),
@@ -5548,6 +5604,7 @@ test("a refused snooze holds nothing, so a read in which another device snoozed 
   const { queryClient, unmount } = renderInbox("/?group=waiting-on", { pane: false });
   try {
     await screen.findByText("Which format?");
+    await openCard(user, "ask-b");
     await pickIn(
       user,
       () => within(rowOf("ask-b")).getByLabelText("Snooze CORE-2: Which format?"),
@@ -5590,6 +5647,7 @@ test("a refused snooze holds nothing, so a read that turns the row to an agent d
   const { queryClient, unmount } = renderInbox("/?group=waiting-on", { pane: false });
   try {
     await screen.findByText("Which format?");
+    await openCard(user, "ask-b");
     await pickIn(
       user,
       () => within(rowOf("ask-b")).getByLabelText("Snooze CORE-2: Which format?"),
@@ -9877,7 +9935,9 @@ test("an Assign to me from the column's head keeps its row while it is out after
     const pane = await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
-    await user.click(within(pane).getByRole("button", { name: "Assign CORE-1 to me" }));
+    // The head names the issue beside it, so its control is "Assign to me"; a short row's own
+    // names the issue it takes (`AssignToMe`'s `look`).
+    await user.click(within(pane).getByRole("button", { name: "Assign to me" }));
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
 
     await user.click(shortRow("ask-b"));
