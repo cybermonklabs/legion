@@ -6896,9 +6896,9 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/settings/new-issue` (GET; cookie, trusted header, or bearer)
 
   What the dashboard's search bar files a person's typed words as when those words match nothing it found:
-  `{label, session}`, the label that new issue carries and the session it is routed to and its first message goes to, as `DISPATCH_NEW_ISSUE_LABEL` and `DISPATCH_NEW_ISSUE_SESSION` set them.
-  Each is `""` where the deployment set none: the issue then carries no label, and the bar makes it and starts no conversation on it.
-  The bar writes the issue itself, through `POST /api/v1/issues` and the issue's own artifact, patch and message routes, so this read is all the configuration adds to the API.
+  `{label, session}`, the label that new issue carries and the session it is routed to, as `DISPATCH_NEW_ISSUE_LABEL` and `DISPATCH_NEW_ISSUE_SESSION` set them.
+  Each is `""` where the deployment set none: the issue then carries no label, or no route.
+  The bar writes the issue itself, through `POST /api/v1/issues` and the issue's own artifact and patch routes, and posts no first message, so this read is all the configuration adds to the API.
 
 - `/api/v1/projects/{key}/default-assignee` (PUT; cookie, trusted header, or bearer; needs the `person` scope)
 
