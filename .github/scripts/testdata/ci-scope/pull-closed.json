@@ -1,1 +1,10 @@
-{"base":{"ref":"legion/INFRA-5794"},"head":{"ref":"tmp/infra5794-r9-ciok-c","repo":{"full_name":"cybermonklabs/legion"},"sha":"da346543bd179e6ce1dc5e67be649e9730bbbb62"},"number":7151,"state":"closed"}
+{
+  "base": { "ref": "legion/INFRA-5794" },
+  "head": {
+    "ref": "tmp/infra5794-r9-ciok-c",
+    "repo": { "full_name": "cybermonklabs/legion" },
+    "sha": "da346543bd179e6ce1dc5e67be649e9730bbbb62"
+  },
+  "number": 7151,
+  "state": "closed"
+}

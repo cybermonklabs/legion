@@ -54,7 +54,7 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
   Then check whether a request of that job at that head is still running, since its job has no check run until `changes` ends, and do not request again while one runs:
   `gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch --commit <sha> --json status,displayTitle --jq '.[] | select(.status != "completed" and (.displayTitle | contains("job=<job> ")))'` (the space after the job's id keeps `dispatch-browser` apart from `dispatch-browser-pr`).
   If no pass stands there and no request of the job runs at that head, request the job once on the pull request's head branch:
-  `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha> -f issue=<KEY> -f check=<check id>` (for example `-f issue=ACME-1 -f check=c-suite`).
+  `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha> -f issue=<KEY> -f check=<check id>`.
   The request runs that job, its `needs:` and its wait-in-place producers, with `changes` and `ci-ok (dispatch)`, and nothing else.
   A result at another SHA gives no pass, and a later push starts no run from that request.
   A request on a branch whose `ci.yaml` does not declare `job` is refused by GitHub (no run is created); merge `main` forward first, which is permitted when a named check cannot run without the newer base.

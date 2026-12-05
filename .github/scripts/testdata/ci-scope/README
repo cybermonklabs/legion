@@ -3,7 +3,9 @@
 Captured from `cybermonklabs/legion` on 2026-12-04 using read-only `gh api` GETs. Each JSON capture
 keeps only the fields the selector reads (`number`, `state`, `head.ref`, `head.sha`,
 `head.repo.full_name`, `base.ref`) through `--jq`, so no pull request body or comment lands in the
-repository.
+repository. After a capture, `node_modules/.bin/biome format --write` formats each JSON file, as the
+lint job's whole-tree Biome check requires; the selector parses each answer with `jq`, so the layout
+changes nothing it decides.
 
 ## Live captures
 
