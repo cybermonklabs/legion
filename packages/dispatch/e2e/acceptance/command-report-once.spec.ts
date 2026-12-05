@@ -5,25 +5,13 @@ import type { AgentConversationRead, AgentStreamFrame, AgentStreamReplay } from 
 import { type Browser, expect, type Page, test } from "@playwright/test";
 
 import type { LiveServerFrame } from "../../web/src/api/types";
+import { nextFrames } from "../frames";
 import { isLiveSocketUrl } from "../live-socket-watch";
+import { contextOptions, input, origin } from "./live-stack";
 
-function input(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`Set ${name} from envoy-session-delivery.sh --serve`);
-  return value;
-}
-
-const origin = new URL(input("SEND_ROW_ORIGIN"));
-if (origin.protocol !== "http:" || origin.hostname !== "127.0.0.1") {
-  throw new Error("SEND_ROW_ORIGIN must name the loopback Dispatch stack");
-}
 const session = input("SEND_ROW_OMP");
 const liveURL = new URL(`/agents/${encodeURIComponent(session)}/live`, origin).href;
 const messagesURL = new URL(`/api/v1/agents/${encodeURIComponent(session)}/messages`, origin).href;
-const contextOptions = {
-  extraHTTPHeaders: { "X-Dispatch-User": "live-delivery" },
-  viewport: { height: 950, width: 1280 },
-};
 const replyLabel = "Reply via Dispatch";
 const replayLoads = 10;
 const timeout = 25_000;
@@ -172,14 +160,6 @@ async function holdReplay(page: Page, fixture: ShellFixture) {
       for (const send of held.splice(0)) send();
     },
   };
-}
-
-function afterPaint(page: Page): Promise<void> {
-  return page.evaluate(() => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    return promise;
-  });
 }
 
 type ReportPart = "line" | "fence" | "output" | "exit";
@@ -371,8 +351,8 @@ async function coldLoad(browser: Browser, fixture: ShellFixture, load: number): 
       .and(page.locator(`[data-message-id="dispatch:${fixture.ordinaryReplyId}"]`))
       .getByText(replyLabel, { exact: true });
 
-    // On main the first report is in a reply. Capture it as-is and let the replay replace it
-    // before asserting where it belongs or whether it was drawn twice.
+    // Capture the first painted report wherever it appears. The verdict checks which row
+    // contains it and whether replay draws it again.
     await expect(reportRow.locator(output).first()).toBeVisible({ timeout });
     await expect(reportRow.getByText(fixture.exit, { exact: true }).first()).toBeVisible({
       timeout,
@@ -396,14 +376,14 @@ async function coldLoad(browser: Browser, fixture: ShellFixture, load: number): 
       if (watch === undefined) throw new Error("No report observer before paint");
       return watch;
     });
-    await afterPaint(page);
+    await nextFrames(page);
     await probe.evaluate((watch) => watch.captureBefore());
 
     if (release) {
       replay.releaseReplay();
       await expect(marker).toBeVisible({ timeout });
     }
-    await afterPaint(page);
+    await nextFrames(page);
     const verdict = await probe.evaluate((watch) => watch.verdict());
     if (!release) await expect(marker).toHaveCount(0);
 

@@ -198,7 +198,7 @@ interface LiveFollowHarness {
   /** Every place the hook has reported to the store, newest last. */
   readonly reported: () => readonly (LivePlace | null)[];
   /** A content or viewport resize the browser reports to the hook's observer. */
-  readonly resize: () => void;
+  readonly resize: (target?: Element) => void;
   /** One scroll event on the viewport the hook holds now, after whatever it changed about the
    *  geometry. */
   readonly scroll: (change?: Partial<Geometry>) => void;
@@ -266,7 +266,7 @@ function startHarness(
     layout,
     position: () => element().scrollTop,
     reported: () => places,
-    resize: () => sizes.resize(),
+    resize: sizes.resize,
     scroll,
     stop: () => {
       view.unmount();
@@ -451,50 +451,79 @@ test.each(["before scroll", "after scroll", "with resize before scroll"] as cons
   }
 );
 
+test("a scroll past the old live end stays put when it stops above the new end", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.layout({ extraHeight: 100 });
+    live.viewport().scrollTop = 350;
+    live.resize();
+
+    expect(live.position()).toBe(350);
+    expect(live.atEnd()).toBe(false);
+    expect(live.reported().at(-1)).toEqual({ id: "d", top: -50 });
+  } finally {
+    live.stop();
+  }
+});
+
 test.each(["scroll first", "resize first"] as const)(
-  "a programmatic departure to the exact smaller bound stays put: %s",
+  "a programmatic scroll to the exact smaller live end resumes following: %s",
   (order) => {
     const live = startHarness([...SIX]);
 
     try {
       live.layout({ extraHeight: -36 });
-      // No input event, and no way to tell from these coordinates alone that this was a move.
-      live.viewport().scrollTop = 264;
-      if (order === "resize first") live.resize();
-      live.scroll();
-      live.resize();
+      // The reservation still holds the old range. This scroll lands at the real end.
+      const viewport = live.viewport();
+      viewport.scrollTop = 264;
+      if (order === "scroll first") live.scroll();
+      else live.resize();
 
       expect(live.position()).toBe(264);
-      expect(live.atEnd()).toBe(false);
-      expect(live.reported().at(-1)).toEqual({ id: "c", top: -64 });
+      expect(live.atEnd()).toBe(true);
+      expect(live.reported().at(-1)).toBeNull();
+      expect(thePageLeftItThere(viewport)).toBe(false);
 
-      live.update({ contentIds: [...SIX] });
+      if (order === "scroll first") live.resize();
+      else live.scroll();
+
+      live.update({ contentIds: [...SIX, "g"] });
+      expect(live.position()).toBe(364);
       live.layout({ extraHeight: 10 });
       live.resize();
 
-      expect(live.position()).toBe(264);
-      expect(live.atEnd()).toBe(false);
+      expect(live.position()).toBe(410);
+      expect(live.atEnd()).toBe(true);
+      expect(live.count()).toBe(0);
     } finally {
       live.stop();
     }
   }
 );
 
-test("a subpixel departure stops following even within the end tolerance", () => {
-  const live = startHarness([...SIX]);
+test.each([0, -36])(
+  "a subpixel departure stops following with a change in content height of %i",
+  (extraHeight) => {
+    const live = startHarness([...SIX]);
 
-  try {
-    live.scroll({ scrollTop: 299.5 });
-    expect(live.atEnd()).toBe(false);
+    try {
+      live.layout({ extraHeight });
+      const top = 299.5 + extraHeight;
+      live.viewport().scrollTop = top;
+      live.resize();
+      expect(live.atEnd()).toBe(false);
 
-    live.layout({ extraHeight: 10 });
-    live.resize();
-    expect(live.position()).toBe(299.5);
-    expect(live.atEnd()).toBe(false);
-  } finally {
-    live.stop();
+      live.scroll();
+      live.layout({ extraHeight: 10 });
+      live.resize();
+      expect(live.position()).toBe(top);
+      expect(live.atEnd()).toBe(false);
+    } finally {
+      live.stop();
+    }
   }
-});
+);
 
 test("the count holds the ids the reader has not seen", () => {
   const live = startHarness([...SIX]);
@@ -534,6 +563,32 @@ test("scrolling back to the live end clears the count and resumes following", ()
     expect(live.count()).toBe(0);
     expect(live.position()).toBe(400);
     expect(thePageLeftItThere(live.viewport())).toBe(false);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a viewport-only resize to zero scroll range resumes following", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 100 });
+    live.update({ contentIds: [...SIX, "g"] });
+    expect(live.atEnd()).toBe(false);
+    expect(live.count()).toBe(1);
+
+    // The transcript hasn't changed. The viewport now fits it, without another scroll event.
+    live.layout({ viewportHeight: 750 });
+    live.resize(live.viewport());
+    expect(live.position()).toBe(0);
+    expect(live.atEnd()).toBe(true);
+    expect(live.count()).toBe(0);
+    expect(live.reported().at(-1)).toBeNull();
+
+    live.update({ contentIds: [...SIX, "g", "h"] });
+    expect(live.position()).toBe(50);
+    expect(live.atEnd()).toBe(true);
+    expect(live.count()).toBe(0);
   } finally {
     live.stop();
   }
@@ -605,6 +660,23 @@ test("a rebuild that still holds the remembered turn keeps it where the reader h
     expect(live.position()).toBe(50);
     expect(live.atEnd()).toBe(false);
     expect(live.count()).toBe(1);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a rebuild that restores the reader at the live end resumes following", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 150 });
+    expect(live.atEnd()).toBe(false);
+
+    // The anchor survives but its old offset is no longer reachable.
+    live.update({ contentIds: ["a", "b", "c", "d"], replayCount: 1 });
+    expect(live.position()).toBe(100);
+    expect(live.atEnd()).toBe(true);
+    expect(live.reported().at(-1)).toBeNull();
   } finally {
     live.stop();
   }
@@ -848,6 +920,7 @@ test("a view that wakes before its turns arrive still lands on the turn it was l
   try {
     // Nothing drawn and nothing given: the hook decides nothing. The place is the store's and
     // it has nothing to tell it - above all not the `null` that forgetting it looks like.
+    live.resize(live.viewport());
     expect(live.atEnd()).toBe(false);
     expect(live.reported()).toEqual([]);
 
@@ -879,7 +952,11 @@ test("a waking Send anchor waits for its stored row even after the live replay",
 
   try {
     live.update({ contentIds: [...SIX], replayCount: 1 });
-    live.scroll({ scrollTop: 300 });
+    live.viewport().scrollTop = 300;
+    live.resize(live.viewport());
+    expect(live.atEnd()).toBe(false);
+    expect(live.reported()).toEqual([]);
+    live.scroll();
     expect(live.atEnd()).toBe(false);
     expect(live.reported()).toEqual([]);
 
@@ -952,6 +1029,30 @@ test("a view left behind the one in front keeps its place through the shell's ow
     expect(live.position()).toBe(150);
     expect(live.atEnd()).toBe(false);
   } finally {
+    live.stop();
+  }
+});
+
+test("a rebuild that finishes behind the front view does not clear its saved place", async () => {
+  jest.useFakeTimers();
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 150 });
+    const rebuilt = ["d", "e", "f"];
+    live.update({ contentIds: rebuilt, renderedIds: [...SIX], replayCount: 1 });
+    live.update({ front: false });
+    await live.updateRendered(rebuilt);
+    live.resize();
+    expect(live.reported().at(-1)).toEqual({ id: "b", top: -50 });
+    expect(live.atEnd()).toBe(false);
+
+    live.update({ contentIds: [...SIX], renderedIds: null });
+    live.update({ front: true });
+    expect(live.position()).toBe(150);
+    expect(live.atEnd()).toBe(false);
+  } finally {
+    realClock();
     live.stop();
   }
 });

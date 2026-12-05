@@ -11,21 +11,11 @@ import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants
 import { expect, type Page, type Response, test } from "@playwright/test";
 
 import { SEND_DEADLINE_MS } from "../../web/src/features/writes/keyed-write";
+import { nextFrames } from "../frames";
 import { MESSAGE_REFUSED, refusePosts } from "../sends";
+import { contextOptions, input, origin } from "./live-stack";
 
-function input(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`Set ${name} from envoy-session-delivery.sh --serve`);
-  return value;
-}
-
-const origin = new URL(input("SEND_ROW_ORIGIN"));
-if (origin.protocol !== "http:" || origin.hostname !== "127.0.0.1") {
-  throw new Error("SEND_ROW_ORIGIN must name the loopback Dispatch stack");
-}
-const person = { "X-Dispatch-User": "live-delivery" };
-
-test.use({ extraHTTPHeaders: person, viewport: { height: 950, width: 1280 } });
+test.use(contextOptions);
 
 function isPostTo(response: Response, path: string): boolean {
   return new URL(response.url()).pathname === path && response.request().method() === "POST";
@@ -37,14 +27,6 @@ function isReadFrom(response: Response, path: string): boolean {
     response.request().method() === "GET" &&
     response.ok()
   );
-}
-
-function afterPaint(page: Page): Promise<void> {
-  return page.evaluate(() => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    return promise;
-  });
 }
 
 async function observeSend(page: Page, text: string) {
@@ -255,7 +237,7 @@ test("a live Send keeps its original row and text from the press to the stored m
     if (lastRoot !== undefined) {
       await expect(viewport.locator(`[data-message-id="dispatch:${lastRoot.id}"]`)).toBeAttached();
     }
-    await afterPaint(page);
+    await nextFrames(page);
     const held = page.getByTestId("agent-send-held");
     const stored = page.getByTestId("agent-message-user");
     for (let n = 0; n < 10; n++) {
@@ -328,7 +310,7 @@ test("a live Send keeps its original row and text from the press to the stored m
             .toBe(true);
           // The socket event is network evidence. Give the page's message handler and
           // assistant-ui's later DOM commit a paint before inspecting the same nodes again.
-          await afterPaint(page);
+          await nextFrames(page);
           expect(
             await probe.evaluate((watch) => watch.check(false)),
             `${label} tagged turn`
