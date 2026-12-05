@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -11,8 +12,13 @@ import (
 // of the steps of its task before the acceptance, and no other (MoveBackTargets). The default
 // steps name the four phases before accepting, reviewing among them; `implementer reviewer
 // acceptance:owner` names implementing and reviewing, and neither planning nor testing, which that
-// task has no step for. A line with no step before an acceptance, or with no acceptance, is an
-// error, so no answer names no move back.
+// task has no step for. A task that needs other tasks and runs `acceptance:owner` first, which
+// plan.Supported takes, reaches none, and its answer is the sign-off alone (acceptingAnswer). A
+// line with no acceptance is an error.
+//
+// The fault it catches is the news of such a task in accepting answered with an error, which no
+// send gets past (its control: MoveBackTargets's `if at < 0 {` read as `if at < 1 {`, under which
+// the acceptance with no step before it is an error).
 func TestMoveBackTargetsAreThePhasesOfTheStepsBeforeTheAcceptance(t *testing.T) {
 	t.Parallel()
 	line := func(steps ...phase.Phase) []phase.Phase { return append(steps, phase.Retro, phase.Merging) }
@@ -26,8 +32,8 @@ func TestMoveBackTargetsAreThePhasesOfTheStepsBeforeTheAcceptance(t *testing.T) 
 			want: []phase.Phase{phase.Implementing, phase.Reviewing}},
 		{name: "implementer acceptance:owner tester", line: line(phase.Implementing, phase.Accepting, phase.Testing),
 			want: []phase.Phase{phase.Implementing}},
+		{name: "an acceptance with no step before it", line: line(phase.Accepting, phase.Testing), want: []phase.Phase{}},
 		{name: "a line with no acceptance", line: line(phase.Implementing, phase.Reviewing)},
-		{name: "an acceptance with no step before it", line: line(phase.Accepting, phase.Implementing)},
 		{name: "no line"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -42,5 +48,17 @@ func TestMoveBackTargetsAreThePhasesOfTheStepsBeforeTheAcceptance(t *testing.T) 
 				t.Fatalf("MoveBackTargets(%v) = %v, %v; want %v", tc.line, got, err, tc.want)
 			}
 		})
+	}
+}
+
+// An issue in accepting whose task has no step before the acceptance is answered its sign-off
+// alone, with no move back (acceptingAnswer); one with steps before it is answered either.
+func TestTheAcceptingAnswerOfATaskWithNoEarlierStepIsTheSignOffAlone(t *testing.T) {
+	t.Parallel()
+	if got, want := acceptingAnswer("it", []phase.Phase{}), "sign it off with `sign_off`; its task has no step before the acceptance to move it back to"; got != want {
+		t.Errorf("acceptingAnswer with no move back = %q, want %q", got, want)
+	}
+	if got := acceptingAnswer("it", []phase.Phase{phase.Implementing}); !strings.Contains(got, "`request_backward_move` to move it back to implementing") {
+		t.Errorf("acceptingAnswer with implementing = %q, want the move back to implementing named", got)
 	}
 }
