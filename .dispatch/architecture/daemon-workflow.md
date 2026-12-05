@@ -34,7 +34,7 @@ It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure
 An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
 The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
 
-The admission cap counts an issue from its start until it closes or leaves the workflow, and in `accepting`, `retro` and `merging` only from the effective review approval of its head; the approval gives one slot to an approved issue that holds none.
+The admission cap counts an issue from its start until the merge moves it out of `merging` or it leaves the workflow, and in `accepting`, `retro` and `merging` only from the effective review approval of its head; the approval gives one slot to an approved issue that holds none.
 A parent in `awaiting_children` gives its slot back even after approval because `record.MainRule.KeepsSlotIn` omits that phase.
 It keeps its binding and returns through the line; a parent held before its retro holds no slot until its retro starts.
 `record.MainRule.KeepsSlotIn` lists those three phases and `record.MainRule.BindsPastReview` is set, and `record.SlotRule.KeepsSlotAt` is the one predicate that the release (`record.LineFacts.NeedsSlot`, admit's `releaseSlots`), the grant (admit's `slotFor`, `record.Waiting`) and the start's slot mark (`workflow.startOrOwe`) read: under `BindsPastReview` it asks in those three phases for a live binding (`record.Issue.LiveSlotBinding`), and it keeps no slot for a parent held before its retro (`record.HeldForChildren`).

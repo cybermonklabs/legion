@@ -495,7 +495,8 @@ Dispatch read them, delete the files, then install every App from
   under `controller: daemon`, the controller's pod are counted; `admission_cap` counts the issues
   the daemon has started rather than the pods. An issue can keep its pod with no slot through
   `accepting`, `retro` and `merging` if the effective review approval of its head does not bind
-  a slot, or while it has given back its slot to wait on another issue
+  a slot, in `verifying` from its merge on to its own close, or while it has given back its slot
+  to wait on another issue
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   An issue pod the pool cannot place stays `Pending` until
   the daemon reads it dead and, once its launch failures run out, fails the claim.

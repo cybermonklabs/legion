@@ -1593,7 +1593,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   once its launch failures run out, fails the claim. `kubectl -n legion describe pod <pod>` names the
   reason. `admission_cap` counts the issues the daemon has started rather than the pods, and an
   issue can keep its pod where it holds no slot — in `accepting`, `retro` or `merging` before the
-  reviewer approved its current head, or while it waits on another issue — so keep the pods a
+  reviewer approved its current head, in `verifying` from its merge to its close, or while it waits
+  on another issue — so keep the pods a
   deployment's open trees run within what the pool's limits
   can place ([The cluster](/legion/legion/running-legion/#the-cluster)). A pod replaced on another
   node waits for no volume to detach: an issue's disk is its own pod's, created with it and
