@@ -29,14 +29,19 @@ import (
 // A reader this list does not hold fails the test, so a new one is decided, and named with the test
 // that holds it, rather than reading one step of several by chance.
 var runningStepsReaders = map[readerSite]inventoryReader{
-	{file: "internal/admit/admit.go", fn: "Admission.phaseWorkersOf"}: {calls: 1, tests: []string{"TestControllerTickNamesTheSilentIssues"}},
-	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:      {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
-	{file: "internal/api/architect.go", fn: "server.taskOfAgent"}:     {calls: 1, tests: []string{"TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask"}},
-	{file: "internal/api/handoff_position.go", fn: "completingTask"}:  {calls: 1, tests: []string{"TestACompletionsKeyNamesItsTasksPhase"}},
+	{file: "internal/admit/admit.go", fn: "Admission.phaseWorkersOf"}: {calls: 1, tests: []string{
+		"TestControllerTickNamesTheSilentIssues", "TestTheEntryRepairSendsEachStepTheEntryOfItsOwnRow"}},
+	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:     {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
+	{file: "internal/api/architect.go", fn: "server.taskOfAgent"}:    {calls: 1, tests: []string{"TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask"}},
+	{file: "internal/api/handoff_position.go", fn: "completingTask"}: {calls: 1, tests: []string{"TestACompletionsKeyNamesItsTasksPhase"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}: {calls: 1, tests: []string{
 		"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
+	// The claim's own task of a retry of a phase worker: the task of the running step its agent works,
+	// held or not, and that task's step of the claim's role, judged by TaskWorksAt.
+	{file: "internal/api/claimstart.go", fn: "server.ownStep"}: {calls: 1, tests: []string{"TestARetryOfAClaimRestartsTheStepOfItsOwnTask"}},
+	{file: "internal/api/claimstart.go", fn: "taskRetry"}:      {calls: 1, tests: []string{"TestARetryOfAClaimRestartsTheStepOfItsOwnTask"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}: {calls: 1, tests: []string{
-		"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
+		"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed", "TestOwedReadsTheMergeForwardOfTheCompletingTasksOwnStep"}},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecords.implementing"}: {calls: 1, tests: []string{
 		"TestAMissingPullRequestIsOfTheCompletingTask", "TestAHeldTaskIsNotToldItsPullRequestIsMissing"}},
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
@@ -47,6 +52,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// step's role.
 	{file: "internal/daemon/outbox.go", fn: "outbox.stoppedStepsRoleStart"}: {calls: 1, tests: []string{
 		"TestAStartOfAStoppedStepsRoleFinishesThoughAnotherTaskKeepsTheIssueUnheld"}},
+	// The claim of each step that takes work, by that step's own phases row, which a paused cancel of
+	// a release arms a backstop for.
+	{file: "internal/daemon/outbox.go", fn: "outbox.pausedCancel"}: {calls: 1, tests: []string{
+		"TestAPausedCancelArmsTheClaimOfEachOpenStepByItsOwnRow"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},
@@ -78,6 +87,9 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout"}},
 	{file: "internal/record/record.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
 		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
+	// A held holder is stopped only where none of its steps takes work.
+	{file: "internal/record/holder_state.go", fn: "HolderStateOf"}: {calls: 1, tests: []string{
+		"TestAHeldHolderWhoseStepTakesWorkIsNotStopped"}},
 	// The running steps of one task at one phase, judged by HoldsStep: the one rule of whether a task's
 	// work at a phase goes out, whatever another task keeps the issue standing in.
 	{file: "internal/record/record.go", fn: "Issue.TaskWorksAt"}: {calls: 1, tests: []string{

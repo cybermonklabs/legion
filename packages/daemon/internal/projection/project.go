@@ -343,7 +343,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// The phase the hold took the issue out of is shown whatever the tree is doing, which is
 		// the deliberate difference: the reason is a decision to act on and a lingering tree has
 		// none, while the phase is a fact of the record, so every issue the body shows at
-		// `phase: held` names the phase that stopped.
+		// `phase: held` names the phase that stopped. Both are the issue's own hold, the issue's
+		// standing, on purpose: a task held or stopped beside another task that keeps the issue
+		// standing unheld in a phase of its own holds no hold of the issue's, and the body has no
+		// key of a task's hold, which a change of the state's contract would add for every reader;
+		// such a task's hold is told by the held notice of its task (workflow's heldSummary) or the
+		// task-stopped notice of its owner's stop (workflow's taskStopped).
 		if issue.Hold != nil {
 			view.HeldFrom = string(issue.Hold.From)
 			if !lingering[issue.Tree] {
@@ -380,7 +385,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// is sent nothing.
 		// The entry is 0 where the rows hold none of that role (record.PhaseRowOf), a role no
 		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
-		// the same role's claim against, so the state shows what the admission pass weighs.
+		// the same role's claim against, so the state shows what the admission pass weighs. It reads
+		// the role's row now, the issue's standing, on purpose: the state carries one entry of the
+		// issue beside the one entry the role's one claim was given, and where that row is a held or
+		// a stopped task's, raised after the step that takes work, the admission pass weighs that
+		// step's own row instead (admit's stepRowOf), which only a second entry of the issue, a change
+		// of the state's contract, would show.
 		role := issue.WorkerAt(issue.Phase)
 		workerEntry := func(role claim.Role) claimEntry {
 			token, err := record.WorkerClaim(projectToken, issue.Key, role, rows)

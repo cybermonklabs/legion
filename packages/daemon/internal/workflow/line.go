@@ -201,10 +201,8 @@ func waitAgentOf(w *Walk, place record.TaskPlace) claim.Agent {
 }
 
 // placeAgent names the agent that works place of a task whose plan steps are steps, as an issue's
-// running steps read it (pods.RunningColumn): the agent of the plan step stepOf finds there, so
-// the steps of one key are one agent and the retro's agent is that of the task's last step of the
-// type implementation; for the merge, the merger, which every merge shares. A step of the key
-// owner and a place the task does not hold name none.
+// running steps read it (pods.RunningColumn): the agent of the plan step stepOf finds there; for
+// the merge, the merger. A step of the key owner and a place the task does not hold name none.
 func placeAgent(steps []record.PlanStep, place record.TaskPlace) claim.Agent {
 	if place.Kind == record.PlaceMerge {
 		return record.PlaceAgent(record.PlanStep{}, false, phase.Merging)

@@ -814,7 +814,7 @@ type HeldTask struct {
 // held (StandingOfTask, on the line it walks): a held task, a running task whose issue the release
 // before held from its phase, and a stopped task. It is the one rule of which tasks an owner's
 // decision on a hold is of (the workflow's heldScope) and of which held task a retry of a claim is
-// of (api's heldTaskOfRole). None where stored is nil.
+// of (api's taskRetry, for the claim's own task, and heldTaskOfRole). None where stored is nil.
 func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	if stored == nil {
 		return nil

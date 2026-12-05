@@ -419,7 +419,7 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 }
 
 // scopeOfRole is the scope of the task whose step a fact of role is of, for a fact that names the
-// claim by its role (intake.ClaimFailed, intake.RestartPhase), with task the plan task of the step
+// claim by its role (intake.RestartPhase), with task the plan task of the step
 // whose work that claim holds or was given ("" for none, intake.ClaimTask), read in tx
 // (scopeOfRoleOn).
 func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, task string) (TaskScope, bool, error) {

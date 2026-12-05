@@ -956,6 +956,10 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // step the owner's acceptance is. A stopped task's step is no running step, and a member held
 // for its stopped task names the role of the step the stop ended all the same: stopped holds that
 // role by the member's key, which the caller reads from the plan rows (record.Store.StoppedStep).
+// It names whose turn the member's standing is, the issue's standing: a task stopped beside another
+// task that keeps the member standing unheld in a phase of its own leaves the turn with that task's
+// role, and a stopped step is nobody's turn until its task starts again, so its role is named only
+// where the stop holds the member.
 //
 // The membership is the measure's own and is read from the one predicate, so the notice names
 // exactly the issues whose stillness was measured: a root, whatever its own status says, and

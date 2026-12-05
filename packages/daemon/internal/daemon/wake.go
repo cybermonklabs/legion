@@ -666,7 +666,13 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 // neither does a held step or an issue with no step that takes work. Each row records now as its
 // arm time, the
 // instant its due time is computed from: the backstop of an issue the daemon records as waiting on
-// another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
+// another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops). A released claim
+// is matched to an open step by its role alone, and no held or stopped task's claim is armed for
+// another task's step by that: each role of an issue works on one claim (a start resolves the
+// role's own token, record.SuperviseRequest.ClaimOf), which two tasks' steps of the role share, so a
+// released claim of an open step's role is that step's worker, while a claim whose failure held its
+// task has failed and a stopped task's is suspended by its step_stop, and the release lists neither
+// (ReleasedClaimsIn reads released claims alone).
 //
 // A worker that owes its phase nothing gets none either (dispatch://INFRA-2746 R1), but for the
 // two kinds of claim getsBackstop keeps, which it states. Such a worker is one whose completion of

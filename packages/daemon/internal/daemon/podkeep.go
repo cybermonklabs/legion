@@ -227,7 +227,12 @@ func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 // openPhaseWorker is the claim of the worker of one of the steps that take work of an issue
 // standing where keep says (workflow.OpenWorkers of the issue the keep reads,
 // record.IssueStanding), the first in task id order whose claim records a process in round's pod
-// and is not gone: the one role a round's keep tells by a message of its own (recordPodKept).
+// and is not gone: the one role a round's keep tells by a message of its own (recordPodKept). The
+// role alone names that claim, and never a held or a stopped task's in another task's place: each
+// role of an issue works on one claim (a start resolves the role's own token,
+// record.SuperviseRequest.ClaimOf), which two tasks' steps of the role share, while a claim whose
+// failure held its task has failed and a stopped task's is suspended by its step_stop, both gone
+// with no process in the pod.
 func openPhaseWorker(issue string, group []supervise.Claim, round string, keep pods.StepStanding) (supervise.Claim, bool) {
 	workers := workflow.OpenWorkers(record.IssueStanding(issue, keep))
 	if len(workers) == 0 {

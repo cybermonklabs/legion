@@ -398,6 +398,11 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// why). A stopped task that keeps its slot is not one of them: it stands in the active set, and
 	// one that holds no slot row there is the gap unclassified reports. Whether it keeps one is
 	// asked of the rule the facts carry (LineFacts.KeepsSlot), as at_work's clause below asks it.
+	// Both read the issue's own hold, the issue's standing, on purpose: the word says why the issue
+	// stands outside the active set and the line, and a task held or stopped beside another task
+	// that keeps the issue standing unheld in a phase of its own leaves the issue where that task's
+	// work puts it (the active set at a working step, at_work in retro or merging), which is the
+	// issue's place in admission.
 	switch {
 	case HeldForChildren(issue):
 		return HeldChildrenBeforeRetro, retroHeldBy(issue, facts.Facts)

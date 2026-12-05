@@ -23,8 +23,11 @@ const (
 	// a released pod coming back for one of its roles), or a task queued to a claim of it that no
 	// turn has taken yet.
 	HolderWorking HolderState = "working"
-	// HolderStopped is a holder whose work has stopped: its phase is held, or a claim of it is one
-	// nothing will wake (claim_stopped in its why).
+	// HolderStopped is a holder whose work has stopped: its phase is held and none of its steps
+	// takes work (Issue.FirstOpenStep), or a claim of it is one nothing will wake (claim_stopped in
+	// its why). A task's step that takes work beside another task's hold, which stands the issue in
+	// held, as a task's retro beside another task held at a working step does, is work the slot is
+	// spent on, so such a holder reads by its claims, as one standing in that step's phase does.
 	HolderStopped HolderState = "stopped"
 	// HolderPerson is a tree root waiting on a person, on an ask of its architect or on its
 	// design gate (awaiting_person).
@@ -98,6 +101,7 @@ type HolderFacts struct {
 // ended before the holder took the slot it holds now, one of a run the holder had before a
 // re-admission, is no idle time of this slot's.
 func HolderStateOf(f HolderFacts) (HolderState, *time.Time) {
+	_, works := f.Issue.FirstOpenStep()
 	switch {
 	case len(f.InTurn) > 0:
 		return HolderWorking, oldestTime(f.InTurn)
@@ -105,7 +109,7 @@ func HolderStateOf(f HolderFacts) (HolderState, *time.Time) {
 		return HolderWorking, oldestTime(f.Starting)
 	case len(f.PendingTasks) > 0:
 		return HolderWorking, oldestTime(f.PendingTasks)
-	case f.Issue.Phase == phase.Held:
+	case f.Issue.Phase == phase.Held && !works:
 		return HolderStopped, f.HeldSince
 	case f.Stranded:
 		return HolderStopped, f.StoppedAt

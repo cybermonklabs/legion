@@ -625,7 +625,10 @@ func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
 
 // Running is each running task of p (TaskRunning), each held task among them (TaskHeld), and where
 // it stands, in the order of p's tasks, which is the order of their ids; nil where no task runs. A
-// held task is read as a running one (TaskState.RunningOrHeld). Each RunningStep holds the task,
+// held task is read as a running one (TaskState.RunningOrHeld), on purpose and with no mark of its
+// hold: its agent's session keeps the held act's work until the owner's retry resumes it there, so
+// it is the agent the owner tells of a decision for that act, and the hold itself the owner reads
+// from the held notice, which names the task (workflow's heldSummary). Each RunningStep holds the task,
 // its place and the role that works its act, by the rule an issue's own read of its running steps
 // reads (roleAt, as stepOfRow reads it for RunningOf): at the phase the act runs as (PhaseAt on
 // the task's Line, which ends with a retro and merge for each task in Merging), with the role the plan

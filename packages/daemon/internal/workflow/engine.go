@@ -1764,16 +1764,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	// The failure is of the claim's own step (scopeOfRoleOn), whatever the plan's count of tasks:
-	// the step of the task whose work the claim holds or was given (fact.Task), which two tasks'
-	// steps of the role share the claim of, else the step the role runs; the copy of the issue read
-	// for that step's task, which stands in that task's own phase and hold. So the failure of the
-	// claim of one task's step holds that task, and not another task's held step of the role before
-	// it. A role that runs no step of the plan and stands at no held or stopped one is read on the
-	// task that stands where the issue stands (scopeOfRoleOn's standingScopeOn), whose phase the role
-	// works or not. A failure that reaches no task, while several tasks merge, is of a role that
-	// works no act of any task: it holds nothing, and the architect is told so. The plan is read
-	// once, for the scope and for what the architect is told.
+	// The failure is of the scope scopeOfRoleOn picks, whatever the plan's count of tasks. A failure
+	// that reaches no task, while several tasks merge, is of a role that works no act of any task:
+	// it holds nothing, and the architect is told so. The plan is read once, for the scope and for
+	// what the architect is told.
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return intake.Result{}, err
