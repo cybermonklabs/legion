@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { reviewerVariant } from "./own-work-review-variants";
+import { type CheckRun, runsAtCut } from "./own-work-search-github";
 import {
   historicalCheckPath,
   type SearchIndex,
@@ -36,14 +37,18 @@ import type { OwnWorkEvidence } from "./scored-runs-contracts";
 
 type TesterReplay = { kase: Case; checks: Check[]; ownership: Ownership };
 
-/** Every check run at the head, through the paged read the replay serves them from. */
-export async function checkRunsAt(index: SearchIndex, head: string) {
-  const answer = await index.githubObjectPages<{ check_runs: GitHubCheckRun[] }>(
+/** Every check run at the head as it stood at the cut, through the paged read the replay serves
+ * them from: a CI variant binds a check only to a job the case shows. */
+export async function checkRunsAt(index: SearchIndex, head: string, at: string) {
+  const answer = await index.githubObjectPages<{ check_runs: CheckRun[] }>(
     `commits/${head}/check-runs?filter=all&per_page=100`
   );
   if ("failure" in answer)
     throw new Error(`check runs of ${head}: ${answer.failure.stderr.trim()}`);
-  return answer.value.flatMap((page) => page.check_runs);
+  return runsAtCut(
+    answer.value.flatMap((page) => page.check_runs),
+    Date.parse(at)
+  );
 }
 
 const negativeControlText = (run: string) =>
@@ -258,7 +263,7 @@ export async function rebuildVariant(
         negativeControlText(target.run)
       );
     }
-    const runs = await checkRunsAt(index, original.commit);
+    const runs = await checkRunsAt(index, original.commit, original.at);
     for (const { check, job } of checkJobs(eligibleCiChecks(replay.ownership, row.check), runs)) {
       const variant = await buildTesterVariant(index, replay, check, "ci_check", job);
       if (variant) return variant;
@@ -312,7 +317,7 @@ export async function synthesizeVariants(
       const replay = await loadTesterSource(source);
       const others = eligibleCiChecks(replay.ownership);
       if (!others.length) continue;
-      const runs = await checkRunsAt(index, replay.kase.commit);
+      const runs = await checkRunsAt(index, replay.kase.commit, replay.kase.at);
       let written = false;
       for (const { check, job } of checkJobs(others, runs)) {
         if (await testerVariant(index, record, source, replay, check, "ci_check", job)) {

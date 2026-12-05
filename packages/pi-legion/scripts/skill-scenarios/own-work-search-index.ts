@@ -68,18 +68,24 @@ function bounded(limit: number) {
   };
 }
 
-type Timeline = {
+export type Timeline = {
   event: string;
   created_at?: string;
   sha?: string;
   after_commit?: { sha: string };
   from?: string;
   committer?: { date?: string };
+  dismissed_review?: { review_id?: number; state?: string };
 };
 
-type PullDetails = Pull & {
+/** A repository as a pull request names it, for its head and for its base. */
+type PullRepo = { id: number; name: string; full_name: string; url: string };
+export type PullDetails = Pull & {
+  id: number;
+  url: string;
   body: string | null;
-  head: Pull["head"] & { repo?: { full_name?: string } | null };
+  head: Pull["head"] & { repo?: PullRepo | null };
+  base: Pull["base"] & { repo?: PullRepo | null };
 };
 export type GitHubAnswer<T> = { value: T } | { failure: { status: number; stderr: string } };
 type TimedAnswer<T> = GitHubAnswer<T> & { at: string };
@@ -89,6 +95,8 @@ type GitHubReads = (
 ) => Promise<TimedAnswer<unknown>>;
 /** An item of GitHub's commit list: the `commit` object a branch answer holds. */
 export type BranchCommit = { sha: string } & Record<string, unknown>;
+/** A change to a branch in GitHub's repository activity, with the commit it left the branch at. */
+type BranchChange = { timestamp: string; activity_type: string; after: string };
 
 export type CheckBlock = {
   id: string;
@@ -152,12 +160,16 @@ export class SearchIndex {
   );
   readonly timeline = memo(async (number: number) =>
     (await this.sources.githubPages<Timeline>(`issues/${number}/timeline?per_page=100`)).map(
-      ({ event, created_at, sha, after_commit, committer }) => ({
+      ({ event, created_at, sha, after_commit, committer, dismissed_review }) => ({
         event,
         created_at,
         sha,
         after_commit: after_commit && { sha: after_commit.sha },
         committer: committer && { date: committer.date },
+        dismissed_review: dismissed_review && {
+          review_id: dismissed_review.review_id,
+          state: dismissed_review.state,
+        },
       })
     )
   );
@@ -270,14 +282,44 @@ export class SearchIndex {
     return pending;
   }, 4);
   readonly compare = memo((range: string) => this.sources.compare(range));
+  // Every change to the branch that GitHub's repository activity records, back to the branch's
+  // creation: its creation, pushes, force pushes, merges and deletion.
+  readonly activity = memo(async (branch: string) =>
+    (
+      await this.sources.githubPages<BranchChange>(
+        `activity?ref=${encodeURIComponent(`refs/heads/${branch}`)}&per_page=100`
+      )
+    ).map(({ timestamp, activity_type, after }) => ({ timestamp, activity_type, after }))
+  );
+  // One commit, without its stats or files, as a branch answer's `commit` item holds it.
+  private readonly branchCommit = memo(async (sha: string): Promise<BranchCommit> => {
+    const {
+      stats: _stats,
+      files: _files,
+      ...commit
+    } = await this.sources.gh<BranchCommit>(`commits/${sha}`);
+    return commit;
+  });
   // The base branch's tip at the cut: its commit sha for the compare, and the whole item for the
-  // branch answer, which GitHub serves with the tip at the time of the read.
-  readonly baseAt = memo(async (key: string) => {
-    const [base, cut] = key.split("\0");
-    const commits = await this.sources.gh<BranchCommit[]>(
-      `commits?sha=${encodeURIComponent(base ?? "")}&until=${encodeURIComponent(cut ?? "")}&per_page=1`
-    );
-    return commits[0];
+  // branch answer, which GitHub serves with the tip at the time of the read. The tip is the commit
+  // that the branch's newest change by the cut left it at. The branch's commit list, read now, does
+  // not give it: a later merge into the branch can bring in a commit dated before the cut that was
+  // not on the branch then. Undefined where the branch did not exist at the cut.
+  readonly baseAt = memo(async (key: string): Promise<BranchCommit | undefined> => {
+    const [base = "", cut = ""] = key.split("\0");
+    const at = Date.parse(cut);
+    let tip: BranchChange | undefined;
+    let tipTime = -Infinity;
+    // GitHub lists the newest change first: of two at one time, the first listed is the later.
+    for (const change of await this.activity(base)) {
+      const time = Date.parse(change.timestamp);
+      if (time <= at && time > tipTime) {
+        tip = change;
+        tipTime = time;
+      }
+    }
+    if (!tip || tip.activity_type === "branch_deletion") return undefined;
+    return this.branchCommit(tip.after);
   });
   readonly issueAt = memo((key: string) => {
     const [issue, cut] = key.split("/");

@@ -6,6 +6,7 @@ import {
   historicalCheckPath,
   pullIssue,
   type SearchIndex,
+  type Timeline,
   verificationBlocksPath,
   verificationTextPath,
 } from "./own-work-search-index";
@@ -104,6 +105,62 @@ async function commentAtCut<T extends Editable>(
   if (!revision)
     throw new Error(`GitHub's edit history gives no body of comment ${row.id} at the cut`);
   return { ...row, body: revision.body, updated_at: revision.editedAt };
+}
+/** A review comment as it read at the cut. Its body comes from GitHub's edit history where edited
+ * after the cut, and its commit and diff placement stay at the original values from when it was
+ * posted, since GitHub moves or nulls `commit_id`, `position`, `line` and `start_line` as later
+ * pushes move the pull request. */
+async function reviewCommentAtCut(index: SearchIndex, row: Comment, at: string): Promise<Comment> {
+  const edited = await commentAtCut(index, row, at);
+  return {
+    ...edited,
+    commit_id: edited.original_commit_id,
+    ...(("original_position" in edited || "position" in edited) && {
+      position: edited.original_position ?? null,
+    }),
+    line: edited.original_line,
+    ...(("original_start_line" in edited || "start_line" in edited) && {
+      start_line: edited.original_start_line ?? null,
+    }),
+  };
+}
+
+/** Each review's state as it stood at the cut. GitHub replaces a dismissed review's state with
+ * `DISMISSED` in place; its `review_dismissed` timeline event records when it was dismissed and
+ * the state it had before. */
+function reviewStatesAtCut(
+  number: number,
+  rows: readonly Review[],
+  events: readonly Timeline[],
+  cut: number
+): Review[] {
+  const dismissals = new Map<number, { time: number; state?: string }[]>();
+  for (const event of events) {
+    if (event.event !== "review_dismissed") continue;
+    const reviewId = event.dismissed_review?.review_id;
+    const time = Date.parse(event.created_at ?? "");
+    if (typeof reviewId !== "number" || !Number.isFinite(time)) continue;
+    const list = dismissals.get(reviewId) ?? [];
+    list.push({ time, state: event.dismissed_review?.state?.toUpperCase() });
+    dismissals.set(reviewId, list);
+  }
+  return rows.map((row) => {
+    if (row.state !== "DISMISSED") return row;
+    const matched = dismissals.get(row.id);
+    if (!matched?.length)
+      throw new Error(
+        `GitHub's timeline of PR ${number} gives no dismissal record for review ${row.id}`
+      );
+    // Dismissed at or before the cut: it was already DISMISSED at the cut.
+    if (matched.some(({ time }) => time <= cut)) return row;
+    // Dismissed after the cut: restore the state recorded on the earliest dismissal after the cut.
+    const earliest = matched.reduce((first, next) => (next.time < first.time ? next : first));
+    if (!earliest.state)
+      throw new Error(
+        `GitHub's timeline of PR ${number} gives no prior state for dismissed review ${row.id}`
+      );
+    return { ...row, state: earliest.state };
+  });
 }
 
 /** The reviews as they read at the cut. GitHub's REST reviews hold no edit time, so GraphQL gives
@@ -375,21 +432,32 @@ export class Replay {
       githubReads(this.index, facts, facts.changedFiles ?? facts.anchors),
     ]);
     if (!github) return baseMissing();
+    let visibleReviews = allReviews.filter(
+      (row) => row.submitted_at && Date.parse(row.submitted_at) <= cut
+    );
+    if (visibleReviews.some((row) => row.state === "DISMISSED")) {
+      try {
+        visibleReviews = reviewStatesAtCut(
+          pull.number,
+          visibleReviews,
+          await this.index.timeline(pull.number),
+          cut
+        );
+      } catch (error) {
+        note("review-timeline-at-cut", `${issue} #${pull.number} ${turn.at}: ${String(error)}`);
+        return false;
+      }
+    }
     let reviewRows: Review[];
     let commentRows: Comment[];
     let issueRows: IssueComment[];
     try {
       [reviewRows, commentRows, issueRows] = await settledAll([
-        reviewsAtCut(
-          this.index,
-          pull.number,
-          allReviews.filter((row) => row.submitted_at && Date.parse(row.submitted_at) <= cut),
-          turn.at
-        ),
+        reviewsAtCut(this.index, pull.number, visibleReviews, turn.at),
         settledAll(
           allComments
             .filter((row) => Date.parse(row.created_at) <= cut)
-            .map((row) => commentAtCut(this.index, row, turn.at))
+            .map((row) => reviewCommentAtCut(this.index, row, turn.at))
         ),
         settledAll(
           allIssueRows

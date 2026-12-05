@@ -44,10 +44,17 @@ export type Comment = {
   pull_request_review_id: number;
   created_at: string;
   updated_at: string;
+  commit_id?: string;
   original_commit_id: string;
   path: string;
+  position?: number | null;
+  original_position?: number | null;
   line: number | null;
   original_line: number | null;
+  start_line?: number | null;
+  original_start_line?: number | null;
+  side?: string;
+  start_side?: string | null;
   user: { login: string };
   body: string;
 };

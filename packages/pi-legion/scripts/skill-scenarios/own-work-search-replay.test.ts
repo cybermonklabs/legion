@@ -82,10 +82,12 @@ async function replayMergeGateReads() {
             body: "Case body",
             updated_at: before,
             head: { repo: { full_name: repo } },
+            base: { ref: "base/topic#1" },
           });
         case "pulls/12/reviews?per_page=100":
         case "pulls/12/comments?per_page=100":
         case "issues/12/comments?per_page=100":
+        case "issues/12/events?per_page=100":
           return "[[]]";
         case `rules/branches/${branch}?per_page=100`:
           return '[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"current only"}]}}]]';
@@ -94,8 +96,16 @@ async function replayMergeGateReads() {
             commit: { sha: "f".repeat(40), commit: { committer: { date: after } } },
             protection: { required_status_checks: { checks: [{ context: "current protection" }] } },
           });
-        case `commits?sha=${encodeURIComponent("base/topic#1")}&until=${encodeURIComponent(at)}&per_page=1`:
-          return JSON.stringify([{ sha: base, commit: { committer: { date: before } } }]);
+        case `activity?ref=${encodeURIComponent("refs/heads/base/topic#1")}&per_page=100`:
+          expect(args).toContain("--paginate");
+          return JSON.stringify([[{ activity_type: "push", after: base, timestamp: before }]]);
+        case `commits/${base}`:
+          return JSON.stringify({
+            sha: base,
+            commit: { committer: { date: before } },
+            stats: { total: 1 },
+            files: [{ filename: "source.ts" }],
+          });
         case `commits/${head}/check-runs?filter=all&per_page=100`:
           expect(args).toContain("--paginate");
           return JSON.stringify([
