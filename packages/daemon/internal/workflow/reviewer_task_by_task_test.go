@@ -109,10 +109,7 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 // none).
 func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
-	reviewer2, err := claim.AgentToken("legion", roundKey, "reviewer-2")
-	if err != nil {
-		t.Fatal(err)
-	}
+	reviewer2 := agentClaim(t, roundKey, "reviewer-2")
 	reviewer := func(task string, place int, entry int64, head string) record.PhaseRow {
 		return record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, StepTask: task, StepPlace: place, Entry: entry,
 			EntryTask: "Review " + task + ".", ReviewedHead: head}

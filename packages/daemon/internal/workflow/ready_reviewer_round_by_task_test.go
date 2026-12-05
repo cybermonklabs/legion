@@ -99,10 +99,7 @@ func oneQueuedStart(t *testing.T, rows []record.OutboxRow) record.SuperviseReque
 // of a's reviewer while b tests names none for both).
 func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
-	token, err := claim.AgentToken("legion", roundKey, "reviewer")
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := agentClaim(t, roundKey, "reviewer")
 	reviewer := func(task string, entry int64, head string) record.PhaseRow {
 		return record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, StepTask: task, StepPlace: 3, Entry: entry,
 			EntryTask: "Review " + task + ".", ReviewedHead: head}

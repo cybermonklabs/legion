@@ -137,9 +137,7 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 
 		reviewer := resumedBy(t, pool, engine, root.Key, claim.RoleReviewer)
 		namesOnce(t, "resumed reviewer of c", reviewer, 3)
-		if want := " Task: c. Step 2 of 2: reviewer:r. Steps: 1 implementer:i, 2 reviewer:r. Pull request: #3. Resume the existing phase work."; !strings.Contains(reviewer, want) {
-			t.Fatalf("the resumed reviewer's task = %q, want it to hold %q", reviewer, want)
-		}
+		holds(t, "resumed reviewer", reviewer, " Task: c. Step 2 of 2: reviewer:r. Steps: 1 implementer:i, 2 reviewer:r. Pull request: #3. Resume the existing phase work.")
 	})
 
 	t.Run("the start of a step names its task's pull request once", func(t *testing.T) {
@@ -272,11 +270,9 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 	readsOnce := func(t *testing.T, who string, reads *pullReads, task string, number int) {
 		t.Helper()
 		if reads.reads != 1 {
-			t.Fatalf("%s read the pull requests of %s %d times up to its start, want once", who, reads.key, reads.reads)
+			t.Fatalf("the %s read the pull requests of %s %d times up to its start, want once", who, reads.key, reads.reads)
 		}
-		if want := fmt.Sprintf(" Pull request: #%d.", number); strings.Count(task, " Pull request: #") != 1 || !strings.Contains(task, want) {
-			t.Fatalf("the task %s started = %q, want it to name the pull request #%d it read, once", who, task, number)
-		}
+		namesOnce(t, who, task, number)
 	}
 	done := func(at int) exampleStand { return exampleStand{state: record.TaskDone, place: stepPlace(at)} }
 	waiting := exampleStand{state: record.TaskWaiting}
@@ -295,7 +291,7 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		if !strings.Contains(reviewer, " Task: c. Step 2 of 2: reviewer:r.") {
 			t.Fatalf("the reviewer's start = %q, want c's review", reviewer)
 		}
-		readsOnce(t, "the implementer's completion of c", reads, reviewer, 3)
+		readsOnce(t, "implementer's completion of c", reads, reviewer, 3)
 	})
 
 	t.Run("a completion of an issue with no plan rows", func(t *testing.T) {
@@ -305,7 +301,7 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 
 		completes(t, pool, engine, claim.RoleTester, "test", 1)
 
-		readsOnce(t, "the tester's pass", reads, lastStart(t, pool, root.Key, claim.RoleReviewer), 42)
+		readsOnce(t, "tester's pass", reads, lastStart(t, pool, root.Key, claim.RoleReviewer), 42)
 	})
 
 	t.Run("the retry of a held phase of an issue with no plan rows", func(t *testing.T) {
@@ -318,7 +314,7 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		mustTake(t, "the retry", applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision,
 			Reason: "the claim failed"}))
 
-		readsOnce(t, "the retry", reads, lastStart(t, pool, root.Key, claim.RoleImplementer), 42)
+		readsOnce(t, "retry", reads, lastStart(t, pool, root.Key, claim.RoleImplementer), 42)
 	})
 
 	t.Run("the restart of the stopped task of a plan of one", func(t *testing.T) {
@@ -332,7 +328,7 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		if !strings.Contains(implementer, restartedBy) {
 			t.Fatalf("the implementer's start = %q, want the restart's, holding %q", implementer, restartedBy)
 		}
-		readsOnce(t, "the todo's restart", reads, implementer, 42)
+		readsOnce(t, "todo's restart", reads, implementer, 42)
 	})
 
 	t.Run("the release of a held retro of the task that merges", func(t *testing.T) {
@@ -366,6 +362,6 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		if !strings.Contains(retro, " Phase: retro. Task: e.") {
 			t.Fatalf("the implementer's start = %q, want e's retro", retro)
 		}
-		readsOnce(t, "the release of e's held retro", reads, retro, 5)
+		readsOnce(t, "release of e's held retro", reads, retro, 5)
 	})
 }

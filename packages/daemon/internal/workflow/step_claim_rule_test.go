@@ -98,15 +98,7 @@ func claimRuleReads(t *testing.T, issue record.Issue, stored *record.StoredPlan,
 func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: claimRuleKey, Project: "legion", Phase: phase.Implementing, Generation: 1}
-	token := func(name claim.Agent) claim.Token {
-		t.Helper()
-		token, err := claim.AgentToken(issue.Project, issue.Key, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return token
-	}
-	rows := []record.PhaseRow{{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token("implementer-2"), StepTask: "b", StepPlace: 1, Entry: 3}}
+	rows := []record.PhaseRow{{Issue: issue.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, issue.Key, "implementer-2"), StepTask: "b", StepPlace: 1, Entry: 3}}
 	steps := claimRuleSteps()
 	stored := &record.StoredPlan{
 		Tasks: []record.PlanTask{{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}},
@@ -116,7 +108,6 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := func(n int) record.TaskPlace { return record.TaskPlace{Kind: record.PlaceStep, Position: n} }
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
 	for _, tc := range []struct {
 		name  string
@@ -125,12 +116,12 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 		step  record.PlanStep
 		want  claim.Token
 	}{
-		{"a step with no key named for its role", walks[0], at(1), steps["a"][0], token("implementer")},
-		{"a numbered second agent of the role", walks[1], at(1), steps["b"][0], token("implementer-2")},
-		{"the key owner's acceptance", walks[1], at(2), steps["b"][1], token(claim.Agent(claim.RoleArchitect))},
-		{"an agent of a key named for no role", walks[2], at(1), steps["c"][0], token("impl-x")},
-		{"the retro of that agent's implementation", walks[2], retro, steps["c"][0], token("impl-x")},
-		{"a step the plan's write gave no name", walks[2], at(2), steps["c"][1], token(claim.Agent(claim.RoleTester))},
+		{"a step with no key named for its role", walks[0], stepPlace(1), steps["a"][0], agentClaim(t, issue.Key, "implementer")},
+		{"a numbered second agent of the role", walks[1], stepPlace(1), steps["b"][0], agentClaim(t, issue.Key, "implementer-2")},
+		{"the key owner's acceptance", walks[1], stepPlace(2), steps["b"][1], agentClaim(t, issue.Key, claim.Agent(claim.RoleArchitect))},
+		{"an agent of a key named for no role", walks[2], stepPlace(1), steps["c"][0], agentClaim(t, issue.Key, "impl-x")},
+		{"the retro of that agent's implementation", walks[2], retro, steps["c"][0], agentClaim(t, issue.Key, "impl-x")},
+		{"a step the plan's write gave no name", walks[2], stepPlace(2), steps["c"][1], agentClaim(t, issue.Key, claim.Agent(claim.RoleTester))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !tc.walk.ClaimsByTask {
@@ -153,12 +144,12 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 		if walks[0].ClaimsByTask {
 			t.Fatal("the walk of a plan of one task goes by task")
 		}
-		reads := claimRuleReads(t, issue, one, walks[0], at(1), steps["c"][0], rows)
+		reads := claimRuleReads(t, issue, one, walks[0], stepPlace(1), steps["c"][0], rows)
 		for reader, want := range map[string]claim.Token{
-			"stepToken":              token("implementer"),
-			"taskStepWorker":         token("implementer-2"),
-			"record.StepWorkerClaim": token("implementer-2"),
-			"agentOf":                token("implementer"),
+			"stepToken":              agentClaim(t, issue.Key, "implementer"),
+			"taskStepWorker":         agentClaim(t, issue.Key, "implementer-2"),
+			"record.StepWorkerClaim": agentClaim(t, issue.Key, "implementer-2"),
+			"agentOf":                agentClaim(t, issue.Key, "implementer"),
 		} {
 			if reads[reader] != want {
 				t.Errorf("%s of c's impl-x step on a plan of one task = %s, want %s, as before", reader, reads[reader], want)

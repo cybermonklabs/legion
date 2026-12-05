@@ -26,16 +26,8 @@ import (
 func TestTheRetroAfterACloseKeepsItsMergingTasksOwnImplementer(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Project: "legion", Phase: phase.Accepting, Generation: 2}
-	token := func(name claim.Agent) claim.Token {
-		t.Helper()
-		token, err := claim.AgentToken(issue.Project, issue.Key, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return token
-	}
 	row := func(task string, place int, entry int64, agent claim.Agent) record.PhaseRow {
-		return record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token(agent), StepTask: task, StepPlace: place, Entry: entry}
+		return record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, issue.Key, agent), StepTask: task, StepPlace: place, Entry: entry}
 	}
 	implementation := func(task string, agent claim.Agent) record.PlanStep {
 		return record.PlanStep{Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: agent}
@@ -62,13 +54,13 @@ func TestTheRetroAfterACloseKeepsItsMergingTasksOwnImplementer(t *testing.T) {
 		want   claim.Token
 	}{
 		{"another task's implementer entered after the merging task's", implements,
-			[]record.PhaseRow{row("c", 1, 1, "implementer"), row("a", 1, 2, "implementer-2")}, token("implementer")},
+			[]record.PhaseRow{row("c", 1, 1, "implementer"), row("a", 1, 2, "implementer-2")}, agentClaim(t, issue.Key, "implementer")},
 		{"another task's implementer entered after the merging task's retro started", implements,
-			[]record.PhaseRow{row("c", 1, 1, "implementer"), row("c", 0, 2, "implementer"), row("a", 1, 3, "implementer-2")}, token("implementer")},
+			[]record.PhaseRow{row("c", 1, 1, "implementer"), row("c", 0, 2, "implementer"), row("a", 1, 3, "implementer-2")}, agentClaim(t, issue.Key, "implementer")},
 		{"the merging task has no implementation step", reviewsAlone,
-			[]record.PhaseRow{row("a", 1, 2, "implementer-2")}, token(claim.Agent(claim.RoleImplementer))},
-		{"a plan of one task", one, []record.PhaseRow{row("c", 1, 3, "implementer-2")}, token("implementer-2")},
-		{"a run with no plan rows", nil, []record.PhaseRow{row(defaultTask, 3, 3, "implementer-2")}, token("implementer-2")},
+			[]record.PhaseRow{row("a", 1, 2, "implementer-2")}, agentClaim(t, issue.Key, claim.Agent(claim.RoleImplementer))},
+		{"a plan of one task", one, []record.PhaseRow{row("c", 1, 3, "implementer-2")}, agentClaim(t, issue.Key, "implementer-2")},
+		{"a run with no plan rows", nil, []record.PhaseRow{row(defaultTask, 3, 3, "implementer-2")}, agentClaim(t, issue.Key, "implementer-2")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -52,7 +52,7 @@ func textPlan(tasks ...textTask) *record.StoredPlan {
 // (placeText).
 func stepText(t *testing.T, stored *record.StoredPlan, id string, place int) string {
 	t.Helper()
-	return placeText(t, stored, id, record.TaskPlace{Kind: record.PlaceStep, Position: place})
+	return placeText(t, stored, id, stepPlace(place))
 }
 
 // placeText is the daemon's lines of the task of the worker of place of task id of stored, as the
@@ -94,16 +94,6 @@ func holds(t *testing.T, who, text, want string) {
 	}
 }
 
-// lacksWords fails the test where text holds one of words.
-func lacksWords(t *testing.T, who, text string, words ...string) {
-	t.Helper()
-	for _, word := range words {
-		if strings.Contains(text, word) {
-			t.Fatalf("the %s's task = %q,\nwant it to hold no %q", who, text, word)
-		}
-	}
-}
-
 // The first step of a task whose join GitHub refused as a conflict is told to repair it on the
 // task's join branch: of tasks a and c, d needs both and has an implementer, so its join branch is
 // the base of its pull request, and its first step is told that GitHub could not join the work of
@@ -138,14 +128,14 @@ func TestTheFirstStepOfATaskWhoseJoinConflictedIsToldToRepairIt(t *testing.T) {
 		" `jj -R /work/LEGION-208.d new 'heads(legion/LEGION-208.d@origin | legion/LEGION-208.d.join@origin)'`," +
 		" and repair each path that `jj -R /work/LEGION-208.d resolve --list` lists there; your first commit on legion/LEGION-208.d is from that join."
 	holds(t, "first step of d", first, repair)
-	lacksWords(t, "second step of d", stepText(t, stored, "d", 2), "GitHub could not join")
+	lacks(t, "second step of d", stepText(t, stored, "d", 2), "GitHub could not join")
 
 	f := stepText(t, stored, "f", 1)
 	holds(t, "first step of f", f, " GitHub could not join the work of task a, task c into the join branch legion/LEGION-208.f.join: their changes conflict."+
 		" Before your own work, repair that join on legion/LEGION-208.f.join:")
 	holds(t, "first step of f", f, "bookmark set legion/LEGION-208.f.join -r @")
-	lacksWords(t, "first step of f", f, "the base of this task's pull request")
-	lacksWords(t, "first step of g", stepText(t, stored, "g", 1), "GitHub could not")
+	lacks(t, "first step of f", f, "the base of this task's pull request")
+	lacks(t, "first step of g", stepText(t, stored, "g", 1), "GitHub could not")
 }
 
 // The first step of a task whose join branch GitHub could not merge into the task's branch, since
@@ -182,7 +172,7 @@ func TestTheFirstStepOfATaskWhoseJoinBranchDidNotMergeIsToldToMergeIt(t *testing
 	holds(t, "first step of k", k, " Then merge the repaired join into this branch, which GitHub could not do: its changes conflict with this task's own work:"+
 		" `jj -R /work/LEGION-208.k new legion/LEGION-208.k@origin legion/LEGION-208.k.join@origin -m \"LEGION-208: join the work of tasks a, c\"`,")
 	holds(t, "first step of k", k, "bookmark set legion/LEGION-208.k -r @")
-	lacksWords(t, "first step of d", stepText(t, stored, "d", 1), "GitHub could not")
+	lacks(t, "first step of d", stepText(t, stored, "d", 1), "GitHub could not")
 }
 
 // An implementation step of a task whose pull request has a base other than the issue's default
@@ -207,10 +197,10 @@ func TestAnImplementationStepNamesItsPullRequestsBase(t *testing.T) {
 	if got := stepText(t, stored, "c", 1); !strings.HasSuffix(got, " Open the pull request of this task against legion/LEGION-208.b: gh pr create --base legion/LEGION-208.b.") {
 		t.Fatalf("the implementer of c's task = %q, want it to end naming b's branch as the base", got)
 	}
-	lacksWords(t, "reviewer of c", stepText(t, stored, "c", 2), opens)
+	lacks(t, "reviewer of c", stepText(t, stored, "c", 2), opens)
 	if got := stepText(t, stored, "d", 1); !strings.HasSuffix(got, " Open the pull request of this task against legion/LEGION-208.d.join: gh pr create --base legion/LEGION-208.d.join.") {
 		t.Fatalf("the implementer of d's task = %q, want it to end naming d's join branch as the base", got)
 	}
-	lacksWords(t, "implementer of a", stepText(t, stored, "a", 1), opens)
-	lacksWords(t, "implementer of z", stepText(t, stored, "z", 1), opens)
+	lacks(t, "implementer of a", stepText(t, stored, "a", 1), opens)
+	lacks(t, "implementer of z", stepText(t, stored, "z", 1), opens)
 }

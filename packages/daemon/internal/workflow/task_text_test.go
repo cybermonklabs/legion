@@ -552,7 +552,7 @@ func TestOnlyTheTaskThatMergesIsToldLegionsRetroAndMerge(t *testing.T) {
 		for place := 1; place <= len(stored.Steps[id]); place++ {
 			lines := stepText(t, stored, id, place)
 			holds(t, fmt.Sprintf("step %d of %s", place, id), lines, want)
-			lacksWords(t, fmt.Sprintf("step %d of %s", place, id), lines, retro)
+			lacks(t, fmt.Sprintf("step %d of %s", place, id), lines, retro)
 		}
 	}
 	const merging = " Steps: 1 tester then Legion's retro and merge."
