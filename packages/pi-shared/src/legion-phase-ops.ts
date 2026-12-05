@@ -397,7 +397,7 @@ export function legionToolDescription(host: {
     "Perform the workflow operation the Legion daemon assigned this role. The daemon advances phases; this tool cannot spawn workers. " +
     (host.before ?? "") +
     "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off; " +
-    "the daemon accepts a completion only from the role working the issue's current phase, " +
+    "the daemon accepts a completion only from the role working the current step of its task, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
     "architect), `verdict` pass|fail from the tester alone on a phase completion (the daemon refuses a verdict from " +
@@ -412,9 +412,9 @@ export function legionToolDescription(host: {
     "calling. This call reads from Dispatch the newest record of the phase your role works or, once the issue has moved on, of the phase it left, " +
     "and reports it with `commit`, the head that record's body names " +
     "(`head`, the 40-character lower-case commit the work it reports was done against); in implementing, the implementer's must be the commit its " +
-    "workspace stands on, `@-`, pushed to `legion/<issue>@origin`, so push the branch first; retro, the merger's completion and a phase you left with no record, or with an implement record naming no head, report the commit the workspace stands on. It " +
+    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first; retro, the merger's completion and a phase you left with no record, or with an implement record naming no head, report the commit the working copy stands on. It " +
     "refuses, posting nothing, a phase you work with no record, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
-    "implementer's `@-` not yet on `legion/<issue>@origin`, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +
+    "implementer's `@-` not yet on that branch at origin, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -440,7 +440,7 @@ export function legionToolDescription(host: {
     "write this phase's handoff), " +
     "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), the implementer's completion of implementing with no open ` +
-    "pull request on `legion/<issue>` and none recorded " +
+    "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
     "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: open it; for one at another head, which " +
     'the refusal names: when it holds your commit, `jj -R "$LEGION_WORKSPACE" git fetch`, then `jj -R "$LEGION_WORKSPACE" new ' +
     "legion/<issue>@origin`, write the handoff with `head` set to it and complete again; when your commit is newer, GitHub did not " +
@@ -451,7 +451,7 @@ export function legionToolDescription(host: {
     "nothing, so fix what it names and complete again. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. The reviewer creates no commit and pushes nothing, so each commit " +
-    "and push this description names is not its own, and the merger pushes the merge of the base it made. Push every commit you want kept to the issue branch " +
+    "and push this description names is not its own, and the merger pushes the merge of the base it made. Push every commit you want kept to your task's branch " +
     "first. Then let each subagent and each background job that you started finish, or stop it. Commit and push what it made " +
     "before you answer. The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +
     "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +

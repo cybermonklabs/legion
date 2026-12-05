@@ -1,5 +1,7 @@
 kind: Changed
-body: The answer of register_plan that the `legion` tool hands its agent names each task's `needs` and the tasks the version `added`, from a daemon that writes them (contract entry 20261204223640, several-tasks).
+body: |-
+    The answer of register_plan that the `legion` tool hands its agent names each task's `needs` and the tasks the version `added`, from a daemon that writes them (contract entry 20261204223640, several-tasks).
+    The `legion` tool's description gives a plan of several tasks: register_plan's `needs` and the one task that merges, a stop_task that holds one task while the others go on, and sign_off and retry_or_escalate with `task`. A completion's push check and ready_for_update read the step's own branch, which the description now names.
 time: 2026-12-04T22:58:00.671670277Z
 custom:
     Issue: pr6145

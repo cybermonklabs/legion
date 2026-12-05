@@ -3,6 +3,7 @@ body: |-
     register_plan takes a plan of several tasks with `needs`: each task starts once the tasks it needs are done, and tasks that need nothing of each other run at one time. A plan with more than one task that no task needs is still refused, and so is a cycle of needs, a task that needs itself and a need that names no task, each for its own reason.
     The answer of register_plan names each task's `needs` and the tasks the version `added` over the plan in force (contract entry 20261204223640, several-tasks), and the plan node in Dispatch holds every task of the plan with its steps and its needs.
     The migration 20261204223521_plan_added adds `issue_plans.added`. A rollback below it runs the way back in its header first, as docs/rollbacks/20261204223521_plan_added.md says.
+    The first step of a task with needs is told which tasks its work starts from (`This task starts from the joined work of tasks a, c, which are done.`), and the `Steps:` line of a task names Legion's retro and merge only for the task that no task needs, the one that merges. The owner's and the workers' prompts describe plans of several tasks: the form of `needs`, `sign_off`, `request_backward_move` and `retry_or_escalate` with `task`, a stop that holds one task while the others go on, and each task's own branch and working copy.
 time: 2026-12-04T22:54:55.218363001Z
 custom:
     Issue: pr6145

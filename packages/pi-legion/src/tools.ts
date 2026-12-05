@@ -930,12 +930,10 @@ export function createLegionTool(deps: {
     // after that contract the shared sentences on request_backward_move (an architect's names
     // the issue it returns from accepting) and read_build, then the architect's register_gate
     // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
-    // controller's operations: the text tools.test.ts pins, stop_task's and sign_off's by their
-    // terms and the rest exactly, so a change to the shared template cannot reach an Oh My Pi agent
-    // unnoticed. The rules for ending a child are the words of the daemon's record.EndChildRule, and
-    // the sentence after them is the daemon's record.StatusNotTakenYet (both in
-    // packages/daemon/internal/record/project.go). These tests hold the copies together: the
-    // daemon's TestTheEndChildRuleGolden writes both texts to
+    // controller's operations. No test pins these words but two: the rules for ending a child are
+    // the words of the daemon's record.EndChildRule, and the sentence after them is the daemon's
+    // record.StatusNotTakenYet (both in packages/daemon/internal/record/project.go). These tests
+    // hold the copies together: the daemon's TestTheEndChildRuleGolden writes both texts to
     // packages/contracts/fixtures/daemon-api/end-child-rule.json, and tools.test.ts holds this
     // description to that file.
     description: legionToolDescription({
@@ -951,23 +949,29 @@ export function createLegionTool(deps: {
         "legion label and is not accepted, and the version is that document's latest, approved by a person or asked of one in an " +
         "open request, and refuses any other with a code that names what Dispatch shows; the tool refuses one while your " +
         "document holds an open decision block, as dispatch request-approval does. " +
-        "retry_or_escalate decides an issue the daemon holds after its worker failed (issue, decision): retry puts the issue " +
-        "back in the phase it was held from and starts that phase's worker again, escalate leaves it held for the controller, " +
-        "and an optional reason says why you decided as you did: a retry writes it into the restarted worker's task and the " +
-        "daemon's own log line for the release, and an escalation sends it to the controller with the hold. " +
+        "retry_or_escalate decides a task the daemon holds after its worker failed (issue, decision, and task where two or more " +
+        "tasks of the issue are held, TASK_REQUIRED where it names none): retry puts the task back in the phase it was held from " +
+        "and starts that phase's worker again, escalate leaves it held for the controller, and an optional reason says why you " +
+        "decided as you did: a retry writes it into the restarted worker's task and the daemon's own log line for the release, " +
+        "and an escalation sends it to the controller with the hold. The issue is held with the task only where no other task " +
+        "of it runs. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
-        "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
-        "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
-        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a " +
-        "task that names none runs the project's default steps, and Legion runs the retro and the merge itself. Give it before the issue's " +
+        "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each of its `plan_task` blocks is a task, " +
+        "and names in `steps` the steps that task runs, in the order they run: some of `planner implementer tester reviewer " +
+        "acceptance:owner`, with `implementer` in it and before each `tester`, `reviewer` or `acceptance:owner` step; a " +
+        "task that names none runs the project's default steps. A task's `needs` names each task it needs, each as a reference " +
+        "to that task's block (dispatch://<KEY>/artifact/plan-md#b-<id>): the task starts once those tasks are done, from their " +
+        "joined work, and tasks that need nothing of each other run at one time. Exactly one task is needed by no task, and " +
+        "Legion runs the retro and the merge itself in that task alone. Give it before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
-        "plan Legion took, each task with its steps. A task that runs carries `running`, a list of one entry: the act it stands at " +
+        "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, which also refuses a version that removes a running task " +
-        "or changes more of it than its text: stop it with stop_task first, and a plan of an issue " +
+        "that kind (PLAN_REFUSED, which also refuses a need of no task of the plan or of another issue, a task that needs itself, " +
+        "more than one task that no task needs, a version that removes a running task, changes more of it than its text, moves the " +
+        "base of its pull request or makes another task need the running task that no task needs: stop it with stop_task first, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version below the plan in force (PLAN_VERSION_OLD; the plan in force given " +
         "again is answered as taken, and adds you to its givers), another document than the plan " +
@@ -979,10 +983,12 @@ export function createLegionTool(deps: {
         "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
         "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
         "the same plan given again gets the same answer. " +
-        "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the issue is " +
-        "held, `holdReason` task-stopped, until a later version of the plan, given with register_plan, changes or replaces that task, " +
-        "or, on a root, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
-        "gate and its line, as any task does before its first step); retry_or_escalate does not start it again (TASK_STOPPED). On an " +
+        "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the task is " +
+        "held until a later version of the plan, given with register_plan, changes or replaces it, " +
+        "or, on a root held for the stop, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
+        "gate and its line, as any task does before its first step); retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
+        "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
+        "of it runs. On an " +
         "issue whose first step has not run, the stop first settles the plan that step would walk, the newest plan you gave or the " +
         "project's default steps (task default), and then stops its task. The daemon refuses a task the plan does not hold " +
         "(TASK_NOT_FOUND, naming the plan's tasks), one that is done (TASK_DONE), a stop in a tree that lingers after it left the " +
@@ -992,8 +998,10 @@ export function createLegionTool(deps: {
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
-        "sign_off is the architect's acceptance of an issue in accepting, moving its task to its next step, or to retro where the " +
-        "acceptance is the task's last step. The daemon refuses, changing nothing, a " +
+        "sign_off (issue, task) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
+        "acceptance is the task's last step, it moves the task that no task needs to retro, and any other task is done. task names the " +
+        "task where two or more tasks of the issue stand in accepting (TASK_REQUIRED where it names none, TASK_NOT_AT_PHASE for a task " +
+        "that does not stand there). The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +
