@@ -420,28 +420,29 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 }
 
 // agentOf is the name of the agent that works place on w (record.PlaceAgent, over the plan step
-// stepOf finds for it).
+// stepOf finds for it among w's steps). A run with no plan rows holds no plan step.
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
-	step, planned := stepOf(w, place)
-	return record.PlaceAgent(step, planned, record.PhaseAt(w.Line, place, record.TaskRunning))
+	at := record.PhaseAt(w.Line, place, record.TaskRunning)
+	if !w.Stored {
+		return record.PlaceAgent(record.PlanStep{}, false, at)
+	}
+	step, planned := stepOf(w.Steps, place)
+	return record.PlaceAgent(step, planned, at)
 }
 
-// stepOf is the plan step whose agent works place on w, and whether the walk holds one: the step
-// at the place of a step (record.StepAt), and for the retro the task's last step of the type
-// implementation, which runs it, as the read of an issue's running steps finds it
-// (pods.RunningColumn). A run with no plan rows holds none.
-func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
-	if !w.Stored {
-		return record.PlanStep{}, false
+// stepOf is the plan step of steps, a task's steps by place from 1, whose agent works place, and
+// whether steps hold one: the step at the place of a step (record.StepAt), and for the retro the
+// task's last step of the type implementation, which runs it, as the read of an issue's running
+// steps finds it (pods.RunningColumn). The merge, no act and a step place past the task's steps
+// hold none. It is the one rule of that step: the agent of a place (agentOf) and the agent an
+// act's start waits for (placeAgent) each read it.
+func stepOf(steps []record.PlanStep, place record.TaskPlace) (record.PlanStep, bool) {
+	if place.Kind != record.PlaceRetro {
+		return record.StepAt(steps, place)
 	}
-	switch place.Kind {
-	case record.PlaceStep:
-		return record.StepAt(w.Steps, place)
-	case record.PlaceRetro:
-		for i := len(w.Steps) - 1; i >= 0; i-- {
-			if w.Steps[i].Type == plan.TypeImplementation {
-				return w.Steps[i], true
-			}
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i].Type == plan.TypeImplementation {
+			return steps[i], true
 		}
 	}
 	return record.PlanStep{}, false

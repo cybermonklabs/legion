@@ -44,21 +44,30 @@ func TestHoldsStartHoldsAStartOfTheIssuesPhase(t *testing.T) {
 	}
 }
 
-// A start of the phase a held issue's hold is from is not the work of the place it stands at:
-// the hold holds the step that runs there (Issue.HoldsStep), whether that step is the one step of
-// a run with no plan rows, or the step of a plan's one task whose row still runs at that place
-// under a hold the release before wrote on the issue alone (workflow's heldBefore). So the outbox
-// finishes a start of that retro or merge unrun, and the supervisor drops its task, while the
-// issue waits for its owner's retry or escalation. A retro beside another task, which stands held
-// at its implementer's step, is no step of the phase the hold is from, and its start holds. The
-// fault it catches is such a step read as unheld, which PhaseHolds then counts as a retro or merge
-// beside another task (its control: the step's own Held alone, under which the first four rows
-// fail).
+// A start of the phase a hold is from is not the work of the place its issue stands at: the hold
+// holds the step that runs there (Issue.HoldsStep), whether that step is the one step of a run
+// with no plan rows, the step of a plan's one task whose row still runs at that place under a hold
+// the release before wrote on the issue alone (workflow's heldBefore), or a task's own retro or
+// merge, held at it, while another task's retro or merge stands the issue in that phase. So the
+// outbox finishes a start of that retro or merge unrun, and the supervisor drops its task, while
+// the task waits for its owner's retry or escalation. A retro beside another task, which stands
+// held at its implementer's step, is no step of the phase the hold is from, and its start holds;
+// so does the start of the other task's merge beside a held one. The fault it catches is such a
+// step read as unheld, which PhaseHolds then counts as a retro or merge beside another task (its
+// control: the step's own Held alone, under which the first four rows fail), and a start of a
+// held task read on the phase the issue stands in for another task (its control: PhaseHolds
+// reading no plan task, under which the rows of a held merge and a held retro beside another
+// task's fail).
 func TestHoldsStartHoldsNoStartOfThePhaseAHoldIsFrom(t *testing.T) {
 	t.Parallel()
 	held := func(from phase.Phase, planned bool, rows ...pods.RunningRow) Issue {
 		issue := Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &Hold{From: from}, Generation: 3}
 		issue.Running = RunningOf(issue, planned, rows)
+		return issue
+	}
+	standing := func(at phase.Phase, rows ...pods.RunningRow) Issue {
+		issue := Issue{Key: "LEGION-208", Phase: at, Generation: 3}
+		issue.Running = RunningOf(issue, true, rows)
 		return issue
 	}
 	for _, tc := range []struct {
@@ -82,15 +91,24 @@ func TestHoldsStartHoldsNoStartOfThePhaseAHoldIsFrom(t *testing.T) {
 				pods.RunningRow{Task: "a", Held: true, Kind: PlaceStep, Position: 1, Role: "implementer", At: 1},
 				pods.RunningRow{Task: "b", Kind: PlaceRetro}),
 			start: SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Phase: phase.Retro, Generation: 3}, want: true},
+		{name: "task a held at its merge beside task b at its merge",
+			issue: standing(phase.Merging, pods.RunningRow{Task: "a", Held: true, Kind: PlaceMerge}, pods.RunningRow{Task: "b", Kind: PlaceMerge}),
+			start: SuperviseRequest{Op: "start", Role: claim.RoleMerger, Phase: phase.Merging, Generation: 3, PlanTask: "a"}},
+		{name: "task a held at its retro beside task b at its retro",
+			issue: standing(phase.Retro, pods.RunningRow{Task: "a", Held: true, Kind: PlaceRetro}, pods.RunningRow{Task: "b", Kind: PlaceRetro}),
+			start: SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Phase: phase.Retro, Generation: 3, PlanTask: "a"}},
+		{name: "control: task b's merge beside task a held at its merge",
+			issue: standing(phase.Merging, pods.RunningRow{Task: "a", Held: true, Kind: PlaceMerge}, pods.RunningRow{Task: "b", Kind: PlaceMerge}),
+			start: SuperviseRequest{Op: "start", Role: claim.RoleMerger, Phase: phase.Merging, Generation: 3, PlanTask: "b"}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			if got := tc.issue.HoldsStart(tc.start); got != tc.want {
-				t.Errorf("HoldsStart of %s's start of %s, the issue held from %s with the running steps %+v = %t, want %t",
-					tc.start.Role, tc.start.Phase, tc.issue.Hold.From, tc.issue.Running, got, tc.want)
+				t.Errorf("HoldsStart of %s's start of %s for task %q, the issue at %s (hold %+v) with the running steps %+v = %t, want %t",
+					tc.start.Role, tc.start.Phase, tc.start.PlanTask, tc.issue.Phase, tc.issue.Hold, tc.issue.Running, got, tc.want)
 			}
-			if got := PhaseHolds(&tc.issue, tc.start.Phase, tc.issue.Generation); got != tc.want {
-				t.Errorf("PhaseHolds of %s on run %d = %t, want %t", tc.start.Phase, tc.issue.Generation, got, tc.want)
+			if got := PhaseHolds(&tc.issue, tc.start.Phase, tc.start.PlanTask, tc.issue.Generation); got != tc.want {
+				t.Errorf("PhaseHolds of %s for task %q on run %d = %t, want %t", tc.start.Phase, tc.start.PlanTask, tc.issue.Generation, got, tc.want)
 			}
 		})
 	}

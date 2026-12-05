@@ -834,7 +834,7 @@ func holdPhases(h *harness) {
 		}); err != nil {
 			return false, err
 		}
-		return record.PhaseHolds(issue, d.Phase, d.Generation), nil
+		return record.PhaseHolds(issue, d.Phase, d.PlanTask, d.Generation), nil
 	}
 }
 

@@ -876,9 +876,6 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // (withBaseMergeRun) and, for the reviewer, the round's sentences the queue adds (queuedRow). So a
 // held start keeps neither, and the return decorates it once.
 //
-// Where the start begins its worker's working copy is one rule, startAtOf, as for every start of a
-// phase worker: the branch of a next change until the start there has run in the generation.
-//
 // s is the scope of the held task the retry releases. The phases rows are read once, for the
 // standing's text (standingText, which a step's text reads them for) and the role's row, since
 // nothing between the two writes.
@@ -960,9 +957,6 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // sweep alone would otherwise reset a stuck tree's quiet time sixty times an hour, and the
 // measure would never reach the bound on the stop it most needs to see. It is set here, once,
 // rather than by each door, so no door can send an owed entry as news.
-//
-// Where the start begins its worker's working copy is one rule, startAtOf, which no door names:
-// the branch of a next change until the start there has run in the generation.
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, row record.PhaseRow,
 	workers *stepWorkers, marks startMarks) error {
 	marks.roundNamed = row.EntryTask != ""

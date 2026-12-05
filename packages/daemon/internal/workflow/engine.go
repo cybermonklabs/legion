@@ -1563,7 +1563,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // tells the architect of the hold and of the worker-died that comes with it. The controller is told
 // neither: the hold is the architect's to retry or escalate, and only the escalation reaches the
 // controller (retryOrEscalate). The hold is of the task whose step the role runs
-// (scopeOfRole, holdTask), and the issue stands where its tasks put it (putScope): an issue whose
+// (scopeOfRoleOn, holdTask), and the issue stands where its tasks put it (putScope): an issue whose
 // plan holds several tasks is held only where no other task runs, and the held notice names the
 // task and its step (heldSummary); an issue of one task is held with its task, and its notice names
 // none. The tree's architect failing holds nothing, since a phase is its
@@ -1738,22 +1738,23 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	// The failure is of the step the role runs (scopeOfRole), whatever the plan's count of tasks:
+	// The failure is of the step the role runs (scopeOfRoleOn), whatever the plan's count of tasks:
 	// the copy of the issue read for that step's task, which stands in that task's own phase and
 	// hold. A role that runs no step of the plan and stands at no held or stopped one is read on the
-	// task that stands where the issue stands (scopeOfRole's standingScopeOn), whose phase the role
+	// task that stands where the issue stands (scopeOfRoleOn's standingScopeOn), whose phase the role
 	// works or not. A failure that reaches no task, while several tasks merge, is of a role that
-	// works no act of any task: it holds nothing, and the architect is told so.
-	s, ok, err := e.scopeOfRole(ctx, tx, *issue, fact.Role)
+	// works no act of any task: it holds nothing, and the architect is told so. The plan is read
+	// once, for the scope and for what the architect is told.
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	s, ok, err := scopeOfRoleOn(*issue, stored, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	failure := noticeFailure(fact)
 	if !ok {
-		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return intake.Result{}, err
-		}
 		return intake.Result{}, e.diedHoldingNothing(ctx, tx, *issue, stored, fact, failure,
 			fmt.Sprintf("the %s runs no act of any task of %s while several of its tasks merge", fact.Role, issue.Key))
 	}
@@ -1764,7 +1765,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	if !works {
-		return intake.Result{}, e.diedHoldingNothing(ctx, tx, view, s.plan, fact, failure,
+		return intake.Result{}, e.diedHoldingNothing(ctx, tx, view, stored, fact, failure,
 			fmt.Sprintf("the %s does not work %s's phase %s", fact.Role, issue.Key, working))
 	}
 	if view.Phase == phase.Held {

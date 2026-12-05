@@ -1056,10 +1056,11 @@ func OpenWorkers(issue record.Issue) []claim.Role {
 
 // OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
 // order. An issue that stands at no step has none (record.RunningOf: admitted, awaiting_person,
-// awaiting_children, verifying and done), a stopped task's step is no running step, and a held
-// issue's or a held task's steps come back only with a release of the hold. For an issue of one
-// task it answers the one step whose role works the phase it stands in, and none where no worker
-// does. Whether a step takes work is record.Issue.TakesWork.
+// awaiting_children, verifying and done), a stopped task's step is no running step, and a step a
+// hold holds (record.Issue.HoldsStep: a held task's own, and a held issue's at the phase its hold
+// is from) comes back only with a release of the hold. For an issue of one task it answers the one
+// step whose role works the phase it stands in, and none where no worker does. Whether a step
+// takes work is record.Issue.TakesWork.
 func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	var open []record.RunningStep
 	for _, step := range issue.Running {
@@ -1093,8 +1094,8 @@ func IssueAtStep(issue record.Issue, step record.RunningStep) record.Issue {
 
 // PromotedOwners is the roles a promotion brings back on a member's own work (admit's
 // startMidPhaseMembers): the role of each of its steps that take work (OpenStepsOf), in task id
-// order, each once. A held member and one at an architect's step (accepting) have none, and so
-// has one that stands at no step.
+// order, each once. A member whose steps a hold holds, as a held member of one task, and one at
+// an architect's step (accepting) have none, and so has one that stands at no step.
 func PromotedOwners(member record.Issue) []claim.Role {
 	return OpenWorkers(member)
 }

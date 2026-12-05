@@ -413,18 +413,27 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 }
 
 // scopeOfRole is the scope of the task whose step a fact of role is of, for a fact that names no
-// claim (intake.ClaimFailed, intake.RestartPhase): the task of the first running step of role
-// (record.Issue.Running, a held step among them, in task id order), else the first held or stopped
-// task whose step at its place is role's (Walk.endingRole, at the phase its copy's hold is from,
-// record.StandsAt: the copy of a held or stopped task stands held), since a stopped task's step is
-// no running step. Where role runs no step of the plan and stands at no held or stopped one, the
-// fact is read on the task that stands where the issue stands (standingScopeOn, on the plan read
-// here), whose phase the role works or not. A run with no plan rows is its issue. ok is false where
-// none of these reaches a task while several tasks merge.
+// claim (intake.ClaimFailed, intake.RestartPhase), read in tx (scopeOfRoleOn).
 func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return noPlanScope(issue), err == nil, err
+	if err != nil {
+		return TaskScope{}, false, err
+	}
+	return scopeOfRoleOn(issue, stored, role)
+}
+
+// scopeOfRoleOn is scopeOfRole on stored, the plan of issue's run the caller read (nil for none):
+// the task of the first running step of role (record.Issue.Running, a held step among them, in
+// task id order), else the first held or stopped task whose step at its place is role's
+// (Walk.endingRole, at the phase its copy's hold is from, record.StandsAt: the copy of a held or
+// stopped task stands held), since a stopped task's step is no running step. Where role runs no
+// step of the plan and stands at no held or stopped one, the fact is read on the task that stands
+// where the issue stands (standingScopeOn, on stored), whose phase the role works or not. A run
+// with no plan rows is its issue. ok is false where none of these reaches a task while several
+// tasks merge.
+func scopeOfRoleOn(issue record.Issue, stored *record.StoredPlan, role claim.Role) (TaskScope, bool, error) {
+	if stored == nil {
+		return noPlanScope(issue), true, nil
 	}
 	for _, step := range issue.Running {
 		if step.Role == role {
@@ -439,8 +448,8 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 
 // heldOrStoppedOf is the scope of the held or stopped task of stored, the plan of issue's run, whose
 // step at its place is role's (Walk.endingRole), first in task id order: a stopped task's step is no
-// running step, so a fact of role reaches it here (scopeOfRole, completionScope). ok is false where
-// no such task stands.
+// running step, so a fact of role reaches it here (scopeOfRoleOn, completionScope). ok is false
+// where no such task stands.
 func heldOrStoppedOf(issue record.Issue, stored *record.StoredPlan, role claim.Role) (TaskScope, bool) {
 	for _, s := range scopesOn(issue, stored) {
 		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(record.StandsAt(s.issue)) == role {
