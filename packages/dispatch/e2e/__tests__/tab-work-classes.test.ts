@@ -14,6 +14,7 @@ import {
   prepareTargets,
   TAB_WORK_API_HELPERS,
   TAB_WORK_CLASSES,
+  TAB_WORK_READ_HELPERS,
   type TabWorkApi,
 } from "../tab-work/classes";
 
@@ -68,21 +69,85 @@ const context: ClassContext = {
     issueToClaim: "SHAPE-90",
     issueToClose: "SHAPE-91",
     issueToRelease: "SHAPE-92",
+    scratchGatedSteps: [],
     scratchProject: "TWSCRATCH",
   },
 };
 
 const entries = Object.entries(TAB_WORK_CLASSES) as [EventType, ClassSource<EventType>][];
 
-/** A stand-in of the class writes' helpers that records each call by name, with its arguments. */
-function recordingApi(): { api: TabWorkApi; calls: { name: string; args: unknown[] }[] } {
+/** What the stand-in's server holds: the gated steps it creates the scratch project with, the
+ *  scratch project's default assignee, and the reader's pins of `otherSession` and of B, where
+ *  `null` is no state of the reader's on it at all. */
+interface Held {
+  readonly agentPinned: boolean | null;
+  readonly defaultAssignee: string;
+  readonly gatedSteps: readonly string[];
+  readonly issuePinned: boolean | null;
+}
+
+const HELD: Held = {
+  agentPinned: false,
+  defaultAssignee: context.readerLogin,
+  gatedSteps: [],
+  issuePinned: false,
+};
+
+/** A session's state in `getAgentStates`'s answer, which names `pinned_at` only for a pin. */
+const agentState = (pinned: boolean) => ({
+  unread_replies: 0,
+  ...(pinned ? { pinned_at: "2026-12-01T00:00:00Z" } : {}),
+});
+
+/** An issue's state in `getMyState`'s answer. */
+const issueState = (pinned: boolean) => ({ dismissed: [], last_read_seq: 0, pinned, seq: 1 });
+
+/**
+ * A stand-in of the class writes' helpers that records each call by name, with its arguments. It
+ * answers as a server holding `held` would: each read with it, beside a row of the other value that
+ * no write names (P, the roster session, A), `createProject` with the gated steps and
+ * `setGatedSteps` with the steps it was sent; and every other call with an id of its name and its
+ * place among the calls.
+ */
+function recordingApi(held: Held = HELD): {
+  api: TabWorkApi;
+  calls: { name: string; args: unknown[] }[];
+} {
   const calls: { name: string; args: unknown[] }[] = [];
+  const answers: Readonly<Record<string, (...args: unknown[]) => unknown>> = {
+    createProject: () => ({ gated_steps: [...held.gatedSteps] }),
+    getAgentStates: () => ({
+      ...(held.agentPinned === null
+        ? {}
+        : { [context.otherSession]: agentState(held.agentPinned) }),
+      [context.rosterSession]: agentState(held.agentPinned !== true),
+    }),
+    getMyState: () => ({
+      ...(held.issuePinned === null ? {} : { [context.secondIssue]: issueState(held.issuePinned) }),
+      [context.subjectIssue]: issueState(held.issuePinned !== true),
+    }),
+    listProjectDefaultAssignees: () => [
+      {
+        assignee:
+          held.defaultAssignee === context.otherLogin ? context.readerLogin : context.otherLogin,
+        project: context.projectKey,
+      },
+      { assignee: held.defaultAssignee, project: context.targets.scratchProject },
+    ],
+    setGatedSteps: (project, steps) => ({ project, steps }),
+  };
   const stand = Object.fromEntries(
     TAB_WORK_API_HELPERS.map((name) => [
       name,
       async (...args: unknown[]) => {
         calls.push({ args, name });
-        return { edited_at: null, id: `${name}-${calls.length}`, key: `SHAPE-${calls.length}` };
+        return (
+          answers[name]?.(...args) ?? {
+            edited_at: null,
+            id: `${name}-${calls.length}`,
+            key: `SHAPE-${calls.length}`,
+          }
+        );
       },
     ])
   );
@@ -121,7 +186,7 @@ test("every helper a class write calls is an e2e/api.ts helper", () => {
   }
 });
 
-test("each product write calls its named helper once, and says why it makes one event", async () => {
+test("each product write calls its named helper once, after reads alone, and says why it makes one event", async () => {
   const writes = entries.filter(([, entry]) => entry.source === "write");
   expect(writes.length).toBeGreaterThan(20);
   for (const [type, entry] of writes) {
@@ -129,10 +194,14 @@ test("each product write calls its named helper once, and says why it makes one 
     expect(entry.oneEvent.length, `${type}'s reason`).toBeGreaterThan(0);
     const { api: recording, calls } = recordingApi();
     await makeClassEvent(recording, type, context);
+    const names = calls.map((call) => call.name);
+    // A write may first read the value it changes; its own helper is its one other call, and last.
+    expect(names.at(-1), type).toBe(entry.helper);
+    const reads: readonly string[] = TAB_WORK_READ_HELPERS;
     expect(
-      calls.map((call) => call.name),
+      names.slice(0, -1).filter((name) => !reads.includes(name)),
       type
-    ).toEqual([entry.helper]);
+    ).toEqual([]);
     expect(classCall(type)).toBe(entry.helper);
   }
 });
@@ -146,11 +215,107 @@ test("no product write changes the subject ask, the subject comment, or A itself
     }
     const { api: recording, calls } = recordingApi();
     await makeClassEvent(recording, type, context);
-    const [first] = calls[0]?.args ?? [];
+    const [first] = calls.find((call) => call.name === entry.helper)?.args ?? [];
     expect(
       [context.subjectAskId, context.subjectCommentId, context.subjectIssue],
       type
     ).not.toContain(first);
+  }
+});
+
+/** A class whose write reads the value it changes first: the two values it moves between, the
+ *  stand-in's server holding one of them, the read, the actor that read went as (in the shape of a
+ *  write's options), and the value the write sent. */
+interface ReadFirst {
+  readonly held: (value: unknown) => Held;
+  readonly read: (typeof TAB_WORK_READ_HELPERS)[number];
+  readonly readAs: (args: readonly unknown[]) => unknown;
+  readonly sent: (args: readonly unknown[]) => unknown;
+  readonly type: EventType;
+  readonly values: readonly [unknown, unknown];
+}
+
+const READ_FIRST: readonly ReadFirst[] = [
+  {
+    held: (value) => ({ ...HELD, defaultAssignee: String(value) }),
+    read: "listProjectDefaultAssignees",
+    readAs: ([options]) => options,
+    sent: ([, body]) => field(body, "assignee"),
+    type: "settings.project_default_assignee.updated",
+    values: [context.otherLogin, context.readerLogin],
+  },
+  {
+    held: (value) => ({ ...HELD, agentPinned: value === true }),
+    read: "getAgentStates",
+    readAs: ([options]) => options,
+    sent: ([, body]) => field(body, "pinned"),
+    type: "user_agent_state.updated",
+    values: [false, true],
+  },
+  {
+    held: (value) => ({ ...HELD, issuePinned: value === true }),
+    read: "getMyState",
+    // getMyState takes the login it reads as, where a write takes `{ login }`.
+    readAs: ([login]) => ({ login }),
+    sent: ([, body]) => field(body, "pinned"),
+    type: "user_state.updated",
+    values: [false, true],
+  },
+];
+
+// A write of the value the server already holds makes no event (api/project_gated_steps.go:163) or
+// one that changes nothing, so each of these classes sends the other of the value the server holds,
+// whatever the window's number. Each runs from both of its values, at an odd and an even window, so
+// a write that picks its value by the window's parity fails here.
+test("each write of a value the server may hold sends the other one, from either value", async () => {
+  for (const round of [1, 2]) {
+    for (const steps of [[], ["spec"]]) {
+      const what = `project.updated from [${steps}] at window ${round}`;
+      const { api: recording, calls } = recordingApi({ ...HELD, gatedSteps: steps });
+      // The steps as createProject answered them, then as each setGatedSteps answers them.
+      const targets = await prepareTargets(recording, context);
+      expect(targets.scratchGatedSteps, what).toEqual(steps);
+      const from = calls.length;
+      await makeClassEvent(recording, "project.updated", { ...context, round, targets });
+      await makeClassEvent(recording, "project.updated", { ...context, round: round + 1, targets });
+      expect(calls.slice(from), what).toEqual([
+        {
+          args: [targets.scratchProject, steps.length === 0 ? ["spec"] : []],
+          name: "setGatedSteps",
+        },
+        { args: [targets.scratchProject, steps], name: "setGatedSteps" },
+      ]);
+    }
+    for (const item of READ_FIRST) {
+      for (const value of item.values) {
+        const what = `${item.type} from ${String(value)} at window ${round}`;
+        const { api: recording, calls } = recordingApi(item.held(value));
+        await makeClassEvent(recording, item.type, { ...context, round });
+        expect(
+          calls.map((call) => call.name),
+          what
+        ).toEqual([item.read, classCall(item.type)]);
+        const [read, written] = calls;
+        expect(item.sent(written?.args ?? []), what).toBe(
+          value === item.values[0] ? item.values[1] : item.values[0]
+        );
+        // The read goes as the write's own actor.
+        expect(item.readAs(read?.args ?? []), what).toEqual(written?.args[2]);
+      }
+    }
+  }
+});
+
+// The server leaves out a session or an issue the reader holds no state on: one the reader has not
+// pinned, which the write pins.
+test("a pin the reader holds no state of is one the write sets", async () => {
+  for (const [type, held] of [
+    ["user_agent_state.updated", { ...HELD, agentPinned: null }],
+    ["user_state.updated", { ...HELD, issuePinned: null }],
+  ] as const) {
+    const { api: recording, calls } = recordingApi(held);
+    await makeClassEvent(recording, type, context);
+    expect(field(calls.at(-1)?.args[1], "pinned"), type).toBe(true);
   }
 });
 

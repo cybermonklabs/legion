@@ -17,6 +17,14 @@
  * page's mark waits for, is one no class deletes or resolves. So no class write moves what a page's
  * mark reads, and each class of a `--classes` subset has its row.
  *
+ * A write that sets a value the server may already hold, the scratch project's gated steps and
+ * default assignee and the reader's two pins, sends the other of the value the server holds, never
+ * one the window's number picks: a write of the held value makes no event, or one that changes
+ * nothing. The default assignee and the pins are read just before the write, as the actor that
+ * writes them (`TAB_WORK_READ_HELPERS`), from the runner and not from a tab. No `e2e/api.ts`
+ * helper reads the gated steps, so they are kept as the server's own answers gave them
+ * (`ClassTargets.scratchGatedSteps`): `project.updated` is the one writer of that row in a run.
+ *
  * A hook payload starts from the type's payload in `packages/contracts/fixtures/event-payloads.json`,
  * which its contract reads, with the ids that name a row put to the shape's own: issue A, issue B,
  * project P, A's spec, a real comment and ask of A, a listed session. The contract then parses it,
@@ -40,8 +48,16 @@ import {
 import type * as Api from "../api";
 import { plainObject } from "./reads";
 
-/** The `e2e/api.ts` helpers the class writes and their rows call, which the measure hands in, so
- *  this module loads no server address of its own. */
+/** The `e2e/api.ts` reads a class write makes first, as the write's own actor, to learn the value
+ *  it changes, so that it sends the other one. */
+export const TAB_WORK_READ_HELPERS = [
+  "getAgentStates",
+  "getMyState",
+  "listProjectDefaultAssignees",
+] as const;
+
+/** The `e2e/api.ts` helpers the class writes, the reads before them and their rows call, which the
+ *  measure hands in, so this module loads no server address of its own. */
 export const TAB_WORK_API_HELPERS = [
   "answerAsk",
   "changeIssueStatus",
@@ -68,12 +84,16 @@ export const TAB_WORK_API_HELPERS = [
   "resolveAsk",
   "resolveComment",
   "setGatedSteps",
+  ...TAB_WORK_READ_HELPERS,
 ] as const;
 
 export type TabWorkApi = Pick<typeof Api, (typeof TAB_WORK_API_HELPERS)[number]>;
 
 /** The name of an `e2e/api.ts` helper a class's product write calls. */
-export type WriteHelper = Exclude<(typeof TAB_WORK_API_HELPERS)[number], "publishTestEvent">;
+export type WriteHelper = Exclude<
+  (typeof TAB_WORK_API_HELPERS)[number],
+  "publishTestEvent" | (typeof TAB_WORK_READ_HELPERS)[number]
+>;
 
 /** The rows the product writes work on, one for each class that changes or ends a row, written
  *  before the pages load (`prepareTargets`). */
@@ -95,6 +115,10 @@ export interface ClassTargets {
   readonly issueToClose: string;
   /** A project no page shows, whose settings the project writes change. */
   readonly scratchProject: string;
+  /** The scratch project's gated steps as the server last answered them: `createProject`'s
+   *  answer, then each `setGatedSteps` answer, which the `project.updated` write stores here. That
+   *  class is the row's only writer in a run, so this is the list the row holds. */
+  scratchGatedSteps: readonly string[];
 }
 
 /** What a class's write or payload is built from: the shape's subjects (the subjects file that
@@ -189,7 +213,8 @@ const AS_SESSION = (context: Pick<ClassContext, "otherSession">) =>
   ({ actor: { id: context.otherSession, kind: "session" }, as: "agent" }) as const;
 
 /** The rows every product write of a class works on, written as `bob` (and as `otherSession`, the
- *  claim to release) before the pages load, so none of them is a second event of a window. */
+ *  claim to release) before the pages load, so none of them is a second event of a window, with
+ *  the scratch project's gated steps as its create answered them. */
 export async function prepareTargets(
   api: TabWorkApi,
   context: Omit<ClassContext, "round" | "targets">
@@ -256,8 +281,11 @@ export async function prepareTargets(
     scratchProject: "TWSCRATCH",
   };
   await api.claimIssue(targets.issueToRelease, AS_SESSION(context));
-  await api.createProject({ key: targets.scratchProject, name: "Tab work scratch" });
-  return targets;
+  const scratch = await api.createProject({
+    key: targets.scratchProject,
+    name: "Tab work scratch",
+  });
+  return { ...targets, scratchGatedSteps: scratch.gated_steps ?? [] };
 }
 
 /** Each type's payload in the contracts' fixture of event payloads, which its contract reads. */
@@ -853,9 +881,15 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
   "project.updated": write(
     "project.updated",
     "setGatedSteps",
-    (api, context) =>
-      api.setGatedSteps(context.targets.scratchProject, context.round % 2 === 0 ? ["spec"] : []),
-    "a change of a scratch project's gated steps writes one event (api/project_gated_steps.go:172)"
+    async (api, context) => {
+      const { targets } = context;
+      const answer = await api.setGatedSteps(
+        targets.scratchProject,
+        targets.scratchGatedSteps.length === 0 ? ["spec"] : []
+      );
+      targets.scratchGatedSteps = answer.steps;
+    },
+    "a change of a scratch project's gated steps writes one event (api/project_gated_steps.go:172), and a list the row holds writes none (api/project_gated_steps.go:163), so the write sends the list the row does not hold: the server's own answers give it, createProject's and then each setGatedSteps', since no e2e/api.ts helper reads the list and this class is the row's only writer in a run"
   ),
   "result.recorded": hook(
     "result.recorded",
@@ -884,13 +918,22 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
   "settings.project_default_assignee.updated": write(
     "settings.project_default_assignee.updated",
     "putProjectDefaultAssignee",
-    (api, context) =>
-      api.putProjectDefaultAssignee(
-        context.targets.scratchProject,
-        { assignee: context.round % 2 === 0 ? context.otherLogin : context.readerLogin },
-        AS_READER(context)
-      ),
-    "naming a scratch project's default assignee writes one event (api/project_default_assignee.go:174), and the project holds no ask"
+    async (api, context) => {
+      const project = context.targets.scratchProject;
+      const reader = AS_READER(context);
+      const held = (await api.listProjectDefaultAssignees(reader)).find(
+        (row) => row.project === project
+      );
+      if (held === undefined) throw new Error(`listProjectDefaultAssignees answered no ${project}`);
+      return api.putProjectDefaultAssignee(
+        project,
+        {
+          assignee: held.assignee === context.otherLogin ? context.readerLogin : context.otherLogin,
+        },
+        reader
+      );
+    },
+    "naming a scratch project's default assignee writes one event (api/project_default_assignee.go:174), and the project holds no ask; it names whichever of the other person and the reader is not the default that listProjectDefaultAssignees reads first, as the reader, so the default moves between two people (api/project_default_assignee.go:177)"
   ),
   "settings.repo_project.updated": hook(
     "settings.repo_project.updated",
@@ -943,24 +986,26 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
   "user_agent_state.updated": write(
     "user_agent_state.updated",
     "putAgentState",
-    (api, context) =>
-      api.putAgentState(
+    async (api, context) => {
+      const reader = AS_READER(context);
+      const held = (await api.getAgentStates(reader))[context.otherSession];
+      return api.putAgentState(
         context.otherSession,
-        { pinned: context.round % 2 === 0 },
-        AS_READER(context)
-      ),
-    "the reader's pin of a second listed session writes one event (api/state.go:388)"
+        { pinned: typeof held?.pinned_at !== "string" },
+        reader
+      );
+    },
+    "the reader's pin of a second listed session, set to the other of the pin that getAgentStates reads first, as the reader, writes one event (api/state.go:388)"
   ),
   "user_state.updated": write(
     "user_state.updated",
     "putIssueState",
-    (api, context) =>
-      api.putIssueState(
-        context.secondIssue,
-        { pinned: context.round % 2 === 0 },
-        AS_READER(context)
-      ),
-    "the reader's pin of B writes one event (api/state.go:257)"
+    async (api, context) => {
+      const reader = AS_READER(context);
+      const held = (await api.getMyState(reader.login))[context.secondIssue];
+      return api.putIssueState(context.secondIssue, { pinned: held?.pinned !== true }, reader);
+    },
+    "the reader's pin of B, set to the other of the pin that getMyState reads first, as the reader, writes one event (api/state.go:257) whose changed names the pin (api/state.go:237)"
   ),
   "user_thread_state.updated": hook(
     "user_thread_state.updated",
