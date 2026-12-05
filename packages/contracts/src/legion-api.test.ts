@@ -1974,17 +1974,17 @@ test("a failed step's completion names the step its task returns to", () => {
 // only a value of the wrong type; the `legion` tool hands the agent what this schema keeps, so
 // `running` must be kept whole. The contract entry 20261204223640 (several-tasks): each task
 // carries `needs`, the tasks it needs by id, and the plan `added`, the tasks the version added by
-// id, each an empty list for none and never null, and both are kept whole for the same reason. The
-// golden is matched as far as it names fields, so it reads the same before and after the daemon's
-// golden gains `needs` and `added`; the inline answers hold both.
+// id, each an empty list for none and never null, and both are kept whole for the same reason.
 test("register_plan answers what its version added and each task with its steps, its needs and the act it runs", () => {
-  expect(LegionPlanRegisterResponse.parse(fixture("plan-register.json"))).toMatchObject({
+  expect(LegionPlanRegisterResponse.parse(fixture("plan-register.json"))).toEqual({
     plan: {
       version: 4,
+      added: ["a"],
       tasks: [
         {
           id: "a",
           steps: ["implementer", "reviewer"],
+          needs: [],
           running: [{ kind: "step", place: 1, role: "implementer" }],
         },
       ],
