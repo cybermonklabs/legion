@@ -31,17 +31,14 @@ import (
 //   - a document version: its id alone, the whole of what ScopeOf reads of it;
 //   - an ask: the ask, the document its scope names (askScope) with that document's address, and
 //     the visibility evidence of both, the two nodes ScopeOf tests;
-//   - a comment: one entry per comment of its chain, as far as the walk with no test goes: its
-//     depth, the comment, the document it names itself, the comment it replies to and its
+//   - a comment: one entry per comment of its chain, in order, as far as the walk with no test
+//     goes: the comment, the document it names itself, the comment it replies to and its
 //     visibility evidence; the document it names with that document's address and evidence; and,
 //     for a thread's root that names no document, the one comment whose answer its issue's spec
 //     decides, that spec with its address and evidence. Everything else a comment's scope is
 //     read from - its anchor, the document that owns it, the ask it replies to and that ask's
 //     block, anchor, owner and issue spec - reaches its answer only through the document it names
-//     itself (commentOwnScope), which is here. The entries are aggregated with no sort, in the
-//     order the scan of walk reads them, which is the order the recursion appended them; each
-//     carries its depth, so the entries describe one chain in whatever order they stand, and no
-//     two chains give one evidence;
+//     itself (commentOwnScope), which is here;
 //   - an issue message: the message, its issue's spec with that spec's address, and the visibility
 //     evidence of both; none where its issue holds no spec, or where it is on no issue.
 func sourceEvidence(kind string) string {
@@ -54,13 +51,13 @@ func sourceEvidence(kind string) string {
 			` + askScopeFrom(`scope_source.id`, nil) + `))::text`
 	case "comment":
 		return `row('comment'::text, scope_source.id, (with recursive ` + commentScopeWalk(`scope_source.id`, nil) + `
-			select array_agg(row(w.depth, w.id, w.own_doc, w.reply_to, ` + visibilityEvidence("comment", `w.id::text`) + `,
+			select array_agg(row(w.id, w.own_doc, w.reply_to, ` + visibilityEvidence("comment", `w.id::text`) + `,
 			       (select row(scope_own.id, scope_own.ref_key, ` + visibilityEvidence("artifact", `scope_own.ref_key`) + `)::text
 			        from artifacts scope_own where scope_own.id = w.own_doc),
 			       case when w.own_doc is null and w.reply_to is null then
 			         (select row(scope_spec.id, scope_spec.ref_key, ` + visibilityEvidence("artifact", `scope_spec.ref_key`) + `)::text
 			          from artifacts scope_spec where scope_spec.id = w.spec_doc)
-			       end)::text)::text
+			       end)::text order by w.depth)::text
 			from walk w))::text`
 	case "message":
 		return `row('message'::text, scope_source.id, (select row(m.id, s.id, s.ref_key, ` +
