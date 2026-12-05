@@ -25,7 +25,6 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 
-# run <args...>: the script under test; leaves its merged output in $out and its status in $status.
 run() {
   set +e
   out=$("$prune" "$@" 2>&1)
@@ -33,15 +32,12 @@ run() {
   set -e
 }
 
-# entries <cache>: how many cache entries <cache> holds.
 entries() {
   find "$1" -mindepth 2 -maxdepth 2 \( -name '*-a' -o -name '*-d' \) | wc -l | tr -d ' '
 }
 
-# lacks <text> <regex>: contains' opposite, for check.
 lacks() { grep -q -- "$2" <<<"$1" && echo false || echo true; }
 
-# --- the real go ---------------------------------------------------------------------------------
 module=$work/module
 mkdir -p "$module/a" "$module/b"
 # source_file <file> <text>: writes a source file a minute old. go records some cache entries only for
@@ -215,7 +211,6 @@ fake=$work/fake7
 fake_cache "$fake"
 c=$fake/cache
 printf 'object' >"$c/ab/ab$(hexid 10 | cut -c3-)-d"
-# in_fake <args...>: the script run from $fake, its exit status on stdout.
 in_fake() { (cd "$fake" && PATH=$fake/bin:$PATH "$prune" "$@" >/dev/null 2>&1) && echo 0 || echo $?; }
 check "begin with a relative state directory exits 0" "$(is "$(in_fake begin first)" 0)"
 check "and writes its list there" "$( [ -s "$fake/first/before" ] && echo true || echo false)"
