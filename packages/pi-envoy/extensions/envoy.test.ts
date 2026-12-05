@@ -18232,12 +18232,64 @@ console.log(JSON.stringify(args));
           customType: "legion-watched-workflows",
           id: "3c5e6d7c",
         },
+        {
+          attribution: "agent",
+          content: "private prompt change content",
+          customType: "system-prompt-change",
+          details: {
+            modelKey: "private prompt provider",
+            epoch: "private prompt epoch",
+            changes: [
+              {
+                kind: "tag",
+                name: "private prompt section name",
+                ordinal: 1,
+                change: "changed",
+                text: "private prompt section text",
+              },
+            ],
+          },
+          display: false,
+          id: "3c5e6d7d",
+        },
+        {
+          attribution: "agent",
+          content: "",
+          customType: "additional-tools",
+          details: {
+            modelKey: "private tools provider",
+            epoch: "private tools epoch",
+            tools: [
+              {
+                name: "zebra_tool",
+                description: "private tool description",
+                parameters: { type: "object", properties: { "private tool parameter": {} } },
+              },
+              null,
+              { name: 42 },
+              {
+                name: "alpha_tool",
+                description: "private second tool description",
+                parameters: { type: "object" },
+              },
+            ],
+          },
+          display: false,
+          id: "3c5e6d7e",
+          // The journal puts this after the prompt change despite its earlier timestamp.
+          time: at - 1,
+        },
       ]) {
-        const { id, ...custom } = item;
-        const input = { ...custom, display: true };
-        const live = { ...input, role: "custom", timestamp: at };
+        const { id, time = at, ...custom } = item;
+        const input = { display: true, ...custom };
+        const live = { ...input, role: "custom", timestamp: time };
         await fixture.handlers.get("message_start")?.({ message: live }, context);
-        branch.push({ ...input, id, timestamp, type: "custom_message" });
+        branch.push({
+          ...input,
+          id,
+          timestamp: new Date(time).toISOString(),
+          type: "custom_message",
+        });
         await fixture.handlers.get("message_end")?.({ message: structuredClone(live) }, context);
       }
 
@@ -18308,6 +18360,36 @@ console.log(JSON.stringify(args));
           message: { content: "private system prompt", role: "system", timestamp: at },
           timestamp,
           type: "message",
+        },
+        {
+          customType: "system-prompt",
+          data: {
+            modelKey: "private stored prompt provider",
+            digest: "private stored prompt digest",
+            blocks: ["private stored prompt"],
+          },
+          id: "04637df4",
+          timestamp,
+          type: "custom",
+        },
+        {
+          customType: "system-prompt-digest",
+          data: "private prompt digest",
+          id: "04637df5",
+          timestamp,
+          type: "custom",
+        },
+        {
+          customType: "openai-responses-prefix",
+          data: {
+            modelKey: "private prefix provider",
+            epoch: "private prefix epoch",
+            toolNames: ["private prefix tool"],
+            removed: [],
+          },
+          id: "04637df6",
+          timestamp,
+          type: "custom",
         }
       );
       await fixture.handlers.get("context")?.({ messages: [developer] }, context);
@@ -18332,6 +18414,8 @@ console.log(JSON.stringify(args));
         ],
         ["e:omp:3c5e6d7b", ["Oh My Pi runtime:", "This message was too large for the guest."]],
         ["e:omp:3c5e6d7c", ["Legion watched workflows:", "The workflow has completed."]],
+        ["e:omp:3c5e6d7d", ["Oh My Pi runtime:", "The system prompt changed."]],
+        ["e:omp:3c5e6d7e", ["Oh My Pi runtime:", "Added tools: zebra_tool, alpha_tool."]],
         ["e:omp:c1269466", ["Envoy notice:", "A hidden notice entered the conversation."]],
         [
           "e:omp:11e8e2c3",
@@ -18347,19 +18431,20 @@ console.log(JSON.stringify(args));
         ],
         ["a10", ["Acknowledged."]],
       ];
+      const expectConversation = (frames: readonly AgentStreamFrame[]) => {
+        expect(conversation(frames)).toEqual(expected);
+        expect(JSON.stringify(frames)).not.toContain("private ");
+      };
       const liveFrames = natsState.published
         .filter((item) => item.subject === framesSubject)
         .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
-      expect(conversation(liveFrames)).toEqual(expected);
-      expect(conversation(await replayedFrames("inbox-conversation-live"))).toEqual(expected);
-      expect(JSON.stringify(liveFrames)).not.toContain("private ");
+      expectConversation(liveFrames);
+      expectConversation(await replayedFrames("inbox-conversation-live"));
       await fixture.handlers.get("session_shutdown")?.({}, context);
 
       await boot("resumed");
       await attachViewer();
-      const resumed = await replayedFrames("inbox-conversation-resumed");
-      expect(conversation(resumed)).toEqual(expected);
-      expect(JSON.stringify(resumed)).not.toContain("private ");
+      expectConversation(await replayedFrames("inbox-conversation-resumed"));
     });
 
     const managedOriginRecord = {

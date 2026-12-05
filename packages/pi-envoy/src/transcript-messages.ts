@@ -9,6 +9,8 @@ export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 /** Transcript-only metadata for the two inputs that Oh My Pi does not journal as messages. */
 export const RUNTIME_CONTEXT_ENTRY = "envoy-runtime-context";
 
+const SYSTEM_PROMPT_CHANGE = "system-prompt-change";
+
 type RuntimeContextKind = "prewalk-plan" | "vibe-mode-context";
 
 interface RuntimeContextRecord {
@@ -141,9 +143,18 @@ function runtimeContextRecord(entry: Record<string, unknown>): RuntimeContextRec
  * in ISO form. Assistant content can differ on the display and persistence paths. */
 export function nativeMessageFingerprint(raw: unknown): string | undefined {
   const message = fields(raw);
-  if (message === undefined || !Number.isFinite(message.timestamp)) return undefined;
+  if (message === undefined) return undefined;
+  return messageFingerprint(message, message.role, message.timestamp);
+}
+
+function messageFingerprint(
+  message: Record<string, unknown>,
+  role: unknown,
+  timestamp: unknown
+): string | undefined {
+  if (!Number.isFinite(timestamp)) return undefined;
   let identity: unknown[];
-  switch (message.role) {
+  switch (role) {
     case "assistant":
       identity = [message.provider, message.model, message.responseId, message.stopReason];
       break;
@@ -151,9 +162,13 @@ export function nativeMessageFingerprint(raw: unknown): string | undefined {
       identity = [message.toolCallId, message.toolName];
       break;
     case "custom":
-    case "hookMessage":
-      identity = [message.customType, message.content, message.tag];
+    case "hookMessage": {
+      const { customType, tag } = message;
+      // The prompt change notice is matched without reading the prompt it quotes.
+      const content = customType === SYSTEM_PROMPT_CHANGE ? undefined : message.content;
+      identity = [customType, content, tag];
       break;
+    }
     case "user":
     case "developer":
       identity = [message.attribution ?? "user", message.content, message.tag];
@@ -164,21 +179,16 @@ export function nativeMessageFingerprint(raw: unknown): string | undefined {
     default:
       return undefined;
   }
-  const role = message.role === "hookMessage" ? "custom" : message.role;
-  return Bun.hash(JSON.stringify([role, message.timestamp, ...identity])).toString(16);
+  return Bun.hash(
+    JSON.stringify([role === "hookMessage" ? "custom" : role, timestamp, ...identity])
+  ).toString(16);
 }
 
 export function journalMessageFingerprint(raw: unknown): string | undefined {
   const entry = fields(raw);
   if (entry?.type === "message") return nativeMessageFingerprint(entry.message);
   if (entry?.type !== "custom_message") return undefined;
-  return nativeMessageFingerprint({
-    role: "custom",
-    timestamp: entryTime(entry),
-    customType: entry.customType,
-    content: entry.content,
-    tag: entry.tag,
-  });
+  return messageFingerprint(entry, "custom", entryTime(entry));
 }
 
 /** The host commits ordinary message ends on its own queue. If a runtime note was appended before
@@ -499,6 +509,7 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
       return "Legion stall restart";
     case "legion-watched-workflows":
       return "Legion watched workflows";
+    case "additional-tools":
     case "anthropic-usage-wrap-up":
     case "autolearn-nudge":
     case "background-tan-dispatch":
@@ -521,6 +532,7 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
     case "session-agent-notice":
     case "skillful-notice":
     case "streaming-edit-recovery":
+    case SYSTEM_PROMPT_CHANGE:
     case "task-agent-notice":
     case "unavailable-custom-tools":
     case "vibe-mode-context":
@@ -532,8 +544,20 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
 }
 
 function customMessageContent(message: Record<string, unknown>): ConversationContent {
+  const { customType } = message;
+  if (customType === SYSTEM_PROMPT_CHANGE) return "The system prompt changed.";
+  if (customType === "additional-tools") {
+    const tools = fields(message.details)?.tools;
+    if (!Array.isArray(tools)) return undefined;
+    const names: string[] = [];
+    for (const tool of tools) {
+      const name = text(fields(tool)?.name);
+      if (name !== undefined) names.push(name);
+    }
+    return names.length === 0 ? undefined : `Added tools: ${names.join(", ")}.`;
+  }
   // The bridge stores the sender's words separately from the model's escaped IRC envelope.
-  if (message.customType === "irc:incoming") {
+  if (customType === "irc:incoming") {
     const words = text(fields(message.details)?.message);
     if (words !== undefined) return words;
   }

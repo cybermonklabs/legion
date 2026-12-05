@@ -7,8 +7,11 @@ body: |-
     The view keeps journal order when display timestamps disagree. Switching to a different branch
     replaces the live and replayed conversation with the selected branch.
     Legion-managed RPC prompts name the daemon, and a controller start names the controller.
-    A terminal prompt or verified Dispatch Send keeps the person's attribution. Notices that quote
-    the system prompt stay out of the live view and replay.
+    A terminal prompt or verified Dispatch Send keeps the person's attribution.
+    Instruction-section notices stay out of the live view and replay. The Oh My Pi runtime reports
+    system prompt changes without showing prompt text, section names, or other recorded details.
+    It lists added tools by name in declaration order without showing descriptions, schemas,
+    or provider data.
     Oh My Pi's prewalk plan and Vibe mode context appear when each turn takes them, and replay in
     that same order after a restart. Their display records do not put those instructions back into
     model requests.
