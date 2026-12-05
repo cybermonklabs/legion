@@ -1,3 +1,4 @@
+import { AGENT_STREAM_LIMITS } from "./agent-stream";
 import {
   DELIVERY_CAPABILITIES,
   ISSUE_TITLE_MAX,
@@ -1766,6 +1767,31 @@ export const dispatchRouteToolSpecs = [
     strict: true,
     routes: get("/api/v1/agents/{session_id}/artifacts/{slug}", {
       params: { session_id: "session", slug: "document" },
+    }),
+  },
+  {
+    name: "dispatch_stop_agent_turn",
+    label: {
+      kind: "write",
+      verb: "stop",
+      present: "Stopping the turn {turn_id} of the agent session {session}",
+      past: "Stopped the turn {turn_id} of the agent session {session}",
+    },
+    example: { session: "0190c7d2-1111-7222-8333-444444444444", turn_id: "turn-1" },
+    description:
+      "Stop the running turn of an agent session, as the live view's Stop does. The turn is named by its id, which only the live view of the session shows: no other tool reads it. A turn that is not the one running is not stopped (outcome nothing_to_stop), and a session that cannot stop its turn says why (outcome cannot_stop). The messages the session had not yet run are withdrawn, and the answer names them. A stop is not undone: send a withdrawn message again to run it.",
+    arguments: (z) => ({
+      session: z.string().describe("The agent session's id, a UUID."),
+      turn_id: z
+        .string({ min: 1, max: AGENT_STREAM_LIMITS.turnIdChars })
+        .describe(
+          `The running turn's id, as the session's live view shows it: 1 to ${AGENT_STREAM_LIMITS.turnIdChars} characters.`
+        ),
+    }),
+    strict: true,
+    routes: send("POST", "/api/v1/agents/{session_id}/interrupts", {
+      params: { session_id: "session" },
+      body: ["turn_id"],
     }),
   },
   {

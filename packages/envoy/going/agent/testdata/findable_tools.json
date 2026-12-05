@@ -4042,6 +4042,27 @@
     }
   },
   {
+    "name": "dispatch_stop_agent_turn",
+    "description": "Stop the running turn of an agent session, as the live view's Stop does. The turn is named by its id, which only the live view of the session shows: no other tool reads it. A turn that is not the one running is not stopped (outcome nothing_to_stop), and a session that cannot stop its turn says why (outcome cannot_stop). The messages the session had not yet run are withdrawn, and the answer names them. A stop is not undone: send a withdrawn message again to run it.",
+    "arguments": {
+      "properties": {
+        "session": {
+          "description": "The agent session's id, a UUID.",
+          "type": "string"
+        },
+        "turn_id": {
+          "description": "The running turn's id, as the session's live view shows it: 1 to 200 characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "turn_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "dispatch_suggest",
     "description": "Propose an exact replacement for quoted document text. Do not use it for general feedback; use dispatch comment instead. Each block (a paragraph, list, quote, table or code block) holds at most 32000 characters and a body at most 32768 blocks; Dispatch refuses a longer one and names it, and `dispatch limits` prints the bounds. A body holding a decision block (`:::ask`) is refused however short it is, since nobody can answer a question put in a comment or a message: ask the question in the issue's own document, as a decision block there, or open an ask with `dispatch ask`. Exactly one of issue and project is required. An issue is a native KEY or external owner/repo#n reference; a project is a project key such as CORE and addresses an unlinked project document named by artifact.",
     "arguments": {

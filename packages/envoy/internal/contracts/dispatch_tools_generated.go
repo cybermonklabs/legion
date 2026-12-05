@@ -1688,6 +1688,19 @@ var DispatchTools = []DispatchTool{
 		Label: ToolLabel{Kind: "read", Verb: "read", Present: "Reading the document {document} of the agent session {session}", Past: "Read the document {document} of the agent session {session}"},
 	},
 	{
+		Name:        "dispatch_stop_agent_turn",
+		Description: "Stop the running turn of an agent session, as the live view's Stop does. The turn is named by its id, which only the live view of the session shows: no other tool reads it. A turn that is not the one running is not stopped (outcome nothing_to_stop), and a session that cannot stop its turn says why (outcome cannot_stop). The messages the session had not yet run are withdrawn, and the answer names them. A stop is not undone: send a withdrawn message again to run it.",
+		Arguments: []ToolField{
+			{Name: "session", Kind: ToolFieldString, Required: true, Description: "The agent session's id, a UUID."},
+			{Name: "turn_id", Kind: ToolFieldString, Required: true, Description: "The running turn's id, as the session's live view shows it: 1 to 200 characters.", Min: new(float64(1)), Max: new(float64(200))},
+		},
+		Example: json.RawMessage("{\"session\":\"0190c7d2-1111-7222-8333-444444444444\",\"turn_id\":\"turn-1\"}"),
+		Routes: []ToolRoute{
+			{Method: "POST", Pattern: "/api/v1/agents/{session_id}/interrupts", Path: map[string]string{"session_id": "session"}, Body: []string{"turn_id"}},
+		},
+		Label: ToolLabel{Kind: "write", Verb: "stop", Present: "Stopping the turn {turn_id} of the agent session {session}", Past: "Stopped the turn {turn_id} of the agent session {session}"},
+	},
+	{
 		Name:        "dispatch_read_known_sessions",
 		Description: "Read which of the given agent session ids Dispatch holds any record of, an ended session's included: {sessions: [{session_id, title}]}, in the order asked, each once, and no row for an id with no record. Use it to tell whether a dispatch://agent/<session id> reference names a session that existed. A record is the stored copy of the agent list that names the session, whatever its age, an event the session wrote, a message to it, a delivery to it, a file or picture of its conversation, or an ask it follows; title is that stored copy's, null where it names the session with none or does not name it.",
 		Arguments: []ToolField{

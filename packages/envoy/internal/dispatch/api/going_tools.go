@@ -171,13 +171,14 @@ const (
 	goingClassDecision    goingWriteClass = "decision"
 	goingClassResult      goingWriteClass = "result"
 	goingClassSetting     goingWriteClass = "setting"
+	goingClassStop        goingWriteClass = "stop"
 )
 
 // goingWriteClasses is every class a write tool may name.
 var goingWriteClasses = []goingWriteClass{
 	goingClassField, goingClassLink, goingClassClaim, goingClassCreatePlain, goingClassCreateText,
 	goingClassText, goingClassSuggestion, goingClassMessage, goingClassBroadcast, goingClassReview,
-	goingClassAskAnswer, goingClassDecision, goingClassResult, goingClassSetting,
+	goingClassAskAnswer, goingClassDecision, goingClassResult, goingClassSetting, goingClassStop,
 }
 
 // goingNoEvent is the event of a write tool whose route appends no event: a deployment setting
@@ -858,6 +859,10 @@ var goingWriteTools = map[string]goingWriteTool{
 	"dispatch_accept_message_delivery": {Undo: goingUndoNotUndone, Class: goingClassMessage, Event: "message.accepted"},
 	"dispatch_redeliver_comment":       {Undo: goingUndoNotUndone, Class: goingClassMessage, Event: "comment.delivery"},
 	"dispatch_reply_comment_delivery":  {Undo: goingUndoNotUndone, Class: goingClassMessage, Event: "comment.answered"},
+	// A stop ends the session's running turn when the session answers it, and the messages it
+	// withdraws run only when they are sent again. Its receipt (message.withdrawn) is never
+	// published to a session, so no row of it waits on a delivery.
+	"dispatch_stop_agent_turn": {Undo: goingUndoNotUndone, Class: goingClassStop, Event: "message.withdrawn"},
 	// A read mark only moves forward, and a dismissal's rows are not read before.
 	"dispatch_mark_thread_read":   {Undo: goingUndoNotUndone, Class: goingClassSetting, Event: "user_thread_state.updated"},
 	"dispatch_mark_inbox_read":    {Undo: goingUndoNotUndone, Class: goingClassSetting, Event: "user_thread_state.updated"},
