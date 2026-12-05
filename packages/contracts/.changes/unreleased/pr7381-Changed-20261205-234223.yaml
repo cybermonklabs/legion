@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The populated state fixtures (`state.json`, `state-paused.json`, `issue-record.json` and
+    `state-narrowed-repositories.json`) give their two implementer claims stored `working` the
+    open turn they stand in (`lastTurnStart`), so those holders' slots carry a `since` and the
+    `working` count of `admission.slots` an `oldest`. No field is added, removed or retyped.
+time: 2026-12-05T23:42:23Z
+custom:
+    Issue: pr7381
