@@ -1,0 +1,30 @@
+HTTP/2.0 200 OK
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+Cache-Control: private, max-age=60, s-maxage=60
+Content-Security-Policy: default-src 'none'
+Content-Type: application/json; charset=utf-8
+Date: Sat, 05 Dec 2026 18:56:32 GMT
+Deprecation: Tue, 10 Mar 2026 00:00:00 GMT
+Etag: W/"52e556e7d23de45201b4745e412e2541db5cf0167908b7ebe6b1d55ce65803c4"
+Link: <https://docs.github.com/en/rest/about-the-rest-api/api-versions>; rel="deprecation"; type="text/html"
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: github.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Sunset: Fri, 10 Mar 2028 00:00:00 GMT
+Vary: Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With
+X-Accepted-Github-Permissions: actions=write
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Github-Api-Version-Selected: 2022-11-28
+X-Github-Edge-Region: westus2
+X-Github-Media-Type: github.v3; format=json
+X-Github-Request-Id: F25C:26EE78:71780F:B4E9B6:6B145E5F
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 13523
+X-Ratelimit-Reset: 1796498511
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 1477
+X-Xss-Protection: 0
+
+{"workflow_run_id":47556656231,"run_url":"https://api.github.com/repos/cybermonklabs/legion/actions/runs/47556656231","html_url":"https://github.com/cybermonklabs/legion/actions/runs/47556656231"}
