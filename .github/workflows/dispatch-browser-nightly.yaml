@@ -287,7 +287,7 @@ jobs:
           LARGE_DOCUMENT_RUNS: ${{ github.event_name == 'workflow_dispatch' && inputs.cost-runs || '' }}
           # The row's profile mode (e2e/README.md, "Large-document cost"): the cuts are
           # attributed on this runner, not only measured on it. A profiled run also times the
-          # profiler, so its figures are no pass.
+          # profiler, so its figures are not the measure.
           LARGE_DOCUMENT_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.cost-profile && format('{0}/large-document-profile', runner.temp) || '' }}
         run: |
           export TMPDIR="$RUNNER_TEMP"

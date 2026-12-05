@@ -470,7 +470,7 @@ To measure a pull request's head, dispatch the job on the pushed branch:
 gh workflow run dispatch-browser-nightly.yaml --ref <branch> -f cost-only=true -f cost-runs=5
 ```
 
-`cost-runs` takes 1 to 5; a run of fewer than five measures and prints its figures but reads red, because the bound needs five runs at each width.
+`cost-runs` takes 1 to 5; a run of fewer than five measures and prints its figures but reads red, because a width needs five runs before its fourth smallest is read.
 The scheduled job uses the row's default of five runs each at 2× CPU slowdown and 1440×900, and at 4× and 390×844.
 For a local run, name `--project=chromium-large-document-cost` and set `LARGE_DOCUMENT_RUNS` to change that count.
 
@@ -479,13 +479,13 @@ It measures presses while typing, receiving remote edits and scrolling through t
 It also measures two floors, each 50 presses typed into the same block sequence with no editor, Y.Doc or room: a bare `contenteditable` that holds every block, and a static page whose middle block alone is `contenteditable`.
 Each run measures both floors at its own setting, and in each 4× run the bare `contenteditable` also at 2× and 390×844.
 For each run, the row prints each phase's and floor's press count, slowest and second slowest press, long tasks, 75th percentile and median.
-Then, for each setting, phase and floor, it prints the five runs' slowest presses with their fourth smallest, and the five runs' second slowest presses with theirs.
+Then, for each setting, phase and floor, it prints the five runs' slowest presses with their fourth smallest, and the five runs' second slowest presses with theirs, each fourth smallest marked within or above 200 ms (the fourth smallest of five stands for the 75th percentile).
 The second slowest of 50 presses is what Core Web Vitals' interaction measure reads, since it skips one slowest interaction in each 50.
-An app phase passes when the fourth smallest of its five runs' slowest presses is within 200 ms, which stands for the 75th percentile.
-The floors and the second slowest presses only print: neither has a pass threshold.
+The row does not fail on those figures: the parent INFRA-7712's pull request makes it fail at the 200 ms bound.
+It fails only when a width measured fewer than five runs, a phase measures no press, the measured tab lacks a remote edit or does not reach the end of the document, or the seeded document is more than 1% below the element limit while under the byte limit.
 Set `LARGE_DOCUMENT_PROFILE=<directory>` to save Chromium CPU profiles for the first run at each setting, in one directory per setting such as `4x-at-390x844`,
 with press timestamps, requests by method and URL path, and app React root commits.
-A dispatch with `-f cost-profile=true` sets it on the CI runner and uploads the directory as the artifact `large-document-profile-<attempt>`; a profiled run also times the profiler, so its figures are no pass.
+A dispatch with `-f cost-profile=true` sets it on the CI runner and uploads the directory as the artifact `large-document-profile-<attempt>`; a profiled run also times the profiler, so its figures are slower than an unprofiled run's and are not the measure.
 
 ## The Playwright configuration
 

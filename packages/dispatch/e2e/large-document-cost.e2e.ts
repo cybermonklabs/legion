@@ -962,7 +962,9 @@ type PhaseRuns = {
   secondSlowest: number[];
 };
 
-/** Print the runs' slowest presses and their second slowest presses, each with its fourth smallest. */
+/** Print the runs' slowest presses and their second slowest presses, each with its fourth smallest
+ *  against 200 ms. The row does not fail on either: the parent INFRA-7712's pull request makes it
+ *  fail at that bound (R3; d-large-doc). */
 function printRuns({ label, phase, slowest, secondSlowest }: PhaseRuns) {
   for (const [which, presses] of [
     ["slowest", slowest],
@@ -970,7 +972,7 @@ function printRuns({ label, phase, slowest, secondSlowest }: PhaseRuns) {
   ] as const) {
     const fourth = boundReading(presses);
     console.log(
-      `large document ${label} ${phase}: runs' ${which} presses ${presses.map((ms) => ms.toFixed(1)).join(", ")} ms; ${fourth === undefined ? `no fourth smallest: ${presses.length} of ${BOUND_RUNS} runs` : `fourth smallest ${fourth.toFixed(1)} ms`}`
+      `large document ${label} ${phase}: runs' ${which} presses ${presses.map((ms) => ms.toFixed(1)).join(", ")} ms; ${fourth === undefined ? `no fourth smallest: ${presses.length} of ${BOUND_RUNS} runs` : `fourth smallest ${fourth.toFixed(1)} ms, ${fourth <= PRESS_BUDGET_MS ? "within" : "above"} ${PRESS_BUDGET_MS} ms`}`
     );
   }
 }
@@ -988,7 +990,7 @@ async function profileDirectory(root: string | undefined, run: number, setting: 
 }
 
 // SLOW(>=2s): seeds a capped document, then measures app and floor runs at two settings.
-test("a large marked document answers its presses within 200 ms at the fourth smallest of five runs", async ({
+test("a large marked document measures its presses and prints the fourth smallest of five runs against 200 ms", async ({
   browser,
 }) => {
   const runCount = process.env.LARGE_DOCUMENT_RUNS || "5";
@@ -1068,14 +1070,6 @@ test("a large marked document answers its presses within 200 ms at the fourth sm
       );
     }
     for (const reading of [...app, ...floors]) printRuns(reading);
-    for (const { phase, slowest } of app) {
-      const bound = boundReading(slowest);
-      if (bound !== undefined) {
-        expect
-          .soft(bound, `${label} ${phase}: fourth smallest of the five runs' slowest presses`)
-          .toBeLessThanOrEqual(PRESS_BUDGET_MS);
-      }
-    }
     // A width measured with fewer than five runs (`cost-runs` below 5) has no bound to read,
     // so the row reads red: only a five-run run can pass.
     expect
