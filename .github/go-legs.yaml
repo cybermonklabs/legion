@@ -337,7 +337,7 @@ packages/envoy:
       - internal/dispatch/cireconcile           # 183 s
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 88 s
-      - internal/dispatch/legionfacts           # ~70 s
+      - internal/dispatch/legionfacts           # 50 s (run 47345337242)
       - internal/dispatch/outbox                # 85 s
       - internal/dispatch/specform              # 84 s (a dev box's run, not CI's)
       - cmd/dispatch-seed                       # 81 s
@@ -407,6 +407,7 @@ packages/envoy:
       - internal/dispatch/specform/ste
       - internal/dispatch/routefile
       - internal/dispatch/agentstream
+      - internal/dispatch/agentstream/agentstreamtest
       - internal/dispatch/envoy
       - internal/dispatch/rank
       - internal/dispatch/text
