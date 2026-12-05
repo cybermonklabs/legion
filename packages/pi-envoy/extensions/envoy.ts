@@ -5856,7 +5856,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       DISPATCH_FIRST_CONTEXT
     );
     if (message !== undefined) {
-      pi.sendMessage(message, { deliverAs: "nextTurn", triggerTurn: false });
+      void pi.sendMessage(message, { deliverAs: "nextTurn", triggerTurn: false });
     }
   };
 
