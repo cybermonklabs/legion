@@ -22,7 +22,7 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
     go_cpu_record.py rule --table <file.json> [--method spearman|pearson]
     go_cpu_record.py postgres-packages [--root <dir>]
 
-`spread` and `factors` count the nine `envoy-go` jobs (legs 1-5, alone, race-impossible, skip
+`spread` and `factors` count the ten `envoy-go` jobs (legs 1-6, alone, race-impossible, skip
 counter and natslive) and `envoy-go-checks / envoy-go-checks`, by the jobs API names in
 COUNTED_JOBS. A job-run counts when its conclusion is `success`; every other job-run is listed
 with its conclusion. A job-run's wall is its `completed_at` less its `started_at`, in seconds,
@@ -43,9 +43,10 @@ min, median and max wall in seconds, the spread (max − min) ÷ median as a per
 decimal, the job ids of the min and the max (the first in the order of --runs where several
 job-runs tie), and the conclusions of its other job-runs; a job with no successful job-run has no
 spread. A median of an even count is the mean of the middle two, so 525.5 can occur. Then, for
-each run, each counted job's id, conclusion and wall. It exits 1, naming on stderr each job with
-fewer than five successful job-runs, whose spread is too thin to compare a change against, and
-still prints everything else; 0 otherwise.
+each run, each counted job's id, conclusion and wall, a job the run does not hold with no id and
+the conclusion `absent`. It exits 1, naming on stderr each job with fewer than five successful
+job-runs, whose spread is too thin to compare a change against (a job no run holds among them),
+and still prints everything else; 0 otherwise.
 
 `factors` (the runs of one kind, pooled; its caller runs it once per kind) prints one row per
 job-run of the counted jobs, with its conclusion, wall, test seconds, d and d_test, and these
@@ -122,7 +123,7 @@ postgres_package_wall rising while postgres_package_cpu does not. A Go job-run w
 no row has each ratio UNKNOWN and is listed under `artifacts not read` with the reason.
 `envoy-go-checks` keeps no CPU artifact, so its ratios are UNKNOWN and it is not listed.
 
-`cpu` reads the CPU record of one run: each job of GO_JOBS (legs 1-5, alone, race-impossible, skip
+`cpu` reads the CPU record of one run: each job of GO_JOBS (legs 1-6, alone, race-impossible, skip
 counter and natslive). It downloads each one's
 artifact by its name, `gh run download <run> -R cybermonklabs/legion -n go-test-events-<job id>
 -D <dir>`, into a temporary directory it removes, and parses no artifact list: a download gh
@@ -197,7 +198,7 @@ A failed-jobs rerun also lists copies of jobs that already passed under new ids.
 end match, the smallest id owns the log and artifact. The selected job's id and attempt are
 reported together.
 
-`roundtrips` reads the nine envoy-go jobs. Each Postgres package's CPU row is matched first to a
+`roundtrips` reads the ten envoy-go jobs. Each Postgres package's CPU row is matched first to a
 top-level events file by package and start time, then to the skip counter's control step if no
 events match. The row gives its CPU window, package wall, CPU seconds, service and whether
 another package used that service for at least a tenth of its window. The service's `pg/` file
@@ -230,8 +231,9 @@ same job, service and path.
 Batch growth must be at most one hundredth of the same job-run's serial burst's total growth
 on the same service and path.
 Both negative-control packages must have an estimate row, and neither may be named.
-`roundtrips` refuses its runs with exit 1 for a missing job, record or measurement, an incompatible
-arm, or a failed method check; it prints no named rows in those cases.
+`roundtrips` refuses its runs with exit 1 for a missing job (so a run that holds no leg 6 is
+refused), record or measurement, an incompatible arm, or a failed method check; it prints no
+named rows in those cases.
 
 `kept --base-runs ID... --head-run ID... --base-sha B --head-sha H [--root DIR]` compares
 each head run separately against each base job: Go tests (including subtests and their execution
@@ -318,16 +320,19 @@ COUNTED_JOBS = (
     "envoy-go / envoy-go (leg 3)",
     "envoy-go / envoy-go (leg 4)",
     "envoy-go / envoy-go (leg 5)",
+    "envoy-go / envoy-go (leg 6)",
     "envoy-go / envoy-go (alone)",
     "envoy-go / envoy-go (race-impossible)",
     "envoy-go / envoy-go (skip counter)",
     "envoy-go / envoy-go (natslive)",
     "envoy-go-checks / envoy-go-checks",
 )
-# The Go jobs, the five kinds that run a go command (D11), whose artifacts keep the CPU rows.
-GO_JOBS = COUNTED_JOBS[:9]
+# The Go jobs, the five kinds that run a go command (D11), whose artifacts keep the CPU rows: every
+# envoy-go job, which is every counted job but envoy-go-checks, the last.
+GO_JOBS = COUNTED_JOBS[:-1]
 IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
-ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
+# The four Go jobs that are no leg, the last four of GO_JOBS.
+ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[-4:]
 SKIP_COUNTER_STEP = "Test the database skip counter"
 PG_STAT_INVOCATION = "race-impossible-internal-dispatch-api-pg-stat"
 PG_STAT_PACKAGE = "internal/dispatch/api"
