@@ -789,13 +789,15 @@ type Client struct {
 	// callback of a connection the client has replaced records only into the record, which the next
 	// install prunes. Readers take no lock: Connected and ConnectedConn load this field alone.
 	connectedConn atomic.Pointer[nats.Conn]
-	// connFlagMu orders the writers of connectedConn (noteConnection, markConnected). installedConn
-	// is the connection the client last made c.Conn, and connUp what each connection's events have
-	// reported last, connected or not; both are under connFlagMu. No holder of connFlagMu calls
-	// into nats.go or takes mu, so a callback never waits behind a dial or the client's lock.
+	// maxPayload is the last observed server limit for diagnostics only. nats.go still decides
+	// whether a publish exceeds its limit. Reading the diagnostic must not wait for a write.
+	maxPayload atomic.Int64
+	// connFlagMu orders the writers of connectedConn and maxPayload. installedConn is the
+	// connection the client last made c.Conn; connReports keeps each connection's last state and
+	// its last observed limit. No holder of connFlagMu calls into nats.go or takes mu.
 	connFlagMu    sync.Mutex
 	installedConn *nats.Conn
-	connUp        map[*nats.Conn]bool
+	connReports   map[*nats.Conn]connectionReport
 
 	// reconnectQueue holds the connections whose connection event has still to be worked through
 	// (onReconnect), oldest first, and reconnectRunning whether a goroutine of the client's is
@@ -1229,6 +1231,12 @@ func (c *Client) customAcknowledgementClock() bool {
 // holding a connection can find the client that owns it (clientOwning) for as long as that client
 // is a caller's to use.
 func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
+	var maxPayload int64
+	if dialedUp {
+		// A background dial can return as its first handshake holds nats.go's lock. Its
+		// connected callback reads the limit instead, whether it runs before or after install.
+		maxPayload = nc.MaxPayload()
+	}
 	js, err := c.jetStreamOn(nc)
 	if err != nil {
 		return err
@@ -1251,7 +1259,7 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 	}
 	c.mu.Lock()
 	c.Conn, c.js = nc, c.readsOwnRefusals(nc, js)
-	c.markConnected(nc, dialedUp)
+	c.markConnected(nc, dialedUp, maxPayload)
 	c.noteSeverable(nc)
 	c.connectionChangedLocked()
 	// install runs only from the constructor, before any connection is c.Conn, so the record holds
@@ -1559,10 +1567,15 @@ func (c *Client) ConnectedConn() *nats.Conn {
 	return c.connectedConn.Load()
 }
 
-// noteConnection is how a connection's own events move the client's connected flag: nc connected
-// or reconnected (connected set), or nc disconnected or closed. It records the report for nc,
-// installed or not, so an install that comes after it reads it (markConnected), and moves the
-// flag only when nc is the connection the client has installed: nats.go reports the connect of a
+type connectionReport struct {
+	up         bool
+	maxPayload int64
+}
+
+// noteConnection records what a connection's own events report: the connected flag and, on a
+// connect or reconnect, the advertised payload limit. It records the report for nc, installed
+// or not, so an install that comes after it reads it (markConnected), and updates the atomics
+// only when nc is the connection the client has installed: nats.go reports the connect of a
 // connection the client dialled before the client has made it c.Conn, and a flag set then would
 // read connected while c.Conn still names the connection before it. A late report of a
 // connection the client has since replaced moves nothing, and a report cannot land after a later
@@ -1570,20 +1583,42 @@ func (c *Client) ConnectedConn() *nats.Conn {
 // that connection's, the client dials a replacement only for a connection that is closed, and
 // the close is the last event of one.
 func (c *Client) noteConnection(nc *nats.Conn, connected bool) {
+	c.noteConnectionFlag(nc, connected)
+	if !connected {
+		return
+	}
+	// Report the state first. Sampling diagnostics can wait for a socket write.
+	maxPayload := nc.MaxPayload()
 	c.connFlagMu.Lock()
 	defer c.connFlagMu.Unlock()
-	if c.connUp == nil {
-		c.connUp = map[*nats.Conn]bool{}
+	report, known := c.connReports[nc]
+	if !known || maxPayload <= 0 {
+		return
 	}
-	c.connUp[nc] = connected
+	report.maxPayload = maxPayload
+	c.connReports[nc] = report
+	if c.installedConn == nc {
+		c.maxPayload.Store(maxPayload)
+	}
+}
+
+func (c *Client) noteConnectionFlag(nc *nats.Conn, connected bool) {
+	c.connFlagMu.Lock()
+	defer c.connFlagMu.Unlock()
+	if c.connReports == nil {
+		c.connReports = make(map[*nats.Conn]connectionReport)
+	}
+	report := c.connReports[nc]
+	report.up = connected
+	c.connReports[nc] = report
 	if c.installedConn != nc {
 		return
 	}
 	if connected {
 		c.connectedConn.Store(nc)
-		return
+	} else {
+		c.connectedConn.Store(nil)
 	}
-	c.connectedConn.Store(nil)
 }
 
 // markConnected records nc as the connection the client has installed and sets the connected
@@ -1592,17 +1627,21 @@ func (c *Client) noteConnection(nc *nats.Conn, connected bool) {
 // reader that sees the flag sees c.Conn too. An event of nc that the install did not see takes
 // connFlagMu after it and moves the flag itself, so no order of the two leaves the flag at odds
 // with nc's last event. It forgets every other connection's reports: none of them moves the flag
-// again.
-func (c *Client) markConnected(nc *nats.Conn, dialedUp bool) {
+// again. A limit reported by its events takes precedence over the foreground dial's snapshot.
+func (c *Client) markConnected(nc *nats.Conn, dialedUp bool, maxPayload int64) {
 	c.connFlagMu.Lock()
 	defer c.connFlagMu.Unlock()
-	up, reported := c.connUp[nc]
+	report, reported := c.connReports[nc]
 	if !reported {
-		up = dialedUp
+		report.up = dialedUp
 	}
-	c.connUp = map[*nats.Conn]bool{nc: up}
+	if report.maxPayload == 0 {
+		report.maxPayload = maxPayload
+	}
+	c.maxPayload.Store(report.maxPayload)
+	c.connReports = map[*nats.Conn]connectionReport{nc: report}
 	c.installedConn = nc
-	if up {
+	if report.up {
 		c.connectedConn.Store(nc)
 		return
 	}
@@ -2810,6 +2849,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			nc.Close()
 			return err
 		}
+		maxPayload, _ := readWithin(ctx, nc.MaxPayload)
 
 		c.mu.Lock()
 		// Drain and Close read c.Conn under c.mu after stopping the client, so checking here, under
@@ -2837,7 +2877,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		c.noteSeverable(nc)
 		c.js = c.readsOwnRefusals(nc, js)
 		// connectWithContext returns only a connection that connected.
-		c.markConnected(nc, true)
+		c.markConnected(nc, true, maxPayload)
 		c.markHooksDueLocked()
 		c.connectionChangedLocked()
 		c.mu.Unlock()
@@ -3340,9 +3380,12 @@ func validSubject(subject string) bool {
 // already refused every subject nats.go would.
 func (c *Client) refused(err error, size int) error {
 	if errors.Is(err, nats.ErrMaxPayload) {
-		conn := c.Connection()
+		maxPayload := c.maxPayload.Load()
+		if maxPayload == 0 {
+			return fmt.Errorf("%w: an envelope of %d bytes exceeds the server's max payload", ErrTooLarge, size)
+		}
 		return fmt.Errorf("%w: an envelope of %d bytes against the server's max payload of %d bytes",
-			ErrTooLarge, size, conn.MaxPayload())
+			ErrTooLarge, size, maxPayload)
 	}
 	return Reconnecting(err)
 }

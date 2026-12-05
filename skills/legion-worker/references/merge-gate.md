@@ -7,12 +7,15 @@ The merger's steps are all in its role prompt.
 ## The reviewer
 
 1. Read CI on GitHub, and the results recorded against the issue's checks with `dispatch results --issue <issue>`, never from a handoff.
+
 2. When the diff the round reads touches runtime code (the whole change, or the difference from the commit your task names), run `task(agent="thermonuclear-deep-review")` and `task(agent="thermonuclear-code-quality")` once at the head the round reviews, and `wait` for each result: each runs as a job of its own.
    Each agent reviews only the diff its task supplies: name in each task the commit, the head and `git diff <sha> <head>`, or the whole change, or, for a merge of the base, the merge's resolution (`git show --remerge-diff <merge>`) and this change's own commits since that commit.
    The last two sentences of your task, `Last reviewed commit: <sha>.` and `Review entry: <n>.`, are the daemon's; your role prompt says how to read them.
+
 3. A result that carries no report, or that names another place for it, is a failed run, not a verdict: run that agent again, or read its transcript.
    Reading the agent's diff yourself and recording that in its place is the same as answering the rubric from a bare verdict.
    When you can do neither, that half of the round has no review: tell the architect, do not approve, and wait with a `WAITING` line naming what you wait on until it answers.
+
 4. A `CHANGES` from either half is answered in the review: its findings are carried into a `REQUEST_CHANGES`, or each finding is recorded with why it does not stand.
    Your `APPROVE` needs both halves run at the reviewed head, or both `Thermo` rows reading `not run` because the diff the round reads touches no runtime code, or no `Thermo` line on a docs-only pull request.
 
@@ -57,19 +60,26 @@ Cases 2, 3, 4 and 6 end: tell the architect, do not approve, and wait with a `WA
 1. Read `gh pr view <n> --repo <o>/<r> --json mergeable,mergeStateStatus` first.
    `DIRTY` takes a forward merge, the implementer's before `merging` and the merger's in it: the daemon asks for it and names the new head.
    `UNKNOWN`: read each minute for up to five minutes, then report it to the architect as a refused read.
+
 2. A fork head whose runs stand `action_required` waits on a maintainer.
    Never close and reopen it.
+
 3. A check only a commit status reports, or a workflow another repository defines: nothing here starts it.
    Never close and reopen it.
+
 4. A required workflow whose `paths` or `paths-ignore` filter, as the base holds it, skips every file of the change:
    a reopen sends the same event, so the head or the workflow must change.
+
 5. The remedy's case: a `BLOCKED` head, not from a fork (`--json isCrossRepository`), with no run `action_required`, where a workflow under `.github/workflows/` (as the merge commit holds it) has a job reporting the item whose `on:` runs it for `pull_request` with no `types` that leave out `reopened`, no `branches` filter that excludes the base and no path filter that skips the whole change, and neither list holds a run of it.
    A job reports its `name:` or key, ` (<matrix values>)` after it for a matrix job, `<calling job> / <job>` for a reusable workflow's;
    for `code_scanning`, the analysis jobs report under their own names and the `CodeQL` run is the code-scanning App's.
-   Tell the architect why, close the pull request, wait a minute, and reopen it at the same head (the close's own run can cancel a quicker reopen's).
+   Tell the architect why.
+   Follow the repository's documented timing for the close and reopen.
+   Close and reopen the pull request at the same head.
    Approve only once the item's run concluded green.
    One close and reopen covers every item of the head: name the others to the architect in the same message.
    A head with any item in case 2 or 3 takes no remedy, and an item with no run once the reopen's runs concluded is never reopened.
+
 6. Anything else.
 
 ### The issue's checks

@@ -184,11 +184,26 @@ func newCIVerifyWatch() *cistore.VerifyWatch {
 	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
 }
 
-// endCIVerifyWatch ends requests at the shutdown, before the NATS client closes, so the consumer
-// its watcher reads through is deleted while the connection still carries the delete, rather than
-// left for the server to delete once its interest is gone (cistore.VerifyWatch.End).
-func endCIVerifyWatch(requests *cistore.VerifyWatch) {
-	ctx, cancel := context.WithTimeout(context.Background(), ciVerifyWatchEnd)
+// endCIVerifyWatch waits for the watch's consumer delete before the publisher closes.
+// Bound the whole wait: even taking the watch's lock can wait behind a stalled publisher.
+// A boot exit has no shared exit deadline and keeps the 5 s cap.
+func endCIVerifyWatch(end func(context.Context), exitDeadline time.Time) {
+	now := time.Now()
+	if !exitDeadline.IsZero() && !now.Before(exitDeadline) {
+		slog.Warn("dispatch: CI verify watch end skipped at exit", "deadline", exitDeadline)
+		return
+	}
+	deadline := now.Add(ciVerifyWatchEnd)
+	if !exitDeadline.IsZero() && exitDeadline.Before(deadline) {
+		deadline = exitDeadline
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	requests.End(ctx)
+	_, answered, err := bus.Bounded(ctx, nil, func() (struct{}, error) {
+		end(ctx)
+		return struct{}{}, nil
+	})
+	if !answered {
+		slog.Warn("dispatch: CI verify watch end timed out at exit", "error", err)
+	}
 }
