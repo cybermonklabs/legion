@@ -1468,10 +1468,10 @@ function InboxBody({
   // optimistic `waiting_on_person` can take it out of the reader's own list, and a read of the
   // Inbox can take it out or move it while a question back or a reply is out. Ordinarily a row
   // whose write is out stays where the reader saw it until the write lands (`heldRow`).
-  // An Inbox Answer or Reply leaves its list row to the live server read while its pane/form
-  // waits for the response (`ownSend`). Other answers, questions back and replies keep their
-  // row while out. A refused or stopped write releases that hold: the rollback has put the row
-  // back, and the next read places it with its refusal.
+  // An Inbox Answer or Reply follows the live server read while the reading pane or view keeps
+  // that row's form (`ownSend`). A form in the row itself keeps the row until the write answers.
+  // Other answers, questions back and replies keep their row while out. After a refusal or stop,
+  // the write holds nothing, but the reader's focus or pointer still keeps the row and its refusal.
   //
   // Only a row this list drew is kept. The cards reach these writes through the context this
   // list provides (`useAskHandOn.ts`, `outstanding-answers.ts`), since one of them is the
@@ -1497,8 +1497,8 @@ function InboxBody({
    *  below update the map, never the render. */
   const reviewedHere = useRef<Map<string, "landed" | "out">>(new Map());
   /** Whether an ask write keeps its row where the reader saw it (`heldRow`) and names that row
-   *  to the list's anchor as leaving. An Inbox Send leaves its list row to the server read,
-   *  independently of the pane/form hold through its response (`ownSend`). */
+   *  to the list's anchor as leaving. An Inbox Send follows the live read during its write only
+   *  while the reading pane or view keeps that row's form (`ownSend`). */
   const askWriteOut = (id: string) =>
     assignsOut.has(id) ||
     handOnsOut.has(id) ||
@@ -1762,6 +1762,7 @@ function InboxBody({
     release,
     renders,
     retained: paneSelection.retained,
+    shownId: pane ? paneSelection.id : undefined,
     threads: threads.rows,
   });
   // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
@@ -2917,7 +2918,8 @@ function InboxBody({
   // Under the Blocked on you narrowing, which lists no snoozed ask, the row is dropped at once,
   // and the reader's hand does not hold it (`leavingNow`). A row whose Assign to me, hand-on,
   // answer, decline, question back, reply or review from the column's head is out is held as the
-  // row under the hand is, except an own Send whose list row follows the live server read.
+  // row under the hand is. An own Send follows the live read only while its pane or view keeps
+  // that row's form. A form in the row itself keeps this hold until the write answers.
   // That band is a band of the layout the row was drawn under, so a snooze holds its row only
   // while the list is still drawn under it - the same grouping, and the same view. Under that
   // layout the band a write holds its row in is drawn again though no other row is left in it
@@ -3892,9 +3894,10 @@ function InboxBody({
   // the landing moves no row. If its name ended with the write, the anchor could scroll the list
   // back when the row leaves. Beside them, the rows an Assign to me, a hand-on, an answer, a
   // decline, a question back or a reply lets go of, which then leave the list where the read no
-  // longer lists them there; the row of the reader's own Send, which leaves with a live read
-  // even before the POST responds (`ownSend.leaving`); the row of an approval request reviewed
-  // from the column's head, until the page no longer draws it (`reviewedHere`), since the read that
+  // longer lists them there; the row of the reader's own Send, which can leave with a live read
+  // before the POST responds only while its pane or view keeps the form (`ownSend.leaving`);
+  // the row of an approval request reviewed from the column's head, until the page no longer
+  // draws it (`reviewedHere`), since the read that
   // drops it comes after the review lands; and the rows of a band the reader's press on its toggle
   // folds shut (`folding`), in the commit that folds it. Nor does it hold the reader's row against
   // the rows that press brings back when it opens the band (`arriving`, `unfolding`), in the

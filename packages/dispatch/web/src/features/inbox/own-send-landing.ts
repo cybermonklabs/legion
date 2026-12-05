@@ -41,8 +41,8 @@ import type { PlacedRow } from "./pane-selection";
 interface InboxOwnSend {
   readonly canLand: (form: HTMLFormElement) => boolean;
   /** Whether `press`, the reader's own Inbox Send, still keeps its pane/form: its write or its
-   *  read of the Inbox has not settled here yet. The list row follows the server read separately.
-   *  A later live press keeps its form and refusal instead of inheriting this send's completion. */
+   *  read of the Inbox has not settled here yet. Only a pane or view that keeps the form lets
+   *  the list row follow the read during its write. A later live press keeps its own refusal. */
   readonly settling: (press: AskPress) => boolean;
   readonly onAskSendStart: (press: AskPress) => void;
   readonly onAskSendRefused: (press: AskPress) => void;
@@ -131,6 +131,7 @@ export function useInboxOwnSend({
   release,
   renders,
   retained,
+  shownId,
   threads,
 }: {
   inInbox: (id: string) => boolean;
@@ -139,6 +140,7 @@ export function useInboxOwnSend({
   release: () => void;
   renders: RefObject<number>;
   retained: () => InboxListRow | undefined;
+  shownId: string | undefined;
   threads: readonly InboxListRow[];
 }) {
   const pendingAsks = useRef(new Map<string, { ask: AskSendMark; rows: readonly string[] }>());
@@ -254,9 +256,9 @@ export function useInboxOwnSend({
   const leaving = (id: string): boolean => {
     const askId = id.startsWith("reply:") ? id.slice("reply:".length) : id;
     const pending = pendingAsks.current.get(askId);
-    if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return true;
+    if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return shownId === id;
     const composer = activeComposer(id);
-    if (composer !== undefined) return composer.status !== "refused";
+    if (composer !== undefined) return composer.status !== "refused" && shownId === id;
     const mark = sentHere.current.get(id);
     return mark !== undefined && noNewerPress(mark.ask);
   };
@@ -277,7 +279,7 @@ export function useInboxOwnSend({
       const askId = id.startsWith("reply:") ? id.slice("reply:".length) : id;
       return !noNewerPress(pendingAsks.current.get(askId)?.ask ?? sentHere.current.get(id)?.ask);
     },
-    /** A live server read may remove the list row independently of the pane/form hold. */
+    /** During a write, only the pane or view keeping its form lets the list row follow a live read. */
     leaving,
     contextFor: (subject: InboxListRow | undefined): InboxOwnSend => {
       const paneId = subject === undefined ? undefined : rowId(subject);

@@ -1831,6 +1831,99 @@ test("a row whose answer the server refused is held under the reader's focus whe
   }
 });
 
+test.each(["Answer", "Reply"] as const)(
+  "a focused drawer %s keeps its row, form, draft and focus when a read omits the row before the write is refused",
+  async (action) => {
+    const user = userEvent.setup();
+    const ask = inboxIssue(
+      "ask-a",
+      "CORE-1",
+      "Which approach?",
+      action === "Reply"
+        ? {
+            answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
+            state: "answered",
+          }
+        : {}
+    );
+    const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+    const thread = replyRow(ask.id, {
+      issue: { key: "CORE-1", title: "First issue" },
+      kind: "ask",
+      ref: "/issues/CORE-1/asks/ask-a",
+      subject: ask.question,
+    });
+    const id = action === "Answer" ? ask.id : `reply:${ask.id}`;
+    const rows = action === "Answer" ? [ask, next] : [next];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads([ask, next]);
+    const getIssue = mockIssueReads();
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(
+      threadsAnswer(action === "Reply" ? [thread] : [])
+    );
+    const refusal = Promise.withResolvers<never>();
+    const answerAsk = spyOn(api, "answerAsk").mockReturnValue(refusal.promise);
+    const createComment = spyOn(api, "createComment").mockReturnValue(refusal.promise);
+    const write = action === "Answer" ? answerAsk : createComment;
+    const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual([id, next.id]));
+      const row = shortRow(id);
+      const fieldName = action === "Answer" ? "Your answer" : "Reply";
+      const field = await within(row).findByRole("textbox", { name: fieldName });
+      await user.click(field);
+      await user.paste("Keep this draft visible.");
+      const send = within(row).getByRole<HTMLButtonElement>("button", { name: action });
+      const form = send.closest("form");
+      if (form === null) throw new Error(`${action} form missing`);
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+      const busy = action === "Answer" ? "Answering…" : "Replying…";
+      expect(heldNotDisabled(send, busy)).toBe(true);
+      expect(send).toHaveFocus();
+
+      // The other row's new words prove the read was drawn while the POST still waits.
+      getInbox.mockResolvedValue([{ ...next, question: "Which format after the read?" }]);
+      listMyReplies.mockResolvedValue(threadsAnswer([]));
+      await act(async () => queryClient.invalidateQueries());
+      await within(shortRow(next.id)).findByText("Which format after the read?");
+      expect(rowIds()).toEqual([id, next.id]);
+      expect(shortRow(id)).toBe(row);
+      expect(row).toContainElement(form);
+      expect(within(form).getByRole("textbox", { name: fieldName })).toBe(field);
+      expect(field).toHaveValue("Keep this draft visible.");
+      expect(heldNotDisabled(send, busy)).toBe(true);
+      expect(send).toHaveFocus();
+
+      await act(async () => {
+        refusal.reject(new ApiError(400, { error: "Dispatch refused this send." }));
+        await refusal.promise.catch(() => undefined);
+      });
+      expect(await within(form).findByRole("alert")).toHaveTextContent(
+        action === "Answer" ? "Could not save your answer." : "Could not post your reply."
+      );
+      await afterFrameAndTasks();
+      expect(rowIds()).toEqual([id, next.id]);
+      expect(shortRow(id)).toBe(row);
+      expect(row).toContainElement(form);
+      expect(within(form).getByRole("textbox", { name: fieldName })).toBe(field);
+      expect(field).toHaveValue("Keep this draft visible.");
+      expect(within(form).getByRole("button", { name: action })).toBe(send);
+      expect(send).toHaveFocus();
+      expect(within(form).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    } finally {
+      unmount();
+      createComment.mockRestore();
+      answerAsk.mockRestore();
+      listMyReplies.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
 test.each([false, true])(
   "a later refused Decline keeps its row, dialog, note and focus when the earlier Answer's read drops the ask (pane=%s)",
   async (pane) => {
@@ -5119,10 +5212,10 @@ test("an answer that lands and takes its row away from above the focused row let
   }
 });
 
-// An own Reply follows the live Inbox read, independently of its response hold. With focus on
-// a lower row, removing the Reply row moves that focused row up by one row without scrolling.
-// Releasing the response afterward must not move the focus or scroll again.
-test("a live read that removes an own Reply above the focused row moves that row up without scrolling, before or after the reply response", async () => {
+// The drawer keeps a Reply's row while its form waits for the response, even after a live read
+// omits it. Once the response arrives, the lower focused row moves up into its place without a
+// new focus or scroll.
+test("a Reply in the drawer keeps its row until the response, then lets the focused row below move up without focus or scroll", async () => {
   const user = userEvent.setup();
   const asks = [
     inboxIssue("ask-a", "CORE-1", "First question?"),
@@ -5165,9 +5258,10 @@ test("a live read that removes an own Reply above the focused row moves that row
     const row = shortRow("reply:ask-done");
     await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
     await user.paste("Thanks, shipping it.");
-    await user.click(within(row).getByRole("button", { name: "Reply" }));
+    const send = within(row).getByRole<HTMLButtonElement>("button", { name: "Reply" });
+    await user.click(send);
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    // The press alone removes nothing. Move the focus before the live read drops the thread.
+    // Move the focus below the pending Reply before the live read omits its thread.
     expect(rowIds()).toEqual(["reply:ask-done", "ask-a", "ask-b", "ask-c"]);
     const focused = markOf("ask-b");
     act(() => focused.focus());
@@ -5178,9 +5272,10 @@ test("a live read that removes an own Reply above the focused row moves that row
     await act(async () => {
       await queryClient.invalidateQueries();
     });
-    expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]);
+    expect(rowIds()).toEqual(["reply:ask-done", "ask-a", "ask-b", "ask-c"]);
+    expect(heldNotDisabled(send, "Replying…")).toBe(true);
     expect(focused).toHaveFocus();
-    expect(focused.getBoundingClientRect().top).toBe(place - LAID_ROW_PX);
+    expect(focused.getBoundingClientRect().top).toBe(place);
     expect(window.scrollY).toBe(LAID_ROW_PX);
     expect(moves.scrolled.length).toBe(scrolledBefore);
     expect(moves.focused.length).toBe(focusedBefore);
@@ -5189,6 +5284,7 @@ test("a live read that removes an own Reply above the focused row moves that row
       landing.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
       await landing.promise;
     });
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
     await afterFrameAndTasks();
     expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]);
     expect(focused).toHaveFocus();
@@ -10931,9 +11027,9 @@ test("a question back from the column's card keeps its row while it is out after
   }
 });
 
-// A refused Reply stays with its ask when its column is drawn again. On Retry, a live read that
-// omits the thread removes its list row even before the POST responds; its write outlives the box.
-test("a thread Reply keeps its focus and remounted refusal, and its row follows a live read while Retry is out", async () => {
+// A refused Reply stays with its ask when its column is drawn again. During Retry, that column
+// keeps the same held form when a live read removes its list row before the POST responds.
+test("a thread Reply keeps its focus and remounted refusal, and its pane keeps the held form when a live read removes its row during Retry", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const open = inboxIssue("ask-b", "CORE-2", "Which format?");
@@ -11014,14 +11110,20 @@ test("a thread Reply keeps its focus and remounted refusal, and its row follows 
       "button",
       { name: "Replying…" }
     );
+    const retryForm = retrySend.closest("form");
+    expect(retryForm).not.toBeNull();
     act(() => retrySend.focus());
-    // The read, not the held POST response, decides whether the own Reply's list row remains.
+    // The pane keeps this form, so the live read can remove its list row while the POST waits.
     listMyReplies.mockResolvedValue(threads([replyRow("c-fresh", { subject: "Fresh thread" })]));
     await act(async () => {
       await queryClient.invalidateQueries();
     });
     await waitFor(() => expect(rowIds()).toContain("reply:c-fresh"));
     expect(rowIds()).not.toContain("reply:ask-done");
+    expect(screen.getByTestId("inbox-pane")).toContainElement(retryForm);
+    expect(
+      within(screen.getByTestId("inbox-pane")).getByRole("button", { name: "Replying…" })
+    ).toBe(retrySend);
     expect(new URLSearchParams(address().split("?")[1]).get("item")).toBe("reply:ask-done");
     expect(heldNotDisabled(retrySend, "Replying…")).toBe(true);
     expect(retrySend).toHaveFocus();

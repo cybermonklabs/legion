@@ -166,9 +166,9 @@ export interface OutstandingAnswerWrites {
   /** The newest press of `askId`. Every surface drawn for the ask shows this one write. */
   readonly of: (askId: string) => OutstandingAnswerShown;
   /** The asks whose write is out. The Inbox keeps each one's row where the reader saw it, if it
-   *  drew one (`heldRow`), except an Inbox Answer's row, which follows the server read independently
-   *  of its pane/form hold (`useInboxOwnSend`). A refused or stopped write is not out, so the next
-   *  read of the Inbox places its row. */
+   *  drew one (`heldRow`). An Inbox Answer or Reply follows the live read during its write only
+   *  while the reading pane or view keeps that row's form (`useInboxOwnSend`). A refused or
+   *  stopped write holds nothing, but the reader's focus or pointer can still keep its row. */
   readonly out: ReadonlySet<string>;
   /** Makes `press` for `surface`. */
   readonly press: (press: AskPress, surface: PressSurface) => void;
