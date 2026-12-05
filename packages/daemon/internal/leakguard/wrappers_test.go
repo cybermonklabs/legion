@@ -451,6 +451,7 @@ func newGitPushRig(t *testing.T) gitPushRig {
 	repo := filepath.Join(dir, "repo")
 	run.Run(dir, fixturegit.InitBare(remote, "main")...)
 	run.Run(dir, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(run, realGit, remote, repo)
 	if err := os.WriteFile(filepath.Join(repo, "f.txt"), []byte("one commit\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -637,6 +638,7 @@ func newJJWrapper(t *testing.T) jjWrapper {
 	f.setup = fixturegit.Isolated(t, filepath.Join(f.dir, "home"))
 	f.remote = filepath.Join(f.dir, "remote.git")
 	f.setup.Run(f.dir, fixturegit.InitBare(f.remote, "main")...)
+	noAutoMaintenance(f.setup, fixturegit.CompiledGit(t), f.remote)
 	f.run = f.setup.With("PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"))
 	return f
 }
@@ -972,6 +974,7 @@ func TestTheJJWrapperKeepsTheCallersConfigurationOnThePushUnderItsOwnGit(t *test
 	f.setup.Run(repo, f.jj, "bookmark", "create", "probe", "-r", "@")
 	elsewhere := filepath.Join(f.dir, "elsewhere.git")
 	f.setup.Run(f.dir, fixturegit.InitBare(elsewhere, "main")...)
+	noAutoMaintenance(f.setup, fixturegit.CompiledGit(t), elsewhere)
 	f.setup.Run(repo, f.jj, "git", "remote", "add", "elsewhere", elsewhere)
 
 	// A scope naming the other git for the push alone, passed on the push's own command line in
@@ -1259,6 +1262,7 @@ func TestTheJJWrapperChecksThePushJJWouldMake(t *testing.T) {
 	run.Run(dir, jjInit(jj, plain)...)
 	remote := filepath.Join(dir, "remote.git")
 	run.Run(dir, fixturegit.InitBare(remote, "")...)
+	noAutoMaintenance(run, fixturegit.CompiledGit(t), remote)
 	run.Run(plain, jj, "git", "remote", "add", "origin", remote)
 	// another names another git in its own configuration.
 	another := filepath.Join(dir, "another")
@@ -1496,6 +1500,7 @@ func TestTheJJWrapperRunsEveryPushThroughTheGitWrapper(t *testing.T) {
 			remote := repo + "-remote.git"
 			run.Run(dir, jjInit(jj, repo)...)
 			run.Run(dir, fixturegit.InitBare(remote, "")...)
+			noAutoMaintenance(run, fixturegit.CompiledGit(t), remote)
 			if err := os.WriteFile(filepath.Join(repo, "f"), []byte("x\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}

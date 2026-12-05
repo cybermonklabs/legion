@@ -20,9 +20,11 @@
 # steps listed, unlisted, and reading nothing their job built; race-impossible tests, a module or
 # an excluded package no step runs, and constraints and file names no test step's platform meets;
 # a tool's runs lines, reached through a step's `exec timeout …` too, and a script its source
-# names; the not-a-test line on a harness, a proof and a script that cancels runs; and a `cd`
-# inside a subshell, which moves no command after the subshell, and inside a group, which does,
-# for a unittest module, a `bun test` and the path of a script.
+# names, and one it only reads as a key (`"typecheck" in scripts`, `scripts["typecheck"]`) beside
+# the same name in a run, in an array and in a longer operand of `in`; the not-a-test line on a
+# harness, a proof and a script that cancels runs; and a `cd` inside a subshell, which moves no
+# command after the subshell, and inside a group, which does, for a unittest module, a `bun test`
+# and the path of a script.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks into it the
 # real script and the modules it imports, the step reader go_test_steps.py, the readings it
@@ -1838,6 +1840,77 @@ check "tool-unlisted: names the tool and the script" \
 sed -i '1a // legion: runs - test' "$root/packages/web/tools/check-all.ts"
 run_check "$root"
 passes "tool-unlisted: and passes once a runs line names it"
+
+# A string that only reads a key names no script. packages/dispatch/scripts/check-programs.ts
+# parses the proof editor's package.json, tests `"typecheck" in scripts` and reads the script's
+# command, and its own package has a typecheck script. The key's receiver may be a name, a
+# property (`editor.of`), a non-null name (`scripts!`) or `?.`. The same name assigned to a
+# variable, handed to a run, put in an array whose `[` follows `=`, a keyword, a spread's `...`
+# or a `!` that is no non-null assertion, or inside a longer operand of `in`, still names the
+# script.
+echo "case: a tool that tests and reads another package's script by its name, and runs no script"
+root=$(fixture tool-key-read)
+printf '%s\n' '{ "name": "web", "scripts": { "test": "bun test", "typecheck": "tsc --noEmit", "check:programs": "bun tools/check-programs.ts" } }' \
+  > "$root/packages/web/package.json"
+mkdir -p "$root/packages/web/tools"
+cat > "$root/packages/web/tools/check-programs.ts" <<'TS'
+// legion: tool - prints the command of the editor's typecheck script, for a person who edits it.
+import { readFileSync } from "node:fs";
+
+function hasTypecheck(scripts: Record<string, string>): boolean {
+  return "typecheck" in scripts;
+}
+
+const manifest: unknown = JSON.parse(readFileSync("../editor/package.json", "utf8"));
+const scripts =
+  typeof manifest === "object" && manifest !== null && "scripts" in manifest
+    ? (manifest.scripts as Record<string, string> | undefined)
+    : undefined;
+const typecheck =
+  typeof scripts === "object" && scripts !== null && "typecheck" in scripts
+    ? scripts["typecheck"]
+    : undefined;
+const watches = scripts?.["typecheck"]?.includes("--watch") ?? false;
+const command = hasTypecheck(scripts ?? {}) ? scripts!["typecheck"] : "none";
+const editor = { of: scripts ?? {} };
+console.log(typecheck ?? "none", watches, command, editor.of["typecheck"]);
+TS
+required_job "$root" check-programs '    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the programs of the web package
+        run: bun run check:programs
+        working-directory: packages/web'
+run_check "$root"
+passes "tool-key-read: passes, since the in tests and the computed member reads run no script"
+cat >> "$root/packages/web/tools/check-programs.ts" <<'TS'
+const script = "typecheck";
+Bun.spawnSync(["bun", "run", script]);
+const lanes = ["typecheck"];
+for (const lane of lanes) Bun.spawnSync(["bun", "run", lane]);
+for (const lane of ["typecheck"]) Bun.spawnSync(["bun", "run", lane]);
+Bun.spawnSync(["bun", "run", ...["typecheck"]]);
+const none = !["typecheck"].length;
+const prefixed = "lane:" + "typecheck" in scripts;
+Bun.spawnSync(["bun", "run", "typecheck"]);
+TS
+run_check "$root"
+check "tool-key-read: fails once the tool runs the script" "$(is "$status" 1)"
+check "tool-key-read: names the name handed to a run" \
+  "$(contains "$out" '^check-test-reach: runs: packages/web/tools/check-programs.ts:29: typecheck: the tool names the package script typecheck of packages/web/package.json in a string, and no `legion: runs - ` line')"
+check "tool-key-read: names the name a variable is assigned" \
+  "$(contains "$out" '^check-test-reach: runs: packages/web/tools/check-programs.ts:21: typecheck: ')"
+check "tool-key-read: names the name in an array a variable is assigned" \
+  "$(contains "$out" '^check-test-reach: runs: packages/web/tools/check-programs.ts:23: typecheck: ')"
+check "tool-key-read: names the name in an array after a keyword, of" \
+  "$(contains "$out" '^check-test-reach: runs: packages/web/tools/check-programs.ts:25: typecheck: ')"
+check "tool-key-read: names the name in an array after a spread, whose dots are no ?." \
+  "$(contains "$out" '^check-test-reach: runs: packages/web/tools/check-programs.ts:26: typecheck: ')"
+check "tool-key-read: names the name in an array after a !, which follows no receiver" \
+  "$(contains "$out" '^check-test-reach: runs: packages/web/tools/check-programs.ts:27: typecheck: ')"
+check "tool-key-read: names the name inside a longer left operand of in" \
+  "$(contains "$out" '^check-test-reach: runs: packages/web/tools/check-programs.ts:28: typecheck: ')"
+check "tool-key-read: and not the key reads" \
+  "$(is "$(contains "$out" 'check-programs.ts:\(5\|1[4578]\|20\): ')" false)"
 
 # The not-a-test line marks only a script that acts on GitHub, a release or a deployment and
 # judges no code: a harness, or a script whose header calls it a test or a proof, fails on it,
