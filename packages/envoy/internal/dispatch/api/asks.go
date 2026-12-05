@@ -288,10 +288,11 @@ func (s *server) storeAsk(ctx context.Context, owner owner, input createAskInput
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
-	// The ask's id and its created_at, drawn before anything is written: the node goes in before
-	// the row, and each relation it states is dated as graph_edges' old arm dates the row, by the
+	// The ask's id and its created_at, set before anything is written: the id is the caller's
+	// chosen one where it gives one (write.chosenID), else a fresh one. The node goes in before the
+	// row, and each relation it states is dated as graph_edges' old arm dates the row, by the
 	// transaction's now(), its column default, which the insert below writes explicitly, so the
-	// ask this route answers and its event carry the time the row will hold.
+	// ask the write answers and its event carry the time the row will hold.
 	var ask model.Ask
 	if err := tx.QueryRow(ctx, `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`, write.chosenID).Scan(&ask.ID, &ask.CreatedAt); err != nil {
 		return model.Ask{}, nil, err

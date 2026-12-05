@@ -1,8 +1,11 @@
 kind: Changed
 body: |-
     The architect's rules for ending a child, and the root and child architect prompts, tell a fold
-    to end with `dispatch fold`, which carries the child's `merge_after` to the carrier but not its
-    own `blocked_by`. A child that must only merge after a sibling still waits with
+    to end with `dispatch fold`, not a plain `done`: it carries the child's `merge_after` to the
+    carrier but not its own `blocked_by`. Where the pod's `dispatch` has no `fold`, the rules tell
+    the architect to make the same writes by hand, each one `dispatch api --method PATCH` with the
+    sequence of the read before it, and then to write `done`. A plain `done` stays for a child whose
+    work is done or no longer needed. A child that must only merge after a sibling still waits with
     `--blocked-by`, and with `--merge-after` only where the repository's merge window enforces
     merge order; after one `409 MERGE_ORDER_UNAVAILABLE` the architect writes no other.
 time: 2026-11-30T03:44:37Z

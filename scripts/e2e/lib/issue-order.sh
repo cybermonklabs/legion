@@ -1,50 +1,65 @@
 # shellcheck shell=bash disable=SC2154 # the driver that sources this file sets every variable it reads
 # dispatch://INFRA-6597's issue-order cases (task t-accept; checks c-start-now and c-guidance-now):
-# the independent half of an issue's start and merge order, on sjawhar/legion-smoke in the project
-# LEGSMOKE. This file is sourced, never run. The driver that sources it is its host: it defines
-# begin, note, pass and fail (which exits), the Dispatch and daemon helpers of lib/workflow.sh
-# (new_issue, set_status, dispatch_get, dispatch_human, dispatch_events, daemon_state, state_file,
-# until_true and the gate helpers), and the variables work, evidence, root, project and repo.
-# Stage 3's STAGE3_SCENARIO=issue-order is one host: a branch-built Dispatch and daemon with their
-# own PostgreSQL and NATS, which sets issue_order_scratch_dispatch=1 so the run numbers LEGSMOKE's
-# issues in a range the live Dispatch does not hold (issue_order_seed_project). The release check
-# runs the same cases through the SMOKE deployment's own daemon (INFRA-6597's verification).
+# the independent half of an issue's start and merge order, on the host's smoke repository and
+# Dispatch project. This file is sourced, never run. The driver that sources it is its host: the
+# release run's host drives it through the SMOKE deployment's daemon (INFRA-6597's verification).
 #
-# Each case is one checkpoint, `order-<case>`, and the host runs the cases STAGE3_ORDER_CASES names
-# (every case when it is unset), in the order below:
+# It calls these functions, which it does not define itself:
+#   begin, note, pass, fail (which exits), new_issue, set_status, dispatch_get, dispatch_human,
+#   proof_human_body, dispatch_url, dispatch_events, daemon_state, state_file, until_true,
+#   architect_registers_gate, await_gate_wait and await_answered_resume.
+# lib/workflow.sh defines new_issue, set_status, dispatch_get, dispatch_human, proof_human_body,
+# dispatch_url, daemon_state and architect_registers_gate, and lib/rig.sh defines until_true: a host
+# that sources both has those. The host defines the rest itself: begin, note, pass, fail,
+# dispatch_events, state_file, await_gate_wait and await_answered_resume.
+# It reads these variables, which it does not set itself:
+#   work               the run's scratch directory, where the host has written dispatch-auth-header
+#                      (Dispatch reads), dispatch-human-header (proof-human writes) and
+#                      dispatch-token (the agents' bearer), and where the cases write their files
+#   evidence           the directory each case's evidence goes to
+#   root               the checkout whose packages/envoy-client/bin/dispatch.ts issue_order_cli runs
+#   project            the Dispatch project the cases file their issues in
+#   repo               the smoke repository, owner/name, that architect-start's spec names
+#   ISSUE_ORDER_CASES  the selection (below), from the environment; it may be unset
+# The host sets each of them but ISSUE_ORDER_CASES. The file also runs jq, curl and bun.
+#
+# Each case is one checkpoint, `order-<case>`. The host calls issue_order_parse_cases, then
+# issue_order_run, which runs the cases ISSUE_ORDER_CASES names (a comma list; every case when it
+# is unset), in the order below:
 #   listed-order       two root issues whose listed order is reversed both start while admission
 #                      has room: a list order is no wait.
 #   real-prerequisite  an issue blocked_by another does not start until the other is done, and
 #                      starts once it is.
 #   order-unavailable  a merge_after write for an issue whose repository has no enforced merge
-#                      window (legion-smoke has none) is refused 409 MERGE_ORDER_UNAVAILABLE, and
-#                      neither list changes.
-#   stale-sequence     a conversion sent through the branch's `dispatch issue-update
+#                      window (the smoke repository has none) is refused 409
+#                      MERGE_ORDER_UNAVAILABLE, and neither list changes.
+#   stale-sequence     a conversion sent through this checkout's `dispatch issue-update
 #                      --expected-sequence` with a stale sequence is refused whole (409
 #                      ISSUE_CHANGED), and neither list changes.
 #   architect-start    a root architect turn and a child architect turn, on real models with the
-#                      branch's prompts, plan one tree: B needs A's finished work (B gets
+#                      daemon's prompts, plan one tree: B needs A's finished work (B gets
 #                      blocked_by A), C and D only share a listed order (no link between them), and
 #                      E keeps its apply-only blocked_by link to F.
-# A selection must name listed-order, real-prerequisite or architect-start: the host's closing
-# checks read the agent turns those start, and a run with none has nothing for them to read.
+# A host whose closing checks read the run's agent turns needs a selection that names
+# listed-order, real-prerequisite or architect-start, the cases that start them: a run with none
+# has nothing for those checks to read.
 # The activated half (merge order held by the merge window, its notices, rank inheritance, queued
-# work) is STAGE3_SCENARIO=issue-order-queue, which needs INFRA-6534's evaluator, conflict worker
-# and an approved queue test bed, and which Stage 3 refuses as BLOCKED until they exist.
+# work) is not here: it needs INFRA-6534's evaluator, conflict worker and an approved queue test
+# bed.
 
 issue_order_all_cases=(listed-order real-prerequisite order-unavailable stale-sequence architect-start)
 
-# issue_order_selected CASE: whether STAGE3_ORDER_CASES names CASE.
+# issue_order_selected CASE: whether ISSUE_ORDER_CASES names CASE.
 issue_order_selected() {
   local wanted
   for wanted in "${issue_order_cases[@]}"; do [ "$wanted" = "$1" ] && return 0; done
   return 1
 }
 
-# issue_order_parse_cases reads STAGE3_ORDER_CASES (a comma list, every case when unset) into
+# issue_order_parse_cases reads ISSUE_ORDER_CASES (a comma list, every case when unset) into
 # issue_order_cases, refusing a name that is no case.
 issue_order_parse_cases() {
-  local raw=${STAGE3_ORDER_CASES:-} name known
+  local raw=${ISSUE_ORDER_CASES:-} name known
   issue_order_cases=()
   if [ -z "$raw" ]; then
     issue_order_cases=("${issue_order_all_cases[@]}")
@@ -53,46 +68,8 @@ issue_order_parse_cases() {
   IFS=, read -r -a issue_order_cases <<<"$raw"
   for name in "${issue_order_cases[@]}"; do
     for known in "${issue_order_all_cases[@]}"; do [ "$name" = "$known" ] && continue 2; done
-    fail "STAGE3_ORDER_CASES names '$name', which is no case: ${issue_order_all_cases[*]}"
+    fail "ISSUE_ORDER_CASES names '$name', which is no case: ${issue_order_all_cases[*]}"
   done
-}
-
-# issue_order_seed_project makes LEGSMOKE in the scratch Dispatch only, with this run's own range
-# of issue numbers, read from the clock: every key the run can make (issue_order_range of them)
-# is read on the live Dispatch first and must answer 404 there, since an agent's branch is named
-# for its key (legion/<KEY>) on the smoke repository the live LEGSMOKE fixture uses too. A read
-# that does not answer, or answers anything else, stops the run: an unread key is no free key.
-issue_order_range=60
-issue_order_seed_project() {
-  local base number status header
-  base=$((100000 + ($(date -u +%s) / 60) % 800000))
-  [ -n "${prod_dispatch_url:-}" ] || fail "no live Dispatch was read (production_baseline), so whether LEGSMOKE-$base and after are free there is not known"
-  header=$(prod_header_file)
-  for ((number = base; number < base + issue_order_range; number++)); do
-    status=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -H "@$header" "$prod_dispatch_url/api/v1/issues/LEGSMOKE-$number") ||
-      fail "the live Dispatch did not answer the read of LEGSMOKE-$number, so the run cannot tell it is free"
-    [ "$status" = 404 ] || fail "the live Dispatch answered $status for LEGSMOKE-$number: the run's range $base.. is not free there"
-  done
-  rm -f "$header"
-  docker exec "$pg_container" psql -U legion -d dispatch -v ON_ERROR_STOP=1 -tAc \
-    "update projects set next_number = $base where key = '$project'" >/dev/null ||
-    fail "could not set LEGSMOKE's next issue number in the scratch Dispatch"
-  issue_order_base=$base
-  note "LEGSMOKE in the scratch Dispatch numbers its issues from $base; LEGSMOKE-$base to LEGSMOKE-$((base + issue_order_range - 1)) are absent from the live Dispatch ($prod_dispatch_url)"
-}
-
-# issue_order_run_pull_requests prints the number of each open pull request of this run on the
-# smoke repository: its head is legion/LEGSMOKE-<n> for an n in the run's own range
-# (issue_order_seed_project), and nothing before that range is read. Stage 4b's LEGSMOKE runs open
-# branches of the same project's name on the same repository, so a listing by the project's name
-# alone (lib/workflow.sh's run_pull_requests) would name theirs too.
-issue_order_run_pull_requests() {
-  [ -n "${issue_order_base:-}" ] || return 0
-  gh -R "$repo" pr list --state open --limit 1000 --json number,headRefName --jq \
-    "[.[] | select(.headRefName | test(\"^legion/$project-[0-9]+\$\"))
-      | select((.headRefName | ltrimstr(\"legion/$project-\") | tonumber) as \$n
-        | \$n >= $issue_order_base and \$n < $((issue_order_base + issue_order_range)))
-      | .number] | .[]"
 }
 
 # The daemon's admission as legion state shows it.
@@ -200,12 +177,12 @@ order_order_unavailable() {
   pass
 }
 
-# issue_order_cli ARGS... runs the branch's own `dispatch` command against the scratch Dispatch,
-# as a session of the rig: the agents' bearer from its file, never an argv.
+# issue_order_cli ARGS... runs this checkout's own `dispatch` command against the host's Dispatch,
+# as a session of the host: the agents' bearer from its file, never an argv.
 issue_order_cli() {
   mkdir -p "$work/order-cli-home" "$work/order-cli-state"
   DISPATCH_TOKEN=$(cat "$work/dispatch-token") DISPATCH_URL=$(dispatch_url) DISPATCH_HOST=omp \
-    DISPATCH_SESSION_ID=stage3-issue-order-proof DISPATCH_STATE_DIR="$work/order-cli-state" \
+    DISPATCH_SESSION_ID=issue-order-proof DISPATCH_STATE_DIR="$work/order-cli-state" \
     HOME="$work/order-cli-home" bun "$root/packages/envoy-client/bin/dispatch.ts" "$@"
 }
 
@@ -300,9 +277,9 @@ order_architect_start() {
   pass
 }
 
-# issue_order_run runs the selected cases; the host's own closing checks follow it.
+# issue_order_run runs the cases issue_order_parse_cases selected; the host's own closing checks
+# follow it.
 issue_order_run() {
-  [ "${issue_order_scratch_dispatch:-}" != 1 ] || issue_order_seed_project
   # order-children.sh ISSUE PREFIX...: ISSUE has a child whose title starts with each PREFIX, as
   # a script of its own so until_true can run it.
   cat >"$work/order-children.sh" <<EOF

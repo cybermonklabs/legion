@@ -1029,13 +1029,20 @@ export function createLegionTool(deps: {
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
         "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
         "End a child with your own status write in Dispatch. " +
-        "Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
+        "Write done with a reason when the child's work is done or no longer needed: " +
         "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
+        "End a fold by the rules that follow instead. " +
         "For a fold, name the carrier in the reason: the issue that carries the work. " +
         "End a fold with dispatch fold --issue <child> --into <carrier> --reason '<why>', not a plain done: it gives the carrier the child's merge_after targets, makes each open issue that waits on the child through blocked_by or merge_after wait on the carrier in the same list, and closes the child only once both hold. " +
         "It does not carry the child's own blocked_by: give the carrier each start prerequisite of the child it still needs, with --blocked-by, before the fold. " +
         "A plain done starts each issue that is blocked_by the child, and leaves each issue that merges after the child waiting for a merge that never comes. " +
-        "Before done on a running child, have its worker push the work that the carrier needs. " +
+        "When dispatch fold --help answers that there is no such command, do the fold's work by hand. " +
+        "For each open issue that waits on the child in blocked_by or merge_after, replace the child with the carrier in the same list. " +
+        "Give the carrier the child's merge_after targets. " +
+        "Make each write one dispatch api --method PATCH --path /api/v1/issues/<KEY>, whose body holds both lists and the issue's expected_sequence from a read made just before it: an older dispatch has no --merge-after flag, and dispatch api sends any field the server takes. " +
+        "Read each issue back. " +
+        "Then write done with a reason that names the carrier. " +
+        "Before done or dispatch fold on a running child, have its worker push the work that the carrier needs. " +
         "Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
         "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
