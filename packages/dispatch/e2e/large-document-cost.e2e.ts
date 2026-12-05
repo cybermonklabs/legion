@@ -36,24 +36,41 @@ const REMOTE_KEYS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN";
 const TYPED_KEYS = 50;
 const REMOTE_ARRIVAL_TIMEOUT_MS = 10_000;
 const SCROLL_STEPS = 50;
+type Setting = { rate: number; viewport: ViewportSize };
+/** Each run of a setting measures its floors first, at the setting's viewport and each floor's own
+ *  CPU slowdown, then the app. A floor has no editor, Y.Doc or room, and its figures only print. */
 const SETTINGS = [
-  { rate: 2, viewport: { width: 1440, height: 900 } },
-  { rate: 4, viewport: { width: 390, height: 844 } },
-] satisfies { rate: number; viewport: ViewportSize }[];
+  {
+    rate: 2,
+    viewport: { width: 1440, height: 900 },
+    floors: [
+      { phase: "bare element", rate: 2 },
+      { phase: "static page", rate: 2 },
+    ],
+  },
+  {
+    rate: 4,
+    viewport: { width: 390, height: 844 },
+    floors: [
+      { phase: "bare element", rate: 4 },
+      { phase: "bare element", rate: 2 },
+      { phase: "static page", rate: 4 },
+    ],
+  },
+] satisfies (Setting & { floors: { phase: FloorPhase; rate: number }[] })[];
 const PRESS_BUDGET_MS = 200;
 // The capped document's first open, on the profiled run, drew in 70.3 s on a builds node with no
 // gVisor (Job infra-7750-open-diag, 4 CPUs); a second reader's open of it drew in 13.1 s.
 const OPEN_TIMEOUT_MS = 180_000;
 const SERVER_DONE_TIMEOUT_MS = 240_000;
 const EDITOR = 'article[aria-label="Document"] [data-write-path="live"] [role="textbox"]';
-const FLOOR_EDITOR = "div[contenteditable]";
+const FLOOR_ROOT = "#floor";
 
 let artifactToWaitOut: string | undefined;
 
 const APP_PHASES = ["typing", "remote burst", "scroll"] as const;
-const MEASURED_PHASES = [...APP_PHASES, "bare element"] as const;
-type MeasuredPhase = (typeof MEASURED_PHASES)[number];
-type Setting = (typeof SETTINGS)[number];
+type FloorPhase = "bare element" | "static page";
+type MeasuredPhase = (typeof APP_PHASES)[number] | FloorPhase;
 type Target = { index: number; text: string };
 
 type Press = {
@@ -235,7 +252,7 @@ function installMeasurement(page: Page, selector: string, remoteBlock: number) {
         if (!selection?.isCollapsed || !node || !editor.contains(document.activeElement))
           return null;
         let element = node instanceof Element ? node : node.parentElement;
-        if (phase !== "bare element") {
+        if (phase !== "bare element" && phase !== "static page") {
           const paragraph = element?.closest("p");
           return paragraph?.parentElement === editor ? paragraph : null;
         }
@@ -385,7 +402,9 @@ async function placeCaretAtEnd(page: Page, { index, text }: Target, selector = E
       const block = editor.children.item(index);
       if (!block || block.textContent !== text)
         throw new Error(`block ${index + 1} does not hold ${text}`);
-      editor.focus({ preventScroll: true });
+      // A static page's measured block is its own editing host; elsewhere the editor is.
+      const host = editor.isContentEditable ? editor : (block as HTMLElement);
+      host.focus({ preventScroll: true });
       block.scrollIntoView({ block: "center", behavior: "instant" });
       const range = document.createRange();
       range.selectNodeContents(block.querySelector("p") ?? block);
@@ -434,43 +453,49 @@ function quantiles(sorted: number[]): { median: number; p75: number } {
   };
 }
 
-/** Draw the same top-level sequence without booting the app or ProseMirror. */
-async function measureBare(
+/** Draw the same top-level sequence without booting the app or ProseMirror: in one bare editable
+ *  element, or as a static page in which only the measured block is editable. */
+async function measureFloor(
   browser: Browser,
   { rate, viewport }: Setting,
   seed: LargeDocumentSeed,
+  phase: FloorPhase,
   label: string,
   profileDir: string | undefined
 ) {
   const page = await browser.newPage({ viewport });
   try {
-    await installMeasurement(page, FLOOR_EDITOR, -1);
-    const html =
-      '<!doctype html><meta name="viewport" content="width=device-width"><style>p{margin:0 0 12px}</style><div contenteditable></div>';
+    await installMeasurement(page, FLOOR_ROOT, -1);
+    const editable = phase === "bare element" ? " contenteditable" : "";
+    const html = `<!doctype html><meta name="viewport" content="width=device-width"><style>p{margin:0 0 12px}</style><div id="floor"${editable}></div>`;
     await page.goto(`data:text/html,${encodeURIComponent(html)}`);
-    await page.locator(FLOOR_EDITOR).evaluate((editor, blocks) => {
-      const tags = {
-        paragraph: "p",
-        heading: "h2",
-        blockquote: "blockquote",
-        ask: "section",
-        requirement: "section",
-      } as const;
-      const fragment = document.createDocumentFragment();
-      for (const { type, text } of blocks) {
-        const block = document.createElement(tags[type]);
-        if (type === "paragraph" || type === "heading") {
-          block.textContent = text;
-        } else {
-          const p = document.createElement("p");
-          p.textContent = text;
-          block.append(p);
-        }
-        fragment.append(block);
-      }
-      editor.append(fragment);
-    }, seed.blocks);
     const middle = Math.floor(seed.blocks.length / 2);
+    await page.locator(FLOOR_ROOT).evaluate(
+      (root, { blocks, editableBlock }) => {
+        const tags = {
+          paragraph: "p",
+          heading: "h2",
+          blockquote: "blockquote",
+          ask: "section",
+          requirement: "section",
+        } as const;
+        const fragment = document.createDocumentFragment();
+        for (const [index, { type, text }] of blocks.entries()) {
+          const block = document.createElement(tags[type]);
+          if (type === "paragraph" || type === "heading") {
+            block.textContent = text;
+          } else {
+            const p = document.createElement("p");
+            p.textContent = text;
+            block.append(p);
+          }
+          if (index === editableBlock) block.contentEditable = "true";
+          fragment.append(block);
+        }
+        root.append(fragment);
+      },
+      { blocks: seed.blocks, editableBlock: phase === "static page" ? middle : -1 }
+    );
     const target = { index: middle, text: seed.blocks[middle].text };
     const cpu = await page.context().newCDPSession(page);
     try {
@@ -479,8 +504,8 @@ async function measureBare(
         await cpu.send("Performance.enable");
         await cpu.send("Profiler.enable");
       }
-      return await timePhase(page, cpu, profileDir, label, "bare element", () =>
-        typeLocally(page, target, FLOOR_EDITOR)
+      return await timePhase(page, cpu, profileDir, label, phase, () =>
+        typeLocally(page, target, FLOOR_ROOT)
       );
     } finally {
       await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
@@ -714,7 +739,7 @@ async function timePhase(
     }
   }
   const { start, presses, longTasks, arrivals, finalText } = result;
-  if (profileDir && phase !== "bare element") {
+  if (profileDir && phase !== "bare element" && phase !== "static page") {
     const react = await page.evaluate(() => window.__largeDocumentReact?.finish());
     if (react === undefined || react.rendererCount === 0) {
       console.log(`large document ${reading}: React commits unavailable`);
@@ -737,11 +762,18 @@ async function timePhase(
     undefined
   );
   const slowestMs = slowest?.duration ?? Number.NaN;
+  // Core Web Vitals' interaction measure skips one slowest interaction in each 50, so from 50
+  // presses it reads the second slowest. Printed beside the slowest; nothing asserts on it.
+  const secondSlowestMs =
+    presses
+      .map(({ duration }) => duration)
+      .sort((a, b) => b - a)
+      .at(1) ?? Number.NaN;
   const longestTask = Math.max(0, ...longTasks);
   const totalTasks = longTasks.reduce((sum, duration) => sum + duration, 0);
   const { median, p75 } = quantiles(presses.map(({ duration }) => duration));
   console.log(
-    `large document ${reading}: ${presses.length} presses; slowest ${slowestMs.toFixed(1)} ms; long tasks ${longTasks.length}, longest ${longestTask.toFixed(1)} ms, total ${totalTasks.toFixed(1)} ms; p75 ${p75.toFixed(1)} ms; median ${median.toFixed(1)} ms`
+    `large document ${reading}: ${presses.length} presses; slowest ${slowestMs.toFixed(1)} ms; second slowest ${secondSlowestMs.toFixed(1)} ms; long tasks ${longTasks.length}, longest ${longestTask.toFixed(1)} ms, total ${totalTasks.toFixed(1)} ms; p75 ${p75.toFixed(1)} ms; median ${median.toFixed(1)} ms`
   );
   if (profileDir && slowest) {
     const at =
@@ -792,7 +824,7 @@ async function timePhase(
       previous = scroll;
     }
   }
-  return { typedText: keys.join(""), slowestMs };
+  return { typedText: keys.join(""), slowestMs, secondSlowestMs };
 }
 
 async function waitForIndexing(artifactId: string) {
@@ -898,11 +930,7 @@ async function measureApp(
         const scroll = await timePhase(page, cpu, profileDir, label, "scroll", () =>
           scrollAndType(page)
         );
-        return {
-          typing: typed.slowestMs,
-          "remote burst": burst.slowestMs,
-          scroll: scroll.slowestMs,
-        };
+        return { typing: typed, "remote burst": burst, scroll };
       } finally {
         await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
         await cpu.detach();
@@ -926,7 +954,40 @@ function boundReading(slowest: readonly number[]): number | undefined {
   return [...slowest].sort((a, b) => a - b)[BOUND_RANK - 1];
 }
 
-// SLOW(>=2s): seeds a capped document, then measures app and bare-element runs at two settings.
+/** One phase's presses over a setting's runs, labelled by the setting the phase ran at. */
+type PhaseRuns = {
+  label: string;
+  phase: MeasuredPhase;
+  slowest: number[];
+  secondSlowest: number[];
+};
+
+/** Print the runs' slowest presses and their second slowest presses, each with its fourth smallest. */
+function printRuns({ label, phase, slowest, secondSlowest }: PhaseRuns) {
+  for (const [which, presses] of [
+    ["slowest", slowest],
+    ["second slowest", secondSlowest],
+  ] as const) {
+    const fourth = boundReading(presses);
+    console.log(
+      `large document ${label} ${phase}: runs' ${which} presses ${presses.map((ms) => ms.toFixed(1)).join(", ")} ms; ${fourth === undefined ? `no fourth smallest: ${presses.length} of ${BOUND_RUNS} runs` : `fourth smallest ${fourth.toFixed(1)} ms`}`
+    );
+  }
+}
+
+function settingLabel({ rate, viewport }: Setting) {
+  return `${rate}x at ${viewport.width}x${viewport.height}`;
+}
+
+/** A setting's profile directory for the first run, named by its label; none for a later run. */
+async function profileDirectory(root: string | undefined, run: number, setting: Setting) {
+  if (!root || run !== 1) return undefined;
+  const directory = join(root, settingLabel(setting).replaceAll(" ", "-"));
+  await mkdir(directory, { recursive: true });
+  return directory;
+}
+
+// SLOW(>=2s): seeds a capped document, then measures app and floor runs at two settings.
 test("a large marked document answers its presses within 200 ms at the fourth smallest of five runs", async ({
   browser,
 }) => {
@@ -935,18 +996,35 @@ test("a large marked document answers its presses within 200 ms at the fourth sm
     throw new Error("LARGE_DOCUMENT_RUNS must be an integer from 1 to 5");
   }
   const runsPerSetting = Number(runCount);
-  // Seed/reset: 70 s. A pair of runs: 476 s at 2x plus an estimated 825 s at 4x.
-  // Add 15 per cent, leaving harness setup and teardown to the CI step's larger budget.
-  test.setTimeout((70 + 1301 * runsPerSetting) * 1150);
+  // Seed/reset: 70 s. A pair of runs: 476 s at 2x plus an estimated 825 s at 4x, plus 15 s for
+  // the floors added after that sizing: in one pod run (gVisor, slower than CI's runner) the
+  // static page took 3.3 s at 2x, the bare element at 2x and 390x844 5.9 s, the static page at
+  // 4x 5.0 s. Add 15 per cent, leaving harness setup and teardown to the CI step's larger budget.
+  test.setTimeout((70 + (1301 + 15) * runsPerSetting) * 1150);
   expect(test.info().config.workers, "the timing row needs the machine to itself").toBe(1);
   await resetDatabase();
   const seed = buildLargeDocumentSeed();
   const world = await seedDocument(seed);
   const profileRoot = process.env.LARGE_DOCUMENT_PROFILE;
   for (const setting of SETTINGS) {
-    const { rate, viewport } = setting;
-    const label = `${rate}x at ${viewport.width}x${viewport.height}`;
-    const runs: Record<MeasuredPhase, number>[] = [];
+    const label = settingLabel(setting);
+    const app = APP_PHASES.map((phase) => ({
+      label,
+      phase,
+      slowest: [] as number[],
+      secondSlowest: [] as number[],
+    }));
+    const floors = setting.floors.map(({ phase, rate }) => {
+      const at = { rate, viewport: setting.viewport };
+      return {
+        at,
+        label: settingLabel(at),
+        phase,
+        slowest: [] as number[],
+        secondSlowest: [] as number[],
+      };
+    });
+    let runs = 0;
     for (let run = 1; run <= runsPerSetting; run++) {
       const started = performance.now();
       if (run !== 1 || setting !== SETTINGS[0]) {
@@ -959,23 +1037,40 @@ test("a large marked document answers its presses within 200 ms at the fourth sm
         });
         expect(restored.artifact.id, "restored the same document").toBe(world.document.id);
       }
+      for (const floor of floors) {
+        const measured = await measureFloor(
+          browser,
+          floor.at,
+          seed,
+          floor.phase,
+          `${floor.label} run ${run}/${runsPerSetting}`,
+          await profileDirectory(profileRoot, run, floor.at)
+        );
+        floor.slowest.push(measured.slowestMs);
+        floor.secondSlowest.push(measured.secondSlowestMs);
+      }
       const runLabel = `${label} run ${run}/${runsPerSetting}`;
-      const profileDir = profileRoot && run === 1 ? join(profileRoot, `${rate}x`) : undefined;
-      if (profileDir) await mkdir(profileDir, { recursive: true });
-      const bare = await measureBare(browser, setting, seed, runLabel, profileDir);
-      const app = await measureApp(browser, setting, seed, world, runLabel, profileDir);
-      runs.push({ ...app, "bare element": bare.slowestMs });
+      const measured = await measureApp(
+        browser,
+        setting,
+        seed,
+        world,
+        runLabel,
+        await profileDirectory(profileRoot, run, setting)
+      );
+      for (const reading of app) {
+        reading.slowest.push(measured[reading.phase].slowestMs);
+        reading.secondSlowest.push(measured[reading.phase].secondSlowestMs);
+      }
+      runs++;
       console.log(
         `large document ${runLabel}: ${((performance.now() - started) / 1000).toFixed(2)} s`
       );
     }
-    for (const phase of MEASURED_PHASES) {
-      const slowest = runs.map((run) => run[phase]);
+    for (const reading of [...app, ...floors]) printRuns(reading);
+    for (const { phase, slowest } of app) {
       const bound = boundReading(slowest);
-      console.log(
-        `large document ${label} ${phase}: runs' slowest presses ${slowest.map((ms) => ms.toFixed(1)).join(", ")} ms; ${bound === undefined ? `no fourth smallest: ${slowest.length} of ${BOUND_RUNS} runs` : `fourth smallest ${bound.toFixed(1)} ms`}`
-      );
-      if (phase !== "bare element" && bound !== undefined) {
+      if (bound !== undefined) {
         expect
           .soft(bound, `${label} ${phase}: fourth smallest of the five runs' slowest presses`)
           .toBeLessThanOrEqual(PRESS_BUDGET_MS);
@@ -984,7 +1079,7 @@ test("a large marked document answers its presses within 200 ms at the fourth sm
     // A width measured with fewer than five runs (`cost-runs` below 5) has no bound to read,
     // so the row reads red: only a five-run run can pass.
     expect
-      .soft(runs.length, `${label}: ${runs.length} runs measured; the bound needs ${BOUND_RUNS}`)
+      .soft(runs, `${label}: ${runs} runs measured; the bound needs ${BOUND_RUNS}`)
       .toBe(BOUND_RUNS);
   }
 });

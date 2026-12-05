@@ -1209,17 +1209,20 @@ the dashboard build ended at 17:39:03, the first timed sample began at 17:40:28,
 stopped within two seconds of the last tabs closing.
 The rule in this file's head gives `6,600 × 1.15 = 7,590 s`, rounded up to 127 minutes for
 the browser step; one run at each setting takes about 23 minutes before that margin.
+The row's two floors with no editor (INFRA-7750: the static page at both settings, and the bare
+element also at 2× and 390×844) add 14.2 seconds a pair of runs, measured in an issue pod, so 15
+seconds each: `(6,600 + 5 × 15) × 1.15 = 7,676 s`, rounded up to 128 minutes for the step.
 For the job, add 363 seconds for setup and builds (the first 290 seconds of the builds log
 plus 73 seconds for contracts and dashboard), 3 seconds for the Go cache restore (job
 128520516081, the largest restore of the three runs in the binaries budget), 355 seconds for
 the alone job's maximum image pull, and 19 seconds for runner setup and cleanup from the shard
 census.
-`127 min + 740 s` rounds up to 140 minutes.
+`128 min + 740 s` rounds up to 141 minutes.
 
-That sizing estimate is 7,340 seconds from job start to end before the timeout margin, or
-123 billed minutes after rounding up.
+That sizing estimate is 7,415 seconds from job start to end before the timeout margin, or
+124 billed minutes after rounding up.
 At [GitHub's standard Linux x64 rate](https://docs.github.com/en/billing/reference/actions-runner-pricing)
-of $0.006 per minute and one scheduled run per day, the gross estimate is $0.738 per day
+of $0.006 per minute and one scheduled run per day, the gross estimate is $0.744 per day
 (about $0.74); GitHub charges nothing for standard runners on this public repository.
 Manual checks add one run per dispatch.
 The CI 45-minute limit does not apply to scheduled jobs.

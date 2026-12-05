@@ -228,7 +228,7 @@ jobs:
     if: (github.event_name == 'schedule' && github.event.schedule == '41 13 * * *') || (github.event_name == 'workflow_dispatch' && inputs.cost-only)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-large-document-cost-job-and-its-budget
-    timeout-minutes: 140
+    timeout-minutes: 141
     container:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
       options: --user 1001 --ipc=host --init
@@ -280,8 +280,8 @@ jobs:
         run: bun run build:web
         working-directory: packages/dispatch
       - name: Measure the large document
-        # 6,600 s x 1.15 = 7,590 s -> 127 min.
-        timeout-minutes: 127
+        # (6,600 + 5 x 15) s x 1.15 = 7,676 s -> 128 min.
+        timeout-minutes: 128
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           LARGE_DOCUMENT_RUNS: ${{ github.event_name == 'workflow_dispatch' && inputs.cost-runs || '' }}

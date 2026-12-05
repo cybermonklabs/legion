@@ -476,10 +476,14 @@ For a local run, name `--project=chromium-large-document-cost` and set `LARGE_DO
 
 The row checks its generated Markdown against `e2e/large-document-census.json` before uploading it.
 It measures presses while typing, receiving remote edits and scrolling through the document at the server's element limit.
-It also measures 50 presses in a bare `contenteditable` with the same block sequence.
-The row prints each phase's press count, 75th percentile, slowest press and long tasks for each run, then each width's and phase's five runs' slowest presses and their fourth smallest.
-An app phase passes when the fourth smallest of its five runs' slowest presses is within 200 ms, which stands for the 75th percentile; the bare element has no pass threshold.
-Set `LARGE_DOCUMENT_PROFILE=<directory>` to save Chromium CPU profiles for the first run at each setting,
+It also measures two floors, each 50 presses typed into the same block sequence with no editor, Y.Doc or room: a bare `contenteditable` that holds every block, and a static page whose middle block alone is `contenteditable`.
+Each run measures both floors at its own setting, and in each 4× run the bare `contenteditable` also at 2× and 390×844.
+For each run, the row prints each phase's and floor's press count, slowest and second slowest press, long tasks, 75th percentile and median.
+Then, for each setting, phase and floor, it prints the five runs' slowest presses with their fourth smallest, and the five runs' second slowest presses with theirs.
+The second slowest of 50 presses is what Core Web Vitals' interaction measure reads, since it skips one slowest interaction in each 50.
+An app phase passes when the fourth smallest of its five runs' slowest presses is within 200 ms, which stands for the 75th percentile.
+The floors and the second slowest presses only print: neither has a pass threshold.
+Set `LARGE_DOCUMENT_PROFILE=<directory>` to save Chromium CPU profiles for the first run at each setting, in one directory per setting such as `4x-at-390x844`,
 with press timestamps, requests by method and URL path, and app React root commits.
 A dispatch with `-f cost-profile=true` sets it on the CI runner and uploads the directory as the artifact `large-document-profile-<attempt>`; a profiled run also times the profiler, so its figures are no pass.
 
