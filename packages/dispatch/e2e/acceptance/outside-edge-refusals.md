@@ -13,7 +13,8 @@ The script's header has every rule; this page says what a person running or chan
 
 The script is one file that sources nothing. It needs bash (3.2, as macOS ships it, or later),
 curl 8.4.0 or later, `mktemp`, `sha256sum` or `shasum` to hash each answer's body, and the
-system's `sleep`, run through `command -p` whatever `PATH` holds, to bound the read of each list.
+system's `sleep`, found on the default path `getconf PATH` prints whatever `PATH` holds, to bound
+the read of each list.
 An older curl reads `UNKNOWN: curl missing or too old`, since before 8.4.0 curl's
 `--max-filesize` does not bound a body whose length the answer did not give first. Started by a
 shell that is not bash it prints `UNKNOWN: run this with bash` and stops.

@@ -366,4 +366,20 @@ describe.skipIf(skipWithout("bash", "curl"))("the shell Dispatch request functio
       }),
     rowGuard("short", "short", "short")
   );
+
+  test(
+    "prints 000 and returns non-zero, sending nothing, where its --stderr file cannot be opened",
+    () =>
+      withDispatch({}, async (url, seen) => {
+        const run = await send(url, [
+          "--no-credential",
+          "--stderr",
+          "no such directory/curl error",
+        ]);
+        expect(run).toMatchObject({ stdout: "000", argv: [], body: "" });
+        expect(run.code).not.toBe(0);
+        expect(seen).toEqual([]);
+      }),
+    rowGuard("short")
+  );
 });

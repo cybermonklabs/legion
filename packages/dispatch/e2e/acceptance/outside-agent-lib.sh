@@ -190,7 +190,7 @@ forget() {
 # Polls read their fact at a named interval and stop when it holds or at their named bound. Most
 # use `pause` to look for a child's end, a file, a socket or a screen. We do not use a trapped
 # signal to interrupt `wait PID`: bash 3.2 can leave SIGCHLD blocked and sleep for good with no
-# child left, as one of eight stress runs of 60 such waits did at its eleventh (INFRA-3904).
+# child left, as one of eight stress runs of 60 such waits did at its eleventh.
 
 # pause: the time between two looks at a state a wait is for. A tenth of a second is how soon
 # after the fact holds the wait sees it, with no busy loop; it is a pace, not a measurement.

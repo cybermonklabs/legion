@@ -264,6 +264,7 @@ The workflow runs `outside-agent-public.sh` after its own sign-in, with:
 | `OUTSIDE_PI_ENVOY_VERSION` | The `@sjawhar/pi-envoy` release that row P1 installs. |
 | `OUTSIDE_REPOSITORY` | The repository the scratch project's issue names. |
 | `OUTSIDE_PATH_TARGETS` | The target list of row P9. |
+| `OUTSIDE_PATH_REACH` | The path of the deployment repository's TCP reach check, which row P9 runs with `bash`, giving it `OUTSIDE_ORIGIN` (the Dispatch edge origin), `OUTSIDE_PATH_TARGETS` and `OUTSIDE_PATH_ALLOW_HTTP` (the leg's own `OUTSIDE_ALLOW_HTTP`). Its exit 0 reads PASS, 1 FAIL, and any other UNKNOWN. Unset or empty, P9 reads UNKNOWN `OUTSIDE_PATH_REACH is unset`; naming no file, UNKNOWN `OUTSIDE_PATH_REACH names no file: <path>`; naming a file bash cannot read, UNKNOWN with bash's exit status. |
 | `OUTSIDE_AGENT_PUBLIC_TSV` | Where the leg writes its TSV. The workflow uploads it as artifact `outside-agent-public`. |
 | `OUTSIDE_T5_COMMAND` | The workflow's browser for the T5 window: a command line, run in the background with `OUTSIDE_T5_DEADLINE` (Unix seconds) and `OUTSIDE_T5_TSV` (a file). It polls the test person's cookie at most every 5 s until it gets 401, then tries the passkey sign-in, and writes rows `T5-cookie` and `T5-passkey` (`row want got verdict`), each `got` holding `at=<Unix seconds>` of the 401 and of the refused sign-in, before the deadline. |
 | `OUTSIDE_T5_SECONDS` | How long the T5 window stays open, at most (default 1200). |

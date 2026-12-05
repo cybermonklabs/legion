@@ -1,8 +1,9 @@
 /** How `outside-edge-refusals.sh` ends when a HUP, INT or TERM comes: at one verdict
  *  line, never at bash's own exit with nothing printed; FAIL where a refusal line was reached
  *  before it; with every job it started killed and the directory its answers went to removed,
- *  even when a second signal comes during that cleanup. The fixtures, and the stand-in each row
- *  starts, are `outside-edge-refusals-fixtures.ts`'s.
+ *  even when a second signal comes during that cleanup. Also how a list's read ends with no
+ *  signal: at its bound, or at once where the sleep that bounds it fails. The fixtures, and the
+ *  stand-in each row starts, are `outside-edge-refusals-fixtures.ts`'s.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -21,6 +22,7 @@ import {
   probeLine,
   production,
   refusals,
+  refusalTable,
   routed,
   routedTable,
   said,
@@ -78,6 +80,64 @@ describe(`${scriptName}: a signal`, () => {
     },
     // The wrapper, a bounded child under the short bound, which runs the script inside it: the
     // script stops before any probe.
+    rowGuard("short")
+  );
+
+  // A timer that fails is not the bound passing. The script bounds each list's read with the
+  // system's sleep, found on the default path `getconf PATH` prints, which no PATH of a row can
+  // reach; so this row runs a copy of the script, under the file's scratch, whose one line that
+  // finds that sleep finds the first `sleep` on PATH instead, a stand-in that exits 1 at once. The
+  // routed list is a pipe the wrapper holds open with nothing written, so the reader is still
+  // reading when the timer ends and cannot end it first. The run must stop at once, UNKNOWN naming
+  // the list and the timer's status 1, exit 2, with no request sent; a script that read any end of
+  // the timer but the reader's KILL as the bound passing read "could not be read whole within
+  // 60 s" here.
+  test.skipIf(withoutTools)(
+    "a sleep that bounds a list's read and exits 1 at once ends the run at UNKNOWN naming the list and the timer's status, not the bound",
+    async () => {
+      const text = readFileSync(script, "utf8");
+      const lookup = "sleep_bin=$(PATH=$standard_path && command -v sleep)\n";
+      expect(text.split(lookup).length, "the script's one line that finds its sleep").toBe(2);
+      const copy = join(directoryOf("copy"), scriptName);
+      writeFileSync(copy, text.replace(lookup, "sleep_bin=$(command -v sleep)\n"), { mode: 0o755 });
+      const directory = directoryOf("path");
+      const sleep = join(directory, "sleep");
+      writeFileSync(sleep, [`#!${bash}`, "exit 1", ""].join("\n"), { mode: 0o755 });
+      const fifo = join(directoryOf("fifo"), "routed");
+      const edge = await standIn(production);
+      const wrapper = [
+        'mkfifo "$3" || exit 70',
+        // Read-write holds the pipe open with no data without waiting for the reader to open it.
+        'exec 3<>"$3"',
+        '"$1" "$2" 3>&-',
+      ].join("\n");
+      try {
+        const run = await check(
+          "list read timer failed",
+          {
+            OUTSIDE_EDGE_ADDRESS: edge.address,
+            OUTSIDE_EDGE_ROUTED: fifo,
+            OUTSIDE_EDGE_REFUSALS: listFile(refusalTable),
+            OUTSIDE_EDGE_LIST_SECONDS: "60",
+          },
+          {
+            argv: [bash, "-c", wrapper, "failed-list-timer", bash, copy, fifo],
+            bound: "short",
+            path: `${directory}:${process.env.PATH ?? ""}`,
+          }
+        );
+        expect(run.stdout, said(run)).toBe(
+          `UNKNOWN: OUTSIDE_EDGE_ROUTED names ${fifo}, which could not be read: the timer of its read, ${sleep}, ended with status 1, neither at its bound of 60 s nor by the reader's KILL\n`
+        );
+        expect(run.stderr, said(run)).toBe("");
+        expect(run.code, said(run)).toBe(2);
+        expect(await edge.seen()).toEqual([]);
+      } finally {
+        await edge.stop();
+      }
+    },
+    // The wrapper, a bounded child under the short bound, which runs the copy inside it: the copy
+    // stops before any probe.
     rowGuard("short")
   );
 

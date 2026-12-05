@@ -1,12 +1,7 @@
 /** A bound stops a stuck child, measured from its start, so the runner can report which child
  *  failed before the test or job ends. Each bound is at least three times the largest reading of
  *  its kind. A run that stops at an input it refuses, before any edge probe or Codex start,
- *  stays under `short`.
- *
- *  Where a stuck child fails: 60 s for `short`, 30 s for the public T5 diagnostic, 3 minutes for
- *  the Codex leg, 4 minutes for the public leg, and 9 minutes for the edge check. The host-name
- *  row runs the edge check twice, so its guard is 1 110 000 ms; each edge row that runs it once
- *  has 570 000 ms. A hung child fails at its own 540 s bound; the row's guard only fires if the
+ *  stays under `short`. A hung child fails at its own bound; the row's guard only fires if the
  *  row itself stalls outside its children.
  */
 import {

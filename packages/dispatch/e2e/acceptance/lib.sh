@@ -8,7 +8,8 @@
 
 # dispatch_request OUT URL [options]: write the answer's body to OUT, pass through the write-out
 # bytes on stdout, and return curl's status. The default format is %{http_code}; on failure with
-# that format, print 000 if curl printed nothing.
+# that format, print 000 if curl printed nothing, as where it never ran because the --stderr file
+# or the write-out's scratch file could not be opened; then the status is that failure's, never 0.
 # Choose exactly one credential: --bearer-file FILE, --cookie-file FILE with --origin URL, or
 # --no-credential. A header file holds the whole Authorization or Cookie header and is passed
 # by reference, never by value.
@@ -76,16 +77,25 @@ dispatch_request() {
       ;;
   esac
   {
+    local written='' status=0
     if [ -n "$stderr" ]; then
-      exec 3>"$stderr" || return
+      exec 3>"$stderr" || {
+        status=$?
+        [ "$write_out" != '%{http_code}' ] || printf '%s' 000 || :
+        return "$status"
+      }
     fi
 
-    local written='' status=0
     if [ "$write_out" = '%{http_code}' ]; then
       # Capture bytes without stripping trailing newlines or calling curl in a subshell.
-      written=$(mktemp "${TMPDIR:-/tmp}/dispatch-request.XXXXXX") || return
+      written=$(mktemp "${TMPDIR:-/tmp}/dispatch-request.XXXXXX") || {
+        status=$?
+        printf '%s' 000 || :
+        return "$status"
+      }
       if ! exec 4>"$written"; then
         rm -f -- "$written" || :
+        printf '%s' 000 || :
         return 1
       fi
     fi
