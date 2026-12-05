@@ -15,9 +15,11 @@ import {
   Link,
   matchRoutes,
   Navigate,
+  NavigationType,
   Route,
   useLocation,
   useNavigate,
+  useNavigationType,
   useRoutes,
 } from "react-router-dom";
 
@@ -197,6 +199,7 @@ export const DASHBOARD_ROUTES = createRoutesFromElements(
     {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
     <Route
       element={<Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />}
+      handle={{ screen: "inbox" } satisfies ScreenHandle}
       path="/replies"
     />
     <Route element={<AgentsPage />} path="/agents" />
@@ -739,6 +742,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       : `${shellMainInset} pb-32 xl:pb-6`;
   const { pathname } = location;
   const dashboardPage = useRoutes(DASHBOARD_ROUTES);
+  const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
     if (!rumTracking()) return;
     const route = matchRoutes(DASHBOARD_ROUTES, pathname)?.[0]?.route;
@@ -748,9 +752,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       pathname,
       route.path,
       screen,
-      screen === "issue" ? parseIssuePath(pathname)?.key : undefined
+      screen === "issue" ? parseIssuePath(pathname)?.key : undefined,
+      replaced
     );
-  }, [pathname]);
+  }, [pathname, replaced]);
   // The pins were this browser's until INFRA-812 made them the person's. At the first load
   // after the change each id the old key holds is written as a pin, so this runs once per
   // browser and Dispatch ends up holding the union of what each of the person's browsers had

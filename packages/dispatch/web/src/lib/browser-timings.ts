@@ -6,11 +6,6 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 
 import {
-  // biome-ignore lint/style/noRestrictedImports: timing names the live route, not a link to it.
-  AGENT_LIVE_PATH,
-  AGENT_WORKSPACE_PATH,
-} from "../app-route-paths";
-import {
   BrowserDraws,
   boundedDraw,
   DRAW_ATTRIBUTES,
@@ -60,7 +55,8 @@ interface RouteVisit {
   readonly pattern: string;
   readonly issueKey: string | undefined;
   readonly screen: BrowserScreen | undefined;
-  /** The start of this visit's first screen, while its first-screen watcher runs. */
+  /** The start of this visit's first screen, from the start of its first-screen watcher until
+   *  that watcher stops while the address is still this visit's. */
   firstScreenStart: number | undefined;
 }
 
@@ -178,35 +174,37 @@ export function identifyBrowserUser(login: string | undefined, signingOut?: stri
 /** The time a new visit's first screen is measured from, or undefined when nothing times it. */
 function visitStart(
   path: string,
-  pattern: string,
-  previous: RouteVisit | undefined
+  previous: RouteVisit | undefined,
+  replaced: boolean
 ): number | undefined {
   if (firstVisit && initialPath === path) return 0;
-  // The workspace can replace its own address before the app starts its visit. So a press counts
-  // for the workspace even when the address already names the live view.
-  const arrived = location.pathname === path || pattern === AGENT_WORKSPACE_PATH;
+  // A route can replace its own address before the app starts its visit, so the address can
+  // already name the next page. A press made on the page before still opened this navigation.
   if (
     navigationPress !== undefined &&
-    (navigationPress.path === path || (navigationPress.path === previous?.path && arrived))
+    (navigationPress.path === path || navigationPress.path === previous?.path)
   ) {
     return navigationPress.at;
   }
-  // The workspace replaces its address with the live view it opens. That live view draws the
-  // first screen the workspace waits for, so it takes the workspace's start.
-  if (previous?.pattern === AGENT_WORKSPACE_PATH && pattern === AGENT_LIVE_PATH) {
-    return previous.firstScreenStart;
-  }
-  return undefined;
+  // A route that replaces its own address is the same navigation for the person, so the page it
+  // replaces it with takes the start the replaced visit still waits from. A new press wins over
+  // that start (above). Back, Forward and a push with no press hand nothing on: the mark would
+  // count the time the person spent on the page they left. A replace to a page with no screen
+  // hands nothing on either: `startBrowserVisit` keeps no start for a visit with no screen.
+  return replaced ? previous?.firstScreenStart : undefined;
 }
 
+/** `replaced` is true when the router reached this visit by replacing the address (react-router's
+ *  REPLACE: `<Navigate replace>`, `navigate(to, { replace: true })`). */
 export function startBrowserVisit(
   path: string,
   pattern: string,
   screen: BrowserScreen | undefined,
-  issueKey: string | undefined
+  issueKey: string | undefined,
+  replaced = false
 ): void {
   if (!rumTracking() || visit?.path === path) return;
-  const start = visitStart(path, pattern, visit);
+  const start = visitStart(path, visit, replaced);
   firstVisit = false;
   navigationPress = undefined;
   cancelFirstScreen?.();
@@ -233,7 +231,10 @@ export function startBrowserVisit(
       live: screen === "live",
       stopped: () => {
         cancelFirstScreen = undefined;
-        route.firstScreenStart = undefined;
+        // A page that replaces its address from an effect is drawn by React in a later task, and a
+        // frame between the two stops this watcher because the address moved. The visit still
+        // waited for its first screen when it was replaced, so it keeps its start for that page.
+        if (location.pathname === route.path) route.firstScreenStart = undefined;
       },
     }
   );
