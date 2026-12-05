@@ -1228,12 +1228,16 @@ artifact_citation_section() {
 
 # The root's closed list of supertags (the root spec's R21: "This tree
 # creates thirty supertags, and the list is closed"), as a person wrote it there and no code of
-# this build produces it, in the spelling the store keys a supertag node by.
+# this build produces it, in the spelling the store keys a supertag node by. A block type that
+# main's seed adds joins it: R21's closure is that no person and no writer authors a supertag at
+# run time, which a seeded type does not break (dispatch://INFRA-1152/comment/a62ffecd-ef26-4033-ba9e-16e5a8ab4b07).
+# plan_role is one, the typed block of dispatch://INFRA-4380 (migration
+# 20261201075933_graph_supertags_plan_role).
 readonly closed_supertags=(
   issue document "document version" block callout ask requirement plan_task check result
   decision reading criterion lens lens_kind constraint risk comment message person
   session role page interaction delivery_attempt component supertag attribute
-  query "query version"
+  query "query version" plan_role
 )
 
 # read_node_labels: the NODE_LABELS map of the web build the server serves, into $work/labels. It
