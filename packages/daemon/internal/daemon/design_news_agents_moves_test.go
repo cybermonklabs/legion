@@ -25,9 +25,9 @@ import (
 // agent's entry itself, the entry as the engine's writes it (record.Store.BaselineAgentTold), and
 // reads what a start carries as the start's executor reads it (outbox.newsForStart). The plans
 // name their agents apart from their roles (p, q, …), as a plan's rows keep the names it gives, but
-// a record is kept under the name of the claim that runs the step (record.PlaceAgent), which in
-// this release is the step's role's own: each case writes and reads its records by that name,
-// claim.Agent of the step's role.
+// a record is kept under the name of the claim that runs the step (record.PlaceAgents,
+// record.RunningStep.RunsAsAgent), which in this release is the step's role's own: each case writes
+// and reads its records by that name, claim.Agent of the step's role.
 
 // agentStep is one step of a task of a plan these cases seed: the role that works it and its agent.
 type agentStep struct {
@@ -104,8 +104,8 @@ func (r *newsReconcileRig) endTask(task string) {
 
 // enter writes agent's record of issue's holder audience as the entry of its step writes it
 // (record.Store.BaselineAgentTold, the fresh agent's rule): agent is the name the step's agent
-// takes (record.PlaceAgent), its claim runs session, and before ("" where the task ran none) is
-// the name of the agent of the step of its task that ran last before it.
+// takes (record.PlaceAgents' claimAgent), its claim runs session, and before ("" where the task ran
+// none) is the name of the agent of the step of its task that ran last before it.
 func (r *newsReconcileRig) enter(issue string, agent claim.Agent, session string, before claim.Agent) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {

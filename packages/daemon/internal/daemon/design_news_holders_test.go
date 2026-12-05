@@ -72,8 +72,8 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 	implementer := mustClaimToken(t, issue, claim.RoleImplementer)
 	reviewer := mustClaimToken(t, issue, claim.RoleReviewer)
 	member := record.Issue{Key: issue, Project: "LEGION", Running: []record.RunningStep{
-		{Agent: "first", Role: claim.RoleTester},
-		{Agent: "second", Role: claim.RoleReviewer},
+		{RunsAsAgent: "first", Role: claim.RoleTester},
+		{RunsAsAgent: "second", Role: claim.RoleReviewer},
 	}}
 	phases := &phaseReadsByIssue{Store: phaseRowsRecords{rows: []record.PhaseRow{
 		{Issue: issue, Role: claim.RoleTester, Claim: implementer, StepTask: "a", Entry: 2},
@@ -272,7 +272,8 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 		t.Fatalf("reconcile the tree's news: %v", err)
 	}
 	starts := r.newsStarts()
-	want := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleTester, Claim: keyed, Generation: 1, Phase: phase.Testing, News: true}
+	want := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleTester, Claim: keyed, Generation: 1, Phase: phase.Testing, News: true,
+		PlanTask: "t"}
 	if len(starts) != 1 || starts[0].row.Issue != reconcileRoot || !reflect.DeepEqual(starts[0].request, want) {
 		t.Fatalf("the news-only starts = %+v, want one %+v on %s", starts, want, reconcileRoot)
 	}

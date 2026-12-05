@@ -507,7 +507,8 @@ func TestAStartOfALeftIssueRetiresItsUnstartedClaim(t *testing.T) {
 func TestANoAgentResumeLeavesAStepSuspendedClaimSuspended(t *testing.T) {
 	t.Parallel()
 	releaseResume := func(t *testing.T, r *agentStartRig) record.OutboxRow {
-		resume, err := r.runner.releaseResume(r.issue.Key, r.issue.Tree)(mustClaimToken(t, r.issue.Key, claim.RoleImplementer), claim.RoleImplementer, 1, store.DroppedWake{})
+		resume, err := r.runner.releaseResume(r.issue.Key, r.issue.Tree)(mustClaimToken(t, r.issue.Key, claim.RoleImplementer), claim.RoleImplementer,
+			store.IssueRun{Tree: r.issue.Tree, Generation: 1, TreeGeneration: 1}, store.DroppedWake{})
 		if err != nil {
 			t.Fatalf("build the cancelled release's resume: %v", err)
 		}

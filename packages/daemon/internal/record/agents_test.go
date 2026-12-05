@@ -624,18 +624,23 @@ func TestANameTheLastingRecordHoldsForAKeyIsKeptForThatKey(t *testing.T) {
 	}
 }
 
-// PlaceAgent names the agent whose claim runs each step, which the design news record and its
-// holders key by (RunningStep.Agent). Under the plan `implementer reviewer implementer`, step 1
-// runs in the implementer role's own claim and names implementer, and step 3 runs in a second
-// agent's claim and names implementer-2, so their design news is recorded apart, each on its own
-// claim's session. A keyed agent that works a step of another role runs it on that role's own claim
-// until its re-role lands: the tester step of `implementer:a tester:a reviewer`, worked by key a's
-// agent implementer, names tester, its role's own, not implementer. The key owner's step names
-// none. Every place no plan step works — the merge, and the accepting place of a run with no plan
-// rows — names the role of its phase (phase.RoleFor). The control: a PlaceAgent that read the
-// stored name on every step would name the tester step implementer, another role's claim, so its
-// news would be kept with the implementer's, and would give both implementer steps one name.
+// PlaceAgents names the agent whose claim runs each step (its claimAgent), which the design news
+// record and its holders key by (RunningStep.RunsAsAgent). Under the plan `implementer reviewer
+// implementer`, step 1 runs in the implementer role's own claim and names implementer, and step 3
+// runs in a second agent's claim and names implementer-2, so their design news is recorded apart,
+// each on its own claim's session. A keyed agent that works a step of another role runs it on that
+// role's own claim until its re-role lands: the tester step of `implementer:a tester:a reviewer`,
+// worked by key a's agent implementer, names tester, its role's own, not implementer, which stays
+// the plan's name of that step's agent (PlaceAgents' agent, RunningStep.Agent). The key owner's
+// step names none. Every place no plan step works — the merge, and the accepting place of a run
+// with no plan rows — names the role of its phase (phase.RoleFor). The control: a claim name that
+// read the stored name on every step would name the tester step implementer, another role's claim,
+// so its news would be kept with the implementer's, and would give both implementer steps one name.
 func TestPlaceAgentNamesTheClaimThatRunsTheStep(t *testing.T) {
+	claimOf := func(step PlanStep, planned bool, at phase.Phase) claim.Agent {
+		_, claimAgent := PlaceAgents(step, planned, at)
+		return claimAgent
+	}
 	named := NameAgents(nil, nil, nil, []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer"},
 		{Task: "t", Position: 2, Role: "reviewer"},
@@ -643,7 +648,7 @@ func TestPlaceAgentNamesTheClaimThatRunsTheStep(t *testing.T) {
 	})
 	want := []claim.Agent{"implementer", "reviewer", "implementer-2"}
 	for i, step := range named {
-		if got := PlaceAgent(step, true, plan.RunsAs(string(step.Role))); got != want[i] {
+		if got := claimOf(step, true, plan.RunsAs(string(step.Role))); got != want[i] {
 			t.Errorf("step %d (%s) names %q, want %q: the agent whose claim runs it", step.Position, step.Role, got, want[i])
 		}
 	}
@@ -652,25 +657,25 @@ func TestPlaceAgentNamesTheClaimThatRunsTheStep(t *testing.T) {
 		{Task: "t", Position: 2, Role: "tester", AgentKey: "a"},
 		{Task: "t", Position: 3, Role: "reviewer"},
 	})
-	if got := PlaceAgent(keyed[1], true, plan.RunsAs("tester")); got != claim.Agent(claim.RoleTester) {
-		t.Errorf("the tester step of key a (named implementer, of another role) names %q, want tester, its role's own: a keyed agent of another role runs on its role's own claim", got)
+	if agent, claimAgent := PlaceAgents(keyed[1], true, plan.RunsAs("tester")); claimAgent != claim.Agent(claim.RoleTester) || agent != claim.Agent(claim.RoleImplementer) {
+		t.Errorf("the tester step of key a (named implementer, of another role) names the claim %q and the plan's agent %q, want tester, its role's own, and implementer: a keyed agent of another role runs on its role's own claim, and the plan names it as its key's agent", claimAgent, agent)
 	}
-	if got := PlaceAgent(PlanStep{Task: "t", Position: 1, Role: "architect", AgentKey: "owner"}, true, phase.Accepting); got != "" {
+	if got := claimOf(PlanStep{Task: "t", Position: 1, Role: "architect", AgentKey: "owner"}, true, phase.Accepting); got != "" {
 		t.Errorf("the key owner's step names %q, want none", got)
 	}
 	// A planned step stored with no name, as a release before the agent column wrote and as a default
 	// step a key held the name of is stored, runs on its role's own claim, named for its role: its
 	// worker's design news is kept on the record of its role, never on the issue's own.
-	if got := PlaceAgent(PlanStep{Task: "t", Position: 1, Role: "implementer"}, true, plan.RunsAs("implementer")); got != claim.Agent(claim.RoleImplementer) {
+	if got := claimOf(PlanStep{Task: "t", Position: 1, Role: "implementer"}, true, plan.RunsAs("implementer")); got != claim.Agent(claim.RoleImplementer) {
 		t.Errorf("a planned step stored with no name names %q, want implementer, its role's own", got)
 	}
 	// Every place no plan step works names the role of its phase (phase.RoleFor), as that role's own
 	// claim token names it: the merge names the merger, and the accepting place of a run with no plan
 	// rows names the issue's own architect.
-	if got := PlaceAgent(PlanStep{}, false, phase.Merging); got != claim.Agent(claim.RoleMerger) {
+	if got := claimOf(PlanStep{}, false, phase.Merging); got != claim.Agent(claim.RoleMerger) {
 		t.Errorf("the merge of a run names %q, want the merger, the role of merging", got)
 	}
-	if got := PlaceAgent(PlanStep{}, false, phase.Accepting); got != claim.Agent(claim.RoleArchitect) {
+	if got := claimOf(PlanStep{}, false, phase.Accepting); got != claim.Agent(claim.RoleArchitect) {
 		t.Errorf("the accepting place of a run with no plan rows names %q, want the architect", got)
 	}
 }

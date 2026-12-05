@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -705,6 +706,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
+		plan.startAtRefused = workflow.startAtRefused
+		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		// The run's boot event, and from it on the state event of every write the run makes. The
 		// boot row is queued in a transaction of its own, which commits before either switch below
@@ -1535,6 +1538,15 @@ type plan struct {
 	// workflow, where neither is reported to anyone.
 	sessionLost       func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault func(c supervise.Claim, detail string)
+	// startAtRefused tells the owning architect that the shim refused to start a next change's
+	// working copy at its branch, and answers whether that notice is durable; nil without a
+	// workflow, where nobody is told.
+	startAtRefused func(ctx context.Context, c supervise.Claim, d supervise.Delivery, reason string) error
+	// branchStarted and markBranchStarted read and raise the issue's mark that its generation's
+	// start of the working copy at its branch ran, around a next change's task's send; nil without
+	// a workflow, where every start a task owes is made.
+	branchStarted     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
 	// roles its own doc comment names; nil without a workflow, where nobody is told.
 	providerErrorRunReached func(c supervise.Claim, reason string)
@@ -2116,6 +2128,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
+		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
 		Log:                     log,
 	}
 	if block := cfg.Runtime.Tmux; block != nil {
@@ -2141,7 +2154,7 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 		return err
 	}
 	for _, clone := range clones {
-		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), clone.Clone)
+		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), clone.Clone)
 		if err != nil {
 			return fmt.Errorf("set the shared clone %s's git credential helper: %w", clone.Clone, err)
 		}
@@ -2592,6 +2605,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		TaskConfirmed:             p.taskConfirmed,
 		SessionLost:               p.sessionLost,
 		SessionStoreFault:         p.sessionStoreFault,
+		StartAtRefused:            p.startAtRefused,
+		BranchStarted:             p.branchStarted,
+		MarkBranchStarted:         p.markBranchStarted,
 		ProviderErrorRunReached:   p.providerErrorRunReached,
 		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"], log),
 		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]),
@@ -3592,7 +3608,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var tokens appauth.Source
 	var grants *credential.Grants
 	var claimReady func(supervise.Claim)
-	var handoffCompleted func(string)
+	var handoffCompleted func(issue, task string)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
 	var prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
 	var unread func(string) bool
@@ -3995,6 +4011,14 @@ type projectRecords struct {
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
+}
+
+// ProjectRecords is the record read through project's scope (projectRecords), with no lane to wake
+// and no refresher: an issue of another project reads as no issue. A reader outside the daemon that
+// must judge as the daemon does reads through it: the census's base judge (CensusRead.Engine), so a
+// branch of another project's issue is no issue's branch there either.
+func ProjectRecords(project string) record.Store {
+	return projectRecords{Store: record.NewStore(), project: project}
 }
 
 func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {

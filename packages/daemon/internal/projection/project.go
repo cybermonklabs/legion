@@ -163,9 +163,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		return api.State{}, err
 	}
 	// The starts that wait because their issue's pod was built without the slot their claim runs in
-	// or the role of their step, by issue, each by its role and the claim it acts on
-	// (record.WaitingStart, record.SuperviseRequest.ClaimOf): a start waiting on its backoff, one for each role and
-	// claim.
+	// or the role of their step, or, for a start on a task's own branch, by a daemon whose shim
+	// cannot adopt that branch, by issue, each by its role and the claim it acts on
+	// (record.WaitingStart, record.SuperviseRequest.ClaimOf): a start waiting on its backoff, one for
+	// each role and claim.
 	waitingForPod, err := in.Store.StartsWaitingForPodSince(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
@@ -293,9 +294,13 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Priority: &priority,
 			Workers:  map[claim.Role]api.PhaseView{},
 		}
-		// Each waiting start by its role and the claim it acts on (record.SuperviseRequest.ClaimOf, api.StartWaitView).
+		// Each waiting start by its role and the claim it acts on (record.SuperviseRequest.ClaimOf,
+		// api.StartWaitView), once for each role and claim: the starts of one claim on two task
+		// branches (record.WaitingStart.Branch) are one entry here.
 		for _, start := range waitingForPod[issue.Key] {
-			view.StartWaitsForPod = append(view.StartWaitsForPod, api.StartWaitView{Role: start.Role, Token: start.Token})
+			if entry := (api.StartWaitView{Role: start.Role, Token: start.Token}); !slices.Contains(view.StartWaitsForPod, entry) {
+				view.StartWaitsForPod = append(view.StartWaitsForPod, entry)
+			}
 		}
 		// The priority Dispatch resolves the issue to, absent where Dispatch sent none
 		// (api.Issue.ResolvedPriority), and the issue it resolves it from, empty where it is the

@@ -104,7 +104,11 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				Steps: config.DesignGateOff.Steps()}, quietLogger())
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				fctx := engine.OpenFact(ctx)
-				if err := engine.SendOwedEntry(fctx, tx, issue, claim.RoleImplementer, row); err != nil {
+				scope, err := engine.PromotedScope(fctx, tx, issue, claim.RoleImplementer)
+				if err != nil {
+					return err
+				}
+				if err := engine.SendOwedEntry(fctx, tx, scope, claim.RoleImplementer, row); err != nil {
 					return err
 				}
 				return engine.SettleFact(fctx, tx)

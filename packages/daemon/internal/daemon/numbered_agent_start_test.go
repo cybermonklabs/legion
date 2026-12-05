@@ -201,7 +201,11 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		fctx := r.engine.OpenFact(ctx)
 		issue := *readIssue(t, r.pool, crossRoleIssue)
-		if _, err := r.engine.StartPromotedWorker(fctx, tx, issue, claim.RoleTester, false); err != nil {
+		scope, err := r.engine.PromotedScope(fctx, tx, issue, claim.RoleTester)
+		if err != nil {
+			return err
+		}
+		if _, err := r.engine.StartPromotedWorker(fctx, tx, scope, claim.RoleTester, false); err != nil {
 			return err
 		}
 		return r.engine.SettleFact(fctx, tx)
@@ -280,14 +284,18 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 const ownStepIssue = "LEGION-2613"
 
 // A numbered agent of a role is refused the completion and the move back of a step the role's own
-// claim works. The entry named the row's claim none
-// (TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft), so record.WorkerClaim reads the role's
-// own token off the row's "", and the step-worker fence refuses any other claim of the role its
-// completion (intake.StepWorkerFence, HANDOFF_NOT_THE_STEPS_WORKER) and its move back
-// (Engine.backward, BACKWARD_REFUSED). The plan carries a planner, so implementing moves back to
-// planning and the move reaches that fence rather than the phase guard: the role's own claim's
-// move back is taken, the control that the refusal is the fence's. Control of the fences: the raw
-// read of row.Claim ("") reads no worker and lets a numbered claim through.
+// claim works. Its completion is of no task of the plan: the task of a completion is the one whose
+// running step its claim works (Engine.completionScope, record.Issue.StepOfClaimAgent, which
+// compares the name of each step's claim), else the step of a phases row that names its
+// claim, and implementer-2 works no running step (the implementer's step's agent is implementer)
+// and no row names its claim. So it is refused HANDOFF_NOT_CURRENT_PHASE (intake.NoStepOfPlan):
+// the completion's task is judged before the step-worker fence is reached. The entry named the
+// row's claim none (TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft), so record.WorkerClaim
+// reads the role's own token off the row's "", and the step-worker fence refuses any other claim of
+// the role its move back (Engine.backward, BACKWARD_REFUSED). The plan carries a planner, so
+// implementing moves back to planning and the move reaches that fence rather than the phase guard:
+// the role's own claim's move back is taken, the control that the refusal is the fence's. Control
+// of the fence: the raw read of row.Claim ("") reads no worker and lets a numbered claim through.
 func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.T) {
 	t.Parallel()
 	r := newAdoptionRig(t)
@@ -328,9 +336,11 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 	}
 	r.openTree(ownStepIssue)
 
+	// implementer-2's agent runs no step of the plan, so its completion is refused as of no task
+	// (HANDOFF_NOT_CURRENT_PHASE) before the step-worker fence judges its claim.
 	if refusal := r.completion(intake.HandoffComplete{Issue: ownStepIssue, Role: claim.RoleImplementer, Claim: numbered,
-		Generation: 1, Summary: "implemented", Commit: "c2", HandoffRecord: "impl-2"}); refusal == nil || refusal.Code != "HANDOFF_NOT_THE_STEPS_WORKER" {
-		t.Fatalf("implementer-2's completion of the implementer's step = %+v, want HANDOFF_NOT_THE_STEPS_WORKER", refusal)
+		Generation: 1, Summary: "implemented", Commit: "c2", HandoffRecord: "impl-2"}); refusal == nil || refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+		t.Fatalf("implementer-2's completion of the implementer's step = %+v, want HANDOFF_NOT_CURRENT_PHASE: its agent runs no step of the plan", refusal)
 	}
 	if refusal := r.moveBack(intake.BackwardMove{Issue: ownStepIssue, Requester: claim.RoleImplementer, By: numbered,
 		To: phase.Planning, Reason: "the plan missed a case"}); refusal == nil || refusal.Code != "BACKWARD_REFUSED" {

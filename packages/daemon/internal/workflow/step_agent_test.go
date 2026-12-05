@@ -44,7 +44,7 @@ func TestStepOfWalkNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the steps %q: %v", tc.words, err)
 			}
-			rows := record.NameAgents(nil, nil, nil, planSteps("LEGION-208", 1, "a", steps))
+			rows := record.NameAgents(nil, nil, nil, planSteps(plan.Deployment{Roles: plan.BuiltinRoles()}, "LEGION-208", 1, "a", steps))
 			w := Walk{Stored: true, Task: "a", Steps: rows}
 			for i, want := range tc.at {
 				if got := agentAt(w, stepPlace(i+1)); got != want {
@@ -84,13 +84,13 @@ func TestATransitionStartNamesItsStepsAgent(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "tester")
 
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	assertStartAgent(t, pool, root.Key, claim.RoleImplementer, "step:1:a")
 
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertStartAgent(t, pool, root.Key, claim.RoleReviewer, "step:2:a")
 
-	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	assertStartAgent(t, pool, root.Key, claim.RoleTester, "step:3:a")
 }
 
@@ -129,7 +129,11 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		row := record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Entry: 4,
 			EntryTask: "Continue root. Issue: " + issue.Key + ". Phase: implementing."}
 		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.SendOwedEntry(ctx, tx, issue, claim.RoleImplementer, row)
+			s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
+			if err != nil {
+				return err
+			}
+			return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, row)
 		})
 		assertStartAgent(t, pool, issue.Key, claim.RoleImplementer, "step:1:a")
 	})

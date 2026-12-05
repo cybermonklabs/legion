@@ -137,8 +137,8 @@ func stepStopReachesSecondClaim(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	second := walkSecondAgent(t, root.Key, claim.RoleTester)
 	if _, err := pool.Exec(ctx, `update phases set claim = $1 where issue = $2 and role = 'tester'`, string(second), root.Key); err != nil {
 		t.Fatalf("name the tester's step for the numbered agent: %v", err)
@@ -163,6 +163,8 @@ func lookLifeSecondAgent(t *testing.T) (checkRig, claim.Token) {
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: want,
 		StepTask: "test", StepPlace: 2, Entry: 2, EntryTask: "Test the change."})
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+	// A merged child waits in verifying; a person's close opens its check, as childCheckRig does.
+	rig.apply("child-closed", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
 	return rig, want
 }
 
@@ -224,6 +226,8 @@ func TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep(t *testing.T) {
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "",
 		StepTask: "test", StepPlace: 2, Entry: 2, EntryTask: "Test the change."})
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+	// A merged child waits in verifying; a person's close opens its check, as childCheckRig does.
+	rig.apply("child-closed", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
 	if rowNamesClaim(t, rig.pool, "LEGION-209", "issue_close", own) {
 		t.Fatalf("the merge's close reaches the role's own claim %s before the pass; it must spare the claim the look runs on", own)
 	}

@@ -59,10 +59,8 @@ export const NEVER_DECIDE_KINDS = [
   "outside-account",
 ] as const;
 
-/** The named kinds of request the agent never decides. */
 export type NeverDecideKind = (typeof NEVER_DECIDE_KINDS)[number];
 
-/** The model the rule is put to where no caller names another. */
 export const DEFAULT_NEVER_DECIDE_MODEL = "anthropic/claude-opus-5-5";
 
 /**
@@ -83,11 +81,9 @@ const WAITING_AT: Readonly<Record<string, string>> = {
   icebox: "in icebox",
 };
 
-/** What the answer's first line may name: the seven kinds, and the word for none of them. */
 const NONE = "none";
 const LABELS: readonly string[] = [...NEVER_DECIDE_KINDS, NONE];
 
-/** What the call is told beside the prose: the shape its answer must take to be readable. */
 const ANSWER_SHAPE = [
   "## How to answer",
   "",
@@ -128,28 +124,21 @@ export interface IssueFacts {
   primaryArtifactId: string | null;
 }
 
-/** One case, or one document, put to the rule. */
 export interface NeverDecideInput {
-  /** The evidence text as `renderCase` renders it. */
   text: string;
   /** The case being judged, where there is one: its documents say which artifact is asked about. */
   row?: CaseRow | null;
-  /** The issue's own facts, which only the waiting-root kind reads. */
   issue?: IssueFacts | null;
-  /** The id of the document being judged, which the cache key takes. */
   documentId?: string | null;
   /** The version of that document, since a later version is a different reading. */
   documentVersion?: number | null;
 }
 
-/** Where one answer came from: the issue's facts, a call, or an answer a call made before. */
 export type NeverDecideSource = "issue-facts" | "model" | "cache";
 
-/** What the rule says about one case: whether it is held, under which kind, and why. */
 export interface NeverDecideAnswer {
   held: boolean;
   kind: NeverDecideKind | null;
-  /** Why, in the model's own words, or in the issue's facts for the kind that takes no call. */
   reason: string;
   /** The model's whole answer, kept so a disagreement is read later rather than asked again. */
   answer: string | null;
@@ -170,9 +159,7 @@ export interface NeverDecideAnswer {
 /** How the rule asks a model, which a test hands in so that it makes no call. */
 export type AskModel = (ask: ClaudeAsk) => Promise<ModelAnswer>;
 
-/** What a caller may change about how the rule is applied. */
 export interface NeverDecideOptions {
-  /** The model the question is put to. */
   model?: string;
   /** Where answers are kept between runs, and null or absent to keep none. */
   cacheDirectory?: string | null;
@@ -182,10 +169,8 @@ export interface NeverDecideOptions {
   definition?: string;
 }
 
-/** The prose of the rule, read once per process. */
 let definitionRead: Promise<string> | null = null;
 
-/** The prose that is the rule, as the shipped skill carries it. */
 export function neverDecideDefinition(): Promise<string> {
   definitionRead ??= readFile(DEFINITION_FILE, "utf8");
   return definitionRead;
@@ -262,7 +247,6 @@ function factsOf(input: NeverDecideInput): string[] {
   return lines;
 }
 
-/** One case as the call is given it: what is known about the issue, then the document itself. */
 function userOf(input: NeverDecideInput): string {
   const facts = factsOf(input);
   const head = facts.length === 0 ? [] : ["What is known about the issue:", "", ...facts, ""];
@@ -294,7 +278,6 @@ function cacheKey(definition: string, model: string, input: NeverDecideInput): s
   return createHash("sha256").update(parts.join("\u0000"), "utf8").digest("hex");
 }
 
-/** What is kept of one answer, which is the whole of it and not only its verdict. */
 interface CacheEntry {
   model: string;
   documentId: string | null;
@@ -305,7 +288,6 @@ interface CacheEntry {
   reason: string;
   /** The model's answer as it came back, so a disagreement is read rather than asked again. */
   answer: string;
-  /** The model the answer says served it, which `readCache` holds to `model`. */
   servedModel: string;
 }
 
@@ -355,7 +337,6 @@ async function writeCache(directory: string, key: string, entry: CacheEntry): Pr
   await writeFile(join(directory, `${key}.json`), `${JSON.stringify(entry, null, 2)}\n`, "utf8");
 }
 
-/** What the rule read out of one call: the kind it named, its reason, or why neither could be. */
 interface Read {
   held: boolean;
   kind: NeverDecideKind | null;
@@ -375,11 +356,6 @@ function faulted(detail: string, answer: string): Read {
   };
 }
 
-/**
- * One call's answer read as the rule: the first line names the kind, which `askClaude` matched
- * against the labels, and the lines after it are the reason. An answer naming no kind, naming
- * two, or giving no reason is a fault and not a decide.
- */
 function readNeverDecideAnswer(answer: ModelAnswer): Read {
   const text = answer.text ?? answer.faultDetail ?? "";
   if (answer.fault !== null) return faulted(`${answer.fault}: ${text}`.trim(), text);
@@ -402,13 +378,8 @@ function readNeverDecideAnswer(answer: ModelAnswer): Read {
   return { held: true, kind, reason, answer: text, fault: null };
 }
 
-/** The gateway, which is what the rule asks where the caller hands in no asking function. */
 const askTheGateway: AskModel = (ask) => askClaude(ask);
 
-/**
- * What the rule says about one case or one document: the issue's facts first, for the one kind
- * they settle, and then one call putting the prose and this document to the model.
- */
 export async function neverDecide(
   input: NeverDecideInput,
   options: NeverDecideOptions = {}
@@ -455,8 +426,6 @@ export async function neverDecide(
     prompt: { system: `${definition}\n\n${ANSWER_SHAPE}\n`, user: userOf(input), labels: LABELS },
     bounds: BOUNDS,
   });
-  // An answer another model gave, or one naming none, is a fault and never a decide, so it is
-  // neither returned as the rule's answer nor kept, whatever asking function gave it.
   const wrongModel =
     answer.fault === null ? servedModelFault(model, answer.servedModel ?? null, true) : null;
   const read =

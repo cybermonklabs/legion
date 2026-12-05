@@ -1178,7 +1178,7 @@ func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []re
 	for _, issue := range candidates {
 		for _, worker := range a.phaseWorkersOf(project, issue, byKey, facts, entries) {
 			workers = append(workers, worker)
-			keys = append(keys, record.RoleRunKey{Token: worker.token, Issue: issue.Key, Role: worker.role, Generation: issue.Generation})
+			keys = append(keys, record.RunKey(worker.token, issue, worker.role))
 		}
 	}
 	if len(keys) == 0 {
@@ -1984,7 +1984,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		// A new generation starts at admitted with nothing held: the start a parent held in
 		// awaiting_children goes with the generation that held it (record.Issue.ChildrenWait),
 		// as the hold and the wait on a person go. Its first phase waits on its open children
-		// under the children-first rule, as any re-admitted root's does.
+		// under the children-first rule, as any re-admitted root's does. A task held with the issue
+		// at the generation it leaves runs again where it stands (workflow's ReleaseHeldTasks).
+		if err := a.engine.ReleaseHeldTasks(ctx, tx, stored); err != nil {
+			return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
+		}
 		stored.Phase, stored.Hold, stored.Awaiting, stored.ChildrenWait = phase.Admitted, nil, nil, nil
 		// Another tree's work arriving without its run: the run it had was that tree's.
 		if !claim.IsTreeRoot(stored.Key, oldTree) {
@@ -1996,7 +2000,16 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			return fmt.Errorf("read whether re-admitted %s ran as a tree of its own: %w", stored.Key, err)
 		}
 	}
+	// Every re-admission opens a new run of the tree the issue roots from here on: a root's own
+	// comes back through ClearTreeGeneration below, and a member that leaves its tree starts its
+	// own tree's run at its new generation (record.Postgres.PutIssue). The copy says so too. A next
+	// change the issue was on is of the generation this leaves, and so is the merger's completion
+	// that change waited for, so both go with it: NextChange names a generation no merge of the new
+	// one can end, and MergerCompletionOwed, which carries no generation, would let the merger
+	// report in verifying for a merge that is not this generation's.
 	stored.Generation++
+	stored.TreeGeneration = stored.Generation
+	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
 	stored.Rank = o.Rank
 	stored.Priority = o.Priority
@@ -3448,13 +3461,15 @@ func (a *Admission) catchingUpFor(key string) bool {
 // issue waits, and the state names what for — and a re-admission, which opens a new generation,
 // tells it anew, because that run's architect has not heard it.
 //
-// The run is the tree root's generation, not the waiting issue's own: re-admission raises the
-// root's and leaves every member's where it stands (workflow's linger), so a sub-parent that
-// waited for its unreleased children before the park would be marked told for ever and the new
-// run's architect would never hear of that wait. The mark is keyed on the tree as well, because
-// a generation names a run only within one tree: a sub-parent handed over as a root of its own
-// numbers its run from its own record (readmit), which can be the number the tree it left was
-// at. The mark's own table says so (20261104004500_children_first_notices).
+// The run is the tree's (the root's record.Issue.TreeRun), not the waiting issue's own:
+// re-admission raises it and leaves every member's generation where it stands (workflow's
+// linger), so a sub-parent that waited for its unreleased children before the park would be
+// marked told for ever and the new run's architect would never hear of that wait. A root's next
+// change raises the root's own generation and not the tree's run, so it ends no run of the tree's
+// architect and tells it nothing again. The mark is keyed on the tree as well, because a
+// generation names a run only within one tree: a sub-parent handed over as a root of its own
+// starts its tree's run at its own generation (readmit), which can be the number the tree it left
+// was at. The mark's own table says so (20261104004500_children_first_notices).
 //
 // The parents are told in key order so that one pass's rows read the same whatever order the
 // judgement's map iterated in.
@@ -3472,7 +3487,7 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 		if !recorded {
 			continue
 		}
-		told, err := a.store.TellChildrenFirst(ctx, tx, key, parent.Tree, byKey[parent.Tree].Generation, now)
+		told, err := a.store.TellChildrenFirst(ctx, tx, key, parent.Tree, byKey[parent.Tree].TreeRun(), now)
 		if err != nil {
 			return err
 		}
@@ -3538,6 +3553,13 @@ func (a *Admission) waitsForChildren(waits map[string]record.ChildWait, issue re
 // off is a pause the label ends.
 func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, waits map[string]record.ChildWait) bool {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || issue.AwaitingPerson() {
+		return false
+	}
+	// An issue whose close waits in verifying, and one whose next change runs, wait by design:
+	// the daemon itself started that wait and that change, and only its own checks or a person
+	// close it (D16, row 9). A release would take it out of the workflow, where nothing closes it
+	// at all.
+	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return false
 	}
 	switch issue.Status {
@@ -4011,6 +4033,9 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// looking the owner up again by role, gives a numbered agent that works the step its own
 		// one start where two claims of one issue hold the role (record.WorkerClaim).
 		owner bool
+		// scope is an owner's: the scope of the task of its step (workflow's PromotedScope), which
+		// its StartPromotedWorker starts on; the zero scope for every other claim.
+		scope workflow.TaskScope
 	}
 	type midPhaseMember struct {
 		issue record.Issue
@@ -4059,11 +4084,13 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// that have run. The owners are the roles of the member's steps that take work, read with
 		// the member (workflow.PromotedOwners).
 		owners := workflow.PromotedOwners(member)
-		// Nor is a phase its own terminating fact has already met (workflow.PhaseFinished): a
-		// merged root stands in merging for as long as the rest of its tree runs, and giving its
-		// merger that phase's task again at every promotion would hand it work the merge has
-		// already done. It is read here, where the owners are decided, rather than beside the start
-		// below, so the member's other roles come back as they do for any phase with no owner.
+		// Nor is a phase its own terminating fact has already met (workflow.PhaseFinished): a root
+		// whose pull request merged into another issue's branch stands in merging, since that merge
+		// moves nothing (record.PullRequest.MergedIntoIssueBase), until a person closes it, and
+		// giving its merger that phase's task again at every promotion would hand it work the merge
+		// has already done. It is read here, where the
+		// owners are decided, rather than beside the start below, so the member's other roles come
+		// back as they do for any phase with no owner.
 		if len(owners) > 0 {
 			finished, err := workflow.PhaseFinished(ctx, a.store, tx, member)
 			if err != nil {
@@ -4074,12 +4101,13 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			}
 		}
 		standing := midPhaseMember{issue: member, carriedSlot: carried}
-		// Each phase owner's claim is the one record.WorkerClaim gives the step it stands in, read
-		// off the member's phases rows: the claim the promotion's start names
-		// (workflow.Engine.StartPromotedWorker), which may hold no claims row of its own yet, so it
-		// is taken here rather than only from IssueClaims below. Its token's refusal stays the
-		// fact's: the phase's own role is the member's work rather than a session brought
-		// back.
+		// Each phase owner starts on the scope of the task of its step (workflow's PromotedScope),
+		// whose copy stands in that task's phase, and its claim is the one that task's row names
+		// (workflow.ScopeWorker, read off the member's phases rows), so a role that stands at a step
+		// of each of two tasks starts each on its own step's claim: the claim the promotion's start
+		// names (workflow.Engine.StartPromotedWorker), which may hold no claims row of its own yet,
+		// so it is taken here rather than only from IssueClaims below. Its token's refusal stays the
+		// fact's: the phase's own role is the member's work rather than a session brought back.
 		ownerClaims := map[claim.Token]bool{}
 		if len(owners) > 0 {
 			rows, err := a.store.Phases(ctx, tx, member.Key)
@@ -4087,13 +4115,17 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				return err
 			}
 			for _, owner := range owners {
-				token, err := record.WorkerClaim(project, member.Key, owner, rows)
+				scope, err := a.engine.PromotedScope(ctx, tx, member, owner)
+				if err != nil {
+					return err
+				}
+				token, err := workflow.ScopeWorker(scope, owner, rows)
 				if err != nil {
 					return err
 				}
 				ownerClaims[token] = true
-				standing.roles = append(standing.roles, roleToken{role: owner, token: token, owner: true})
-				keys = append(keys, record.RoleRunKey{Token: token, Issue: member.Key, Role: owner, Generation: member.Generation})
+				standing.roles = append(standing.roles, roleToken{role: owner, token: token, owner: true, scope: scope})
+				keys = append(keys, record.RunKey(token, member, owner))
 			}
 		}
 		// Every other stored claim of the member comes back with the tree, named by its token with
@@ -4111,7 +4143,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				continue
 			}
 			standing.roles = append(standing.roles, roleToken{role: c.Role, token: c.Token})
-			keys = append(keys, record.RoleRunKey{Token: c.Token, Issue: member.Key, Role: c.Role, Generation: member.Generation})
+			keys = append(keys, record.RunKey(c.Token, member, c.Role))
 		}
 		rank := func(r claim.Role) int {
 			if i := slices.Index(claim.Roles, r); i >= 0 {
@@ -4162,11 +4194,11 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		var held, started bool
 		var err error
 		for _, other := range standing.roles {
-			if !other.owner || held || !workflow.StartFor(runs[other.token], root, member.Generation, member.Phase) {
+			if !other.owner || held || !workflow.StartFor(runs[other.token], root, member.GenerationOf("start", other.role), member.Phase) {
 				continue
 			}
 			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, member, other.role, standing.carriedSlot); err != nil {
+			if held, err = a.engine.StartPromotedWorker(ctx, tx, other.scope, other.role, standing.carriedSlot); err != nil {
 				return err
 			}
 		}
@@ -4193,7 +4225,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				return err
 			}
 			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
-				Generation: member.Generation, Phase: member.Phase}, now); err != nil {
+				Generation: member.GenerationOf("start", other.role), Phase: member.Phase}, now); err != nil {
 				return err
 			}
 		}
@@ -4520,7 +4552,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	var keys []record.RoleRunKey
 	hold := func(held phaseWorker, admittedAt time.Time) {
 		read.holders = append(read.holders, slotHolder{phaseWorker: held, admittedAt: admittedAt})
-		keys = append(keys, record.RoleRunKey{Token: held.token, Issue: held.issue.Key, Role: held.role, Generation: held.issue.Generation})
+		keys = append(keys, record.RunKey(held.token, held.issue, held.role))
 	}
 	for _, c := range candidates {
 		if !c.architectOnly {
@@ -4569,7 +4601,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if send != raiseArchitectEntry && !workflow.OwedEntry(run, held.root, entry.Entry) {
 			continue
 		}
-		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.Generation, held.issue.Phase, c.State) {
+		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), held.issue.Phase, c.State) {
 			continue
 		}
 		// A claim whose pod the idle rule released has no skip of its own, and the entry rule
@@ -4795,7 +4827,13 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			startedArchitect(role.Issue.Key)
 			store.OnCommit(ctx, behind)
 		case sendPhaseEntry:
-			if err := a.engine.SendOwedEntry(ctx, tx, role.Issue, role.Role, role.Row); err != nil {
+			// The worker is sent its entry's work on the scope of its role's step's task
+			// (workflow's PromotedScope), as the promotion's start is.
+			scope, err := a.engine.PromotedScope(ctx, tx, role.Issue, role.Role)
+			if err != nil {
+				return err
+			}
+			if err := a.engine.SendOwedEntry(ctx, tx, scope, role.Role, role.Row); err != nil {
 				return fmt.Errorf("start the worker of slotted issue %s again: %w", role.Issue.Key, err)
 			}
 			store.OnCommit(ctx, behind)

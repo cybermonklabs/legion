@@ -39,11 +39,11 @@ func holderRecords(t *testing.T, pool *pgxpool.Pool, tree, issue string) map[cla
 // The architect of an accepting step holds the issue in the holder form, so the move into
 // accepting writes the record of that step's agent by the fresh agent's rule (startNamedStep,
 // Engine.baselineTold), under the name agentOf gives the agent of the accepting step's place: the
-// name the issue's running step there carries (record.RunningStep.Agent) and the one the gate's
-// opening settles for it (acceptingStepAgent). On an issue with no plan rows that is the
-// architect's own name, the role phase.RoleFor answers at accepting, and its record is written from
-// the issue's own record at version 3, since no step of the task ran before it under an agent with
-// a record of its own. agentOf is never asked at admitted, where no step stands
+// name of the claim the issue's running step there carries (record.RunningStep.RunsAsAgent) and the
+// one the gate's opening settles for it (acceptingStepAgent). On an issue with no plan rows that is
+// the architect's own name, the role phase.RoleFor answers at accepting, and its record is written
+// from the issue's own record at version 3, since no step of the task ran before it under an agent
+// with a record of its own. agentOf is never asked at admitted, where no step stands
 // (TestAnIssueAtAdmittedRunsNoStep). A record written under the accepting step's own role,
 // acceptance, would leave the architect's step reading the issue's own record, which every agent
 // with no record of its own reads and credits too.
@@ -73,7 +73,7 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 		return err
 	})
 	architect := claim.Agent(claim.RoleArchitect)
-	if agent := acceptingStepAgent(*issue); agent != architect || len(issue.Running) != 1 || issue.Running[0].Agent != architect {
+	if agent := acceptingStepAgent(*issue); agent != architect || len(issue.Running) != 1 || issue.Running[0].RunsAsAgent != architect {
 		t.Fatalf("%s's accepting step names the agent %q and its running steps are %+v, want the architect's step of agent %q",
 			key, agent, issue.Running, architect)
 	}
@@ -86,16 +86,16 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 // Each open step settles the opening of its own agent. LEGION-208, the root of its tree, runs task
 // a at the implementer's step 1 and task b at the reviewer's step 2 (twoRunningTasks), whose plan
 // names their agents implementer-a and reviewer-b. Each step runs on its role's own claim, so its
-// agent's record is that claim's name (record.PlaceAgent): implementer for a, reviewer for b. The
-// issue's own record took version 2 of the spec, each agent's entry wrote its own record from it,
-// and the reviewer's record has since taken version 3, which the gate stands approved at. The
-// gate's opening of version 3 reaches each open step's agent on that agent's own record
-// (tellGateMoved): the implementer, owed 2 to 3, is told the opening by the task that carries that
-// news, so its record owes the opening and it is sent no role message; the reviewer, owed nothing,
-// is sent the opened message, and its record owes none. Each record takes the next opening number
-// of its own and keeps its own versions. With one record for the issue, both settlements land on
-// one row the two agents read alike, and the implementer's record could not owe the opening while
-// the reviewer's owes none.
+// agent's record is that claim's name (record.PlaceAgents, record.RunningStep.RunsAsAgent):
+// implementer for a, reviewer for b. The issue's own record took version 2 of the spec, each
+// agent's entry wrote its own record from it, and the reviewer's record has since taken version 3,
+// which the gate stands approved at. The gate's opening of version 3 reaches each open step's
+// agent on that agent's own record (tellGateMoved): the implementer, owed 2 to 3, is told the
+// opening by the task that carries that news, so its record owes the opening and it is sent no
+// role message; the reviewer, owed nothing, is sent the opened message, and its record owes none.
+// Each record takes the next opening number of its own and keeps its own versions. With one record
+// for the issue, both settlements land on one row the two agents read alike, and the implementer's
+// record could not owe the opening while the reviewer's owes none.
 func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	const implementer, reviewer = claim.Agent(claim.RoleImplementer), claim.Agent(claim.RoleReviewer)
@@ -196,8 +196,8 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 		t.Fatalf("premise: the agents of the plan are named %q, want key a named implementer at steps 1 and 2", got)
 	}
 
-	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 
 	records := holderRecords(t, pool, key, key)

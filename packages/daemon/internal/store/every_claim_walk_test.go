@@ -87,15 +87,15 @@ func markReleaseTokens(t *testing.T, st *Store, first, boundary, last int64, tok
 }
 
 // keyedResumeRow builds the resume row a cancel queues for one claim, as the daemon's own builder
-// does: a `start` of the claim's role at the generation the cancel read, naming the claim where it
-// is not its role's own token (record.SuperviseClaimNamed), which the executor reads back
-// (record.SuperviseRequest.ClaimOf).
-func keyedResumeRow(token claim.Token, role claim.Role, generation uint64, _ DroppedWake) (IdleReleaseRow, error) {
+// does: a `start` of the claim's role at the generation a start of it serves on the issue as the
+// cancel read it (IssueRun.StartOf), naming the claim where it is not its role's own token
+// (record.SuperviseClaimNamed), which the executor reads back (record.SuperviseRequest.ClaimOf).
+func keyedResumeRow(token claim.Token, role claim.Role, run IssueRun, _ DroppedWake) (IdleReleaseRow, error) {
 	named, err := record.SuperviseClaimNamed("legion", rootIssue, role, token)
 	if err != nil {
 		return IdleReleaseRow{}, err
 	}
-	payload, err := json.Marshal(record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: role, Claim: named, Generation: generation})
+	payload, err := json.Marshal(record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: role, Claim: named, Generation: run.StartOf(rootIssue, role)})
 	if err != nil {
 		return IdleReleaseRow{}, err
 	}

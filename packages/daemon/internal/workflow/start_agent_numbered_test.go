@@ -47,11 +47,11 @@ func TestTheStartOfANumberedStepNamesItsOwnClaim(t *testing.T) {
 	}
 	var got claim.Token
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		w, err := engine.walk(ctx, tx, issue)
+		s, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		got, err = engine.startAgent(ctx, tx, issue, w, phase.Implementing)
+		got, err = engine.startAgent(ctx, tx, s, phase.Implementing)
 		return err
 	})
 	if got != numbered {
@@ -79,11 +79,11 @@ func TestTheUpgradedStartOfANumberedStepReadsItsOwnClaim(t *testing.T) {
 	var gotClaim claim.Token
 	var gotAt time.Time
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		w, err := engine.walk(ctx, tx, issue)
+		s, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		gotClaim, gotAt, err = engine.upgradedStart(ctx, tx, issue, w, phase.Implementing)
+		gotClaim, gotAt, err = engine.upgradedStart(ctx, tx, s, phase.Implementing)
 		return err
 	})
 	if gotClaim != numbered {
@@ -136,11 +136,11 @@ func TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders(t *testing.T) 
 		t.Fatalf("UNKNOWN: the numbered claim %s equals the role's own token, so no worker move happens", numbered)
 	}
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		w, err := engine.walk(ctx, tx, issue)
+		s, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		_, _, err = engine.enter(ctx, tx, issue, &w, claim.RoleImplementer, "implement", "", false, nil)
+		_, _, err = engine.enter(ctx, tx, &s, claim.RoleImplementer, "implement", "", false, nil)
 		return err
 	})
 	if len(calls) != 1 || calls[0] != issue.Key {
@@ -168,11 +168,11 @@ func TestEnteringMergingClearsALeftoverClaimOnTheRow(t *testing.T) {
 		Entry: 1, EntryTask: "merge", EntryRaisedAt: stepClock})
 	issue := issueOf(t, pool, engine, root.Key)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		w, err := engine.walk(ctx, tx, issue)
+		s, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		_, _, err = engine.enter(ctx, tx, issue, &w, claim.RoleMerger, "merge", "", false, nil)
+		_, _, err = engine.enter(ctx, tx, &s, claim.RoleMerger, "merge", "", false, nil)
 		return err
 	})
 	var got string

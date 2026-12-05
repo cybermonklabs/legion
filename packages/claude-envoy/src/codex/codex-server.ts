@@ -130,8 +130,6 @@ const OWNER_RECHECK_MS = 5_000
  *  release (`codex/package.json`), as claude-envoy's channel server names itself. */
 export const CODEX_ENVOY_USER_AGENT = `codex-envoy/${CODEX_PACKAGE_VERSION}`
 
-/** The Dispatch client the Codex user-turn router reads with, bounded to `ms` and naming this
- *  server in its `User-Agent` (`CODEX_ENVOY_USER_AGENT`). */
 export function codexDispatchClient(
   active: ActiveDispatchConfig,
   ms: number,
@@ -159,7 +157,6 @@ export function callingThread(meta: unknown): string | undefined {
   return typeof thread === "string" && threadIdShape(thread) ? thread : undefined
 }
 
-/** The `dispatch` tool's definition: the command, as a tool that runs outside Codex's sandbox. */
 export function dispatchToolDefinition() {
   return {
     description:
@@ -183,7 +180,6 @@ export function dispatchToolDefinition() {
   }
 }
 
-/** How long one `dispatch` tool call may run. */
 const DISPATCH_TOOL_TIMEOUT_MS = 120_000
 
 /** Runs the plugin's own `dispatch` command (`dist/dispatch.js`) with this server's Bun, outside
