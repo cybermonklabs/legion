@@ -216,9 +216,9 @@ type Deps struct {
 	TestHooksEnabled bool
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, a document socket asks
-	// whether its person still reads its room (signInStillResolves), a live socket resolves what its
-	// caller sees again (watchSight), and a live socket pings its page and sends it a heartbeat
-	// frame.
+	// whether its caller still reads its room (documentSocketStillResolves, stillReadsRoom), a live
+	// socket resolves what its caller sees again (watchSight), and a live socket pings its page and
+	// sends it a heartbeat frame.
 	StreamHeartbeat time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
@@ -1385,8 +1385,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// A document service that serves no socket mounts none. The chain that admits a socket,
 		// a sign-in or a broker-issued token, is documentSocketHandler's (document_socket.go). Its
 		// heartbeat re-checks the credential that admitted the socket and nothing the request
-		// carries beside it, and for a sign-in whether the person it names still reads the
-		// socket's room (documentSocketStillResolves, signInStillResolves).
+		// carries beside it, and whether the socket's caller still reads its room: a token's caller
+		// as the upgrade decided it, a sign-in's person as that person's browser
+		// (documentSocketStillResolves, stillReadsRoom).
 		mux.Handle("GET "+documentSocketPattern, s.documentSocketHandler(websocket.ServeHTTP))
 	}
 	// The live socket resolves its caller's viewer at the upgrade, and again for as long as it is
@@ -1702,7 +1703,7 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // Any other refusal that carries a close code of its own (CloseCode, as errCredentialExpired
 // does) cancels the context with that refusal, whose close frame ygo sends the document socket's
 // peer: errDocumentWriteRevoked, on which the provider reconnects and the new upgrade decides the
-// write again, and the document service's answer for a person who no longer reads the socket's
+// write again, and the document service's answer for a caller who no longer reads the socket's
 // room, on which the provider reconnects and is judged again. Every other refusal cancels the
 // context with no cause, and the socket closes with no close frame.
 func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
@@ -1800,26 +1801,38 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 // a read-only token's included, which may read a document through the API's reads and never
 // through this socket.
 //
-// The room is the document service's to judge (docs.Service.StillReads): it reads the room again
-// under the person's viewer, and answers a room the person no longer reads with a cause whose close
-// code ygo sends (4412), so the provider reconnects and is judged again. It is the backstop for an
+// The room is read again as the person's browser (model.BrowserActor), the caller a sign-in's
+// socket was admitted as (docs.PersonCaller), through stillReadsRoom. It is the backstop for an
 // access change whose notification the service missed.
 func (s *server) signInStillResolves(r *http.Request) error {
 	login, err := s.signInLogin(r)
 	if err != nil {
 		return err
 	}
+	return s.stillReadsRoom(r, model.BrowserActor(login))
+}
+
+// stillReadsRoom asks the document service whether caller, the caller with its credential that a
+// document socket was admitted as (docs.SocketCaller.Credentialed), still reads the socket's room
+// (docs.Service.StillReads): the document service reads the room again under that caller's viewer,
+// and answers a room the caller no longer reads with a cause whose close code ygo sends (4412), so
+// the provider reconnects and is judged again. The document socket's heartbeat asks it of a
+// sign-in's socket with the person's browser (signInStillResolves) and of a broker-issued token's
+// with the token's caller as the upgrade decided it (documentSocketStillResolves). A document
+// service that judges no room answers nil.
+func (s *server) stillReadsRoom(r *http.Request, caller model.Actor) error {
 	if rooms, ok := s.deps.Docs.(documentRooms); ok {
-		return rooms.StillReads(r.Context(), login, r.PathValue("room"))
+		return rooms.StillReads(r.Context(), caller, r.PathValue("room"))
 	}
 	return nil
 }
 
-// documentRooms is the document service's judgement of whether a person still reads a document
-// socket's room (docs.Service.StillReads): nil while they do, a cause that carries the socket's
-// close code once they do not, and the read's error when the read fails.
+// documentRooms is the document service's judgement of whether a caller still reads a document
+// socket's room (docs.Service.StillReads): nil while it does, a cause that carries the socket's
+// close code once it does not, and the read's error when the read fails. The caller carries its
+// credential: a broker-issued token's caller as the API decided it, or a person's browser.
 type documentRooms interface {
-	StillReads(ctx context.Context, person, room string) error
+	StillReads(ctx context.Context, caller model.Actor, room string) error
 }
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name

@@ -50,6 +50,22 @@ func tokenSession() model.Actor {
 	}
 }
 
+// tokenCredentialed is the caller the api package hands beside tokenSession for the same token
+// (SocketCaller.Credentialed), under whose viewer the socket reads its room: the session as the
+// API decided it for the token (optionalActor in internal/dispatch/api), with the token's
+// credential, which holds the person scope and lists no project. No project here is private, so it
+// reads every room.
+func tokenCredentialed() model.Actor {
+	session := tokenSession()
+	return model.Actor{
+		Kind:       "session",
+		ID:         session.ID,
+		Owner:      session.Owner,
+		Proven:     true,
+		Credential: &model.Credential{Scopes: []string{model.ScopePerson}, Session: session.ID},
+	}
+}
+
 // countedLogins is a service's identity that counts the lookups it is asked for.
 type countedLogins struct {
 	identity.Identity
@@ -120,7 +136,7 @@ func TestADocumentSocketTakesTheCallerItIsHanded(t *testing.T) {
 	t.Run("a caller handed on an open issue's document", func(t *testing.T) {
 		service, artifactID, logins := newCountingService(t)
 		var admitted admittedCalls
-		server := handedCallerServer(t, service, SocketCaller{Actor: session, MayWrite: true, Admitted: admitted.record})
+		server := handedCallerServer(t, service, SocketCaller{Actor: session, Credentialed: tokenCredentialed(), MayWrite: true, Admitted: admitted.record})
 		peer := connectWithScope(t, server.URL, artifactID, "bob", "read-write", "before\n")
 		if registered := registeredActors(service, artifactID); !reflect.DeepEqual(registered, []model.Actor{session}) {
 			t.Fatalf("the room registered %+v, want the handed session %+v alone", registered, session)
@@ -139,7 +155,7 @@ func TestADocumentSocketTakesTheCallerItIsHanded(t *testing.T) {
 		service, artifactID, logins := newCountingService(t)
 		writeIssueClosed(t, service.store, "DOC-1", true)
 		var admitted admittedCalls
-		server := handedCallerServer(t, service, SocketCaller{Actor: session, MayWrite: true, Admitted: admitted.record})
+		server := handedCallerServer(t, service, SocketCaller{Actor: session, Credentialed: tokenCredentialed(), MayWrite: true, Admitted: admitted.record})
 		connectWithScope(t, server.URL, artifactID, "bob", "readonly", "before\n")
 		if registered := registeredActors(service, artifactID); !reflect.DeepEqual(registered, []model.Actor{session}) {
 			t.Fatalf("the room registered %+v, want the handed session %+v alone", registered, session)
@@ -209,7 +225,7 @@ func TestADocumentSocketsReadOnlyMarkOutlivesItsTokenMessage(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
-			server := handedCallerServer(t, service, SocketCaller{Actor: tokenSession(), MayWrite: c.mayWrite})
+			server := handedCallerServer(t, service, SocketCaller{Actor: tokenSession(), Credentialed: tokenCredentialed(), MayWrite: c.mayWrite})
 			peer := connectWithScope(t, server.URL, artifactID, "bob", c.scope, "before\n")
 			if !c.mayWrite {
 				requireKeystrokeDropped(t, service, peer, artifactID, storedHead(t, service.store, artifactID))
@@ -248,7 +264,7 @@ func TestADocumentSocketKeepsTodaysWriteConditionsForAToken(t *testing.T) {
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
 			c.arrange(t, service)
-			server := handedCallerServer(t, service, SocketCaller{Actor: tokenSession(), MayWrite: true})
+			server := handedCallerServer(t, service, SocketCaller{Actor: tokenSession(), Credentialed: tokenCredentialed(), MayWrite: true})
 			peer := connectWithScope(t, server.URL, artifactID, "bob", "readonly", "before\n")
 			requireKeystrokeDropped(t, service, peer, artifactID, storedHead(t, service.store, artifactID))
 		})
@@ -275,7 +291,7 @@ func TestADocumentSocketKeepsTodaysWriteConditionsForAToken(t *testing.T) {
 func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 	t.Parallel()
 	session := tokenSession()
-	caller := SocketCaller{Actor: session, MayWrite: true}
+	caller := SocketCaller{Actor: session, Credentialed: tokenCredentialed(), MayWrite: true}
 
 	t.Run("credited with its edit, and named by no edit notice", func(t *testing.T) {
 		service, artifactID := newTestService(t)

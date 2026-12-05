@@ -464,18 +464,17 @@ func TestADocumentSocketOpensReadOnlyForATokenThatNamesNoPerson(t *testing.T) {
 
 // A token an operator's entry scoped to project BRK writes a document of another project exactly
 // where the edits route takes its write (withinProjectScope, access.CredentialCovers): on a
-// document of the public project TEST its socket opens read-write and its edit is stored; on a
+// document of the public project TEST its socket opens read-write and its edit is stored. On a
 // document of a private project it does not name, PRIV, made private in the row
-// (projects.visibility), its socket opens readonly and its edit is neither taken nor stored. The
-// token's person is on PRIV's access list, so the socket reads the room, which it reads as that
-// person's browser (docs.Service's socketPerson), while the token's own viewer, which the write
-// decision reads under as the edits route does (documentWritable), sees no project of PRIV's: the
-// token does not name it.
+// (projects.visibility), its upgrade is refused 404, the answer GET /api/v1/artifacts/{id} gives
+// the same token, so no socket opens to write through: the socket reads its room under the viewer
+// the API resolves for the token (docs.SocketCaller.Credentialed), whose list does not name PRIV.
+// The token's person is on PRIV's access list, so only the token's own list keeps the socket out.
 //
 // Controls: the socket's own-project rule (the token writes only a document of the project it
-// names) answers the public case readonly where read-write is due; a write decision that reads the
-// room's project with no viewer, as the owner, beside a cover test that ignores the project's
-// visibility, answers the private case read-write, and its edit is stored.
+// names) answers the public case readonly where read-write is due; the room read under the
+// browser of the token's person (model.BrowserActor), who sees PRIV, opens the socket in the
+// private case.
 func TestADocumentSocketFollowsTheEditsRouteForATokenOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
@@ -506,11 +505,15 @@ func TestADocumentSocketFollowsTheEditsRouteForATokenOfAnotherProject(t *testing
 		`, privateTestProject, brokerTestPerson, documentSocketPerson); err != nil {
 			t.Fatalf("list %s on %s: %v", brokerTestPerson, privateTestProject, err)
 		}
-		peer := rig.openDocument(t, room, false, presentingAt(t, caller, room, token))
-		if scope := tokenMessageScope(t, peer); scope != "readonly" {
-			t.Fatalf("the socket is answered %q, want readonly: the token names %s, and the edits route refuses its write of a document of the private project %s", scope, brokerTestProject, privateTestProject)
+		if read := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/artifacts/"+room, token, nil)); read.Code != http.StatusNotFound {
+			t.Fatalf("GET /api/v1/artifacts/%s with the token answered %d %s, want 404: the token's list does not name %s, and the row proves nothing", room, read.Code, read.Body.String(), privateTestProject)
 		}
-		requireEditDropped(t, rig.database, peer, room, "Typed under another project's token on a private project.")
+		door := socketDoor{room: room, path: "/ws/doc/" + room}
+		door.url = rig.server.URL + door.path
+		if answer := door.knock(t, door.presenting(t, caller, token)); answer.opened || answer.status != http.StatusNotFound {
+			t.Fatalf("the token's socket to a document of %s was answered %d (opened %t) %q, want 404, the answer GET /api/v1/artifacts/{id} gives the same token: its list does not name %s",
+				privateTestProject, answer.status, answer.opened, strings.TrimSpace(answer.body), privateTestProject)
+		}
 	})
 }
 

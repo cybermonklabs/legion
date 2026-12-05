@@ -37,19 +37,20 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //   - the access-log line, which names the caller the layers inside it decided;
 //   - the process name (nameDocumentSocketProcess), set before any layer inside it answers, so
 //     every answer the api package writes for the socket names the process that wrote it;
-//   - the socket's write holder (holdDocumentSocketWrite), outside the heartbeat so the
-//     heartbeat's copy of the request shares it;
+//   - the socket's holder (holdDocumentSocketWrite), outside the heartbeat so the heartbeat's copy
+//     of the request shares it;
 //   - the heartbeat (whileCallerResolves), which asks on each StreamHeartbeat whether the
-//     credential that admitted the socket still resolves, and judges the spec-writer rule again
-//     for a socket armed to write a document the rule holds (documentSocketStillResolves);
+//     credential that admitted the socket still resolves, judges the spec-writer rule again for a
+//     socket armed to write a document the rule holds, and asks whether the socket's caller still
+//     reads its room (documentSocketStillResolves);
 //   - the broker token's decision (decideBrokerToken), made once for the request, since its
 //     proof is single use;
 //   - the store's transaction tracking (trackTransactions);
 //   - the credential rule (refuseDocumentSocketCredential), which reads no room;
 //   - the parameter check (refuseUnstorableParameters), so no room Postgres refuses as text
 //     reaches a read;
-//   - the write decision (decideDocumentSocketWrite), which reads the room's artifact and fills
-//     the write holder.
+//   - the write decision (decideDocumentSocketWrite), which reads the room's artifact, hands the
+//     document service the token's caller, and fills the holder.
 //
 // The process name is the document service's own (docs.Service.ProcessName), found by an
 // interface of its own, so a document service that names no process mounts the same chain
@@ -65,16 +66,27 @@ func (s *server) documentSocketHandler(serve http.HandlerFunc) http.Handler {
 				s.decideDocumentSocketWrite(serve)))))))), s.clock())
 }
 
-// documentSocketWrite is a document socket's write as its heartbeat judges it again: the
-// spec-writer rule's writer and the document the rule holds, armed once the document service has
-// admitted the socket writable (decideDocumentSocketWrite, docs.SocketCaller.Admitted). It is
-// armed on the goroutine that serves the socket and read on the heartbeat's, so it is an atomic
-// pointer. It stays empty for every socket the rule cannot refuse later - a sign-in's, a
-// read-only one, one whose credential holds the person scope, one to a document the rule does not
-// hold - and for one the document service admitted read-only (a closed issue, a page the fleet
-// does not admit), and its heartbeat then reads nothing of the rule.
+// documentSocketWrite is what a broker-token document socket's heartbeat asks again beyond the
+// token itself. The write decision (decideDocumentSocketWrite) fills it on the goroutine that
+// serves the socket and the heartbeat reads it on its own, so each part is an atomic pointer:
+//
+//   - caller is the token's caller as the upgrade decided it (optionalActor), with the token's
+//     credential and its list, under whose viewer the heartbeat asks whether the socket still
+//     reads its room (stillReadsRoom). The heartbeat's copy of the request is made outside
+//     decideBrokerToken, so it carries no decided caller (resolvedCallerKey), and resolving the
+//     token on it again would present the proof the upgrade spent: the caller is held here
+//     instead. It is empty for a sign-in's socket, whose heartbeat reads its person off the
+//     sign-in (signInStillResolves), and until the write decision has run.
+//   - armed is the socket's write as the spec-writer rule judges it again: the rule's writer and
+//     the document the rule holds, armed once the document service has admitted the socket
+//     writable (docs.SocketCaller.Admitted). It stays empty for every socket the rule cannot
+//     refuse later - a sign-in's, a read-only one, one whose credential holds the person scope,
+//     one to a document the rule does not hold - and for one the document service admitted
+//     read-only (a closed issue, a page the fleet does not admit), and its heartbeat then reads
+//     nothing of the rule.
 type documentSocketWrite struct {
-	armed atomic.Pointer[documentSpecWrite]
+	caller atomic.Pointer[model.Actor]
+	armed  atomic.Pointer[documentSpecWrite]
 }
 
 // armOnWritable is the docs.SocketCaller.Admitted of a socket whose write the spec-writer rule
@@ -104,8 +116,9 @@ type documentSpecWrite struct {
 type documentSocketWriteKey struct{}
 
 // holdDocumentSocketWrite puts one empty documentSocketWrite on the request's context for next:
-// the holder decideDocumentSocketWrite fills and documentSocketStillResolves reads, which share it
-// because the heartbeat's copy of the request is made inside this.
+// the holder decideDocumentSocketWrite fills, with the token's caller and the write the
+// spec-writer rule holds, and documentSocketStillResolves reads, which share it because the
+// heartbeat's copy of the request is made inside this.
 func holdDocumentSocketWrite(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		next(w, r.WithContext(context.WithValue(r.Context(), documentSocketWriteKey{}, &documentSocketWrite{})))
@@ -118,18 +131,21 @@ func holdDocumentSocketWrite(next http.HandlerFunc) http.HandlerFunc {
 //   - A broker-issued token (ciphertoken.Presented) is asked what the live socket's heartbeat asks
 //     of one (brokerTokenHeartbeat), the one check both sockets call, so a check added to it holds
 //     here too. Then, for a socket armed to write a document the spec-writer rule holds
-//     (documentSocketWrite), the rule is judged again (specWriterRefusesDocument), under the
+//     (documentSocketWrite.armed), the rule is judged again (specWriterRefusesDocument), under the
 //     token's viewer the upgrade resolved (documentSpecWrite.viewer), since its answer can change
 //     while the socket is open: the architect role moves, the label legion is added, the project
 //     is marked. A refusal, or a read of the rule that fails, logs one line and answers
 //     errDocumentWriteRevoked, which closes the socket with 4412; the provider reconnects, and
-//     the new upgrade decides the write afresh. A socket the holder leaves unarmed costs no read.
-//     Whether the socket still reads its room is asked of it on an access change alone
-//     (docs.Service.AccessChanged), not here.
+//     the new upgrade decides the write afresh. A socket the holder leaves unarmed costs no read
+//     of the rule. Last, the document service is asked whether the token's caller as the upgrade
+//     decided it (documentSocketWrite.caller) still reads the socket's room (stillReadsRoom),
+//     under the viewer the API resolves for that caller, as an access notification asks it
+//     (docs.Service.AccessChanged): a room the caller no longer reads closes the socket with
+//     4412, as it closes a sign-in's socket.
 //   - Any other request was admitted by its sign-in (refuseDocumentSocketCredential), which is
-//     asked again, with whether the person it names still reads the socket's room
-//     (signInStillResolves, docs.Service.StillReads). A bearer sent beside the cookie is never
-//     read, so it never keeps the socket open once the sign-in has ended.
+//     asked again, with whether the person it names still reads the socket's room as that
+//     person's browser (signInStillResolves). A bearer sent beside the cookie is never read, so it
+//     never keeps the socket open once the sign-in has ended.
 func (s *server) documentSocketStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); !presented {
 		return s.signInStillResolves(r)
@@ -141,23 +157,25 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 	if held == nil {
 		return nil
 	}
-	armed := held.armed.Load()
-	if armed == nil {
-		return nil
+	if armed := held.armed.Load(); armed != nil {
+		refuses, err := specWriterRefusesDocument(store.WithViewer(r.Context(), armed.viewer), s.deps.Store.Pool, armed.writer, armed.write)
+		switch {
+		case err != nil && r.Context().Err() != nil:
+			// The socket's own end cut the read short: it is closing already, and closes nothing
+			// more.
+			return err
+		case err != nil:
+			slog.Warn("dispatch: closed a writable document socket: the read of the spec-writer rule failed; the provider reconnects",
+				"artifact", armed.artifact, "issue", armed.write.issue, "session", armed.writer.actor.ID, "error", err)
+			return errDocumentWriteRevoked
+		case refuses:
+			slog.Info("dispatch: closed a writable document socket whose token the spec-writer rule no longer lets write; the provider reconnects read-only",
+				"artifact", armed.artifact, "issue", armed.write.issue, "session", armed.writer.actor.ID)
+			return errDocumentWriteRevoked
+		}
 	}
-	refuses, err := specWriterRefusesDocument(store.WithViewer(r.Context(), armed.viewer), s.deps.Store.Pool, armed.writer, armed.write)
-	switch {
-	case err != nil && r.Context().Err() != nil:
-		// The socket's own end cut the read short: it is closing already, and closes nothing more.
-		return err
-	case err != nil:
-		slog.Warn("dispatch: closed a writable document socket: the read of the spec-writer rule failed; the provider reconnects",
-			"artifact", armed.artifact, "issue", armed.write.issue, "session", armed.writer.actor.ID, "error", err)
-		return errDocumentWriteRevoked
-	case refuses:
-		slog.Info("dispatch: closed a writable document socket whose token the spec-writer rule no longer lets write; the provider reconnects read-only",
-			"artifact", armed.artifact, "issue", armed.write.issue, "session", armed.writer.actor.ID)
-		return errDocumentWriteRevoked
+	if caller := held.caller.Load(); caller != nil {
+		return s.stillReadsRoom(r, *caller)
 	}
 	return nil
 }
@@ -203,9 +221,10 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 //     SIGNIN_UNAVAILABLE.
 //
 // A person the sign-in resolves is noted on the access-log line as optionalActor notes one, and
-// handed to the document service as that person (docs.PersonCaller), Proven, who may write
-// wherever the document service's own conditions let the socket write. A token's caller is handed
-// on by decideDocumentSocketWrite, which reads the room.
+// handed to the document service as that person (docs.PersonCaller), Proven, whose socket reads
+// its room as the person's browser, and who may write wherever the document service's own
+// conditions let the socket write. A token's caller is handed on by decideDocumentSocketWrite,
+// which reads the room.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
 	token := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, func(w http.ResponseWriter, r *http.Request) {
 		if s.requireAuthenticated(w, r) {
@@ -244,6 +263,14 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 // A token that names no person is recorded on a context the line does not read
 // (accesslog.Detached), so the line keeps brokerTokenActor's note, caller_kind=broker-token
 // caller=service:<service>, as an API read with the token logs.
+//
+// Beside it the document service takes the token's caller as optionalActor decided it, with the
+// token's credential and its list (docs.SocketCaller.Credentialed), for every token, one that
+// names no person included: the socket reads its room under the viewer the API resolves for that
+// caller, at its admission and at every recheck, and never under the browser of the token's
+// person. The recorded actor carries no credential, so it cannot stand in for it. The same caller
+// goes into the socket's holder (documentSocketWrite.caller), from which the heartbeat asks
+// whether the socket still reads its room (documentSocketStillResolves).
 //
 // The connection may write only where the same token may write the document through POST
 // /api/v1/artifacts/{id}/edits (documentWritable), and a token that names no person writes
@@ -290,11 +317,14 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 				return
 			}
 		}
-		handed := docs.SocketCaller{Actor: recorded, MayWrite: mayWrite}
+		held, holds := r.Context().Value(documentSocketWriteKey{}).(*documentSocketWrite)
+		if holds {
+			held.caller.Store(&caller)
+		}
+		handed := docs.SocketCaller{Actor: recorded, Credentialed: caller, MayWrite: mayWrite}
 		if recheck != nil {
-			held, ok := r.Context().Value(documentSocketWriteKey{}).(*documentSocketWrite)
-			handed.MayWrite = ok
-			if ok {
+			handed.MayWrite = holds
+			if holds {
 				handed.Admitted = held.armOnWritable(recheck)
 			}
 		}

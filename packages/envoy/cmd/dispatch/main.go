@@ -1442,7 +1442,7 @@ func main() {
 	// store.AccessChangedChannel), or what a session is tied to or reached
 	// (events.SessionAccessChannel) - reaches every open document socket and every open live socket
 	// of this process through one handler on the hub's connection, so it opens none of its own:
-	// each document socket reads its room again under its person's viewer
+	// each document socket reads its room again under its caller's viewer
 	// (docs.Service.AccessChanged), and each live socket resolves what its caller sees again
 	// (api.Background.AccessChanged, bound once the router has built the API server, below). An
 	// access change on store.AccessChangedChannel also forgets every session's reach memory

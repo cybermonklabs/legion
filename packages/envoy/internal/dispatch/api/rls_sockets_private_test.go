@@ -282,14 +282,21 @@ func (w *socketWorld) requireNothingOfAfterResubscribe(t *testing.T, client *soc
 	w.requireNoneOf(t, row+" after the resubscribe", read.events, hidden)
 }
 
-// roomRefusal dials document's room as login and answers the status and body the upgrade was
-// refused with, failing t when the room admits the socket.
+// roomRefusal dials document's room as login's browser (roomRefusalWith).
 func (w *socketWorld) roomRefusal(t *testing.T, login, document string) (int, string) {
 	t.Helper()
-	conn, response, err := dialLive(t, gws.DefaultDialer, w.roomURL(document), asUser(login))
+	return w.roomRefusalWith(t, login, asUser(login), document)
+}
+
+// roomRefusalWith dials document's room as who, the caller whose credential header carries, and
+// answers the status and body the upgrade was refused with, failing t when the room admits the
+// socket.
+func (w *socketWorld) roomRefusalWith(t *testing.T, who string, header http.Header, document string) (int, string) {
+	t.Helper()
+	conn, response, err := dialLive(t, gws.DefaultDialer, w.roomURL(document), header)
 	if err == nil {
 		_ = conn.Close()
-		t.Fatalf("%s was admitted to the room of %s, want the upgrade refused", login, document)
+		t.Fatalf("%s was admitted to the room of %s, want the upgrade refused", who, document)
 	}
 	if response == nil {
 		t.Fatalf("dial the room of %s: %v, with no response", document, err)

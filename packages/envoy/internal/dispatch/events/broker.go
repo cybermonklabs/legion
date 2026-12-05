@@ -390,7 +390,7 @@ func provenSessions(actor model.Actor) []string {
 // (access.FillSessionProjects), and the writes later slices add, of a session's tie to a person
 // its writes acted for and of a stored listener answer. It carries no payload.
 // cmd/dispatch hears it, beside store.AccessChangedChannel, on the process's shared listener:
-// each open document socket reads its room again under its person's viewer, and each live socket
+// each open document socket reads its room again under its caller's viewer, and each live socket
 // resolves its caller's viewer again; a live agent view also asks its session's rule again before
 // each batch of frames, whatever it heard. A project's owner, visibility or access list and a
 // group announce on store.AccessChangedChannel instead.

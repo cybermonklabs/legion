@@ -12,6 +12,15 @@ body: |-
   document of no project, and the check of who writes an issue's spec and Verification document
   lets the token write. Every other token's connection is read-only.
 
+  A token's socket reads its room as the API reads the same token's requests: under the token's
+  own caller, with its credential and its list, never under the browser of the token's person.
+  A room the token does not see, such as a document of a private project its list does not name,
+  is refused `404`, as `GET /api/v1/artifacts/{id}` refuses it, even when the token's person is
+  on that project. An access change and the socket's heartbeat read the room again under the same
+  caller, so a token socket whose project becomes private outside the token's list closes with
+  `4412` (`DOC_ADMISSION_REVOKED`). A sign-in's socket still reads its room as the person's
+  browser.
+
   The socket still reads no bearer. It looks up no personal token, verifies no Kubernetes
   service-account token and compares no shared token. A request whose sign-in does not resolve,
   with such a bearer beside it, is `401 DOC_SOCKET_CREDENTIAL_REFUSED`. Before, the socket

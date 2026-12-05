@@ -170,7 +170,8 @@ type Deps struct {
 	Logger *slog.Logger
 	// Request is the request store (api.Deps.Store), whose statements run as dispatch_app under the
 	// viewer the context carries: the document socket's admission reads its room on it under the
-	// viewer of the person its browser signed in as (readAdmittedIssue, plan D1, D11), and so does
+	// viewer of the socket's caller with its credential (readAdmittedIssue, socketViewer, plan D1,
+	// D11): a broker-issued token's caller as the API resolves it, or a person's browser. So does
 	// each recheck of an open socket, on an access notification (AccessChanged) or a heartbeat
 	// (StillReads). Store stays the system store. A service that serves document sockets needs it:
 	// with none, the admission refuses every socket (errNoRequestStore). A service that serves
@@ -232,8 +233,8 @@ type Service struct {
 	identity    identity.Identity
 	origins     text.Origins
 	// request is the request store a document socket's admission and each recheck of an open socket
-	// read its room on, under its person's viewer (Deps.Request); nil refuses every socket
-	// (errNoRequestStore).
+	// read its room on, under its caller's viewer (Deps.Request, socketViewer); nil refuses every
+	// socket (errNoRequestStore).
 	request *store.Store
 	// formGate is the form gate of The Spec that each carry of an approval asks (SetFormGate),
 	// nil until api.NewSpecForm sets it: a carry with no gate writes nothing (writeCarriedReview).
