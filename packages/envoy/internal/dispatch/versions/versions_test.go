@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -507,6 +508,69 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 	}
 }
 
+// Version answers the version as a read of it answers, its authors decoded and its size the length
+// of the text read, beside its Stored. A file version's size is no part of that read, and authors
+// that decode to no list of actors are an error.
+func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "VER", "VER-1", 1, "spec")
+
+	summary := "the first"
+	text := "first 日本語\n"
+	stmt, args, err := versions.Insert(versions.InsertParams{
+		Columns:       `artifact_id, number, authors, named, summary`,
+		Values:        `$1::uuid, 1, '[{"kind":"user","id":"alice"}]', true, $2`,
+		Args:          []any{artifactID, &summary},
+		Markdown:      text,
+		SchemaVersion: 2,
+	})
+	if err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, stmt, args...); err != nil {
+		t.Fatalf("exec Insert: %v", err)
+	}
+	version, stored, err := versions.Version(ctx, db.Pool, artifactID, 1)
+	if err != nil {
+		t.Fatalf("Version 1: %v", err)
+	}
+	if version.Number != 1 || !version.Named || version.Summary == nil || *version.Summary != summary ||
+		len(version.Authors) != 1 || version.Authors[0].Kind != "user" || version.Authors[0].ID != "alice" ||
+		version.Size == nil || *version.Size != len(text) || version.MIME != nil || version.SHA256 != nil ||
+		stored.Number != 1 || stored.Text != text || stored.File || stored.SchemaVersion != 2 {
+		t.Errorf("Version 1 = %+v, %+v, want the named version by alice holding %q", version, stored, text)
+	}
+
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		values ($1::uuid, 2, '\x89504e47'::bytea, 'image/png', 4, repeat('0', 64), '[]')
+	`, artifactID); err != nil {
+		t.Fatalf("store a file version: %v", err)
+	}
+	version, stored, err = versions.Version(ctx, db.Pool, artifactID, 2)
+	if err != nil {
+		t.Fatalf("Version 2: %v", err)
+	}
+	if version.Number != 2 || version.Size != nil || version.MIME == nil || *version.MIME != "image/png" ||
+		version.Authors == nil || !stored.File || stored.Text != "" {
+		t.Errorf("Version 2 = %+v, %+v, want a file version of no size and no text", version, stored)
+	}
+
+	insertWholeVersion(t, db, artifactID, 3, "third\n", 1)
+	if _, err := db.Pool.Exec(ctx, `update artifact_versions set authors = '{"kind":"user"}' where artifact_id = $1::uuid and number = 3`, artifactID); err != nil {
+		t.Fatalf("store authors that are no list: %v", err)
+	}
+	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 3); err == nil || !strings.Contains(err.Error(), "decode version authors: ") {
+		t.Errorf("Version 3 err = %v, want the authors' decode error", err)
+	}
+
+	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 4); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("Version 4 err = %v, want pgx.ErrNoRows", err)
+	}
+}
+
 func TestNewestAndSQLFragments(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -520,7 +584,7 @@ func TestNewestAndSQLFragments(t *testing.T) {
 	stmt, args, err := versions.Insert(versions.InsertParams{
 		With:          `with head as (select 0::bigint as version)`,
 		Columns:       `artifact_id, number, authors, named, summary, doc_update_version, created_at, head_version, doc_update_row, document_token, renderer_version`,
-		Values:        `$1::uuid, $2, '[]', $3, $4, $5, $6, (select version from head), null, $7, $8`,
+		Values:        `$1::uuid, $2, '[{"kind":"user","id":"alice"}]', $3, $4, $5, $6, (select version from head), null, $7, $8`,
 		Args:          []any{artifactID, 1, true, &summary, int64(7), createdAt, &token, &renderer},
 		Markdown:      "first body\n",
 		SchemaVersion: 5,
@@ -532,16 +596,17 @@ func TestNewestAndSQLFragments(t *testing.T) {
 		t.Fatalf("exec Insert: %v", err)
 	}
 
-	got, err := versions.Newest(ctx, db.Pool, artifactID)
+	got, stored, docUpdateVersion, err := versions.Newest(ctx, db.Pool, artifactID)
 	if err != nil {
 		t.Fatalf("Newest: %v", err)
 	}
-	if got.Number != 1 || got.Text != "first body\n" || got.File || got.SchemaVersion != 5 ||
-		!got.Named || got.Summary == nil || *got.Summary != summary ||
+	if got.Number != 1 || stored.Number != 1 || stored.Text != "first body\n" || stored.File || stored.SchemaVersion != 5 ||
+		!got.Named || got.Summary == nil || *got.Summary != summary || !got.CreatedAt.Equal(createdAt) ||
+		len(got.Authors) != 1 || got.Authors[0] != (model.Actor{Kind: "user", ID: "alice"}) ||
 		got.Size == nil || *got.Size != len("first body\n") ||
-		got.DocUpdateVersion != 7 ||
-		got.RendererVersion == nil || *got.RendererVersion != renderer {
-		t.Errorf("Newest = %+v, unexpected fields", got)
+		docUpdateVersion != 7 ||
+		stored.RendererVersion == nil || *stored.RendererVersion != renderer {
+		t.Errorf("Newest = %+v, %+v, doc update version %d, unexpected fields", got, stored, docUpdateVersion)
 	}
 
 	// Verify SQL fragments work together on artifact_versions.
@@ -599,11 +664,11 @@ func TestInsertWritesTheCallersStatementBesideTheTextAndTheSchemaVersion(t *test
 	if number != 2 {
 		t.Fatalf("the insert returned number %d, want 2, one past the version the document held", number)
 	}
-	got, err := versions.Newest(ctx, db.Pool, artifactID)
+	got, stored, _, err := versions.Newest(ctx, db.Pool, artifactID)
 	if err != nil {
 		t.Fatalf("Newest: %v", err)
 	}
-	if got.Number != 2 || got.Text != "second 日本語\n" || got.File || got.SchemaVersion != 3 || got.Summary == nil || *got.Summary != "the second" {
-		t.Errorf("Newest = %+v, want version 2 holding the inserted text, schema version 3 and the caller's summary", got)
+	if got.Number != 2 || stored.Text != "second 日本語\n" || stored.File || stored.SchemaVersion != 3 || got.Summary == nil || *got.Summary != "the second" {
+		t.Errorf("Newest = %+v, %+v, want version 2 holding the inserted text, schema version 3 and the caller's summary", got, stored)
 	}
 }

@@ -2754,24 +2754,20 @@ func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVer
 			return pending, nil
 		}
 	}
-	newest, err := versions.Newest(ctx, tx, artifactID)
+	version, stored, docUpdateVersion, err := versions.Newest(ctx, tx, artifactID)
 	if err != nil {
 		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
 	}
-	if newest.File {
-		return latestVersionRow{}, fmt.Errorf("read latest document version: version %d of %s stores a file, which holds no document text", newest.Number, artifactID)
+	if stored.File {
+		return latestVersionRow{}, fmt.Errorf("read latest document version: version %d of %s stores a file, which holds no document text", stored.Number, artifactID)
 	}
-	version := latestVersionRow{
-		Version:          model.Version{Number: newest.Number, Named: newest.Named, Summary: newest.Summary, CreatedAt: newest.CreatedAt, Size: newest.Size},
-		markdown:         newest.Text,
-		docUpdateVersion: newest.DocUpdateVersion,
-		rendererVersion:  newest.RendererVersion,
-		schemaVersion:    newest.SchemaVersion,
-	}
-	if err := json.Unmarshal(newest.Authors, &version.Authors); err != nil {
-		return version, fmt.Errorf("decode latest document version authors: %w", err)
-	}
-	return version, nil
+	return latestVersionRow{
+		Version:          version,
+		markdown:         stored.Text,
+		docUpdateVersion: docUpdateVersion,
+		rendererVersion:  stored.RendererVersion,
+		schemaVersion:    stored.SchemaVersion,
+	}, nil
 }
 
 // contentChangedSinceVersion reports whether an update past cursor changed the document's content,

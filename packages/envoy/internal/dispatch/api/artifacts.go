@@ -2722,23 +2722,14 @@ func (s *server) loadVersions(ctx context.Context, q queryer, artifactID string)
 // a document (storeArtifact). The row carries the schema version the version declares, which
 // admits it before a parse of its text (docs.VersionBlocks).
 func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *versions.Stored, error) {
-	row, err := versions.Version(ctx, q, artifactID, number)
+	version, stored, err := versions.Version(ctx, q, artifactID, number)
 	if err != nil {
 		return model.Version{}, nil, err
 	}
-	if row.File {
+	if stored.File {
 		return model.Version{}, nil, nil
 	}
-	version := model.Version{
-		Number: row.Number, Named: row.Named, Summary: row.Summary, CreatedAt: row.CreatedAt,
-		MIME: row.MIME, SHA256: row.SHA256,
-	}
-	if err := json.Unmarshal(row.Authors, &version.Authors); err != nil {
-		return model.Version{}, nil, fmt.Errorf("decode version authors: %w", err)
-	}
-	size := len(row.Text)
-	version.Size = &size
-	return version, &row.Stored, nil
+	return version, &stored, nil
 }
 
 // artifactKind is what an upload is stored as - doc, image or file - and the type a file or an
