@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -522,6 +524,67 @@ func TestAnUnansweredRevalidationKeepsTheStoredAnswer(t *testing.T) {
 		t.Errorf("the cached validator was lost after a failed request: exit=%d stdout=%q requests=%+v", run.code, run.stdout, requests)
 	}
 	ghRelayWantTotals(t, run.lines(t), 0, 1, 0)
+}
+
+// The relay stores an answer only after it has streamed the whole body to gh, under the
+// request's context. gh disables keep-alives, so it closes its connection at the last byte of a
+// Content-Length answer (GitHub sends one: measured on a page of pulls), net/http then cancels
+// that context, and the call's end cancels it too. A complete answer must still be stored: a
+// store that waits for the pod-wide cache lock, or starts after gh hung up, otherwise drops it,
+// and the next read carries no validator and is charged again.
+func TestACompleteAnswerIsStoredAfterGhHangsUp(t *testing.T) {
+	t.Parallel()
+	for _, contended := range []bool{false, true} {
+		t.Run(strconv.FormatBool(contended), func(t *testing.T) {
+			t.Parallel()
+			cache := ghCacheBoundary(t)
+			const uri = "/repos/acme/widgets/pulls"
+			body := `{"pad":"` + strings.Repeat("x", 256<<10) + `"}`
+			hungUp, hangUp := context.WithCancel(context.Background())
+			request := ghCacheBoundaryRequest(t, uri).WithContext(hungUp)
+			read := cache.request(request, func() { t.Error("a complete answer was not stored: cache error") })
+			response := &http.Response{StatusCode: http.StatusOK, Header: ghRelayOK().Headers,
+				ContentLength: int64(len(body)), Body: io.NopCloser(strings.NewReader(body))}
+			_, capture := read.response(response)
+			if capture == nil {
+				t.Fatal("eligible response has no capture")
+			}
+			if _, err := io.Copy(capture, response.Body); err != nil {
+				t.Fatal(err)
+			}
+			stored := make(chan struct{})
+			if contended {
+				// Another call of the pod holds the cache lock when this answer has been streamed.
+				if !ghStateDir(cache.dir, cache.uid) {
+					t.Fatal("cache directory")
+				}
+				lock, err := os.OpenFile(filepath.Join(cache.dir, ".lock"), os.O_CREATE|os.O_RDONLY, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+				if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+					t.Fatal(err)
+				}
+				go func() {
+					defer close(stored)
+					capture.store()
+				}()
+				time.Sleep(200 * time.Millisecond)
+				hangUp() // gh read the last byte and closed its connection while the store waited
+				time.Sleep(200 * time.Millisecond)
+				_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+			} else {
+				hangUp() // gh read the last byte and closed its connection before the store began
+				go func() {
+					defer close(stored)
+					capture.store()
+				}()
+			}
+			<-stored
+			ghCacheBoundaryHit(t, cache, uri, body)
+		})
+	}
 }
 
 func TestConcurrentCacheStoresKeepTheirRecordedTotalAndBound(t *testing.T) {
