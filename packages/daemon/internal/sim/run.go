@@ -394,15 +394,17 @@ type run struct {
 	// the end of held work can act on at the run's moment: those that hold a slot, run work,
 	// have a start due, are in flight or have an end held, and those a change has left a
 	// reading to take again (runreads.go). holders is the issues that hold one of the cap's
-	// slots, which the idle signal reads. facts is each moment of the window's record at
+	// slots, which the idle signal reads, and heldEnds the issues whose end a rule holds
+	// (endHeldPieces), each of which is active. facts is each moment of the window's record at
 	// which a reading of an issue turns, in time order, crossed how many of them the run's
 	// moment has reached, and wakes the moments of the run's own work at which one does.
-	order   []*issueRun
-	active  issueSet
-	holders issueSet
-	facts   []readingTurn
-	crossed int
-	wakes   wakeQueue
+	order    []*issueRun
+	active   issueSet
+	holders  issueSet
+	heldEnds issueSet
+	facts    []readingTurn
+	crossed  int
+	wakes    wakeQueue
 	// bases is the index of each repository's chain of base commits, which the conflict
 	// questions of R2 read. holding is the holders the last pass handed its rule
 	// (Pass.Holding), which stand while holdersRead says no holder and no holder's reading has
@@ -427,8 +429,10 @@ type run struct {
 	lineDirty  []*issueRun
 	lineMarked issueSet
 	// recordsRead says no reading of an issue has been taken back since the last record
-	// (run.record).
+	// (run.record), and stopsRead none since the last walk of the work a rule stops
+	// (run.stopWork).
 	recordsRead bool
+	stopsRead   bool
 	// downEdges is each end of each down span of the window, in time order, downCrossed how
 	// many of them the run's moment has reached, and down whether the daemon is down there,
 	// read while downRead says no edge has been crossed since (run.downNow).
@@ -1238,9 +1242,11 @@ func (r *run) endPiece(iss *issueRun) {
 	stage := iss.current()
 	if r.holdsAcceptance(iss, stage.pieces[iss.piece]) {
 		iss.heldEnd = true
+		r.heldEnds.add(iss.place)
 		return
 	}
 	iss.heldEnd = false
+	r.heldEnds.drop(iss.place)
 	if iss.deferred {
 		iss.deferred = false
 		// The loop a decision adds at the end of a round ends the piece under way itself,
@@ -1289,6 +1295,13 @@ func (r *run) nextPiece(iss *issueRun) {
 // goes on. A hold and a design gate hold a start alone, whatever the rule says, so neither
 // stops work under way.
 func (r *run) stopWork() {
+	// What holds a running issue is read again only where a change took its reading back
+	// (run.changed), which every start, end and cut of work does: with none since the last
+	// walk, every issue that walk left running still runs on.
+	if r.stopsRead {
+		return
+	}
+	r.stopsRead = true
 	// An issue runs work only while it is active.
 	for iss := range r.activeIssues() {
 		if !iss.running {

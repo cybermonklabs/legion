@@ -74,6 +74,7 @@ func (r *run) readReaders() {
 	r.readHeights()
 	r.active = newIssueSet(len(r.order))
 	r.holders = newIssueSet(len(r.order))
+	r.heldEnds = newIssueSet(len(r.order))
 	r.lineIn = newIssueSet(len(r.order))
 	r.lineMarked = newIssueSet(len(r.order))
 	walk := newReadsWalk(len(r.order))
@@ -332,7 +333,7 @@ func (r *run) cross() {
 func (r *run) changed(readers []*issueRun) {
 	for _, each := range readers {
 		each.heldRead, each.stateRead, each.recorded = false, false, false
-		r.linesRead, r.recordsRead = false, false
+		r.linesRead, r.recordsRead, r.stopsRead = false, false, false
 		if len(each.stages) > 0 {
 			r.active.add(each.place)
 			r.lineChanged(each)

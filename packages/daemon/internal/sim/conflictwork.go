@@ -199,8 +199,9 @@ func (r *run) hasOpenChild(iss *issueRun) bool {
 // endHeldPieces ends the piece of each issue whose end a rule held and holds no longer, which
 // a pass reads before it decides: the acceptance of an issue whose last open child has closed.
 func (r *run) endHeldPieces() {
-	// An issue has an end held only while it is active.
-	for iss := range r.activeIssues() {
+	// An issue has an end held only while it is active, and the walk reads the set as it
+	// stands at each issue, as the walk of the active issues does.
+	for iss := range r.each(r.heldEnds) {
 		if iss.heldEnd && !r.holdsAcceptance(iss, iss.current().pieces[iss.piece]) {
 			r.endPiece(iss)
 		}
