@@ -5,8 +5,7 @@ import { useLocation } from "react-router-dom";
 import { primarySpec } from "../../api/issue-cache";
 import { handoffsQuery, issueHeadEventQuery, issueQuery } from "../../api/queries";
 import type { IssueRoute } from "../refs/page-routes";
-import { drawsDashboard } from "./address-preset";
-import { drawsReadMark, issueAddress } from "./issue-address";
+import { drawsDashboard, drawsReadMark, issueAddress } from "./issue-address";
 
 /** What Dashboard reads as it mounts on the new page (`DashboardTab`) of the reads this reads
  *  ahead of its code: the issue's phase handoffs, which its phase track draws. It draws nothing. */

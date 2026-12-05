@@ -1240,13 +1240,16 @@ export function landingsOf(world: World): Landing[] {
       // answered: the handoffs, each thread's own read and Dashboard's own names read, a third
       // wave. The landing above draws that way only where its timing falls so; held, the chunk
       // comes after the landing's answer on every run, and the landing measures whether
-      // Dashboard's reads still go out beside its slots' own though nothing holds the page for
-      // that chunk: Dashboard's view asks for it only as it mounts
-      // (`web/src/features/issue-page/slots/view-dashboard.tsx`), and the shell starts the
-      // handoffs read ahead of the page's code
-      // (`web/src/features/issue-page/OutlinePageReads.tsx`). Its content, its own data, its bound
-      // of reads and its reader's state (`prepare`) are the outline reader's landing's; the hold
-      // is its own.
+      // Dashboard's reads still add no wave though nothing holds the page for that chunk:
+      // Dashboard's view asks for it only as it mounts
+      // (`web/src/features/issue-page/slots/view-dashboard.tsx`). Of those reads, the landing now
+      // carries each thread's own read and what Dashboard's own names read asks for
+      // (`page.issue.thread_reads` and `page.issue.reference_targets`, which `seedIssuePage` in
+      // `web/src/api/queries.ts` seeds for Dashboard to take in place of asking), and the shell
+      // starts the handoffs read ahead of the page's code
+      // (`web/src/features/issue-page/OutlinePageReads.tsx`), beside the slots' own. Its content,
+      // its own data, its bound of reads and its reader's state (`prepare`) are the outline
+      // reader's landing's; the hold is its own.
       ...outlineIssue,
       name: "issue page of an outline reader with Dashboard's chunk held",
       hold: async (context) => {

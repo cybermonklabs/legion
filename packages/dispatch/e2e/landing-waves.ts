@@ -10,6 +10,7 @@
 import type { Locator, Page, Request } from "@playwright/test";
 
 import { documentEditor } from "./editor";
+import { LANDING_PATH } from "./landing";
 
 /** The bound R9 of dispatch://INFRA-6276 sets on every landing: at most this many waves. */
 export const WAVE_BOUND = 2;
@@ -57,6 +58,17 @@ export function recordReads(page: Page, from: number): Read[] {
     pending.delete(response.request());
   });
   return reads;
+}
+
+/** When the landing's answer arrived, on `page`'s own clock: the `responseEnd` of the landing
+ *  read's resource timing, or undefined where the page read no landing. */
+export function landingAnsweredAt(page: Page): Promise<number | undefined> {
+  return page.evaluate((landingPath) => {
+    const entry = performance
+      .getEntriesByType("resource")
+      .find((resource) => new URL(resource.name).pathname === landingPath);
+    return entry instanceof PerformanceResourceTiming ? entry.responseEnd : undefined;
+  }, LANDING_PATH);
 }
 
 /**

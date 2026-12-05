@@ -19,6 +19,7 @@ import { inboxRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { nodeRow, openIssue, rowWords } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import { issueLandingWithout } from "./landing";
 import {
   expandedComment,
   expectIssueReference,
@@ -28,7 +29,6 @@ import {
   RENDERED_BODY,
   referenceAgent,
 } from "./reference-surfaces";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -169,15 +169,6 @@ test("an issue reference draws the words written until its summary answers, then
     referenceAgent
   );
 
-  // A cold load's landing carries the summary of each issue the comment cites (`page.issue.cited`),
-  // so it sends none to hold. The row reads the Conversation reached in the app from the project's
-  // issues, whose landing seeds none of them, so the claim still holds
-  // (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
-  await page.goto("/projects/CORE/issues");
-  await expect(
-    page.getByTestId("issues-table-scroll").locator("[data-issue-row]").first()
-  ).toBeVisible();
-
   // Every issue summary the page asks for is held until the row lets it go.
   const held = new Set<string>();
   const { promise: released, resolve: release } = Promise.withResolvers<void>();
@@ -187,7 +178,12 @@ test("an issue reference draws the words written until its summary answers, then
     await route.continue();
   });
 
-  await navigateInApp(page, `/issues/${host.key}/conversation`);
+  // A cold load's landing carries the summary of each issue the comment cites (`page.issue.cited`),
+  // so the page would send none to hold. The row gives the page its landing without them, so it
+  // reads each on the route held above and the claim still holds
+  // (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
+  await issueLandingWithout(page, "cited");
+  await page.goto(`/issues/${host.key}/conversation`);
   const body = (await expandedComment(page, comment.id)).locator(RENDERED_BODY).first();
   await expect
     .poll(() => [...held].sort(), { message: "the page asked for no summary of the cited issues" })

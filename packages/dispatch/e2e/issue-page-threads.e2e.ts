@@ -125,9 +125,8 @@ import {
   threadsView,
   waitingPages,
 } from "./issue-page-threads";
-import { isIssueLanding, isLanding, watchLandings } from "./landing";
+import { isIssueLanding, isLanding, issueLandingWithout, watchLandings } from "./landing";
 import { refPicker } from "./ref-picker";
-import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { type ApiRequest, expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -663,17 +662,11 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     const key = seed.key;
     const reads = watchApiRequests(page);
     // A cold load's landing carries the reads of Dashboard's newest unread ask and comment threads
-    // (`page.issue.thread_reads`), so Waiting on me would find them read. The row reads Threads
-    // reached in the app from the project's issues, whose landing seeds none of them, so the
-    // claim still holds (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
-    await page.goto(`/projects/${seed.project}/issues`);
-    await expect(
-      page.getByTestId("issues-table-scroll").locator("[data-issue-row]").first()
-    ).toBeVisible();
-    await navigateInApp(page, threadsPath(key));
-    // What `loadThreads` waits for after its `goto`.
-    await expect(issuePage(page), `${threadsPath(key)} drew no [data-issue-page]`).toHaveCount(1);
-    await expectThreadsDrawn(page, threadsPath(key));
+    // (`page.issue.thread_reads`), so Waiting on me would find them read. The row gives the page
+    // its landing without them, so it reads each on its thread's route and the claim still holds
+    // (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
+    await issueLandingWithout(page, "thread_reads");
+    await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
     expect(
       await threadsView(page).locator(SELECTORS.choices).getByRole("button").allTextContents(),
@@ -2387,7 +2380,8 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
     ]) {
       const cold = await page.context().newPage();
       const reads = watchApiRequests(cold);
-      const landings = watchLandings(cold);
+      // Watched only for the load that opens a thread, the one that reads them below.
+      const landings = load.thread === null ? undefined : watchLandings(cold);
       await loadThreads(cold, key, load.id);
       if (load.id === nobody) {
         await expect(
@@ -2414,7 +2408,7 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
           `a cold load of ${load.what} sends ${lookup} other than once`
         ).toBe(1);
       }
-      if (load.thread !== null) {
+      if (landings !== undefined) {
         // A cold load's landing carries the reads of Dashboard's newest unread ask and comment
         // threads (`page.issue.thread_reads`), and the page sends none of those itself: the thread
         // is read once, by its own route or as a thread of the landing.

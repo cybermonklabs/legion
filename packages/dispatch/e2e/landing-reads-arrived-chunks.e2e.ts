@@ -35,8 +35,14 @@ import {
   createProjectDocument,
 } from "./api";
 import { asSession } from "./inbox-threads";
-import { LANDING_PATH } from "./landing";
-import { namedInMargin, recordReads, stamp, WAVE_BOUND, wavesOf } from "./landing-waves";
+import {
+  landingAnsweredAt,
+  namedInMargin,
+  recordReads,
+  stamp,
+  WAVE_BOUND,
+  wavesOf,
+} from "./landing-waves";
 import { issueReferenceName } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -145,18 +151,14 @@ test("a document page whose chunks arrived before the landing draws from it with
       ).toBeVisible();
       const until = performance.now() - from;
       const waves = wavesOf(reads.filter((read) => read.startedAt <= until));
-      // Read once, at the window's close: the content shows, so the landing has answered and
-      // every skeleton committed before that moment is already recorded.
-      const { landedAt, skeletons } = await page.evaluate((landingPath) => {
-        const entry = performance
-          .getEntriesByType("resource")
-          .find((resource) => new URL(resource.name).pathname === landingPath);
+      // Read once, at the window's close: the content shows, so the landing has answered.
+      const landedAt = await landingAnsweredAt(page);
+      // Read once, at the window's close: every skeleton committed before that moment is already
+      // recorded.
+      const skeletons = await page.evaluate(() => {
         const kept = document.documentElement.dataset.skeletonShownAt;
-        return {
-          landedAt: entry instanceof PerformanceResourceTiming ? entry.responseEnd : undefined,
-          skeletons: kept === undefined ? [] : kept.split(",").map(Number),
-        };
-      }, LANDING_PATH);
+        return kept === undefined ? [] : kept.split(",").map(Number);
+      });
       if (landedAt === undefined) throw new Error(`${landing.name}: the page read no landing`);
       const after = skeletons.filter((at) => at >= landedAt).map((at) => at - landedAt);
       printed.push(

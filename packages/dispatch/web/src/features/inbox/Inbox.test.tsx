@@ -52,6 +52,7 @@ import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   ArtifactReview,
+  ArtifactText,
   AskRead,
   Comment,
   CredentialPendingRow,
@@ -8873,17 +8874,16 @@ function decisionRow(id: string, blockId: string, question: string): InboxRow {
   });
 }
 
+/** What the text read answers for `SPEC_DOCUMENT` in the rows below: no markdown and no version,
+ *  the text unsettled. */
+const SPEC_TEXT: ArtifactText = { markdown: "", token: "", unsettled: true, version: null };
+
 /** Every read the column makes while it draws these rows' questions, and the one restore that
  *  puts them all back. `getArtifact` is handed back too, for the row that makes that read fail
  *  and land again, and `getArtifactText`, for the row that says when the text read goes out. */
 function mockDocumentColumnReads(rows: readonly InboxRow[]) {
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "",
-    token: "",
-    version: null,
-    unsettled: true,
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(SPEC_TEXT);
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([...rows]),
     mockAskReads(rows),
@@ -8960,7 +8960,7 @@ function decisionLanding(ask: InboxRow): LandingResponse {
           issue_key: ask.issue_key,
           messages: null,
           session_id: null,
-          text: { markdown: "", token: "", unsettled: true, version: null },
+          text: SPEC_TEXT,
         },
         threads: { as_of: "2026-10-12T02:00:00Z", limit: 0, offset: 0, rows: [], total: 0 },
       },
@@ -9005,7 +9005,7 @@ test("a cold landing opened on a question in a document sends the document's tex
   const sentAt: Record<string, number> = {};
   reads.getArtifactText.mockImplementation(async (id) => {
     sentAt[`GET /api/v1/artifacts/${id}/text`] ??= columnCommits;
-    return { markdown: "", token: "", unsettled: true, version: null };
+    return SPEC_TEXT;
   });
   mocks.getIssueSubscribers.mockImplementation(async (key) => {
     sentAt[`GET /api/v1/issues/${key}/subscribers`] ??= columnCommits;
@@ -9026,7 +9026,7 @@ test("a cold landing opened on a question in a document sends the document's tex
   try {
     await act(settle);
     expect(selectedIds()).toEqual([ask.id]);
-    expect(screen.getByTestId("inbox-pane")).toBeDefined();
+    expect(screen.queryByTestId("inbox-pane")).not.toBeNull();
     expect(
       sentAt,
       "the column's reads of the document the page landed on waited past the commit that first drew it"

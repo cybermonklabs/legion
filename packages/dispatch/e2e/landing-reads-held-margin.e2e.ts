@@ -25,9 +25,10 @@
  * issue's summary one it requires not sent, and the ask and the comment each drawn with the
  * issue's name show that the carried summary named them. Holding the margin's chunk makes the
  * order certain, so this row fails on every run where the shell's start of the thread read is
- * taken out. The page is the one `e2e/landing-reads-held-engine.e2e.ts` seeds last: an ask and a
- * comment on it that cite an issue, and a plan of another issue citing it and two spoke
- * documents, which its Referenced by panel draws.
+ * taken out. The page is the hub `e2e/landing-reads-held-engine.e2e.ts` seeds first, whose comment
+ * there also cites an ask of another issue and here cites the issue alone: an ask and a comment on
+ * it that cite an issue, and a plan of another issue citing it and two spoke documents, which its
+ * Referenced by panel draws.
  *
  * Why the second row exists. The entry starts the margin's chunk beside the landing read, before
  * React renders anything (`preloadRouteChunk` in `web/src/app.tsx`), so the chunk comes down while
@@ -66,8 +67,9 @@ import {
   createProjectDocument,
 } from "./api";
 import { asSession } from "./inbox-threads";
-import { isLanding, LANDING_PATH } from "./landing";
+import { isLanding } from "./landing";
 import {
+  landingAnsweredAt,
   namedInMargin,
   type Read,
   recordReads,
@@ -90,14 +92,14 @@ const MARGIN_HOLD_MS = 400;
 const ANSWER_HOLD_MS = 3_000;
 
 /** The longest the second row lets the page's content come after the landing's answer, under half
- *  of `ANSWER_HOLD_MS`. With the margin's chunk started beside the landing read and nothing held,
- *  the document page holding an open ask drew its content 231.3 to 346.7 ms after the landing's
- *  answer and the one holding a comment that cites an issue 214.6 to 308.9 ms, in 20 runs each
- *  (Builds Job `infra-6276-browser-tdl2s`, at `55c4807a`); in one run of CI's browser lane, under
- *  its load, the page drew its content 702.7 ms after that answer (run 47529072966, at
- *  `cbccbb53`). This is about twice that run and four times the slowest of the 20. A chunk asked
- *  for only once the landing has answered puts the content at least `ANSWER_HOLD_MS` after that
- *  answer. */
+ *  of `ANSWER_HOLD_MS`. In one run of CI's browser lane, under its load, this row's page drew its
+ *  content 702.7 ms after that answer (run 47529072966, at `cbccbb53`), and this bound is about
+ *  twice that. It is also about four times the slowest of 20 runs each of two other document
+ *  pages, each with one margin item, not this row's page: with the margin's chunk started beside
+ *  the landing read and nothing held, the one holding an open ask drew its content 231.3 to
+ *  346.7 ms after the landing's answer and the one holding a comment that cites an issue 214.6 to
+ *  308.9 ms (Builds Job `infra-6276-browser-tdl2s`, at `55c4807a`). A chunk asked for only once
+ *  the landing has answered puts the content at least `ANSWER_HOLD_MS` after that answer. */
 const CONTENT_AFTER_LANDING_MS = 1_400;
 
 /** The page both rows drive. */
@@ -169,7 +171,7 @@ async function seedHub(): Promise<Hub> {
   };
 }
 
-/** A time from the navigation as the rows print it, or "never" where it never came. */
+/** A time or a span as the rows print it (`stamp`), or "never" where it never came. */
 function when(ms: number | undefined): string {
   return ms === undefined ? "never" : stamp(ms);
 }
@@ -347,17 +349,18 @@ test("a document page draws its margin's content within 1,400 ms of the landing'
         `the ${PAGE} never drew its own content`
       ).toBeVisible();
     }
-    // Read once both are drawn: the landing has answered, and the frame that drew them has run.
-    const { contentAt, landedAt } = await page.evaluate((landingPath) => {
-      const entry = performance
-        .getEntriesByType("resource")
-        .find((resource) => new URL(resource.name).pathname === landingPath);
+    // Read once both are drawn, so the landing has answered and its resource timing is kept.
+    const landedAt = await landingAnsweredAt(page);
+    // Read once both are drawn, a frame later: the loop above marks the content only in the first
+    // frame after the cards are drawn, and Playwright's polls are no frames, so the read waits for
+    // the next frame, in which the loop's callback runs before the read's own.
+    const contentAt = await page.evaluate(async () => {
+      const frame = Promise.withResolvers<void>();
+      requestAnimationFrame(() => frame.resolve());
+      await frame.promise;
       const shown = document.documentElement.dataset.contentShownAt;
-      return {
-        contentAt: shown === undefined ? undefined : Number(shown),
-        landedAt: entry instanceof PerformanceResourceTiming ? entry.responseEnd : undefined,
-      };
-    }, LANDING_PATH);
+      return shown === undefined ? undefined : Number(shown);
+    });
     if (landedAt === undefined) throw new Error(`the ${PAGE} read no landing`);
     const after = contentAt === undefined ? undefined : contentAt - landedAt;
     printed =

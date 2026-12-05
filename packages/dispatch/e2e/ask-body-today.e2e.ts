@@ -30,7 +30,6 @@ import {
   type AskTodayDecision,
   type AskTodaySeed,
   awaitDecisions,
-  DASHBOARD_PROJECT,
   type MainHolds,
   mainHolds,
   READER,
@@ -55,7 +54,7 @@ import { replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
-import { isIssueLanding, LANDING_PATH, watchLandings } from "./landing";
+import { isIssueLanding, issueLandingWithout, LANDING_PATH, watchLandings } from "./landing";
 import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -1291,17 +1290,12 @@ test("today's Decisions tab and Spec margin read every statement's first line in
       await wide(page);
       const traffic = watchApiRequests(page);
       // A cold load's landing carries the names of the addresses the page names
-      // (`page.issue.reference_targets`), the statements' among them, so it sends no batch. The row
-      // reads each tab reached in the app from the project's issues, whose landing seeds none of
-      // them, so the claim still holds
+      // (`page.issue.reference_targets`), the statements' among them, so it would send no batch.
+      // The row gives the page its landing without them, so it reads the statements' lines on
+      // their own route and the claim still holds
       // (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
-      await page.goto(`/projects/${DASHBOARD_PROJECT}/issues`);
-      await expect(
-        page.getByTestId("issues-table-scroll").locator("[data-issue-row]").first()
-      ).toBeVisible();
-      await expectLoadSettled(traffic);
-      traffic.reset();
-      await navigateInApp(page, `/issues/${data.key}/${where}`);
+      await issueLandingWithout(page, "reference_targets");
+      await page.goto(`/issues/${data.key}/${where}`);
       // A card draws a statement by its first line once the batch has answered for it, and by
       // the card's word for a statement it shaped before, so each line drawn here is the batch's.
       for (const entry of data.decisionCases) {
