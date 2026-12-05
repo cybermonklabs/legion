@@ -61,6 +61,7 @@ import {
   AWAITING_THE_BOX,
   AWAITING_THREADS,
   assertInventoryCarried,
+  expectDocumentConnected,
   INVENTORY_PARENT_ROWS,
   INVENTORY_RENAMES,
   INVENTORY_ROWS,
@@ -76,6 +77,7 @@ import {
   openIssueActions,
   openVersionControl,
   recordedControl,
+  specAddress,
   uploadInDocuments,
   versionControl,
   versionPicker,
@@ -587,15 +589,25 @@ async function carryEveryElement(
     const specName = documents.spec;
     await page.setViewportSize({ height: size.height, width: size.width });
     if (state.startsWith("closed")) {
-      await patchIssue(seeded.key, { status: "done" });
       // Closing settles the issue's documents: Dispatch saves the spec's open question resolved,
       // as the spec's next version (`docs/settlement.go`), and the old page was recorded after it,
-      // so the fixture's closed states hold "Version 3" and its open states do not. The settlement
-      // the seed's last write armed runs about 17 s after it where the spec's room is open, as a
-      // page that shows the spec opens it; where no one has the room open it waits for the
-      // resumption pass, a minute or two on (`docs/resume.go`), which made the row's wait
-      // unsteady. So the page opens the spec first, and the row reads once the version exists, as
-      // the recording did, so the page's own read of the versions finds the same three.
+      // so the fixture's closed states hold "Version 3" and its open states do not. The close
+      // drops the spec's room (`closeRoomForIssue`); where a page holds the room open, its socket
+      // reconnects, read-only, and the room's load arms the settlement the spec owes
+      // (`onLoadDocument`), which runs 250 ms on in this harness (`DISPATCH_TEST_SETTLE_DELAY`,
+      // `e2e/run-server.sh`), as `e2e/close-withdraws-asks.e2e.ts` reads it; where no one has the
+      // room open, the settlement waits for the resumption pass, a minute or two on
+      // (`docs/resume.go`): 101 s in the trace of builds Job `e2e-rows-vhpbj`. The Spec view opens
+      // no room - it reads the spec's statements, and draws the spec's editor only while a row is
+      // edited (`IssuePresetPanels.tsx`) - so a second page of the same reader holds it: the spec
+      // at its own address, whose editor joins the room, connected before the close and open
+      // through the wait, and closed after it. It draws nothing the row reads. The row's own page
+      // then opens the Spec view, and the row reads once the version exists, as the recording
+      // did, so the page's own read of the versions finds the same three.
+      const holder = await page.context().newPage();
+      await gotoIssue(holder, await specAddress(seeded.key));
+      await expectDocumentConnected(holder);
+      await patchIssue(seeded.key, { status: "done" });
       await gotoIssue(page, presetPath(seeded.key, "spec"));
       await expect
         .poll(async () => ((await getArtifact(seeded.specArtifactId)).versions ?? []).length, {
@@ -603,6 +615,7 @@ async function carryEveryElement(
           timeout: 180_000,
         })
         .toBe(3);
+      await holder.close();
     }
     await assertInventoryCarried(page, fixture[state], {
       awaiting: [...AWAITING_THE_BOX, ...AWAITING_THREADS],

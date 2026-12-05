@@ -34,6 +34,7 @@ import { MARGIN_WIDTH_STEP, MIN_MARGIN_WIDTH } from "../web/src/features/margin/
 import { nextFrames } from "./frames";
 import { seedWholeIssue } from "./issue-layout-seed";
 import {
+  closeDetails,
   contentsPane,
   filterRow,
   gotoIssue,
@@ -851,10 +852,17 @@ interface OpeningAt {
   readonly view: OpenedView;
 }
 
+/** How the opening after a way goes back to Conversation from the view the way opened
+ *  (`backToConversation`): by a load of Conversation's address, or in the page, with no load, by
+ *  a press of the view row's own Conversation control - after Details, which the way opened and
+ *  every load draws shut, is shut by its own Close, where the way left it open. */
+type BackToConversation = "load" | "control" | "Details shut, then control";
+
 /** One way a view opens: its name for a failure, the views it turns on at 1440 px and at 390 px
- *  (none where that width draws no such way), and how a reader opens a view by it from
- *  Conversation scrolled down. */
+ *  (none where that width draws no such way), how a reader opens a view by it from
+ *  Conversation scrolled down, and how the opening after it goes back to Conversation. */
 interface ViewOpening {
+  readonly back: BackToConversation;
   readonly name: string;
   readonly open: (opening: OpeningAt) => Promise<void>;
   readonly views: {
@@ -888,6 +896,15 @@ function viewName(view: OpenedView): string {
  * 8. Escape back to the view from Documents' list opened from it, through a document opened from
  *    the list (Escape from the document returns to the list, and from the list to the view, R4):
  *    every view but Documents' list itself, at both widths.
+ * Each opening starts from Conversation scrolled 900 px. The first loads Conversation, and so
+ * does the opening after one that failed, which may have left a dialog open or another address.
+ * After an opening that passed, the next goes back as the way's `back` says: after way 4, which
+ * leaves Details open at its widest, by Details' own Close and then Conversation's control; and
+ * after every other way by Conversation's control alone, in the page, since each leaves its view
+ * at its own address with no dialog, menu or sheet open - way 1's load is a whole page of that
+ * view, the menus close as their item is pressed, the palette as its row runs
+ * (`SearchPalette.tsx`'s `selectRow`), and way 7 at 390 px reads the Outline sheet closed before
+ * it ends.
  * Not members, so none is read here: the way back to a chip, which lands on the chip (R2,
  * `document-address.ts`' `escapeWayBack`); an address that names a node, which lands on its node
  * (R6); Back and Forward, where the browser keeps the page's place; and the header's count of what
@@ -895,11 +912,13 @@ function viewName(view: OpenedView): string {
  */
 const VIEW_OPENINGS: readonly ViewOpening[] = [
   {
+    back: "control",
     name: "by a cold load of its address",
     open: ({ key, page, view }) => openPageState(page, key, { kind: "view", preset: view }),
     views: { desktop: OPENED_VIEWS, phone: OPENED_VIEWS },
   },
   {
+    back: "control",
     name: "by its toggle on the view row",
     open: async ({ at, page, view }) => {
       await viewRowAtTop(page, at);
@@ -908,11 +927,13 @@ const VIEW_OPENINGS: readonly ViewOpening[] = [
     views: { desktop: OPENED_VIEWS, phone: [] },
   },
   {
+    back: "control",
     name: "by its item in the one control's menu",
     open: ({ page, view }) => pickPreset(page, PRESET_NAMES[view]),
     views: { desktop: [], phone: OPENED_VIEWS },
   },
   {
+    back: "Details shut, then control",
     name: "by its item in More's menu, Details at its widest",
     open: async ({ at, page, view }) => {
       const widest = `${at} with Details at its widest`;
@@ -923,6 +944,7 @@ const VIEW_OPENINGS: readonly ViewOpening[] = [
     views: { desktop: ["verification", "plan", "decisions", "threads", "documents"], phone: [] },
   },
   {
+    back: "control",
     name: "by its chord",
     open: async ({ page, view }) => {
       await page.keyboard.press("t");
@@ -931,6 +953,7 @@ const VIEW_OPENINGS: readonly ViewOpening[] = [
     views: { desktop: OPENED_VIEWS, phone: OPENED_VIEWS },
   },
   {
+    back: "control",
     name: "by the palette's row of its chord",
     open: async ({ at, page, view }) => {
       const label = PALETTE_ROWS[view];
@@ -948,6 +971,7 @@ const VIEW_OPENINGS: readonly ViewOpening[] = [
     views: { desktop: OPENED_VIEWS, phone: OPENED_VIEWS },
   },
   {
+    back: "control",
     name: "by its brief row of Contents",
     open: async ({ at, page, phone, view }) => {
       if (view !== "plan" && view !== "verification") {
@@ -969,6 +993,7 @@ const VIEW_OPENINGS: readonly ViewOpening[] = [
     views: { desktop: ["plan", "verification"], phone: ["plan", "verification"] },
   },
   {
+    back: "control",
     name: "by Escape back from Documents' list, reached through a document opened from the list",
     open: async ({ at, key, page, view }) => {
       const name = viewName(view);
@@ -1006,20 +1031,54 @@ const VIEW_OPENINGS: readonly ViewOpening[] = [
   },
 ];
 
+/** Brings the page back to Conversation, as `back` says (`BackToConversation`), from the view the
+ *  opening before left it on, and waits until Conversation draws its rows: a load of its address
+ *  (`openPageState`), or a press of the view row's Conversation control, after Details' own
+ *  Close where `back` names it, read on Conversation's own address with the outline's rows
+ *  drawn. `at` names the width, for a failure. */
+async function backToConversation(
+  page: Page,
+  key: string,
+  back: BackToConversation,
+  at: string
+): Promise<void> {
+  if (back === "load") {
+    await openPageState(page, key, { kind: "view", preset: "conversation" });
+    return;
+  }
+  if (back === "Details shut, then control") await closeDetails(page);
+  await pickPreset(page, PRESET_NAMES.conversation);
+  await expect(page, `Conversation's control ${at} did not open Conversation`).toHaveURL(
+    new RegExp(`${presetPath(key, "conversation")}$`, "u")
+  );
+  await expectActiveControl(page, "conversation");
+  await expect
+    .poll(() => outlineRows(page).count(), {
+      message: `Conversation, opened by its control ${at}, draws no row of the outline`,
+    })
+    .toBeGreaterThan(0);
+}
+
 // c-view-opens-top (R1 of part N, spec v130): "a cold load of a view's address, or a press that
 // turns a view on, scrolls the page 0 px", read for every way a view opens (`VIEW_OPENINGS`) and
-// every view it turns on, each from Conversation loaded and scrolled 900 px down. Each reading is
-// `expectOpenedAtTop`'s: once the reads have settled the page stands at 0 px, with its title and
-// the view row whole on screen. At 1440 px a press on the row is made with the row brought back to
-// the top of the screen and the page still scrolled (`viewRowAtTop`), since the row scrolls away
-// with the header there; at 390 px the row stays at the top of the screen.
+// every view it turns on, each from Conversation scrolled 900 px down: loaded before the first
+// opening and after one that failed, and otherwise reached in the page, with no load, by
+// Conversation's own control from the view the opening before opened (`backToConversation`).
+// Each reading is `expectOpenedAtTop`'s: once the reads have settled the page stands at 0 px,
+// with its title and the view row whole on screen. At 1440 px a press on the row is made with the
+// row brought back to the top of the screen and the page still scrolled (`viewRowAtTop`), since
+// the row scrolls away with the header there; at 390 px the row stays at the top of the screen.
 // SLOW(>=2s): R7's seed with long counts, then at 1440 px 41 openings and at 390 px 36, each from
-// a load of Conversation, and each waited out twice until the page has stopped reading for 1.5 s.
+// Conversation - loaded before the first and after any that failed, and reached by a press of its
+// control before the rest - and each waited out twice until the page has stopped reading for
+// 1.5 s.
 test("every way a view opens starts it at the top of a scrolled page @phone", async ({
   browser,
 }) => {
-  // About 12 s an opening - a load of Conversation, a way, two waits of 1.5 s of quiet - and the
-  // ways through Documents' list twice that, so about 10 minutes at 1440 px; twice that bound.
+  // About 12 s an opening that starts from a load of Conversation - the load, a way, two waits of
+  // 1.5 s of quiet - and less one that starts from a press of Conversation's control in the page;
+  // the ways through Documents' list take twice that, so at most about 10 minutes at 1440 px;
+  // twice that bound.
   test.setTimeout(1_200_000);
   const phone = test.info().project.name === "iphone";
   const size = phone ? PHONE : DESKTOP;
@@ -1029,14 +1088,18 @@ test("every way a view opens starts it at the top of a scrolled page @phone", as
     const settling = watchApiRequests(page);
     await page.setViewportSize(size);
     // Every way is read for every view it reaches, so one run names each opening that fails, not
-    // only the first: a failed step is kept with its message, and the row fails on the list.
+    // only the first: a failed step is kept with its message, and the row fails on the list. The
+    // way back to Conversation is the way before's own (`ViewOpening.back`) after an opening that
+    // passed, and a load before the first opening and after one that failed, since a failure can
+    // leave the page in any state.
     const failed: string[] = [];
+    let back: BackToConversation = "load";
     for (const way of VIEW_OPENINGS) {
       for (const view of phone ? way.views.phone : way.views.desktop) {
         const name = viewName(view);
-        await test
+        const passed = await test
           .step(`${name} ${way.name}`, async () => {
-            await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+            await backToConversation(page, seeded.key, back, at);
             await expectLoadSettled(settling);
             await page.evaluate(() => window.scrollTo(0, 900));
             expect(
@@ -1051,10 +1114,13 @@ test("every way a view opens starts it at the top of a scrolled page @phone", as
               new RegExp(`${presetPath(seeded.key, view)}$`, "u")
             );
             await expectOpenedAtTop(page, settling, { name, way: opened, width });
+            return true;
           })
           .catch((error: unknown) => {
             failed.push(error instanceof Error ? error.message.split("\n")[0] : String(error));
+            return false;
           });
+        back = passed ? way.back : "load";
       }
     }
     expect(failed, `${failed.length} openings did not start at the top ${at}`).toEqual([]);

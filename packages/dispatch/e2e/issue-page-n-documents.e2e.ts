@@ -1204,20 +1204,21 @@ function viewRowReadings(page: Page): {
 // signal, as a large issue's does: every count is four digits (`fourDigitCounts`) on the
 // long-count seed (`seedLongCounts`). At 1440 x 900 and at 1280 px, each with Details shut and
 // open, with the Spec view on and then with a document opened from Documents' list, each loaded
-// in each of those four states, and with no view on, whose Conversation is loaded once at each
-// width and read with Details shut and open, each control drawn on the row is whole - inside the
-// row's box, a control of the toolbar inside the toolbar's, overlapping no other control, and the
-// topmost element at its left edge, its centre and its right edge is its own, so a press there
-// lands on it (`notWhole`) - and the row is one line; the controls on the row, from its start,
-// and then those in More's menu are the row's controls in their fixed order, the version control,
+// in each of those four states, and with no view on, whose Conversation is loaded once, at
+// 1440 px, and reaches 1280 px by a resize of that load (rule 3), read at each width with Details
+// shut and open, each control drawn on the row is whole - inside the row's box, a control of the
+// toolbar inside the toolbar's, overlapping no other control, and the topmost element at its left
+// edge, its centre and its right edge is its own, so a press there lands on it (`notWhole`) - and
+// the row is one line; the controls on the row, from its start, and then those in More's menu
+// are the row's controls in their fixed order, the version control,
 // Filter and Keys at its end, each in More's menu with its count and its words; and the control
 // that is on is pressed on the row, or marked as the view that is on in More's menu where it is
 // in More. With the Spec view on, Filter in More's menu opens the words box with the caret in it,
 // at the row's end before More; and at 1280 px with Details open More is walked by keyboard alone
 // (root R11). Each reading of a drawn row is soft, and each logs every control's box.
-// The readings are three rows, each on a seed of its own, so that each stays well inside its
-// bound beside the shard's other workers and the shard table weighs each: the views at both
-// widths, and Conversation with no view on at each width.
+// The readings are two rows, each on a seed of its own, so that each stays well inside its bound
+// beside the shard's other workers and the shard table weighs each: the views at both widths,
+// and Conversation with no view on at both, from its one cold load at 1440 px.
 // SLOW(>=2s): R7's seed with fifteen answered remarks and every count at four digits, in each row;
 // and the loads and readings each row names.
 test.describe("the view row draws every control whole with a view on and long counts", () => {
@@ -1285,27 +1286,37 @@ test.describe("the view row draws every control whole with a view on and long co
     });
   });
 
-  for (const width of VIEW_ROW_WIDTHS) {
-    // No view on: the filter by words is among the row's controls, and no version control. Its
-    // Conversation draws the thousands of nodes `fourDigitCounts` adds, so it is loaded once, with
-    // Details shut as every load draws it, and read again with Details opened by a press. After
-    // the press, `readRow` waits two frames before it reads, within which the page has drawn what
-    // the press gave it (`nextFrames`).
-    test(`with no view on, at ${width} px`, async ({ browser }) => {
-      await phase(browser, seedLongCounts, async (page, seeded) => {
-        await fourDigitCounts(page, seeded.key);
-        const { readRow } = viewRowReadings(page);
-        await page.setViewportSize(viewportAt(width));
-        // The first load of this seed takes the part's own deadline (`gotoIssueOnItsFirstLoad`).
-        await gotoIssueOnItsFirstLoad(page, presetPath(seeded.key, "conversation"));
+  // No view on: the filter by words is among the row's controls, and no version control. Its
+  // Conversation draws the thousands of nodes `fourDigitCounts` adds, so it is loaded once, at
+  // 1440 px, with Details shut as every load draws it, and read again with Details opened by a
+  // press. 1280 px is reached from that load by a resize (rule 3), with Details shut again by its
+  // own Close, as a reader shuts it: once the page has settled - two frames, then two equal
+  // readings in a row of the row's line that `readRow` reads (`settleAfterResize` over
+  // `drawnRowLine`) - it is read with Details shut and again with Details opened by a press.
+  // After each press, `readRow` waits two frames before it reads, within which the page has
+  // drawn what the press gave it (`nextFrames`).
+  test("with no view on, at 1440 px and at 1280 px", async ({ browser }) => {
+    await phase(browser, seedLongCounts, async (page, seeded) => {
+      await fourDigitCounts(page, seeded.key);
+      const { readRow } = viewRowReadings(page);
+      const readAt = async (width: number): Promise<void> => {
         for (const details of ["shut", "open"] as const) {
           const at = `at ${width} px with Details ${details}`;
           if (details === "open") await openDetails(page);
           await readRow(`${at} with no view on`, "conversation", ["filter", "keys"]);
         }
-      });
+      };
+      const [loaded, resized] = VIEW_ROW_WIDTHS;
+      await page.setViewportSize(viewportAt(loaded));
+      // The first load of this seed takes the part's own deadline (`gotoIssueOnItsFirstLoad`).
+      await gotoIssueOnItsFirstLoad(page, presetPath(seeded.key, "conversation"));
+      await readAt(loaded);
+      await closeDetails(page);
+      await page.setViewportSize(viewportAt(resized));
+      await settleAfterResize(page, () => drawnRowLine(page));
+      await readAt(resized);
     });
-  }
+  });
 });
 
 // Part N's R4 under root R2's rule (c-row-fit): where every control fits, nothing moves into
