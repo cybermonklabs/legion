@@ -26,11 +26,9 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // lists that last spec, whose servers sign people in through the dev OIDC issuer alone
 // (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40). The fourth names the
 // three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and the bus project
-// (`busProjectNames`, the same module): they carry `default: false`, the first three since
-// dispatch://INFRA-1280, so a listing that names no project holds no row of theirs, and
-// `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts` and `nested-directive.e2e.ts` - 51 rows
-// in this head's wall-clock listing - and every row of `answer-parties.bus.e2e.ts` reach the
-// union below from it alone.
+// (`busProjectNames`, the same module): they carry `default: false`. A listing that names no
+// project holds none of their rows, so only this listing adds the wall-clock and bus rows to
+// the union below.
 //
 // Each listing names its own DISPATCH_E2E_PROCESSES and DISPATCH_E2E_SIGNIN and never the
 // ambient ones, so this file reads the same suite wherever it runs. That is also what lets the

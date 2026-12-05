@@ -11,6 +11,8 @@ DISPATCH_UI_HARNESS = at("dispatch-ui-harness", "Test dispatch harness", DISPATC
 DISPATCH_UI_TYPECHECK = at("dispatch-ui-harness", "Typecheck dispatch dashboard", DISPATCH_UI_FILE)
 DISPATCH_UI_PROGRAMS = at("dispatch-ui-harness", "Check every TypeScript file is a root of exactly one program", DISPATCH_UI_FILE)
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
+    # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
+    (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
     ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it"),
     (".github/scripts/ci_ts_programs.py", "`packages/dispatch/scripts/check-programs.ts#ciTable` reads its dispatch_ui entries of PROGRAMS with python3, "

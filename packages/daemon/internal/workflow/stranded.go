@@ -250,9 +250,10 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 				continue
 			}
 			// The start that would wake a worker of a running step names the phase its step runs
-			// as, and a held issue's start the phase it stands in, as for a stopped task's step.
+			// as, and a held issue's or a held task's start the phase the issue stands in, as for a
+			// stopped task's step.
 			current = issue.Phase
-			if issue.Hold == nil && step.Phase != "" {
+			if issue.Hold == nil && !step.Held && step.Phase != "" {
 				current = step.Phase
 			}
 		default:
