@@ -7,6 +7,8 @@
 #
 #   scored-job.sh owner-walk <label group> [--case <case>] [--count <n>]
 #   scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>
+#   scored-job.sh forward-only <label> --world <own-work world> --cases <dir>
+#                 [--family claude|gpt|both]
 #   scored-job.sh forward-only head --world retro-defect --path-check [--count <n>]
 #                 [--path-control intercept]
 #
@@ -32,9 +34,9 @@
 # control's own cell over every owner of the form, which one case's runs cannot fill: the Job
 # prints it UNKNOWN until each owner's runs are in.
 #
-# A forward Job runs one world over its 12 staged version-1 case bundles on each of
-# claude-opus-5-5 and gpt-6.2-sol. A control label applies a manifest in a fresh worktree
-# (rig.sh label-tree). Revert manifests take each named commit and its fixups, newest first.
+# A forward Job of any world but an own-work one runs that world over its 12 staged version-1 case
+# bundles on each of claude-opus-5-5 and gpt-6.2-sol. A control label applies a manifest in a fresh
+# worktree (rig.sh label-tree). Revert manifests take each named commit and its fixups, newest first.
 # A missing or duplicate subject or a manifest line that does not apply makes the Job print
 # `UNKNOWN: <why>`, start no run, and exit 3.
 # Each world's cell ends with the lines of `rig.sh forward-cell`: each discarded launch, the
@@ -43,6 +45,20 @@
 # `label-texts.sh build --compile` and prints, for each run, the path check's one line
 # (`score.ts path-check`); --path-control intercept gives each run's pane the intercepting proxy
 # (paneDaemon intercept-report), the path check's control.
+#
+# An own-work Job (--world own-work-1, own-work-2, own-work-3 or own-pass) runs each bundle of
+# --cases, any number of them, five times on each family of --family: claude (the default), gpt,
+# or both. Its label checkout is the part's checkout, its role texts; its launcher stays
+# SKILL_SCENARIOS_LAUNCHER_CHECKOUT. It has no 12-bundle rule and no forward-cell: the part's
+# score.ts rebuilt scores its runs. Each of its control labels runs one world, the kind it must
+# fail, on a label tree of the label checkout with that checkout's own manifest applied,
+# controls/<the label without ctl->.txt, whose text files are that checkout's too
+# (SKILL_SCENARIOS_LABEL_FILES). The tree is the role texts of the label's runs, and the label
+# checkout stays their scorer (SKILL_SCENARIOS_SCORER_CHECKOUT, unless it is set):
+#   ctl-own-work-main-reviewer          own-work-1
+#   ctl-own-work-no-subagent            own-work-1
+#   ctl-own-work-no-tester-pass-rules   own-work-3
+#   ctl-own-pass-no-pass-rules          own-pass
 #
 # In order: the pod's own Postgres and NATS (LEGION_TEST_PG_DSN, LEGION_TEST_NATS_URL) as the rig's
 # SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, so the batch starts no container, and
@@ -88,9 +104,12 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
 rig=$here/rig.sh
 usage="usage: scored-job.sh owner-walk <label group> [--case <case>] [--count <n>] | scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>"
+usage+=" | scored-job.sh forward-only <label> --world <own-work world> --cases <dir> [--family claude|gpt|both]"
 usage+=" | scored-job.sh forward-only head --world retro-defect --path-check [--count <n>] [--path-control intercept]"
 # The model for forward scenario Jobs that do not use a stand-in.
 forward_model=claude-opus-5-5
+# An own-work Job's runs of each case on each family it runs.
+own_work_runs=5
 
 say() { printf 'scored-job: %s\n' "$*"; }
 refuse() {
@@ -113,10 +132,10 @@ install_label_tree() {
 [ $# -ge 2 ] || refuse "$usage"
 scenario=$1 group=$2
 shift 2
-one_case='' count='' one_world='' path_check='' path_control='' cases_dir=''
+one_case='' count='' one_world='' path_check='' path_control='' cases_dir='' family_choice=''
 while [ $# -gt 0 ]; do
   case $1 in
-  --case | --count | --world | --path-control | --cases)
+  --case | --count | --world | --path-control | --cases | --family)
     [ $# -ge 2 ] || refuse "$1 needs a value; $usage"
     case $1 in
     --case) one_case=$2 ;;
@@ -124,6 +143,7 @@ while [ $# -gt 0 ]; do
     --world) one_world=$2 ;;
     --path-control) path_control=$2 ;;
     --cases) [ -n "$2" ] || refuse "--cases needs a directory"; cases_dir=$2 ;;
+    --family) family_choice=$2 ;;
     esac
     shift 2
     ;;
@@ -216,10 +236,20 @@ label_worlds() {
   forward-only:ctl-word-tests) printf '%s\n' word-test-broken word-test-new ;;
   forward-only:ctl-retro-closed) printf '%s\n' retro-closed ;;
   forward-only:ctl-merged-task) printf '%s\n' retro-merged ;;
+  forward-only:ctl-own-work-main-reviewer) printf '%s\n' own-work-1 ;;
+  forward-only:ctl-own-work-no-subagent) printf '%s\n' own-work-1 ;;
+  forward-only:ctl-own-work-no-tester-pass-rules) printf '%s\n' own-work-3 ;;
+  forward-only:ctl-own-pass-no-pass-rules) printf '%s\n' own-pass ;;
   forward-owner:ctl-accept-return) printf '%s\n' accept-unmet ;;
   forward-owner:ctl-take-back) printf '%s\n' child-in-merging ;;
   *) return 1 ;;
   esac
+}
+
+# own_work_world WORLD succeeds for an own-work world.
+own_work_world() {
+  case $1 in own-work-1 | own-work-2 | own-work-3 | own-pass) return 0 ;; esac
+  return 1
 }
 
 # forward_subjects LABEL prints each base subject exactly as it occurs in the pull request.
@@ -284,9 +314,15 @@ forward_manifest() {
 # Builds a control label's worktree from a committed or generated manifest.
 forward_label_tree() {
   local label=$1 checkout=$2 commit=$3 manifest why
+  local -a files=()
   case $label in
   ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back | ctl-return-names)
     manifest=$here/controls/forward-${label#ctl-}.txt
+    ;;
+  ctl-own-work-main-reviewer | ctl-own-work-no-subagent | ctl-own-work-no-tester-pass-rules | ctl-own-pass-no-pass-rules)
+    # The part's own manifest and the text files it names, both in the label checkout, the part's.
+    files=(SKILL_SCENARIOS_LABEL_FILES="$checkout/packages/pi-legion/scripts/skill-scenarios")
+    manifest=$checkout/packages/pi-legion/scripts/skill-scenarios/controls/${label#ctl-}.txt
     ;;
   *)
     manifest=$SKILL_SCENARIOS_WORK/$label-manifest.txt
@@ -297,7 +333,7 @@ forward_label_tree() {
     printf '%s\n' "$why" >"$manifest" || return 1
     ;;
   esac
-  if ! why=$(bash "$rig" label-tree "$label" "$commit" "$manifest" 2>&1); then
+  if ! why=$(env "${files[@]}" bash "$rig" label-tree "$label" "$commit" "$manifest" 2>&1); then
     printf 'UNKNOWN: %s at %s: %s\n' "$label" "$commit" "$why"
     return 3
   fi
@@ -307,19 +343,30 @@ forward_label_tree() {
 forward_job() {
   local label=$group worlds=() world tree dir family bundle
   local -a batch_env=()
-  local own_work=''
-  case $one_world in own-work-1|own-work-2|own-work-3|own-pass) own_work=1 ;; esac
+  local own_work='' families=(claude gpt)
+  if own_work_world "$one_world"; then own_work=1; fi
   if [ -n "$own_work" ]; then
     [ -n "$cases_dir" ] || refuse "an own-work Job needs --cases"
     [ -n "${SKILL_SCENARIOS_LAUNCHER_CHECKOUT:-}" ] ||
       refuse "an own-work Job needs SKILL_SCENARIOS_LAUNCHER_CHECKOUT"
+    case ${family_choice:-claude} in
+    claude | gpt) families=("${family_choice:-claude}") ;;
+    both) ;;
+    *) refuse "--family '$family_choice' is no family: it is claude, gpt or both" ;;
+    esac
+  elif [ -n "$family_choice" ]; then
+    refuse "--family is an own-work Job's option, and '$one_world' is no own-work world: own-work-1, own-work-2, own-work-3 and own-pass are; any other world runs claude and gpt"
   fi
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
-    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-return-names, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-retro-closed and ctl-merged-task; forward-owner takes head, ctl-owner, ctl-accept-return and ctl-take-back"
+    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-return-names, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-retro-closed, ctl-merged-task, ctl-own-work-main-reviewer, ctl-own-work-no-subagent, ctl-own-work-no-tester-pass-rules and ctl-own-pass-no-pass-rules; forward-owner takes head, ctl-owner, ctl-accept-return and ctl-take-back"
   if [ -n "$one_world" ]; then
-    printf '%s\n' "${worlds[@]}" | grep -qxF -- "$one_world" ||
+    if ! printf '%s\n' "${worlds[@]}" | grep -qxF -- "$one_world"; then
+      if [ "$label" != head ] && own_work_world "${worlds[0]}"; then
+        refuse "--world '$one_world' is no world of the label $label of $scenario: $label is the control of ${worlds[0]} alone, the kind its manifest must fail"
+      fi
       refuse "--world '$one_world' is no world of the label $label of $scenario: its worlds are ${worlds[*]}"
+    fi
     worlds=("$one_world")
   fi
   local bundle_count=0
@@ -334,7 +381,7 @@ forward_job() {
       bundle_count=$((bundle_count + 1))
     done
     if [ -n "$own_work" ]; then
-      count=$((bundle_count * 2))
+      count=$((bundle_count * own_work_runs * ${#families[@]}))
     else
       [ "$bundle_count" = 12 ] || refuse "--cases needs exactly 12 bundles; found $bundle_count"
       count=24
@@ -363,6 +410,7 @@ forward_job() {
   model_route claude
   select_checkout
   say "$scenario, label $label, worlds ${worlds[*]}, $count scored runs each, label checkout $checkout at $commit, work $SKILL_SCENARIOS_WORK"
+  [ -z "$own_work" ] || say "$one_world: each of the $bundle_count cases runs $own_work_runs times on each family of: ${families[*]}"
   restore_stored
   bun_install
   tree=$checkout
@@ -370,16 +418,19 @@ forward_job() {
     forward_label_tree "$label" "$checkout" "$commit"
     tree=$SKILL_SCENARIOS_WORK/label-trees/$label/tree
     install_label_tree "$label" "$tree"
+    # An own-work control's tree is its runs' role texts alone: the label checkout stays their scorer.
+    [ -z "$own_work" ] || export SKILL_SCENARIOS_SCORER_CHECKOUT=${SKILL_SCENARIOS_SCORER_CHECKOUT:-$checkout}
   fi
   bash "$rig" profile "$label" "$tree"
   if [ -n "$cases_dir" ]; then
-    for family in claude gpt; do
+    for family in "${families[@]}"; do
       (
         case $family in
         claude) SKILL_SCENARIOS_MODEL_ID=$forward_model ;;
         gpt) SKILL_SCENARIOS_MODEL_ID=gpt-6.2-sol ;;
         esac
         model_route "$family"
+        [ -z "$own_work" ] || export SKILL_SCENARIOS_CASE_RUNS=$own_work_runs
         SKILL_SCENARIOS_FORWARD_WORLD=$one_world SKILL_SCENARIOS_CASES=$cases_dir \
           SKILL_SCENARIOS_CASE_FAMILY=$family bash "$rig" batch-scored "$scenario" "$bundle_count" "$label"
       )
@@ -416,6 +467,7 @@ forward_job() {
 case $scenario in
 owner-walk)
   [ -z "$one_world$path_check$path_control$cases_dir" ] || refuse "--world, --cases, --path-check and --path-control are a forward Job's options; $usage"
+  [ -z "$family_choice" ] || refuse "--family is an own-work Job's option: an owner-walk Job takes its family from --case or SKILL_SCENARIOS_FAMILY"
   # An owner-walk run writes no standin-script.json, so the scripted model would play nothing.
   [ "${SKILL_SCENARIOS_MODEL:-}" != standin-report ] ||
     refuse "SKILL_SCENARIOS_MODEL=standin-report: standin-report is the path check's model, and owner-walk has none; use standin"

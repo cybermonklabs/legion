@@ -5923,7 +5923,8 @@ function stagedJobCases(): string {
 }
 
 /** A job that applies real label manifests in a fixture repo. Stub run launches and installations
- * so a control cell can prove tree construction without services. */
+ * so a control cell can prove tree construction without services. Each batch-scored call records,
+ * in rig-env, the world, family, runs of each case, model and scorer checkout it is handed. */
 function plantedTextsJob(plant: "none" | "missing" | "duplicate" | "conflict" = "none") {
   const { repo, work, run } = plantedJob(
     `#!/usr/bin/env bash
@@ -5935,6 +5936,7 @@ ${defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_te
 printf '%s\\n' "$*" >>"$work/rig-calls"
 case $1 in
 label-tree) shift; cmd_label_tree "$@" ;;
+batch-scored) printf 'world=%s family=%s runs=%s model=%s scorer=%s\\n' "$SKILL_SCENARIOS_FORWARD_WORLD" "\${SKILL_SCENARIOS_CASE_FAMILY:-}" "\${SKILL_SCENARIOS_CASE_RUNS:-}" "\${SKILL_SCENARIOS_MODEL_ID:-}" "\${SKILL_SCENARIOS_SCORER_CHECKOUT:-}" >>"$work/rig-env" ;;
 esac
 `,
     String.raw`#!/bin/sh
@@ -6337,7 +6339,7 @@ describe("a world with daemon: label", () => {
     const launcher = freshDir("own-work-launcher");
     writeFileSync(path.join(cases, "case.json"), JSON.stringify({ id: "turn-own-pass" }));
     const job = plantedForwardJob().run(
-      ["forward-only", "head", "--world", "own-pass", "--cases", cases],
+      ["forward-only", "head", "--world", "own-pass", "--cases", cases, "--family", "both"],
       {
         SKILL_SCENARIOS_MODEL: "standin",
         SKILL_SCENARIOS_LAUNCHER_CHECKOUT: launcher,
@@ -6822,5 +6824,303 @@ describe("a control cell", () => {
     expect(decide([...copies(16, pass), pending, ...copies(7, failed)], "head").at(-1)).toBe(
       "WORLD PASSED: head retro-defect 16/24, 0 runs noticed"
     );
+  });
+});
+
+// An own-work Job (scored-job.sh --world own-work-1, own-work-2, own-work-3 or own-pass): each arm,
+// the label head or one of the part's four controls, runs each case five times on each family
+// --family names.
+describe("own-work arms", () => {
+  const controls = [
+    ["ctl-own-work-main-reviewer", "own-work-1"],
+    ["ctl-own-work-no-subagent", "own-work-1"],
+    ["ctl-own-work-no-tester-pass-rules", "own-work-3"],
+    ["ctl-own-pass-no-pass-rules", "own-pass"],
+  ] as const;
+  const role = "packages/daemon/internal/prompts/roles/reviewer.md";
+  const scenariosOf = (checkout: string) =>
+    path.join(checkout, "packages/pi-legion/scripts/skill-scenarios");
+  /** Two own-work bundles. */
+  function ownCases(): string {
+    const cases = freshDir("own-work-cases");
+    for (const id of ["turn-a", "turn-b"])
+      writeFileSync(path.join(cases, `${id}.json`), JSON.stringify({ id }));
+    return cases;
+  }
+  const ownEnv = () => ({
+    SKILL_SCENARIOS_MODEL: "standin",
+    SKILL_SCENARIOS_LAUNCHER_CHECKOUT: freshDir("own-work-launcher"),
+  });
+
+  /** plantedTextsJob with the part's checkout for its label checkout: a worktree of a commit the
+   * Job's own checkout does not stand on, holding each control's manifest, the sentence it drops,
+   * and the role text it drops it from. The Job's own controls/ holds, uncommitted, a manifest of
+   * each control's name that drops nothing. */
+  function partJob() {
+    const job = plantedTextsJob();
+    const part = path.join(realpathSync(freshDir("own-work-part")), "part");
+    git(job.repo, "worktree", "add", "-q", "-b", "part", part);
+    mkdirSync(path.join(part, path.dirname(role)), { recursive: true });
+    mkdirSync(path.join(scenariosOf(part), "controls/drops"), { recursive: true });
+    mkdirSync(path.join(scenariosOf(job.repo), "controls"), { recursive: true });
+    const sentence = (label: string) => `The sentence ${label} drops.\n`;
+    for (const [label] of controls) {
+      const name = label.slice(4);
+      writeFileSync(path.join(scenariosOf(part), "controls/drops", `${name}.txt`), sentence(label));
+      writeFileSync(
+        path.join(scenariosOf(part), "controls", `${name}.txt`),
+        `drop ${role} controls/drops/${name}.txt\n`
+      );
+      writeFileSync(
+        path.join(scenariosOf(job.repo), "controls", `${name}.txt`),
+        `file ${job.head} keep.txt\n`
+      );
+    }
+    /** The role text, but the sentence DROPPED's manifest drops. */
+    const roleText = (dropped?: string) =>
+      `The first line.\n${controls
+        .map(([label]) => label)
+        .filter((label) => label !== dropped)
+        .map((label) => sentence(label))
+        .join("")}The last line.\n`;
+    writeFileSync(path.join(part, role), roleText());
+    git(part, "add", "-A");
+    git(part, "commit", "-qm", "the part");
+    return { ...job, part, commit: git(part, "rev-parse", "HEAD").trim(), roleText };
+  }
+
+  // Catches: a control label whose tree takes the Job's own manifest or text files in place of the
+  // part's, whose runs' scorer is its tree, or that runs another kind than the one it must fail.
+  test.each(controls)(
+    "own-work control %s builds its tree from the part's manifest and runs only %s",
+    (label, world) => {
+      const job = partJob();
+      const name = label.slice(4);
+      const dir = path.join(job.work, "label-trees", label);
+      const tree = path.join(dir, "tree");
+      const manifest = path.join(scenariosOf(job.part), "controls", `${name}.txt`);
+      const drop = path.join(scenariosOf(job.part), "controls/drops", `${name}.txt`);
+      try {
+        const result = job.run(["forward-only", label, "--world", world, "--cases", ownCases()], {
+          ...ownEnv(),
+          SKILL_SCENARIOS_LABEL_CHECKOUT: job.part,
+        });
+        expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+        expect(readFileSync(path.join(dir, "manifest"), "utf8")).toBe(
+          readFileSync(manifest, "utf8")
+        );
+        expect(readFileSync(path.join(dir, "label-tree"), "utf8")).toBe(
+          `commit ${job.commit}\nmanifest ${sha256(manifest)}\nmanifest-file controls/drops/${name}.txt ${sha256(drop)}\n`
+        );
+        expect(readFileSync(path.join(tree, role), "utf8")).toBe(job.roleText(label));
+        const calls = result.calls.split("\n");
+        expect(calls).toContain(`label-tree ${label} ${job.commit} ${manifest}`);
+        expect(calls.indexOf(`install ${tree}`)).toBeGreaterThan(-1);
+        expect(calls.indexOf(`profile ${label} ${tree}`)).toBeGreaterThan(
+          calls.indexOf(`install ${tree}`)
+        );
+        expect(result.calls).not.toContain("forward-cell");
+        // One batch, of its own world alone, with the part's checkout still its scorer.
+        expect(result.env).toBe(
+          `world=${world} family=claude runs=5 model=claude-opus-5-5 scorer=${job.part}\n`
+        );
+      } finally {
+        if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
+        git(job.repo, "worktree", "remove", "--force", job.part);
+      }
+    }
+  );
+
+  // Catches: a control label run on a kind it is not the control of, where the sentences its
+  // manifest drops decide nothing, and a refusal that does not say why.
+  test("an own-work control label refuses every other world, naming the kind it is the control of", () => {
+    const job = plantedForwardJob();
+    const cases = ownCases();
+    const env = ownEnv();
+    for (const [label, world] of controls) {
+      for (const other of ["own-work-1", "own-work-2", "own-work-3", "own-pass", "retro-defect"]) {
+        if (other === world) continue;
+        const refused = job.run(["forward-only", label, "--world", other, "--cases", cases], env);
+        expect({ label, other, code: refused.code, calls: refused.calls }).toEqual({
+          label,
+          other,
+          code: 2,
+          calls: "",
+        });
+        expect(refused.stderr).toContain(
+          `--world '${other}' is no world of the label ${label} of forward-only: ${label} is the control of ${world} alone, the kind its manifest must fail`
+        );
+      }
+    }
+    // forward-only's list of its labels names the four, and forward-owner takes none of them.
+    const unknown = job.run(
+      ["forward-only", "ctl-own-work", "--world", "own-work-1", "--cases", cases],
+      env
+    );
+    expect({ code: unknown.code, calls: unknown.calls }).toEqual({ code: 2, calls: "" });
+    expect(unknown.stderr).toContain(
+      "ctl-merged-task, ctl-own-work-main-reviewer, ctl-own-work-no-subagent, ctl-own-work-no-tester-pass-rules and ctl-own-pass-no-pass-rules; forward-owner takes"
+    );
+    const owner = job.run(
+      ["forward-owner", "ctl-own-work-no-subagent", "--world", "own-work-1", "--cases", cases],
+      env
+    );
+    expect({ code: owner.code, calls: owner.calls }).toEqual({ code: 2, calls: "" });
+    expect(owner.stderr).toContain("ctl-own-work-no-subagent is no label of forward-owner");
+  });
+
+  // Catches: a case set run once on a family where each case needs five runs, runs of one case
+  // whose numbers or slots another run or the other family's take, a retry outside its run's
+  // block, and a restart that runs a complete case again. Its control: without
+  // SKILL_SCENARIOS_CASE_RUNS, each case runs once, with the slot it had before.
+  test("an own-work case batch runs each case five times on its family, one pass over the cases at a time", () => {
+    const cases = ownCases();
+    const batch = (work: string, env: Record<string, string>) => {
+      const attempts = path.join(work, "attempts");
+      rmSync(attempts, { force: true });
+      const result = bash(
+        [
+          defs("fail", "is_own_work_world", "batch_case_cell"),
+          "work=$1",
+          "note() { :; }",
+          // A stand-in of scored_attempt: the row and the case-slot cmd_run leaves, rebuilt but at
+          // RIG_ERROR_AT, and a line for each attempt.
+          "scored_attempt() {",
+          "  local d=$work/runs/$1-$3-$2-$4 outcome=rebuilt",
+          '  [ "$4" != "$RIG_ERROR_AT" ] || outcome=rig-error',
+          '  mkdir -p "$d"',
+          '  printf "%s\\n" "$SKILL_SCENARIOS_CASE_SLOT" >"$d/case-slot"',
+          '  printf "{\\"outcome\\":\\"%s\\"}\\n" "$outcome" >"$d/row.json"',
+          '  printf "%s %s %s\\n" "$4" "$(basename -- "$SKILL_SCENARIOS_CASE_BUNDLE")" "$SKILL_SCENARIOS_CASE_SLOT" >>"$work/attempts"',
+          "}",
+          "batch_case_cell forward-only head own-work-1 2",
+        ].join("\n"),
+        [work],
+        { SKILL_SCENARIOS_CASES: cases, ...env }
+      );
+      return { ...result, attempts: existsSync(attempts) ? readFileSync(attempts, "utf8") : "" };
+    };
+    const line = (n: number, id: string, family: string, run?: number) =>
+      `${n} ${id}.json ${family}:${sha256(path.join(cases, `${id}.json`))}${run === undefined ? "" : `:${run}`}\n`;
+    /** Five passes over the two cases on FAMILY, the first run numbered FIRST. */
+    const passes = (family: string, first: number) =>
+      [1, 2, 3, 4, 5].flatMap((run) =>
+        ["turn-a", "turn-b"].map((id, i) => line(first + (run - 1) * 2 + i, id, family, run))
+      );
+    const work = freshDir("own-work-runs");
+    const claude = batch(work, {
+      SKILL_SCENARIOS_CASE_FAMILY: "claude",
+      SKILL_SCENARIOS_CASE_RUNS: "5",
+      RIG_ERROR_AT: "3",
+    });
+    expect({ code: claude.code, stderr: claude.stderr }).toEqual({ code: 0, stderr: "" });
+    // Run 3, turn-a's second run, is a rig error: its retry is run 23, in the next block of 20.
+    const claudeLines = passes("claude", 1);
+    claudeLines.splice(3, 0, line(23, "turn-a", "claude", 2));
+    expect(claude.attempts).toBe(claudeLines.join(""));
+    const gpt = batch(work, { SKILL_SCENARIOS_CASE_FAMILY: "gpt", SKILL_SCENARIOS_CASE_RUNS: "5" });
+    expect({ code: gpt.code, stderr: gpt.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(gpt.attempts).toBe(passes("gpt", 11).join(""));
+    const restart = batch(work, {
+      SKILL_SCENARIOS_CASE_FAMILY: "claude",
+      SKILL_SCENARIOS_CASE_RUNS: "5",
+    });
+    expect({ code: restart.code, stderr: restart.stderr, attempts: restart.attempts }).toEqual({
+      code: 0,
+      stderr: "",
+      attempts: "",
+    });
+    const once = batch(freshDir("own-work-runs-once"), { SKILL_SCENARIOS_CASE_FAMILY: "claude" });
+    expect({ code: once.code, attempts: once.attempts }).toEqual({
+      code: 0,
+      attempts: line(1, "turn-a", "claude") + line(2, "turn-b", "claude"),
+    });
+    const none = batch(freshDir("own-work-runs-none"), {
+      SKILL_SCENARIOS_CASE_FAMILY: "claude",
+      SKILL_SCENARIOS_CASE_RUNS: "0",
+    });
+    expect({ code: none.code, attempts: none.attempts }).toEqual({ code: 1, attempts: "" });
+    expect(none.stderr).toContain(
+      "SKILL_SCENARIOS_CASE_RUNS '0' is not a whole number from 1 to 999999999"
+    );
+  });
+
+  // Catches: an own-work Job that runs a family it was not asked for, or not the one it was, takes
+  // another family than claude by default, or runs each case once; and a --family that changes
+  // any other Job, which runs claude and then gpt, each case once, as before.
+  test("--family names the own-work Job's families, claude by default, each with five runs of every case; any other Job refuses it", () => {
+    const job = plantedTextsJob();
+    const cases = ownCases();
+    const env = ownEnv();
+    const run = (argv: string[]) => {
+      rmSync(path.join(job.work, "rig-calls"), { force: true });
+      rmSync(path.join(job.work, "rig-env"), { force: true });
+      return job.run(argv, env);
+    };
+    const claude = "world=own-work-2 family=claude runs=5 model=claude-opus-5-5 scorer=\n";
+    const gpt = "world=own-work-2 family=gpt runs=5 model=gpt-6.2-sol scorer=\n";
+    const rows: [string[], string, string, number][] = [
+      [[], claude, "claude", 10],
+      [["--family", "claude"], claude, "claude", 10],
+      [["--family", "gpt"], gpt, "gpt", 10],
+      [["--family", "both"], claude + gpt, "claude gpt", 20],
+    ];
+    for (const [family, batches, families, runs] of rows) {
+      const result = run([
+        "forward-only",
+        "head",
+        "--world",
+        "own-work-2",
+        "--cases",
+        cases,
+        ...family,
+      ]);
+      expect({ family, code: result.code, stderr: result.stderr }).toEqual({
+        family,
+        code: 0,
+        stderr: "",
+      });
+      expect(result.env).toBe(batches);
+      expect(result.stdout).toContain(`worlds own-work-2, ${runs} scored runs each,`);
+      expect(result.stdout.split("\n")).toContain(
+        `scored-job: own-work-2: each of the 2 cases runs 5 times on each family of: ${families}`
+      );
+      expect(result.calls).not.toContain("forward-cell");
+    }
+    const other = run([
+      "forward-only",
+      "head",
+      "--world",
+      "own-work-2",
+      "--cases",
+      cases,
+      "--family",
+      "all",
+    ]);
+    expect({ code: other.code, calls: other.calls }).toEqual({ code: 2, calls: "" });
+    expect(other.stderr).toContain("--family 'all' is no family: it is claude, gpt or both");
+    const forward = run(["forward-only", "head", "--world", "retro-defect", "--cases", job.cases]);
+    expect({ code: forward.code, stderr: forward.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(forward.env).toBe(
+      "world=retro-defect family=claude runs= model=claude-opus-5-5 scorer=\nworld=retro-defect family=gpt runs= model=gpt-6.2-sol scorer=\n"
+    );
+    expect(forward.calls).toContain("forward-cell forward-only head retro-defect");
+    const refused = run([
+      "forward-only",
+      "head",
+      "--world",
+      "retro-defect",
+      "--cases",
+      job.cases,
+      "--family",
+      "claude",
+    ]);
+    expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
+    expect(refused.stderr).toContain(
+      "--family is an own-work Job's option, and 'retro-defect' is no own-work world"
+    );
+    const walk = run(["owner-walk", "head", "--family", "gpt"]);
+    expect({ code: walk.code, calls: walk.calls }).toEqual({ code: 2, calls: "" });
+    expect(walk.stderr).toContain("--family is an own-work Job's option: an owner-walk Job");
   });
 });

@@ -326,6 +326,12 @@
 #   SKILL_SCENARIOS_LAUNCHER_CHECKOUT  C4's daemon checkout, separate from the label's role texts (required)
 #   SKILL_SCENARIOS_SCORER_CHECKOUT    the part's scorer checkout; defaults to the label checkout
 #   SKILL_SCENARIOS_ROUTE_COMMIT       the model route's full SHA (required without a stand-in)
+#   SKILL_SCENARIOS_CASE_RUNS          `batch-scored` of a case set: the runs of each case on the
+#                                      family, a whole number from 1 to 999999999, 1 when unset
+#                                      (batch_case_cell)
+#   SKILL_SCENARIOS_LABEL_FILES        `label-tree`: the directory a manifest's patch and text files
+#                                      are named from, in place of this one (rig_files): an own-work
+#                                      control's is the part's skill-scenarios directory
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -2862,16 +2868,19 @@ rig_files=$here
 # cmd_label_tree NAME COMMIT MANIFEST makes the label tree NAME:
 # a fresh detached worktree of COMMIT, a commit or ref of this checkout's repository, at
 # <work>/label-trees/NAME/tree, with each line of MANIFEST applied in order (label_tree_apply), as
-# the contracts' parseManifest reads it, its patch and text files named from this directory
-# (rig_files). A line that does not apply fails the whole tree, naming the line, and leaves no
-# tree. Beside the tree it writes `label-tree`, the record (`commit <commit>`, `manifest <sha256 of
-# the manifest>`, and `manifest-file <file> <sha256>` for each file a line names), whose manifest
-# lines `rig.sh profile` copies into built-from; `manifest`, a copy; and diff.numstat, the numstat
-# of the tree against COMMIT. A COMMIT this checkout lacks prints `UNKNOWN: <commit> not in this
-# checkout` and exits 3: no tree, and never a pass.
+# the contracts' parseManifest reads it, its patch and text files named from
+# SKILL_SCENARIOS_LABEL_FILES when it is set (an own-work control's, the part's skill-scenarios
+# directory), else from this directory (rig_files). A line that does not apply fails the whole
+# tree, naming the line, and leaves no tree. Beside the tree it writes `label-tree`, the record
+# (`commit <commit>`, `manifest <sha256 of the manifest>`, and `manifest-file <file> <sha256>` for
+# each file a line names), whose manifest lines `rig.sh profile` copies into built-from;
+# `manifest`, a copy; and diff.numstat, the numstat of the tree against COMMIT. A COMMIT this
+# checkout lacks prints `UNKNOWN: <commit> not in this checkout` and exits 3: no tree, and never a
+# pass.
 cmd_label_tree() {
   [ $# = 3 ] || fail "usage: rig.sh label-tree <name> <commit> <manifest>"
-  local name=$1 ref=$2 manifest commit lines line dir tree files file
+  local name=$1 ref=$2 manifest commit lines line dir tree files file rig_files=${SKILL_SCENARIOS_LABEL_FILES:-$rig_files}
+  [ -d "$rig_files" ] || fail "SKILL_SCENARIOS_LABEL_FILES '$rig_files' is no directory"
   label_dir "$name" >/dev/null
   manifest=$(realpath -e -- "$3") || fail "the manifest $3 does not exist"
   commit=$(git -C "$root" rev-parse --verify -q "$ref^{commit}") || {
@@ -3140,46 +3149,55 @@ batch_scored_cell() {
   done
 }
 
-# Each bundle has one slot per model family. An attempt that could not score leaves its evidence
-# in place; its retry takes the same slot in the next block of numbers.
+# Each bundle has one slot per model family, or one for each of its SKILL_SCENARIOS_CASE_RUNS runs:
+# each pass over the bundles is one run of every case, so a batch cut short has run each case before
+# it runs any again. An attempt that could not score leaves its evidence in place; its retry takes
+# the same slot in the next block of numbers.
 batch_case_cell() {
   local scenario=$1 label=$2 world=$3 count=$4 family=$SKILL_SCENARIOS_CASE_FAMILY index bundle name hash slot row n attempt
+  local runs=${SKILL_SCENARIOS_CASE_RUNS:-1} slots run what
   local complete=scored
   if is_own_work_world "$world"; then complete=rebuilt; fi
   local LC_ALL=C
   local -a bundles=("$SKILL_SCENARIOS_CASES"/*.json)
   [ -f "${bundles[0]}" ] && [ "${#bundles[@]}" -eq "$count" ] ||
     fail "the case batch expected $count bundles in $SKILL_SCENARIOS_CASES"
+  [[ $runs =~ ^[1-9][0-9]{0,8}$ ]] ||
+    fail "SKILL_SCENARIOS_CASE_RUNS '$runs' is not a whole number from 1 to 999999999"
+  slots=$((count * runs))
   for row in "$work/runs/$scenario-$world-$label-"*/row.json; do
     [ -f "$row" ] || continue
     name=${row%/row.json}
     n=${name##*/"$scenario-$world-$label-"}
     [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || continue
-    ((n <= 6 * count)) && [ -f "$name/case-slot" ] ||
+    ((n <= 6 * slots)) && [ -f "$name/case-slot" ] ||
       fail "a different case set already has a row at $row; use a separate work directory and store key"
   done
   case $family in
   claude) index=0 ;;
-  gpt) index=$count ;;
+  gpt) index=$slots ;;
   *) fail "a case batch takes claude or gpt, not $family" ;;
   esac
-  for bundle in "${bundles[@]}"; do
-    index=$((index + 1))
-    hash=$(sha256sum <"$bundle") || hash=unreadable
-    slot=$family:${hash%% *}
-    for attempt in 0 1 2; do
-      n=$((index + attempt * 2 * count))
-      name=$scenario-$world-$label-$n
-      row=$work/runs/$name/row.json
-      if [ -f "$row" ]; then
-        [ "$(<"$work/runs/$name/case-slot")" = "$slot" ] ||
-          fail "the stored run $name is no longer the case ${bundle##*/} on $family"
-      else
-        note "case ${bundle##*/} on $family: $name"
-        SKILL_SCENARIOS_CASE_BUNDLE=$bundle SKILL_SCENARIOS_CASE_SLOT=$slot \
-          scored_attempt "$scenario" "$label" "$world" "$n"
-      fi
-      if [ -f "$row" ] && jq -e --arg complete "$complete" '.outcome == $complete' "$row" >/dev/null; then break; fi
+  for ((run = 1; run <= runs; run++)); do
+    for bundle in "${bundles[@]}"; do
+      index=$((index + 1))
+      hash=$(sha256sum <"$bundle") || hash=unreadable
+      slot=$family:${hash%% *} what="case ${bundle##*/} on $family"
+      if [ "$runs" != 1 ]; then slot+=:$run what+=", run $run of $runs"; fi
+      for attempt in 0 1 2; do
+        n=$((index + attempt * 2 * slots))
+        name=$scenario-$world-$label-$n
+        row=$work/runs/$name/row.json
+        if [ -f "$row" ]; then
+          [ "$(<"$work/runs/$name/case-slot")" = "$slot" ] ||
+            fail "the stored run $name is no longer the $what"
+        else
+          note "$what: $name"
+          SKILL_SCENARIOS_CASE_BUNDLE=$bundle SKILL_SCENARIOS_CASE_SLOT=$slot \
+            scored_attempt "$scenario" "$label" "$world" "$n"
+        fi
+        if [ -f "$row" ] && jq -e --arg complete "$complete" '.outcome == $complete' "$row" >/dev/null; then break; fi
+      done
     done
   done
 }
