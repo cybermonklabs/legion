@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import type { DeliveryDailyPoint, DeliveryMeasuresResponse } from "../../api/types";
-import { borderDefault } from "../../theme/classes";
+import { borderDefault } from "../../theme/shell-classes";
 import { MeasuresPanel } from "./MeasuresPanel";
 
 afterEach(cleanup);

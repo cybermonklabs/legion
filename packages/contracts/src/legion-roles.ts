@@ -55,9 +55,10 @@ const ENVOY_ROLE_TOKEN = /^[a-z0-9][a-z0-9_-]*$/;
 const PROJECT_TOKEN = /^[a-z0-9]+$/;
 /** A Dispatch issue key: uppercase project, then a numeric suffix — `IssueKey`'s sole shape. */
 export const DISPATCH_KEY_PATTERN = /^([A-Z][A-Z0-9]*)-([0-9]+)$/;
-/** The issue part of a role token, `<issue project>-<number>`, and its role after it. Neither part
- * of the issue holds a `-`, so the role is everything after the second one, and may hold a `-` of
- * its own (`code-checker`); the Go daemon's `claim.Token.Cut` reads it by the same fields. */
+/** The issue part of a claim token, `<issue project>-<number>`, and the agent's name after it, the
+ * role of the agent's first step. Neither part of the issue holds a `-`, so the name is everything
+ * after the second one, and may hold a `-` of its own (`code-checker`); the Go daemon's
+ * `claim.Token.Cut` reads it by the same fields. */
 const DISPATCH_ROLE_PART = /^([a-z0-9]+)-([0-9]+)-(.+)$/;
 /** The role grammar of Dispatch's step record, which each of Legion's six matches; the Go daemon's
  * `claim.IsRole` reads the same. */
@@ -67,11 +68,28 @@ export function isLegionRole(role: string): role is LegionRole {
   return LEGION_ROLES.some((candidate) => candidate === role);
 }
 
+/** The names of the step grammar an issue pod uses for itself, which no role a deployment defines
+ * may take: the launcher's own log prefix, the test database program's and the Go runtime's crash
+ * lines of the launcher (`launcher`, `legion-testpg`, `panic`, `runtime`), and the pod's own
+ * entries of its roles directory (`testpg`, `workload-identity`, `session-writer`). The Go daemon's
+ * `claim.PodNames` is its twin, which its loader refuses as a role's name. */
+const POD_NAMES: readonly string[] = [
+  "launcher",
+  "legion-testpg",
+  "panic",
+  "runtime",
+  "testpg",
+  "workload-identity",
+  "session-writer",
+];
+
 /** Whether a claim of an issue can be on `role`: each of Legion's six, and each role a deployment
- * defines, a name of `^[a-z][a-z0-9-]{0,31}$`. The controller is none: its claim holds no issue.
- * The one definition of a role of the step grammar; the Go daemon's `claim.IsRole` is its twin. */
+ * defines, a name of `^[a-z][a-z0-9-]{0,31}$` that is none of `POD_NAMES`. The controller is none:
+ * its claim holds no issue. The one definition of a role of the step grammar. It takes `sub-owner`,
+ * the name the Go daemon reserves for a task's sub-owner, whose `claim.IsRole` refuses that name
+ * besides the controller's and `POD_NAMES`, so the daemon builds no token of it. */
 export function isStepRole(role: string): boolean {
-  return role !== "controller" && STEP_ROLE.test(role);
+  return role !== "controller" && !POD_NAMES.includes(role) && STEP_ROLE.test(role);
 }
 
 export function isLegionProjectToken(project: string): boolean {
@@ -97,9 +115,11 @@ export function assertLegionProjectToken(project: string): void {
   }
 }
 
-/** The token of the claim on `role` of `issue`, byte for byte the Go daemon's `claim.NewToken`; a
- * role outside the step grammar (`isStepRole`), the controller's among them, is refused as Go
- * refuses it. */
+/** The claim token of the agent named for `role` on `issue`, byte for byte the Go daemon's
+ * `claim.NewToken`: the role's own claim, which a step of no key runs in. A keyed agent's token
+ * ends in its own name, the role of its first step, whatever role its step is on now. A role
+ * outside the step grammar (`isStepRole`), the controller's among them, is refused as Go refuses
+ * it. */
 export function roleToken(project: string, issue: IssueKey, role: LegionStepRole): string {
   assertLegionProjectToken(project);
 
@@ -128,9 +148,10 @@ export function roleTopic(token: string): string {
   return `${ROLE_TOPIC_PREFIX}${token}`;
 }
 
-/** A Dispatch issue key encodes as `<project>-<number>-<role>`; its project component is already
- * `[A-Z][A-Z0-9]*`, so lowercasing it needs no further escaping. The role is read by its fields
- * (`DISPATCH_ROLE_PART`), and a role outside the step grammar parses as no claim's. */
+/** A claim token of an issue ends `<issue project>-<number>-<agent>`; its project component is
+ * already `[A-Z][A-Z0-9]*`, so lowercasing it needs no further escaping. The agent's name, which
+ * the answer's `role` holds, is read by its fields (`DISPATCH_ROLE_PART`), and a name outside the
+ * step grammar parses as no claim's. */
 export function parseRoleToken(
   project: string,
   token: string

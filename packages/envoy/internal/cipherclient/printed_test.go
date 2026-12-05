@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -27,14 +28,24 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // printedSecret stands for a credential in a place it does not belong. No printed text holds it.
 const printedSecret = "hunter2pwPRINTED"
 
-// exampleFlow is a device-flow client of a made-up client at issuer; its made-up client value is
-// built rather than written as a literal beside a credential's field name.
-func exampleFlow(issuer string) *DeviceFlow {
+// exampleFlow is a device-flow client of a made-up client at issuer, sending on a transport of
+// t's own (ownTransport).
+func exampleFlow(t testing.TB, issuer string) *DeviceFlow {
+	flow := exampleFlowWithNoHTTP(issuer)
+	flow.HTTP = &http.Client{Transport: ownTransport(t)}
+	return flow
+}
+
+// exampleFlowWithNoHTTP is exampleFlow with a nil HTTP, so it sends on the client the context
+// carries (oauth2.HTTPClient), else http.DefaultClient. Its made-up client value is built rather
+// than written as a literal beside a credential's field name.
+func exampleFlowWithNoHTTP(issuer string) *DeviceFlow {
 	client := "example-device-client"
 	return &DeviceFlow{Issuer: issuer, ClientID: client, ClientSecret: client + "-value"}
 }
@@ -62,6 +73,7 @@ func namesAll(t *testing.T, what, text string, named ...string) {
 // refusal and in every log line naming the identity. So the file prints as its setting: in the
 // read error, in the empty-file refusal, in Describe, and in the trade's error and log line.
 func TestATokenFilePrintsItsSettingAndNeverItsPath(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	missing := NewProjectedToken(filepath.Join(dir, printedSecret))
 	_, _, err := missing.Token(context.Background())
@@ -120,6 +132,7 @@ func TestATokenFilePrintsItsSettingAndNeverItsPath(t *testing.T) {
 // which for a person who pasted the secret itself is the secret. The refusal names the setting
 // and the system's reason alone.
 func TestASecretFileThatCannotBeReadIsNamedBySetting(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{
 		SignInClientIDVar:         "example-device-client",
 		SignInClientSecretFileVar: filepath.Join(t.TempDir(), printedSecret),
@@ -146,6 +159,7 @@ func TestASecretFileThatCannotBeReadIsNamedBySetting(t *testing.T) {
 // printedSecret written as its user name and password is refused naming the setting alone
 // (oidc.IssuerRefusal), before any request names it; a plain issuer is read.
 func TestASignInIssuerHoldingACredentialIsRefusedBySetting(t *testing.T) {
+	t.Parallel()
 	secretFile := filepath.Join(t.TempDir(), "client-secret")
 	if err := os.WriteFile(secretFile, []byte("example-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -172,6 +186,7 @@ func TestASignInIssuerHoldingACredentialIsRefusedBySetting(t *testing.T) {
 // the value. A value it accepts is read. An identity missing one of its variables names that one,
 // and none of the values of those that are set.
 func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{IdentityVar: printedSecret}
 	getenv := func(name string) string { return env[name] }
 	_, err := MachineIdentity(getenv)
@@ -229,6 +244,7 @@ func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
 // laptop sets for its sessions, and no Go tool trades it. A Go tool started on that laptop says
 // so by name, rather than calling it a kind it does not know.
 func TestADeviceLoginIsRefusedByName(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{IdentityVar: "device-login"}
 	source, err := MachineIdentity(func(name string) string { return env[name] })
 	if err == nil || source != nil {
@@ -243,6 +259,7 @@ func TestADeviceLoginIsRefusedByName(t *testing.T) {
 // Describe, which every trade's log line and error carries, names each by its variable alone. The
 // audience prints as written where it is a plain URL, and by its variable otherwise.
 func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{
 		IdentityVar:                   IdentityGitHubActions,
 		ActionsIDTokenRequestURLVar:   "https://tokuser9f3:" + printedSecret + "@token.actions.example/idtoken?api-version=2.0",
@@ -272,6 +289,7 @@ func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T
 // name, with the failure's class rather than go-oidc's or net/http's own text, which repeats the
 // URL. A plain issuer that answers nothing prints whole, with its class: the control.
 func TestAnIssuerThatCarriesACredentialIsNotPrinted(t *testing.T) {
+	t.Parallel()
 	// A port held refused for the whole test (testport.Refused), not one a closed listener freed,
 	// which another process on the machine can take.
 	closed := testport.Refused(t)
@@ -282,7 +300,7 @@ func TestAnIssuerThatCarriesACredentialIsNotPrinted(t *testing.T) {
 		"http://" + closed + "/%zz" + printedSecret,
 	} {
 		t.Run(issuer, func(t *testing.T) {
-			flow := exampleFlow(issuer)
+			flow := exampleFlow(t, issuer)
 			for name, call := range map[string]func() error{
 				"Start":   func() error { _, err := flow.Start(context.Background()); return err },
 				"Refresh": func() error { _, err := flow.Refresh(context.Background(), "a-refresh-token"); return err },
@@ -297,7 +315,7 @@ func TestAnIssuerThatCarriesACredentialIsNotPrinted(t *testing.T) {
 		})
 	}
 	t.Run("a plain issuer", func(t *testing.T) {
-		flow := exampleFlow("http://" + closed)
+		flow := exampleFlow(t, "http://"+closed)
 		_, err := flow.Start(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "http://"+closed) || !strings.Contains(err.Error(), "connection refused") {
 			t.Errorf("Start's error = %v, want one naming http://%s and the refused connection", err, closed)
@@ -310,6 +328,7 @@ func TestAnIssuerThatCarriesACredentialIsNotPrinted(t *testing.T) {
 // an OAuth refusal, its error code, which is one plain word. Never its body or its description,
 // which a server can fill with anything, a request it echoes included.
 func TestAnIssuersAnswerPrintsItsStatusAndCodeAlone(t *testing.T) {
+	t.Parallel()
 	var base string
 	discoveryFails := true
 	base = newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -331,7 +350,7 @@ func TestAnIssuersAnswerPrintsItsStatusAndCodeAlone(t *testing.T) {
 			w.Write([]byte(`{"error":"invalid_client","error_description":"echo of ` + printedSecret + `"}`))
 		}
 	})
-	flow := exampleFlow(base)
+	flow := exampleFlow(t, base)
 	if _, err := flow.Start(context.Background()); err == nil {
 		t.Fatal("Start read a discovery document the issuer did not serve")
 	} else {
@@ -339,7 +358,7 @@ func TestAnIssuersAnswerPrintsItsStatusAndCodeAlone(t *testing.T) {
 		namesAll(t, "the failed discovery", err.Error(), "HTTP 500")
 	}
 	discoveryFails = false
-	flow = exampleFlow(base)
+	flow = exampleFlow(t, base)
 	if _, err := flow.Start(context.Background()); err == nil {
 		t.Fatal("Start took a device code the issuer refused")
 	} else {
@@ -359,6 +378,7 @@ func TestAnIssuersAnswerPrintsItsStatusAndCodeAlone(t *testing.T) {
 // context carries (oauth2.HTTPClient), else http.DefaultClient - and not through a client of
 // discovery's own, which a proxy, a CA bundle or a test transport set on those would not reach.
 func TestDiscoveryGoesThroughTheClientEveryOtherCallDoes(t *testing.T) {
+	// Not parallel: its "http.DefaultClient" row writes http.DefaultClient
 	const issuer = "https://issuer.invalid"
 	document := `{"issuer":"` + issuer + `","device_authorization_endpoint":"` + issuer + `/device","token_endpoint":"` + issuer + `/token","authorization_endpoint":"` + issuer + `/auth","jwks_uri":"` + issuer + `/jwks"}`
 	answering := func(asked *int) *http.Client {
@@ -383,7 +403,7 @@ func TestDiscoveryGoesThroughTheClientEveryOtherCallDoes(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asked int
-			config, err := exampleFlow(issuer).discover(ctx(t, answering(&asked)))
+			config, err := exampleFlowWithNoHTTP(issuer).discover(ctx(t, answering(&asked)))
 			if err != nil {
 				t.Fatalf("discover = %v, want the document %s answered", err, name)
 			}
@@ -401,12 +421,13 @@ func TestDiscoveryGoesThroughTheClientEveryOtherCallDoes(t *testing.T) {
 // looked for as the error prints one ("HTTP 302"), never as its digits alone, which the issuer's
 // own address in the same error can hold (port 33025 did).
 func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
+	t.Parallel()
 	// A port held refused for the whole test (testport.Refused), not one a closed listener freed.
 	closed := testport.Refused(t)
 	redirected := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://"+closed+"/.well-known/openid-configuration", http.StatusFound)
 	})
-	_, err := exampleFlow(redirected).Start(context.Background())
+	_, err := exampleFlow(t, redirected).Start(context.Background())
 	if err == nil {
 		t.Fatal("Start read a discovery document from a port that is closed")
 	}
@@ -419,7 +440,7 @@ func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 		w.Write([]byte("echo of " + printedSecret))
 	})
-	_, err = exampleFlow(missing).Start(context.Background())
+	_, err = exampleFlow(t, missing).Start(context.Background())
 	if err == nil {
 		t.Fatal("Start read a discovery document the issuer answered 404")
 	}
@@ -439,8 +460,11 @@ func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
 // in the middle of it - prints as the read failure's class beside the issuer's setting, and
 // unwraps to that failure, never as a document that names another issuer, which would send the
 // reader after a mismatch that is not there. Nothing of the half-read body prints. A 200 whose
-// whole document names another issuer still prints as that mismatch: the control.
+// whole document names another issuer still prints as that mismatch: the control. The stalled
+// stand-in says when it has sent the half body, and the test fails when the deadline passed before
+// that: such a deadline ends the request before its body, not in the middle of it.
 func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
+	t.Parallel()
 	const mismatch = "names another issuer or is not one"
 	half := `{"issuer":"echo of ` + printedSecret + `","device_authorization_endpoint":`
 	cut := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -453,7 +477,7 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 		buffered.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4096\r\n\r\n" + half)
 		buffered.Flush()
 	})
-	_, err := exampleFlow(cut).Start(context.Background())
+	_, err := exampleFlow(t, cut).Start(context.Background())
 	if err == nil {
 		t.Fatal("Start read a discovery document whose connection was cut")
 	}
@@ -463,20 +487,33 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 		t.Errorf("the cut discovery = %q (errors.Is ErrUnexpectedEOF: %t), want the cut read it ended in", err, errors.Is(err, io.ErrUnexpectedEOF))
 	}
 
+	flushed := make(chan struct{})
+	var flush sync.Once
+	giveUp := testwait.Context(t)
 	stalled := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Length", "4096")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(half))
 		w.(http.Flusher).Flush()
+		flush.Do(func() { close(flushed) })
+		// The client's deadline ends the request, and with it this context. A client that ignores
+		// its deadline would hold the request open for good: the give-up of the test's waits
+		// (testwait.Context) ends it instead, with a body short of its length, so Start answers a
+		// cut read and the test fails on its "timed out" check, which names that failure.
 		select {
 		case <-r.Context().Done():
-		case <-time.After(30 * time.Second):
+		case <-giveUp.Done():
 		}
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	_, err = exampleFlow(stalled).Start(ctx)
+	_, err = exampleFlow(t, stalled).Start(ctx)
+	select {
+	case <-flushed:
+	default:
+		t.Fatalf("Start returned %v before the stalled stand-in flushed the half body: the deadline ended the request before the half body was sent, not in the middle of it", err)
+	}
 	if err == nil {
 		t.Fatal("Start read a discovery document whose deadline passed in the middle of its body")
 	}
@@ -490,7 +527,7 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"issuer":"https://another-issuer.example"}`))
 	})
-	_, err = exampleFlow(another).Start(context.Background())
+	_, err = exampleFlow(t, another).Start(context.Background())
 	if err == nil {
 		t.Fatal("Start read a discovery document that names another issuer")
 	}
@@ -504,6 +541,7 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 // with a user name, a password and a query, nor of an issuer that carries a credential. A plain
 // issuer prints whole: the control.
 func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
+	t.Parallel()
 	// A socket held bound and never listening until the test ends (testport.Refused): every dial
 	// to it is refused, and no other process on the machine can take the port meanwhile, as one
 	// could take a port a closed listener freed.
@@ -534,7 +572,7 @@ func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 		{"control: a plain issuer", issuer, []string{"(" + SignInIssuerVar + " names " + issuer + ")"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			flow := exampleFlow(row.issuer)
+			flow := exampleFlow(t, row.issuer)
 			ctx := context.Background()
 			_, startErr := flow.Start(ctx)
 			_, waitErr := flow.Wait(ctx, &oauth2.DeviceAuthResponse{DeviceCode: "a-device-code", Interval: 1})
@@ -563,6 +601,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // credential, and go-jose's and encoding/json's errors quote the parts of it they could not read
 // - an algorithm name in its header, a value in its claims - so neither reaches the refusal.
 func TestAnIdentityTokenThatDoesNotParseIsNotQuoted(t *testing.T) {
+	t.Parallel()
 	segment := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
 	for _, token := range []string{
 		segment(`{"alg":"`+printedSecret+`"}`) + "." + segment(`{"email":"ada@example.com"}`) + ".c2ln",
@@ -589,6 +628,7 @@ func TestAnIdentityTokenThatDoesNotParseIsNotQuoted(t *testing.T) {
 // token and a box key, so they are credential files: no refusal names their directory's path
 // (AGENT_SECRETS_SIGNIN_DIR's value) or quotes their content. The store prints as its setting.
 func TestTheSignInStorePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	blocked := filepath.Join(parent, printedSecret)
 	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
@@ -650,6 +690,7 @@ func TestTheSignInStorePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {
 // file goes - names AGENT_SECRETS_SIGNIN_DIR and the system's reason, never the directory's path.
 // With the way clear the same store keeps the record and List reads it: the control.
 func TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting(t *testing.T) {
+	t.Parallel()
 	ada := signedIn(t, "ada@example.com")
 	t.Run("a directory whose mode cannot change", func(t *testing.T) {
 		// A process's /proc directory: Linux refuses every chmod of it, root's included, so the

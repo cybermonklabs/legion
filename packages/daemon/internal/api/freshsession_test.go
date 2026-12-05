@@ -49,7 +49,7 @@ func freshSessionHarnessStopping(t *testing.T, handler intake.Handler, stopping 
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{handler}, RoleFor: phase.RoleFor,
+		Handlers: []intake.Handler{handler},
 		Stopping: stopping, Decisions: decisions,
 	}).Handler
 	return h
@@ -1284,7 +1284,7 @@ func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: podSupervisor{testSupervisor: h.supervisor, claims: claims}, BootTokens: h.tokens, Project: testProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
-		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}}, RoleFor: phase.RoleFor,
+		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}},
 		CallerPod: func(addr netip.Addr) (string, bool) {
 			return statePodUID, addr == netip.MustParseAddr("192.0.2.1")
 		},

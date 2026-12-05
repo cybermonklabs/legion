@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type adviceAsk struct {
@@ -170,11 +170,13 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
+	// An ask is open as its node holds it (askNodeStateOf), as every read of an answer reads it
+	// (R3): the read takes one issue's asks, so it picks by the node alone.
 	rows, err := tx.Query(ctx, `
-		select id::text, question from asks
+		select id::text, question from asks a
 		where issue_key = $1
 		  and author->>'kind' = 'session' and author->>'id' = $2
-		  and ((state = 'open' and id::text <> all(coalesce($3::text[], '{}')))
+		  and ((`+askNodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
 		    or id::text = any(coalesce($5::text[], '{}')))
 		order by created_at, id
 		limit $4
@@ -296,26 +298,25 @@ const declinedAskHeadUnits = 200
 // declinedAskHeadUnits UTF-16 units with an ellipsis where it was cut, so a reader is never
 // shown a sentence that stops for no reason.
 //
-// The count is itemblocks.Units16's, the unit the rest of this package bounds a text in, and
-// the walk reads whole runes, so a character whose UTF-16 form is a surrogate pair is carried
-// whole or not at all (model.EventBody cuts the same way). A combining sequence can still be
-// cut in two, exactly as textHead's own slice cuts one: the two sides agree, and the mark that
-// is left behind sits on the ellipsis.
-func declinedAskHead(text string) string {
-	flat := strings.Join(strings.Fields(text), " ")
-	units := 0
-	for index, r := range flat {
-		if units+utf16.RuneLen(r) > declinedAskHeadUnits {
-			return flat[:index] + "…"
-		}
-		units += utf16.RuneLen(r)
+// The cut is text.HeadUnits16's, in the unit the rest of this package bounds a text in, of
+// whole runes, so a character whose UTF-16 form is a surrogate pair is carried whole or not at all
+// (model.EventBody cuts the same way). A combining sequence can still be cut in two, exactly as
+// textHead's own slice cuts one: the two sides agree, and the mark that is left behind sits on the
+// ellipsis.
+func declinedAskHead(body string) string {
+	head, cut := text.HeadUnits16(strings.Join(strings.Fields(body), " "), declinedAskHeadUnits)
+	if cut {
+		return head + "…"
 	}
-	return flat
+	return head
 }
 
-// declinedAsk is the SQL predicate, on asks, that holds for an ask a person declined to answer
-// (model.AskResolutionDeclined), as withdrawnAsk is the one for an ask a close withdrew.
-const declinedAsk = `state = 'resolved' and resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
+// declinedResolution is the SQL predicate, on resolution, an ask's resolution as its node holds it
+// (askNodeResolutionOf), that holds for an ask a person declined to answer
+// (model.AskResolutionDeclined), as withdrawnAsk is the one for an ask a close withdrew. The
+// resolution is read off the node, as every read of an answer reads it (R3); it is none on an ask
+// the node holds other than resolved.
+const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 // readDeclinedAsks is declinedAsksAdvice's read, apart so its rows are closed before the
 // savepoint they were read on is released. Nil, not an empty list, where the issue holds no
@@ -334,9 +335,11 @@ func (s *server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey strin
 	}
 	// The note is the resolution's reason, which a person who wrote none leaves empty.
 	rows, err := tx.Query(ctx, `
-		select id::text, question, coalesce(resolution->>'reason', '') from asks
-		where issue_key = $1 and `+declinedAsk+`
-		order by created_at, id
+		select a.id::text, a.question, coalesce(r.resolution->>'reason', '')
+		from asks a
+		cross join lateral (select `+askNodeResolutionOf("a")+` as resolution) r
+		where a.issue_key = $1 and r.`+declinedResolution+`
+		order by a.created_at, a.id
 	`, issueKey)
 	if err != nil {
 		return nil, err

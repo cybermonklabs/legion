@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,12 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// fakeGitHub is an httptest stand-in for the GitHub App and REST APIs a reconcile pass calls,
+// fakeGitHub is an httptest stand-in for the GitHub App and REST APIs a read of a head calls,
 // built on the shape of delivery's own newFakeGitHub: it mounts the installation lookup and the
-// token mint, and over them the five reads this package makes -- a repository's identity, its
-// open pull requests, and a commit's check runs, check suites and commit statuses -- each paged
-// as GitHub pages them, each answered with an ETag of its own, and each recorded with the route
-// it was answered by.
+// token mint, and over them the three reads this package makes of a commit -- its check runs,
+// check suites and commit statuses -- each paged as GitHub pages them, each answered with an ETag
+// of its own, and each recorded with the route it was answered by.
 //
 // Its ETag is a digest of the body the URL (path and query together) would answer with, so the
 // ETag of a URL changes exactly when a test changes what that URL answers, and a request whose
@@ -44,9 +44,7 @@ type fakeGitHub struct {
 	// is not always the full_name the answer gives: a repository read under a name it has been
 	// renamed from answers with the name GitHub gives it now.
 	repos map[string]fakeRepository
-	// pulls, runs, suites and statuses are keyed by the owner/repo the request names, and runs,
-	// suites and statuses by "owner/repo@sha".
-	pulls    map[string][]fakePull
+	// runs, suites and statuses are keyed by "owner/repo@sha".
 	runs     map[string][]object
 	suites   map[string][]object
 	statuses map[string][]object
@@ -78,33 +76,18 @@ type fakeGitHub struct {
 	// is the moment a test that ends the pass's bound itself ends it (boundEndsAtTheStall). Nil
 	// calls nothing, and the answer waits out its stall or its caller's end.
 	stalled func()
-	// now and queryWait share the pacing test's clock. Nil keeps real request timing.
-	now       func() time.Time
-	queryWait func(time.Duration)
+	// now is the test's clock for request timing. Nil keeps real request timing.
+	now func() time.Time
 	// answerCodes is the status one path is answered with in place of its route's answer, which
 	// is how a test makes GitHub give up on or refuse that one read (answerStatus).
 	answerCodes map[string]int
-	// The state the GraphQL stand-in holds beside the REST one (graphql_test.go): the queries
-	// it was asked, the heads whose Checks fields it refuses, the heads whose node or head
-	// commit it answers null, the pages of one repository it refuses whole, the rate limits it
-	// answers the next queries with, and how long one page's answer is held back.
-	queries       []fakeQuery
-	refusedChecks map[string]struct{}
-	nulled        map[string]nulledHead
-	refusedPages  map[string]map[int]struct{}
-	graphQLLimits []graphQLLimit
-	graphQLStalls map[string]time.Duration
-	// queryTakes is how long every query's answer takes, which is what a test of the pass's
-	// GraphQL pacing measures the pass against, and inFlight and mostInFlight how many queries
-	// the stand-in was answering at once, which for a pass that queries serially is one.
-	queryTakes   time.Duration
-	inFlight     int
-	mostInFlight int
-	// verbatim is the captured answer the next query about one repository is given byte for
-	// byte, and cursorsGiven what each cursor such an answer carried names, since GitHub's own
-	// cursor is opaque text this stand-in cannot write or read (answerQueryWith).
-	verbatim     map[string]string
-	cursorsGiven map[string]queryAfter
+	// countable makes every answer a route gives name GitHub's core counter and its reset, as
+	// GitHub's own answers do, so a client's rate counter counts the call (githubrate.Counter).
+	countable bool
+	// suspended is the App's other installations GitHub mints no token for, as it refuses one for
+	// a suspended installation: each id, as its path names it, and the account it is on
+	// (suspendInstallation). The installation list names each after the stand-in's own one.
+	suspended map[string]string
 }
 
 // fakeRepository is what GET /repos/{owner}/{repo} answers: the name GitHub itself gives the
@@ -117,7 +100,7 @@ type fakeRepository struct {
 	unreadable bool
 }
 
-// fakePull is one open pull request of GET /repos/{owner}/{repo}/pulls.
+// fakePull is one pull request's head a test seeds: its number and its head commit.
 type fakePull struct {
 	number int64
 	sha    string
@@ -137,11 +120,9 @@ const (
 	installationRoute = "GET /repos/{owner}/{repo}/installation"
 	tokenRoute        = "POST /app/installations/{id}/access_tokens"
 	repositoryRoute   = "GET /repos/{owner}/{repo}"
-	pullsRoute        = "GET /repos/{owner}/{repo}/pulls"
 	checkRunsRoute    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	checkSuitesRoute  = "GET /repos/{owner}/{repo}/commits/{sha}/check-suites"
 	statusRoute       = "GET /repos/{owner}/{repo}/commits/{sha}/status"
-	graphQLRoute      = "POST /graphql"
 )
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -151,7 +132,6 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		mux:       http.NewServeMux(),
 		installID: 1,
 		repos:     map[string]fakeRepository{},
-		pulls:     map[string][]fakePull{},
 		runs:      map[string][]object{},
 		suites:    map[string][]object{},
 		statuses:  map[string][]object{},
@@ -165,13 +145,8 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		failOnce:        map[string]int{},
 		stalls:          map[string]time.Duration{},
 		answerCodes:     map[string]int{},
-		refusedChecks:   map[string]struct{}{},
-		nulled:          map[string]nulledHead{},
-		refusedPages:    map[string]map[int]struct{}{},
-		graphQLStalls:   map[string]time.Duration{},
-		cursorsGiven:    map[string]queryAfter{},
+		suspended:       map[string]string{},
 	}
-	f.mux.HandleFunc(graphQLRoute, f.answerQuery)
 	f.mux.HandleFunc(installationRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		_, known := f.repos[r.PathValue("owner")+"/"+r.PathValue("repo")]
@@ -191,6 +166,13 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		})
 	})
 	f.mux.HandleFunc(tokenRoute, func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		_, suspended := f.suspended[r.PathValue("id")]
+		f.mu.Unlock()
+		if suspended {
+			http.Error(w, `{"message":"This installation has been suspended"}`, http.StatusForbidden)
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			f.t.Errorf("read the access_tokens body: %v", err)
@@ -240,19 +222,47 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		}
 		f.answer(w, r, map[string]any{"full_name": repository.fullName, "id": repository.id})
 	})
-	f.mux.HandleFunc(pullsRoute, func(w http.ResponseWriter, r *http.Request) {
+	// The App's installations: the one that covers every repository the stand-in knows, and after
+	// it each suspended one (suspendInstallation). The list GET /app/installations answers under
+	// the App's JWT, and the repositories GET /installation/repositories answers under the first
+	// one's token.
+	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		pulls := f.pulls[r.PathValue("owner")+"/"+r.PathValue("repo")]
+		installID := f.installID
+		granted := maps.Clone(f.granted)
+		suspended := maps.Clone(f.suspended)
 		f.mu.Unlock()
-		payload := make([]map[string]any, 0, len(pulls))
-		for _, pull := range onePage(r, pulls) {
-			payload = append(payload, map[string]any{
-				"number": pull.number,
-				"state":  "open",
-				"head":   map[string]any{"sha": pull.sha},
+		if r.URL.Query().Get("page") != "1" {
+			f.encode(w, []any{})
+			return
+		}
+		installations := []any{map[string]any{
+			"id": installID, "app_id": 1, "app_slug": "cireconcile-test",
+			"account": map[string]any{"login": gitHubOwner}, "permissions": granted,
+		}}
+		for _, id := range slices.Sorted(maps.Keys(suspended)) {
+			number, err := strconv.ParseInt(id, 10, 64)
+			if err != nil {
+				f.t.Errorf("a suspended installation's id %q is no number: %v", id, err)
+			}
+			installations = append(installations, map[string]any{
+				"id": number, "app_id": 1, "app_slug": "cireconcile-test",
+				"account": map[string]any{"login": suspended[id]}, "permissions": granted,
 			})
 		}
-		f.answer(w, r, payload)
+		f.encode(w, installations)
+	})
+	f.mux.HandleFunc("GET /installation/repositories", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		var repositories []any
+		for _, repository := range f.repos {
+			repositories = append(repositories, map[string]any{"full_name": repository.fullName})
+		}
+		f.mu.Unlock()
+		if r.URL.Query().Get("page") != "1" {
+			repositories = nil
+		}
+		f.encode(w, map[string]any{"total_count": len(repositories), "repositories": repositories})
 	})
 	f.mux.HandleFunc(checkRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -350,7 +360,12 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	stall := f.stalls[r.URL.Path]
 	stalled := f.stalled
 	status := f.answerCodes[r.URL.Path]
+	countable := f.countable
 	f.mu.Unlock()
+	if countable {
+		w.Header().Set("X-RateLimit-Resource", "core")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+	}
 	if stall > 0 {
 		if stalled != nil {
 			stalled()
@@ -445,12 +460,12 @@ func queryNumber(values url.Values, name string, fallback int) int {
 }
 
 // client is a githubapp.Client on a throwaway key, pointed at this stand-in, obeying and
-// recording the shared rate limits as every Dispatch process's client does.
-func (f *fakeGitHub) client(limits githubapp.Limits) *githubapp.Client {
+// recording the shared rate limits as every Dispatch process's client does, with options added.
+func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
 	_, text := githubapptest.Key(f.t)
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, githubapp.WithLimits(limits))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append([]githubapp.Option{githubapp.WithLimits(limits)}, options...)...)
 	if err != nil {
 		f.t.Fatalf("new client: %v", err)
 	}
@@ -466,13 +481,6 @@ func (f *fakeGitHub) setRepository(name, fullName string, id int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.repos[name] = fakeRepository{fullName: fullName, id: id}
-}
-
-// setPullRequests makes repository's open pull requests exactly these.
-func (f *fakeGitHub) setPullRequests(repository string, pulls ...fakePull) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.pulls[repository] = pulls
 }
 
 // setCheckRuns makes the check runs of one commit exactly these, which changes the ETag of the
@@ -639,6 +647,15 @@ func (f *fakeGitHub) installationID() int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.installID
+}
+
+// suspendInstallation adds an installation of the App, of id, on account, for which GitHub mints
+// no token: the installation list names it, and a token mint for it is answered 403, as GitHub
+// answers one for a suspended installation.
+func (f *fakeGitHub) suspendInstallation(id int64, account string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.suspended[strconv.FormatInt(id, 10)] = account
 }
 
 // forgetRequests empties the request log, so what a test asserts on afterwards is what the

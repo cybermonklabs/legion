@@ -1,5 +1,6 @@
 // Package leakguard is the one check a Legion write to a public GitHub repository passes before
-// it writes. Two checks run, in this order, and either one refuses the write:
+// it writes, but a push of a tmux pane's git or jj, which runs no leak guard (docs/deployment.md).
+// Two checks run, in this order, and either one refuses the write:
 //
 //   - The shared public leak check, a script this repository does not hold, found at each call
 //     (Resolve) and run in the shape the write has: a push, a gh call, or a piece of text. The
@@ -32,32 +33,39 @@
 // prints a record's label, a path, a repository slug or an option on one line and bounded
 // (shownText): as it was written, where that is printable text of at most 200 bytes.
 //
-// The rule pass of a push reads git's output as git writes it, the added paths and the diff, and
-// scans each record as it arrives (pass), and a refusal shows at most maxLinesShown lines,
-// counting the rest (shownReport). So the pass holds one line of git's output, the record in hand,
-// the detector's cost of scanning it, and one commit's author, committer and message, whatever the
-// number and size of the push's files; what grows with the push is the list of its commits, about
-// one line of a commit's id each. One line is held whole, a few times over (the reader's buffer,
-// the record's text, the detector's lower-cased copy), however long it is: a line is neither
-// split, since a match could cross the split and pass unread, nor refused for its length, which
-// would refuse pushes the rules pass. A push of a 73 MB line took 416 MiB; a hook the kernel
-// stops for its memory refuses the push.
+// The rule pass of a push scans each record as it arrives (pass), and a refusal shows at most
+// maxLinesShown lines, counting the rest (shownReport). A commit of at most one parent is read
+// from its blobs, one changed file at a time (Guard.fileLines), so the pass holds the record in
+// hand, the detector's cost of scanning it, one commit's author, committer and message, and of one
+// file the commit's file whole, the set of its distinct lines and one line of the file it is
+// compared with, at most blobBound bytes of file: a text file above that refuses the push. Whether
+// a file with a zero byte is binary, git's own diff decides (Guard.binaries). A merge is read from
+// its combined diff as git writes it
+// (Guard.addedLines), one line held whole, a few times over (the reader's buffer, the record's
+// text, the detector's lower-cased copy), however long it is: a line is neither split, since a
+// match could cross the split and pass unread, nor refused for its length, which would refuse
+// pushes the rules pass. A push of a 73 MB line took 416 MiB; a hook the kernel stops for its
+// memory refuses the push. What grows with the push is the list of its commits, about one line of
+// a commit's id each, and with one commit the entries of its files with a zero byte git is still
+// to be asked about, never their blobs.
 //
 // The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
 // shared check. That is a decision of this issue's approved spec, not an omission: with those two
 // switches on, the shared check refuses a dispatch:// link, and 786 tracked files of this
-// repository hold one, so every write of this repository would be refused. A later reader who
-// wants either switch is changing that decision, not filling a gap.
+// repository hold one, so every write of this repository that the guard checks would be refused.
+// A later reader who wants either switch is changing that decision, not filling a gap.
 package leakguard
 
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
@@ -93,21 +101,62 @@ type Options struct {
 	// Visibility is the REST read of what GitHub reports a repository slug ("owner/name"). Nil is
 	// the ordinary case, gh's REST read with headers (Guard.ghVisibility). It replaces that first
 	// read alone: a read it refuses for a spent rate limit still goes on to the GraphQL read and
-	// ls-remote, and one that failed on its connection (a *transportError) to curl and ls-remote
-	// (Guard.Visibility), which a test stands gh, curl and git in for on Env's PATH.
+	// ls-remote, and one that failed on its connection (a *transportError), or that a bound the
+	// caller's deadline shortened stopped after GitHub answered (a *stoppedAfterAnswerError), to
+	// curl and ls-remote (Guard.Visibility), which a test stands gh, curl and git in for on Env's
+	// PATH.
 	Visibility func(ctx context.Context, slug string) (Visibility, error)
+	// GhRead is the gh of the guard's own two reads through gh, the REST read with headers and
+	// the GraphQL read (Guard.ghVisibility, Guard.graphQLVisibility): asked for slug, it answers
+	// the program each read runs, with gh's arguments as ever, and the whole environment it runs
+	// with (GhReadChild). environ is the environment the guard would otherwise have started `gh`
+	// from PATH with (Guard.env, ghReadEnv on top), which in a pane or a pod is the wrapper that
+	// runs `legion gh`, so an answer can hand its program what that `legion gh` would have handed
+	// the real gh. Nil is the ordinary case: each read runs `gh` from Env's PATH. cmd/legion's
+	// `legion gh` and `legion leak-check` fill it to run each read with the real gh themselves,
+	// routed as `legion gh` routes the read (its ghVisibilityReadChild), so the read starts no
+	// second `legion gh`. An error is that routing's refusal, before any gh runs: an
+	// *OwnerNotServedError alone is read as the line `legion gh` prints for it is
+	// (Guard.unservedOwner), with no credential, and any other error refuses the read, naming it
+	// (Guard.ghReadRefused).
+	GhRead func(slug string, environ []string) (GhReadChild, error)
 	// Clock supplies the time and bounded wait of a rate-limited visibility read. Nil is wall time.
 	Clock Clock
 	// OnVisibility observes the source of a successful visibility answer. A caller uses it for
 	// audit logging and leaves it nil when it has no audit record of its own.
 	OnVisibility func(VisibilitySource)
+	// OnStep is told each step of GhCall as the step starts: the shared check (StepCheck), the
+	// destination's visibility read (StepVisibility) and the private-name pass (StepRules), each
+	// on every path that runs it, so a call the read rule clears with the check alone tells
+	// StepCheck and nothing more. Nil is the ordinary case. cmd/legion's `legion gh` fills it to
+	// write the step a call is in for a caller that asked (its LEGION_GH_STEP_FILE); Push and Text
+	// tell it nothing.
+	OnStep func(Step)
+	// OnTLSTimeout is told the host of gh's REST visibility read, api.github.com, and the event the
+	// read met, either of the two events a TLS timeout record is made for (tlstimeout.Event), as
+	// the guard meets it and before the read goes on to curl (Guard.ghVisibility): gh's own line of
+	// a TLS handshake timeout (tlstimeout.HandshakeTimeout, the host from tlstimeout.HostInLine),
+	// or ghReadBound, the guard's own 8 s, stopping gh before GitHub sent any answer
+	// (tlstimeout.GuardBound, ghStoppedByItsBound), which comes before the real gh's 10 s handshake
+	// timeout could print that line. The host and the event come in one call, so no caller is told
+	// one without the other. A bound the caller's deadline shortened (ghReadContext) is neither:
+	// its stop goes on to curl and tells nothing. Nil is the ordinary case. cmd/legion's `legion
+	// gh` and `legion leak-check pre-push` fill it to note what it was told and record it once the
+	// call is over (tlstimeout.Recorder), never in the middle of the guard's reads, which a record
+	// would delay; the guard that answers the shared check's own read in `legion gh` fills none.
+	OnTLSTimeout func(host string, event tlstimeout.Event)
 	// Env is the environment the guard's children start from: the shared check, the visibility
-	// reads, and the git commands a push's records are read with. Nil means this process's own
-	// (os.Environ()). Every child keeps all of it but the read with no credential (Guard.lsRemote)
-	// and the read through curl (Guard.CurlGet), which keep only the entries lsRemoteInherits and
-	// TokenChildKeeps allow. The guard adds to it the names that make a credential prompt fail closed
-	// (promptsNothing) and RunByRealGhVar blanked, and each child's own names on top of those. It
-	// is also where the guard reads RulesFileVar (Guard.rules).
+	// reads, the read of what a push's destination holds, and the git commands that read the
+	// push's records. Nil means this process's own environment (os.Environ()). Five children
+	// filter it: the anonymous Git reads for visibility and the fork parent (anonymousGit) use
+	// lsRemoteInherits, the curl read (Guard.CurlGet) uses TokenChildKeeps, the destination read
+	// (Guard.advertised) uses heldReadInherits, the read of the push's configuration
+	// (Guard.pushConfiguration) keeps all of it but GIT_CONFIG (withoutConfigFile), and the read of
+	// git's own exec path (Guard.ownExecPath) keeps all of it but GIT_EXEC_PATH (withoutExecPath);
+	// and a gh read GhRead answers runs with that answer's environment alone. The guard adds the
+	// names that make a credential prompt fail closed (promptsNothing), blanks RunByRealGhVar, and
+	// adds each child's own names on top of those. Env is also where the guard reads RulesFileVar
+	// (Guard.rules).
 	Env []string
 	// Curl is the curl the guard's reads through curl run (Guard.CurlGet). Empty is the ordinary
 	// case, curlProgram: the system's own curl at a fixed path, never the first curl on the
@@ -115,6 +164,14 @@ type Options struct {
 	// it with a stand-in of its own: no shipped binary sets it, and cmd/legion's test binary sets
 	// the value it passes from LEGION_CMD_TEST_CURL (its TestMain).
 	Curl string
+	// Stderr receives Guard.Push's diagnostics about a fork parent it could not read or a
+	// scratch repository it could not remove (Guard.parentLine). Nil means os.Stderr.
+	Stderr io.Writer
+	// RoleState is the role's own state volume base directory where private and internal
+	// repository visibility answers are kept for privateVisibilityBound. Empty takes
+	// roleStateBase (RoleStateBase in the binary, and a temporary directory in this package's
+	// tests).
+	RoleState string
 	// PrivateCopyBase is the directory a guard under a deployment's digest makes the copy of the
 	// check it runs under (Guard.sharedCheck, privateCopy), in place of this package's
 	// PrivateCopyBase and its fallback. Empty is the ordinary case, a role's: the role's own
@@ -151,13 +208,22 @@ type Guard struct {
 	// it is written (Guard.readOutput) and what that child's Wait answered. This package's own
 	// tests set it, to see which error a child's exit gave the read's end (readEndDelay).
 	onWait func(argv []string, waitErr error)
+	// blobBound is the largest text file the read of a commit's files takes (Guard.fileLines),
+	// the commit's own or the one it is compared with: 32 MiB, which New sets and a test lowers.
+	// A text file above it refuses the push: a file passed over, or read in part, would publish
+	// lines the rules never read.
+	blobBound int64
+	// numstatBound is the most bytes of paths, each with one byte more, one git diff-tree
+	// --numstat call takes (Guard.binaries): 64 KiB, which New sets, well within the pod's ARG_MAX
+	// of 2,097,152 bytes with room for the environment. More paths make more calls.
+	numstatBound int
 }
 
 // New is a guard with opts' seams. It resolves no check: the shared check publishes often, and a
 // guard that resolved one at start would keep running a copy the current rules have moved past, so
 // every call resolves it again.
 func New(opts Options) *Guard {
-	g := &Guard{opts: opts, curl: curlProgram, privateBase: PrivateCopyBase, privateFallback: privateCopyFallback}
+	g := &Guard{opts: opts, curl: curlProgram, privateBase: PrivateCopyBase, privateFallback: privateCopyFallback, blobBound: 32 << 20, numstatBound: 64 << 10}
 	if opts.Curl != "" {
 		g.curl = opts.Curl
 	}
@@ -193,13 +259,16 @@ const RunByRealGhVar = "LEGION_GH_RUN_BY_REAL_GH"
 // from that one copy (Guard.command).
 //
 // RunByRealGhVar is blanked because the guard, and not the real gh, is what runs its children. A
-// real gh's own push reaches the guard with that variable set: gh's git inherits it, and git's
-// pre-push hook runs `legion leak-check pre-push`. The guard's visibility reads run `gh`, which in
-// a pod is `legion gh`, and the shared check's own read reaches `legion gh` too (its
+// real gh's own push in a pod reaches the guard with that variable set: gh's git inherits it, and
+// the pod's pre-push hook runs `legion leak-check pre-push`. The guard's visibility reads run `gh`
+// from PATH, which in a pod is `legion gh`, where the caller names no gh of its own for them
+// (Options.GhRead), and the shared check's own read reaches `legion gh` too (its
 // answerVisibilityRead, which reads through a guard of its own). Under the variable every one of
 // them would be refused, and so would the push. Blanking it stays bounded: `legion gh` runs each
-// read with a real gh it gives the variable again, so a real gh that leads back to `legion gh` is
-// still refused one start later.
+// read with a real gh it gives the variable again, and so does the GhRead of `legion gh` and
+// `legion leak-check`, whose answer's environment is built from this one (its
+// ghVisibilityReadChild), so a real gh that leads back to `legion gh` is still refused one start
+// later.
 func (g *Guard) env(base []string, inherit func(base []string) func(name, value string) bool, extra ...string) []string {
 	out := make([]string, 0, len(base)+5+len(extra))
 	if inherit == nil {
@@ -238,8 +307,8 @@ type Record struct {
 }
 
 // RefRecord is the record of a ref name, the whole of what the daemon's branch create has to
-// show (RuleSet.Check) and one record of every push. A report shows the ref name as the line its
-// match stands on, as it shows any record's text.
+// show (RuleSet.Check) and one record of every push the guard judges. A report shows the ref name
+// as the line its match stands on, as it shows any record's text.
 func RefRecord(ref string) Record {
 	return Record{Label: "the ref name", Text: ref}
 }
@@ -358,10 +427,17 @@ func (g *Guard) scanThrough(ctx context.Context, what, slug string) (bool, error
 
 // value is the value of key in env, as exec reads it: the last entry of that name wins.
 func value(env []string, key string) string {
+	v, _ := lookup(env, key)
+	return v
+}
+
+// lookup is value and whether env sets key at all: an entry with an empty value sets it, which
+// value cannot tell from none.
+func lookup(env []string, key string) (string, bool) {
 	for _, entry := range slices.Backward(env) {
 		if name, v, ok := strings.Cut(entry, "="); ok && name == key {
-			return v
+			return v, true
 		}
 	}
-	return ""
+	return "", false
 }

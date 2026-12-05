@@ -379,7 +379,7 @@ func TestTheListenerEndsWithItsContext(t *testing.T) {
 	path := shortSocketPath(t)
 	h := startListener(t, harnessOptions{addr: "unix://" + path})
 	p := h.connect(testToken)
-	pre := dial(t, h.listener.Addr()) // a connection still in its hello phase
+	pre := dial(t, h.listener.Addr())
 
 	awaited := async(func() error {
 		_, err := h.listener.Await(context.Background(), "legion-acme-LEGION-2-planner")

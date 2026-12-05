@@ -10,17 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 )
 
-// gitConfigCall is one git invocation fakeGit recorded to WINIT_GIT_CONFIG_LOG: who started it
-// ("jj" or "workspace-init"), the GIT_CONFIG_COUNT it was handed ("unset" when it had none), its
-// GIT_CONFIG_KEY_<i>=GIT_CONFIG_VALUE_<i> pairs in order, and its argv.
 type gitConfigCall struct {
 	starter, count string
 	pairs          []string
 	argv           string
 }
 
-// gitConfigCalls is every git invocation fakeGit recorded to log, in order; nil when no git ran
-// with WINIT_GIT_CONFIG_LOG set.
 func gitConfigCalls(t *testing.T, log string) []gitConfigCall {
 	t.Helper()
 	var calls []gitConfigCall

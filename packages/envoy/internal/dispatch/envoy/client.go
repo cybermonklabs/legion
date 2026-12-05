@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
@@ -609,12 +609,16 @@ func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	return sessions, nil
 }
 
-// ListInterests returns every session's persisted topic subscriptions,
-// live or not: the source Dispatch reads to find which sessions would
-// receive an issue's or document's events. Its failures are Sessions'.
-func (c *Client) ListInterests(ctx context.Context) ([]listenerwire.InterestRow, error) {
+// ListInterests returns persisted topic subscriptions, live or not. An empty subject asks for
+// every row. A non-empty subject asks the listener for matching rows, but older listeners return
+// every row. Its failures are Sessions'.
+func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
 	const route = "/v1/interests/"
-	response, err := c.get(ctx, route, "")
+	query := ""
+	if subject != "" {
+		query = "?subject=" + url.QueryEscape(subject)
+	}
+	response, err := c.get(ctx, route, query)
 	if err != nil {
 		return nil, err
 	}
@@ -863,28 +867,41 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
 
-// readSession is the one GET /v1/registry/<session_id> both reads make, under the include
-// selector each asks with.
+// SessionPlugin reads plugin telemetry without adding fields to the session roster.
+func (c *Client) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
+	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsive)
+	return info.Plugin, info.PluginVersion, err
+}
+
 func (c *Client) readSession(ctx context.Context, sessionID, include string) (Session, error) {
+	info, err := c.readSessionInfo(ctx, sessionID, include)
+	if err != nil {
+		return Session{}, err
+	}
+	return sessionOf(info, sessionID), nil
+}
+
+// readSessionInfo reads one GET /v1/registry/<session_id> under the caller's include selector.
+func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string) (listenerwire.SessionInfo, error) {
 	route := "/v1/registry/" + url.PathEscape(sessionID)
 	response, err := c.get(ctx, route, include)
 	if err != nil {
-		return Session{}, err
+		return listenerwire.SessionInfo{}, err
 	}
 	defer response.Body.Close()
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound, http.StatusBadRequest, http.StatusRequestEntityTooLarge:
-		return Session{}, ErrNotFound
+		return listenerwire.SessionInfo{}, ErrNotFound
 	default:
-		return Session{}, unavailableGetStatus(response, route)
+		return listenerwire.SessionInfo{}, unavailableGetStatus(response, route)
 	}
 
 	var info listenerwire.SessionInfo
 	if err := json.NewDecoder(response.Body).Decode(&info); err != nil {
-		return Session{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return listenerwire.SessionInfo{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
-	return sessionOf(info, sessionID), nil
+	return info, nil
 }
 
 // Agent returns the Legion agent registry's entry for one session (listenerwire.LegionAgentAnswer,
@@ -1117,8 +1134,7 @@ func keptSend(response *http.Response) (SendResult, error) {
 // requestWritten can. The cause is wrapped, not formatted, so a caller can ask the same question
 // again. Either way no listener answered, so both are ErrUnreachable.
 func sendTransportError(err error, requestWritten bool) error {
-	var timeout net.Error
-	timedOut := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
+	timedOut := nettimeout.InChain(err)
 	if requestWritten && timedOut {
 		return unreachable(fmt.Errorf("%w: %w: POST /v1/messages/send: %w", ErrUnavailable, ErrReceiptTimeout, err))
 	}

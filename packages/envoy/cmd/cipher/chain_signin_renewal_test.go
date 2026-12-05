@@ -65,7 +65,7 @@ func withTheSignInsOwnClient(t *testing.T, r *chainRig) {
 // it took. Only a sign-in this machine cannot renew is checked, by one read signed with its own
 // box key; a live one, and one this machine can renew, serves as before.
 func TestASignInThisMachineCannotRenewGivesWay(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv at google.go:141).
+	t.Parallel()
 	binary := chainBinary(t)
 	rows := []struct {
 		name string
@@ -168,7 +168,7 @@ func TestIdentitySourceNamesTheSourceAfterASignInThisMachineCannotRenew(t *testi
 // the line still says why the sign-in was passed over, and which source was tried next, before
 // that source's own refusal: the person learns that their sign-in is the cause.
 func TestAPassedOverSignInIsNamedWhenTheNextSourceFails(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv at google.go:141).
+	t.Parallel()
 	binary := chainBinary(t)
 	for _, row := range []struct {
 		name, source, want string
@@ -256,7 +256,7 @@ func plainRenewSignInRefusal(person string) string {
 // TestRenewRefusesAnEndedSignInAndActsAsNoOtherSession checks that plain renew refuses an ended
 // sign-in locally, without passing it over for a live helper session or contacting the broker.
 func TestRenewRefusesAnEndedSignInAndActsAsNoOtherSession(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv at google.go:141).
+	t.Parallel()
 	binary := chainBinary(t)
 	r, broker := signInRig(t, binary)
 	broker.endEnrollment("signin-enrollment")

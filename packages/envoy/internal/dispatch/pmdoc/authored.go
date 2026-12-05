@@ -46,7 +46,6 @@ func AuthoredTextRuns(frag *crdt.YXmlFragment, client crdt.ClientID, since uint6
 	return authored, nil
 }
 
-// collect gathers the runs under frag, whose children stand depth levels below the document.
 func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, block string, since uint64, only map[string]struct{}, depth int) error {
 	for _, child := range frag.Children() {
 		switch node := child.(type) {
@@ -123,7 +122,6 @@ func normalizeRuns(runs []ClockRun) []ClockRun {
 	return merged
 }
 
-// subtractRuns is the part of runs that from does not cover. Both sides are normalized.
 func subtractRuns(runs, from []ClockRun) []ClockRun {
 	if len(runs) == 0 {
 		return nil
@@ -181,7 +179,6 @@ func BlocksGainingText(prior map[string]string, after *Node) (ids []string, text
 	return ids, text
 }
 
-// BlockText is every block's own inline content by block id.
 func BlockText(tree *Node) map[string]string {
 	text := map[string]string{}
 	forEachBlockText(tree, func(id, own string) {

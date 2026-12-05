@@ -17,7 +17,7 @@ import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-int
 import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
-import { createConsumerDelivery, RelayHeader, type RelayReply } from "../consumer-delivery";
+import { createConsumerDelivery, type RelayReply } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
 import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
@@ -27,6 +27,7 @@ import {
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
 import { machineID } from "../machine";
+import { RelayHeader } from "../relay-frame";
 import { registerWithRelay } from "../relay-registration";
 import type { TmuxPlace } from "../tmux-place";
 import {
@@ -383,6 +384,40 @@ describe("EnvoyClient", () => {
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_sender",
       topics: [base, wildcard],
+    });
+  });
+
+  test("expands a wildcard to its base whatever the stream subjects this build compiles capture", async () => {
+    // `notifications.x.y` is under no stream subject this build compiles: only a newer build's
+    // `notifications.x.>` captures it, which the listener reads off the deployed stream and this
+    // client cannot. `notifications.team` is under none in any build. Both bases go: the listener
+    // judges them, keeps both, and warns about each one that no deployed subject captures.
+    const newer = "notifications.x.y.>";
+    const team = "notifications.team.>";
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: ["notifications.x.y", newer, "notifications.team", team],
+        delivery: CONSUMER,
+      }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: [newer, team],
+      port: 0,
+      title: "",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+
+    expect(await recorded.requests[0]?.json()).toMatchObject({
+      topics: ["notifications.x.y", newer, "notifications.team", team],
     });
   });
 
@@ -2582,7 +2617,7 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // The listener's 429 for a sender past its limit (`senderRateLimitedAnswer`,
+  // The listener's 429 for a sender past its limit (`listenerwire.SenderRateLimited`, built in
   // packages/envoy/cmd/listener/sender_limit.go): its sentence is what the agent reads, and its
   // wait is what a caller times a resend by.
   const RATE_LIMITED_SENTENCE =
@@ -3380,7 +3415,12 @@ describe("an envelope that carries the role field", () => {
       const replies: RelayReply[] = [];
       const delivery = createConsumerDelivery({
         sessionID: SESSION,
-        host: { deliver: () => undefined, gap: () => undefined, log: () => undefined },
+        host: {
+          deliver: () => undefined,
+          gap: () => undefined,
+          log: () => undefined,
+          onTaskValue: () => undefined,
+        },
         publish: (_reply, body) => {
           replies.push(body);
         },

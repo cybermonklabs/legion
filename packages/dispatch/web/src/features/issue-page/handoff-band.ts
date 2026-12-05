@@ -17,22 +17,16 @@ import { HandoffBodyLoader } from "./handoff-body-loader";
  * at once.
  */
 class HandoffBand {
-  /** The handoff whose place each element watched is. */
   readonly #watched = new Map<Element, string>();
-  /** The places watched that stand in the band. */
   readonly #near = new Set<Element>();
   #observer: IntersectionObserver | undefined;
   #root: Element | null = null;
   #scrolls: AbortController | undefined;
-  /** Whether the observer has reported since it began to watch. */
   #reported = false;
-  /** Whether the band is to be told at the end of the task. */
   #telling = false;
   #loader: HandoffBodyLoader | undefined;
-  /** The history's landing, with the handoff it names, once it has landed. */
   #landing: { readonly first: string | undefined } | undefined;
 
-  /** Watches `element`, the place of handoff `id`'s open fields, until the answer is called. */
   readonly watch = (id: string, element: Element): (() => void) => {
     this.#watched.set(element, id);
     this.#observer?.observe(element);
@@ -43,8 +37,6 @@ class HandoffBand {
     };
   };
 
-  /** Watches the band in the view of `root`, the box Details scrolls in, or of the document's
-   *  window where the history scrolls in no box of its own, until `stop`. */
   observeIn(root: Element | null): void {
     if (this.#observer !== undefined && root === this.#root) return;
     this.stop();
@@ -87,22 +79,18 @@ class HandoffBand {
     this.#reported = false;
   }
 
-  /** Tells `loader`, the loader of the period Details is open, the band and the landing from
-   *  now on; `undefined` while Details is shut. */
   use(loader: HandoffBodyLoader | undefined): void {
     this.#loader = loader;
     this.#tell();
     if (this.#landing !== undefined) loader?.landed(this.#landing.first);
   }
 
-  /** The history has landed, on the handoff `first` where its address names one. */
   landed(first?: string): void {
     if (this.#landing !== undefined) return;
     this.#landing = { first };
     this.#loader?.landed(first);
   }
 
-  /** Tells the loader the band at the end of this task, in the order drawn. */
   #tell(): void {
     if (!this.#reported || this.#telling) return;
     this.#telling = true;
@@ -116,8 +104,6 @@ class HandoffBand {
   }
 }
 
-/** What a handoff of the history reads of its body's read: the loader of the period Details is
- *  open, the last one's while it is shut, and the band its place is watched in. */
 export interface HandoffBodyReads {
   readonly loader: HandoffBodyLoader | undefined;
   readonly watch: HandoffBand["watch"];

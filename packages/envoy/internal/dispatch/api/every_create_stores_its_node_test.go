@@ -2,19 +2,20 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEveryCreateStoresItsNode holds every write route to leaving no row of a project-owned kind
@@ -30,13 +31,13 @@ import (
 // holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
 // a document edit, a suggestion's accept, the rebuild of a document whose stored history does not
 // load - writes a new ask block, whose ask the document's settlement opens (docs'
-// createAskBlock). The rig settles a document an hour on, so the test settles every document the
-// calls left owing a settlement at once, and requires each new block's ask before it reads the
-// census. A named version writes no text and opens no ask, but it gets the body the route takes
-// too, and is held to a 2xx. Every other row gets the empty body, whose answer the test does not
-// read, since it can create nothing of these kinds. A POST row of the table postCalls does not
-// name fails the test by name: a create route added later is caught there and called once its
-// request is written down.
+// createAskBlock). The rig's own document service never settles a document of itself inside the
+// test, so the test settles every document the calls left owing a settlement at once, and
+// requires each new block's ask before it reads the census. A named version writes no text and
+// opens no ask, but it gets the body the route takes too, and is held to a 2xx. Every other row
+// gets the empty body, whose answer the test does not read, since it can create nothing of these
+// kinds. A POST row of the table postCalls does not name fails the test by name: a create route
+// added later is caught there and called once its request is written down.
 //
 // The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
 // node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
@@ -253,8 +254,10 @@ func askBlockEdit(block, question string) postCall {
 }
 
 // settledAskBlocks settles at once every document a write left owing its settlement, which the
-// rig's settle window would leave for an hour, and answers the ask each of blocks opened, by block
-// id, once every one of them has opened. A block whose ask never opens fails the test by name.
+// rig's own document service never settles of itself inside the test, and answers the ask each of
+// blocks opened, by block id, once every one of them has opened. Its wait for those asks has one
+// bound, the test binary's deadline (testwait.Until): a block whose ask never opens fails the test
+// by name, with the blocks still missing an ask at the last read.
 func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -274,7 +277,7 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 		documents.SettleNow(document)
 	}
 	opened := make(map[string]string, len(blocks))
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	testwait.Until(t, fmt.Sprintf("the settlements of the %d documents owing one %v to open an ask for each of the blocks %v (the blocks still missing an ask)", len(owed), owed, blocks), func() ([]string, bool) {
 		rows, err := rig.database.Pool.Query(ctx, `select block_id, id::text from asks where block_id = any($1)`, blocks)
 		if err != nil {
 			t.Fatalf("read the asks of the new ask blocks: %v", err)
@@ -286,19 +289,15 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 		}); err != nil {
 			t.Fatalf("read the asks of the new ask blocks: %v", err)
 		}
-		if len(opened) == len(blocks) {
-			return opened
-		}
-		if time.Now().After(deadline) {
-			var missing []string
-			for _, block := range blocks {
-				if _, open := opened[block]; !open {
-					missing = append(missing, block)
-				}
+		var missing []string
+		for _, block := range blocks {
+			if _, open := opened[block]; !open {
+				missing = append(missing, block)
 			}
-			t.Fatalf("settling the %d documents owing a settlement opened no ask for the blocks %v", len(owed), missing)
 		}
-	}
+		return missing, len(missing) == 0
+	})
+	return opened
 }
 
 // postCalls is how every POST route that declares a write class is called. The creates make one

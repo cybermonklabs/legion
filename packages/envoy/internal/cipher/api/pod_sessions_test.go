@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -161,15 +162,15 @@ func TestThePodSessionRouteRegistersAJobAccountsPod(t *testing.T) {
 		return list
 	}
 	const fixed = "example-sweeper"
-	policy, err := exchange.NewSet([]exchange.AccountEntry{
+	registry, err := kubernetesRegistry([]kubernetes.AccountEntry{
 		{Account: workerAccount, Job: job(ciphertest.ExchangeProject)},
 		{Account: otherAccount, Job: job("public,PRIVA"), Session: fixed},
-	}, nil, nil, nil, nil, "")
+	})
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
 	ts := newTestServerWith(t, withProvider(t, func(config *oauth.Config) {
-		config.Exchange = oauth.ExchangeConfig{Policy: policy}
+		config.Exchange = oauth.ExchangeConfig{Registry: registry}
 	}))
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
 
@@ -197,16 +198,16 @@ func TestThePodSessionRouteRegistersAJobAccountsPod(t *testing.T) {
 // accounts it registers here.
 func withExchangeAccounts(t *testing.T, accounts ...string) func(*api.Deps) {
 	t.Helper()
-	entries := make([]exchange.AccountEntry, 0, len(accounts))
+	entries := make([]kubernetes.AccountEntry, 0, len(accounts))
 	for _, account := range accounts {
-		entries = append(entries, exchange.AccountEntry{Account: account, Project: ciphertest.ExchangeProject, Person: ciphertest.ExchangePerson})
+		entries = append(entries, kubernetes.AccountEntry{Account: account, Project: ciphertest.ExchangeProject, Person: ciphertest.ExchangePerson})
 	}
-	policy, err := exchange.NewSet(entries, nil, nil, nil, nil, "")
+	registry, err := kubernetesRegistry(entries)
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
 	return withProvider(t, func(config *oauth.Config) {
-		config.Exchange = oauth.ExchangeConfig{Policy: policy}
+		config.Exchange = oauth.ExchangeConfig{Registry: registry}
 	})
 }
 
