@@ -549,9 +549,9 @@ func (r *Runtime) rolesDirLayout(roles []claim.Role) (command []string, mounts [
 		command = append(command, roleFlag, string(role))
 		dir := roleDir(role)
 		mounts = append(mounts,
-			corev1.VolumeMount{Name: roleVolume("launcher", role), MountPath: dir + "/" + launcher.RoleLauncherDir, ReadOnly: true},
+			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: dir + "/" + launcher.RoleLauncherDir, ReadOnly: true},
 			corev1.VolumeMount{Name: roleVolume(ghVolume, role), MountPath: dir + "/" + launcher.RoleGHDir, ReadOnly: true},
-			corev1.VolumeMount{Name: roleVolume("private", role), MountPath: dir + "/" + launcher.RolePrivateDir},
+			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumePrivate, role), MountPath: dir + "/" + launcher.RolePrivateDir},
 			corev1.VolumeMount{Name: roleVolume(stateVolume, role), MountPath: dir + "/" + launcher.RoleStateDir},
 		)
 		if r.agentSecrets != nil {
@@ -880,8 +880,8 @@ func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1
 	}
 	mounts := []corev1.VolumeMount{
 		{Name: issueVolume, MountPath: TreeRoot},
-		{Name: roleVolume("launcher", role), MountPath: LauncherDir, ReadOnly: true},
-		{Name: roleVolume("private", role), MountPath: LauncherPrivateDir},
+		{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: LauncherDir, ReadOnly: true},
+		{Name: roleVolume(claim.SlotVolumePrivate, role), MountPath: LauncherPrivateDir},
 		{Name: roleVolume(stateVolume, role), MountPath: StateDir},
 		{Name: configVolume, MountPath: xdgConfigHome},
 		{Name: roleVolume(ghVolume, role), MountPath: GHConfigDir, ReadOnly: true},

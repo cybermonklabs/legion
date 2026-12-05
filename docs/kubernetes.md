@@ -6803,6 +6803,7 @@ runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<s
 ```
 
 A name no agent can take collides with no slot and gets no warning: `gh-cache` where no role is `cache`, or `state-implementer-1`, since an agent's number starts at 2.
+`register_plan` refuses, with `409 PLAN_REFUSED`, each plan whose agent would take such a name: the agent of a role the plan defines, such as `cache` beside a volume `gh-cache`, or a second or later agent of a role a key of the plan adds, such as `implementer-2` beside `state-implementer-2` (`the role <role> has the agent <agent>, whose slot would hold the volume <volume>, the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name.`).
 Rename each volume that the warning names: give it a name of another form in `volumes`, and in each `volume_mounts` entry whose `volume` names it.
 
 A `secret` or `config_map` volume may set `default_mode`, the mode of every file it projects, in octal digits after a leading `0` or `0o`, from 0 to 0777:

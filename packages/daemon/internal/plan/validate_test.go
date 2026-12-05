@@ -272,6 +272,32 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 	collides := func(name string) []Refusal {
 		return []Refusal{{Task: "", Reason: "the plan defines the role " + name + ", which the deployment or Legion defines already; a role of a plan takes a name of its own."}}
 	}
+	// tmux keeps a claim's GitHub directory beside its files as `<claim>-gh`; a pod keeps it in a
+	// volume of its own, and carries the operator's pod volumes beside its slots' volumes.
+	tmux := func(roles ...string) Deployment {
+		d := Deployment{Roles: BuiltinRoles(), Models: listing.Models, GHDirBesideFiles: true}
+		for _, name := range roles {
+			d.Roles[name] = RoleDef{Name: name, Type: TypeTesting}
+		}
+		return d
+	}
+	pods := func(roles []string, volumes ...string) Deployment {
+		d := tmux(roles...)
+		d.GHDirBesideFiles, d.PodVolumes = false, volumes
+		return d
+	}
+	const fails = ": the claim of that role would write its file where the directory is, and the later of the two to launch fails."
+	ghTaken := func(role, agent string) []Refusal {
+		return []Refusal{{Reason: "the plan defines the role " + role + ", the name of the GitHub directory the tmux runtime keeps for the agent " + agent + " beside its files" + fails}}
+	}
+	ghOfAgent := func(role, agent string) []Refusal {
+		return []Refusal{{Reason: "the role " + role + " has the agent " + agent + ", whose GitHub directory the tmux runtime keeps beside its files as " + agent +
+			"-gh, the name of the deployment's role " + agent + "-gh" + fails}}
+	}
+	slotTaken := func(role, agent, volume string) []Refusal {
+		return []Refusal{{Reason: "the role " + role + " has the agent " + agent + ", whose slot would hold the volume " + volume +
+			", the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name."}}
+	}
 	for _, tc := range []struct {
 		name string
 		plan Plan
@@ -302,6 +328,26 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 		{name: "a model the deployment does not list, of a role no step names", plan: withRoles("implementer", PlanRole{Name: "spare", Type: TypeTesting, Model: "m-three"}),
 			want: []Refusal{{Task: "", Reason: "the plan defines the role spare with the model m-three, which the deployment does not list; it lists m-one, m-two."}}},
 		{name: "a prompt of 900,000 bytes", plan: withRoles("implementer prober", PlanRole{Name: "prober", Type: TypeTesting, Prompt: strings.Repeat("p", 900_000)})},
+		{name: "a role named for the reviewer's GitHub directory, under tmux", plan: withRoles("implementer reviewer-gh", PlanRole{Name: "reviewer-gh", Type: TypeTesting}),
+			d: tmux(), want: ghTaken("reviewer-gh", "reviewer")},
+		{name: "a role named for the reviewer's GitHub directory, under kubernetes", plan: withRoles("implementer reviewer-gh", PlanRole{Name: "reviewer-gh", Type: TypeTesting}),
+			d: pods(nil)},
+		{name: "a role named for the GitHub directory of no agent, under tmux", plan: withRoles("implementer prober-gh", PlanRole{Name: "prober-gh", Type: TypeTesting}),
+			d: tmux()},
+		{name: "a role whose GitHub directory a role of the deployment is named for, under tmux", plan: withRoles("implementer cache", PlanRole{Name: "cache", Type: TypeTesting}),
+			d: tmux("cache-gh"), want: ghOfAgent("cache", "cache")},
+		{name: "a role whose GitHub directory a role of the deployment is named for, under kubernetes", plan: withRoles("implementer cache", PlanRole{Name: "cache", Type: TypeTesting}),
+			d: pods([]string{"cache-gh"})},
+		{name: "a second agent whose GitHub directory a role of the deployment is named for, under tmux", plan: withRoles("implementer implementer:k2"),
+			d: tmux("implementer-2-gh"), want: ghOfAgent("implementer", "implementer-2")},
+		{name: "a second agent whose GitHub directory a role of the deployment is named for, under kubernetes", plan: withRoles("implementer implementer:k2"),
+			d: pods([]string{"implementer-2-gh"})},
+		{name: "a role whose slot takes an operator's pod volume", plan: withRoles("implementer cache", PlanRole{Name: "cache", Type: TypeTesting}),
+			d: pods(nil, "gh-cache"), want: slotTaken("cache", "cache", "gh-cache")},
+		{name: "a second agent whose slot takes an operator's pod volume", plan: withRoles("implementer implementer:k2"),
+			d: pods(nil, "state-implementer-2"), want: slotTaken("implementer", "implementer-2", "state-implementer-2")},
+		{name: "control: the role with no operator's pod volume", plan: withRoles("implementer cache", PlanRole{Name: "cache", Type: TypeTesting}), d: pods(nil)},
+		{name: "control: the second agent with no operator's pod volume", plan: withRoles("implementer implementer:k2"), d: pods(nil)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := tc.d

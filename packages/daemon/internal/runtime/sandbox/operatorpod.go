@@ -318,10 +318,12 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 // `state-implementer-2`. The slot of such an agent, which has the agent's name, would hold a volume
 // of that name beside the operator's, which Kubernetes refuses when it builds the pod, and no check
 // at the daemon's boot can see the plans that come later. An operator's configuration may already
-// hold such a name, so the daemon takes it with a warning. A name no agent can take, such as
-// `gh-cache` where no role is `cache`, gets no warning, and neither does a role's own slot volume,
-// which CheckPod refuses for each role a launcher runs. roles are the roles of an issue the
-// deployment defines, Legion's and its own.
+// hold such a name, so the daemon takes it with a warning, and register_plan refuses each plan
+// whose agent would take it (plan.Validate, over the volume names config.Config.Deployment hands
+// it). A role's own slot volume gets no warning, since CheckPod refuses it for each role a
+// launcher runs, and neither does the slot volume of an agent of a role no deployment defines yet,
+// such as `gh-cache` where no role is `cache`: register_plan refuses the plan that defines a role
+// `cache`. roles are the roles of an issue the deployment defines, Legion's and its own.
 func PodVolumeWarnings(pod Pod, roles []claim.Role) []string {
 	var warnings []string
 	for i, volume := range pod.Volumes {

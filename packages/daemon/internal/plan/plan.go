@@ -233,6 +233,14 @@ type Deployment struct {
 	Roles map[string]RoleDef
 	// Models are the models the deployment lists.
 	Models []string
+	// PodVolumes are the names of the operator's volumes every issue pod carries
+	// (runtime.kubernetes.pod.volumes), none under a runtime that builds no pods: a slot of an
+	// agent of a plan whose volume takes one of them is refused (slotReasons).
+	PodVolumes []string
+	// GHDirBesideFiles says whether the runtime keeps a claim's GitHub directory beside the claim's
+	// files, named `<claim>-gh` (the tmux runtime's runtime.GHConfigDir), where the claim of a role
+	// `<n>-gh` writes its own file at the path of agent `<n>`'s directory (ghReasons).
+	GHDirBesideFiles bool
 }
 
 // Source is whose definition a role's name takes for one issue (RoleOf).

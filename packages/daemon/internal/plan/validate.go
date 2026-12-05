@@ -107,6 +107,8 @@ const (
 	roleTaken
 	roleType
 	numberedRole
+	slotVolume
+	ghDirectory
 	unlistedModel
 	agentModel
 	missingParent
@@ -138,6 +140,8 @@ var causeWords = [causes]string{
 	roleTaken:              "roles the plan defines whose name the deployment or Legion defines already",
 	roleType:               "roles the plan defines whose type Dispatch's step record cannot hold",
 	numberedRole:           "roles the plan defines that share a name with an agent of another role",
+	slotVolume:             "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
+	ghDirectory:            "names that would take the path of another agent's GitHub directory",
 	unlistedModel:          "roles whose model the deployment does not list",
 	agentModel:             "steps whose role runs on another model or harness than their agent's",
 	missingParent:          "task blocks whose parent no typed block of the version holds",
@@ -234,6 +238,8 @@ func Validate(p Plan, d Deployment) []Refusal {
 	roles := RolesOf(p, d)
 	roleReasons(p, d, &found)
 	numberedRoleRefusals(p, d, &found)
+	slotReasons(p, d, &found)
+	ghReasons(p, d, &found)
 	modelReasons(p, d, roles, &found)
 	agentReasons(p, roles, &found)
 	for _, task := range p.Tasks {
@@ -336,6 +342,105 @@ func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 				})
 				break
 			}
+		}
+	}
+}
+
+// planAgent is an agent a plan gives: the role it is an agent of, and its name.
+type planAgent struct {
+	role string
+	name claim.Agent
+}
+
+// planAgents is each agent p gives that the deployment's settings do not: the agent of each role p
+// defines, named for the role, in the order of its role blocks; then, in task and step order, each
+// second or later agent of a role among p's steps (AgentOf, but the key owner's), named as Legion
+// names it (claim.NumberedAgentName, from claim.FirstAgentNumber), such as `implementer-2`, of a
+// role of Legion's, of the deployment's or of p's.
+func planAgents(p Plan) []planAgent {
+	agents := make([]planAgent, 0, len(p.Roles))
+	for _, role := range p.Roles {
+		agents = append(agents, planAgent{role: role.Name, name: claim.Agent(role.Name)})
+	}
+	seen := map[AgentID]bool{}
+	count := map[string]int{}
+	for _, task := range p.Tasks {
+		for i, step := range task.Steps {
+			agent := AgentOf(task.ID, i+1, step)
+			if agent.Owner() || seen[agent.ID()] {
+				continue
+			}
+			seen[agent.ID()] = true
+			count[step.Role]++
+			if n := count[step.Role]; n >= claim.FirstAgentNumber {
+				agents = append(agents, planAgent{role: step.Role, name: claim.NumberedAgentName(claim.Role(step.Role), n)})
+			}
+		}
+	}
+	return agents
+}
+
+// slotReasons adds to found a refusal for each volume of the slot of an agent p gives (planAgents,
+// claim.SlotVolumePrefixes) whose name is the name of one of d's pod volumes: an issue pod would
+// carry both, and Kubernetes refuses a pod with two volumes of one name. A deployment whose runtime
+// builds no pods names no pod volume, and gives none.
+func slotReasons(p Plan, d Deployment, found *reasons) {
+	if len(d.PodVolumes) == 0 {
+		return
+	}
+	for _, agent := range planAgents(p) {
+		for _, prefix := range claim.SlotVolumePrefixes {
+			volume := claim.SlotVolume(prefix, agent.name)
+			if !slices.Contains(d.PodVolumes, volume) {
+				continue
+			}
+			found.add(slotVolume, "", func() string {
+				return fmt.Sprintf("the role %s has the agent %s, whose slot would hold the volume %s, the name of a volume of the operator's pods "+
+					"(runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name.",
+					quoted(agent.role), quoted(string(agent.name)), quoted(volume))
+			})
+		}
+	}
+}
+
+// ghReasons adds to found, where d's runtime keeps a claim's GitHub directory beside the claim's
+// files as `<claim>-gh` (Deployment.GHDirBesideFiles), a refusal for each name of the issue that
+// would take the path of another agent's directory, since the claim of the role named so writes its
+// own file there and the later of the two to launch fails: each role p defines named `<n>-gh`
+// where `<n>` is another agent of the issue (a role of Legion's, of d's or of p's, or an agent
+// planAgents gives), in the order of its role blocks; then each agent p gives `<n>` where d defines
+// a role `<n>-gh`.
+func ghReasons(p Plan, d Deployment, found *reasons) {
+	if !d.GHDirBesideFiles {
+		return
+	}
+	const fails = ": the claim of that role would write its file where the directory is, and the later of the two to launch fails."
+	agents := planAgents(p)
+	others := map[string]bool{}
+	for _, role := range claim.Roles {
+		others[string(role)] = true
+	}
+	for name := range RolesOf(p, d) {
+		others[name] = true
+	}
+	for _, agent := range agents {
+		others[string(agent.name)] = true
+	}
+	for _, role := range p.Roles {
+		if n, ok := strings.CutSuffix(role.Name, "-gh"); ok && others[n] {
+			found.add(ghDirectory, "", func() string {
+				return fmt.Sprintf("the plan defines the role %s, the name of the GitHub directory the tmux runtime keeps for the agent %s beside its files%s",
+					quoted(role.Name), quoted(n), fails)
+			})
+		}
+	}
+	for _, agent := range agents {
+		taken := string(agent.name) + "-gh"
+		if _, ok := d.Roles[taken]; ok {
+			found.add(ghDirectory, "", func() string {
+				return fmt.Sprintf("the role %s has the agent %s, whose GitHub directory the tmux runtime keeps beside its files as %s, the name of the deployment's role %s%s",
+					quoted(agent.role), quoted(string(agent.name)), quoted(taken), quoted(taken), fails)
+			})
 		}
 	}
 }

@@ -804,7 +804,8 @@ func planDeployment(roles []plan.PlanRole, d plan.Deployment) plan.Deployment {
 	if len(roles) == 0 {
 		return d
 	}
-	return plan.Deployment{Roles: plan.RolesOf(plan.Plan{Roles: roles}, d), Models: d.Models}
+	d.Roles = plan.RolesOf(plan.Plan{Roles: roles}, d)
+	return d
 }
 
 // lostStep is the first step w's task still has to run whose role d lost (lostAt): the step it
