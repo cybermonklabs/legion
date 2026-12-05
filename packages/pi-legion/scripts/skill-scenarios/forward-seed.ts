@@ -17,6 +17,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
+import type { z } from "zod";
 import {
   createComment,
   createHandoff,
@@ -38,6 +39,81 @@ import {
   readForwardWorld,
 } from "./forward-world";
 import { approveSpec, PERSON } from "./seed-dispatch";
+import { capturedSeedDocuments, type SeedDocument } from "./seed-documents";
+
+type CapturedDispatch = z.infer<typeof CaseDispatch>;
+type CapturedIssue = CapturedDispatch["issues"][number];
+type SeedWrite =
+  | { kind: "issue"; item: CapturedIssue; parent?: string; spec?: string }
+  | { kind: "document"; document: SeedDocument };
+
+/** Keep specs inline and file the whole tree before posting its other documents if possible.
+ * A spec that points at another document of its own issue must be written after filing. */
+function orderedSeedWrites(captured: CapturedDispatch): SeedWrite[] {
+  const documents = capturedSeedDocuments(captured);
+  const issues = new Set(captured.issues.map(({ key }) => key));
+  const writer = new Map<string, string>();
+  for (const [address, doc] of documents) {
+    const inline =
+      doc.name === undefined &&
+      !doc.pointers.some(
+        (pointer) =>
+          pointer.checkedAtWrite &&
+          pointer.document !== address &&
+          documents.get(pointer.document)?.issue === doc.issue
+      );
+    writer.set(address, inline ? doc.issue : address);
+  }
+  function documentDependencies(address: string): string[] {
+    return (
+      documents.get(address)?.pointers.flatMap((pointer) =>
+        pointer.checkedAtWrite && pointer.document !== address
+          ? [writer.get(pointer.document) ?? pointer.document]
+          : []
+      ) ?? []
+    );
+  }
+
+  const pending = new Map<string, { write: SeedWrite; after: string[] }>();
+  for (const item of captured.issues) {
+    const parent = item.parent !== undefined && issues.has(item.parent) ? item.parent : undefined;
+    const address = `${item.key}/spec`;
+    const inline = writer.get(address) === item.key;
+    const after = inline ? documentDependencies(address) : [];
+    if (parent !== undefined) after.push(parent);
+    pending.set(item.key, {
+      write: { kind: "issue", item, parent, spec: inline ? item.spec : undefined },
+      after,
+    });
+  }
+  for (const [address, document] of documents) {
+    if (writer.get(address) === address)
+      pending.set(address, {
+        write: { kind: "document", document },
+        after: [document.issue, ...documentDependencies(address)],
+      });
+  }
+
+  const ordered: SeedWrite[] = [];
+  while (pending.size > 0) {
+    // Issue writes come first in pending. Only post a document before all issues have been
+    // filed if an inline spec (or the spec of its parent) is waiting on another document.
+    const count = pending.size;
+    for (const [key, { write, after }] of pending) {
+      if (after.some((dependency) => pending.has(dependency))) continue;
+      ordered.push(write);
+      pending.delete(key);
+      break;
+    }
+    if (pending.size === count) {
+      const waiting = [...pending].map(([key, { after }]) =>
+        `${key} waits for ${after.filter((id) => pending.has(id)).join(", ")}`
+      );
+      throw new Error(`captured issue/document dependency cycle: ${waiting.join("; ")}`);
+    }
+  }
+  return ordered;
+}
 
 /** `forward <file> <world dir> [scratch database]`: the world's project, tree and documents. */
 export async function forwardIssues(
@@ -49,6 +125,7 @@ export async function forwardIssues(
   const captured = CaseDispatch.parse(
     JSON.parse(readFileSync(path.join(worldDir, "dispatch.json"), "utf8"))
   );
+  const writes = orderedSeedWrites(captured);
   const project = world.issue.replace(/-\d+$/, "");
   const person = { login: PERSON } as const;
   await createProject({
@@ -94,26 +171,24 @@ export async function forwardIssues(
     return created;
   }
   const personComment = { as: "user", login: PERSON } as const;
-  const filed = new Set<string>();
-  const remaining = new Map(captured.issues.map((item) => [item.key, item]));
-  let spec: ForwardFixture["spec"] | undefined;
-  while (remaining.size > 0) {
-    const count = remaining.size;
-    for (const [key, item] of remaining) {
-      if (item.parent !== undefined && remaining.has(item.parent)) continue;
-      const parent = item.parent !== undefined && filed.has(item.parent) ? item.parent : undefined;
-      const created = await fileIssue(key, item.title, parent, item.spec);
-      filed.add(key);
-      remaining.delete(key);
-      for (const doc of item.documents)
-        await createIssueArtifact(key, { name: doc.name, content: doc.markdown }, person);
-      for (const handoff of item.handoffs) await createHandoff(key, handoff.phase, handoff.body);
-      if (item.spec !== undefined && created.primary_artifact_id) {
-        const seeded = await approveSpec(created.primary_artifact_id, world.scenario);
-        if (key === world.issue) spec = { artifact: created.primary_artifact_id, seeded };
-      }
+  const filed = new Map<CapturedIssue, string | undefined>();
+  for (const write of writes) {
+    if (write.kind === "issue") {
+      const { item, parent, spec } = write;
+      const created = await fileIssue(item.key, item.title, parent, spec);
+      filed.set(item, created.primary_artifact_id ?? undefined);
+    } else {
+      const { issue, name, markdown } = write.document;
+      await createIssueArtifact(issue, { name: name ?? "spec.md", content: markdown }, person);
     }
-    if (remaining.size === count) throw new Error("captured issues have a parent cycle");
+  }
+  let spec: ForwardFixture["spec"] | undefined;
+  for (const [{ key, handoffs, spec: recordedSpec }, artifact] of filed) {
+    for (const handoff of handoffs) await createHandoff(key, handoff.phase, handoff.body);
+    if (recordedSpec !== undefined && artifact) {
+      const seeded = await approveSpec(artifact, world.scenario);
+      if (key === world.issue) spec = { artifact, seeded };
+    }
   }
   if (spec === undefined) throw new Error(`no seeded spec for ${world.issue}`);
   for (const comment of captured.comments)

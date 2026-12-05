@@ -429,6 +429,67 @@ test("a case whose Verification document points at another issue's spec stages o
   expect(captured.issues.find(({ key }) => key === "DEMO-3")?.spec).toBe(otherSpec);
 });
 
+test("a carried issue's spec must have the captured artifact it points at", () => {
+  const carried = "/api/v1/issues/DEMO-3";
+  const pointer = "dispatch://DEMO-3/artifact/plan-md#b-goal";
+  const reads = [
+    ...bundle.dispatch,
+    read(carried, { key: "DEMO-3", title: "Set the goal", status: "done" }),
+    read(`${carried}/artifacts/spec/text`, {
+      markdown: `:::check{#build serves="${pointer}" surface="cli" run="bun test"}\nCheck it.\n:::\n`,
+    }),
+  ];
+  const missing = build({ ...bundle, dispatch: reads });
+  expect(missing.result.exitCode).not.toBe(0);
+  expect(missing.result.stderr.toString()).toContain(pointer);
+  expect(existsSync(missing.output)).toBe(false);
+
+  const held = build({
+    ...bundle,
+    dispatch: [
+      ...reads,
+      read(`${carried}/artifacts/plan-md/text`, {
+        markdown: ":::requirement{#goal}\nKeep the goal.\n:::\n",
+      }),
+    ],
+  });
+  expect({ code: held.result.exitCode, stderr: held.result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+});
+
+test("staging ignores pointer-shaped examples and attributes that are not block pointers", () => {
+  const pointer = "dispatch://DEMO-3/spec#b-goal";
+  const check = `:::check{#example serves="${pointer}"}\nAn example.\n:::`;
+  const markdown = [
+    "````markdown",
+    "```",
+    "> ````",
+    check,
+    "````",
+    "",
+    "> ~~~markdown",
+    ...check.split("\n").map((line) => `> ${line}`),
+    "> ~~~",
+    "",
+    `:::callout{#note title="${pointer}"}\nA note, not a pointer.\n:::`,
+    "",
+  ].join("\n");
+  const { result } = build({
+    ...bundle,
+    dispatch: bundle.dispatch.map((entry) =>
+      entry.path === "/api/v1/artifacts/spec-id/versions/2"
+        ? read(entry.path, { markdown })
+        : entry
+    ),
+  });
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+});
+
 test.each(["the issue's artifact ID", "the results read"])(
   "a case does not omit Verification when %s shows it exists",
   (evidence) => {
