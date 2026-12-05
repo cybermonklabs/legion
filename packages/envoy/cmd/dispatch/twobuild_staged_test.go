@@ -59,3 +59,5 @@ func createdBeforeRead(current blockManifest, previous map[string]elementVersion
 	slices.Sort(unread)
 	return unread
 }
+
+// S3: the stand-in for the merge base of INFRA-7859's timing check, which changes no test.
