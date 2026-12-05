@@ -187,18 +187,9 @@ func bodyKeysOf(shape reflect.Type) bodyKeys {
 		return nil
 	}
 	keys := bodyKeys{}
-	for field := range shape.Fields() {
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		switch {
-		case name == "-" || (!field.IsExported() && !field.Anonymous):
-		case field.Anonymous && name == "":
-			maps.Copy(keys, bodyKeysOf(field.Type))
-		case name == "":
-			keys[field.Name] = bodyKeysOf(field.Type)
-		default:
-			keys[name] = bodyKeysOf(field.Type)
-		}
-	}
+	collectDeclaredMembers(shape, func(name string, field reflect.Type) {
+		keys[name] = bodyKeysOf(field)
+	})
 	return keys
 }
 
@@ -288,7 +279,7 @@ func walkBodyKeys(decoder *json.Decoder, keys bodyKeys, at string) error {
 
 // decodeEvalBody reads an eval write's JSON body into value, whose keys are keys
 // (evalRegisterBodyKeys, evalReadingsBodyKeys), and answers the body as sent. A body that is no
-// JSON value of value's type, or one holding a key keys does not spell exactly or a key twice in
+// JSON object of value's type, or one holding a key keys does not spell exactly or a key twice in
 // any object of it (refusedBodyKey), is 400 INVALID_JSON. The decoder's error carries a number of
 // the body whole (json.UnmarshalTypeError's Value), so the refusal names that number cut to a
 // field's bound (evals.BoundedField), which leaves room for the field and the type the error names
@@ -299,6 +290,9 @@ func decodeEvalBody(r *http.Request, value any, keys bodyKeys) (json.RawMessage,
 	var raw json.RawMessage
 	if err := decodeJSON(r, &raw); err != nil {
 		return nil, err
+	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errorf(apicode.InvalidJSON, "request body must be a JSON object")
 	}
 	if err := json.Unmarshal(raw, value); err != nil {
 		var typed *json.UnmarshalTypeError

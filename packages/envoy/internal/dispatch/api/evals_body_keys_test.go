@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
@@ -92,6 +94,95 @@ func TestEveryEvalRegisterKeySetsOneFieldOfTheRegistration(t *testing.T) {
 		checked++
 	}
 	t.Logf("%d keys each set their own field alone", checked)
+}
+
+// TestTheEvalBodyKeyWalkTakesTheMembersJSONDecodes: the walk accepts the members encoding/json
+// decodes, including "-" from json:"-," and exported anonymous scalar fields. It follows
+// pointers, slices and promoted struct fields, leaves times and raw JSON to their decoders, and
+// still refuses ignored, unknown, miscased and repeated keys.
+func TestTheEvalBodyKeyWalkTakesTheMembersJSONDecodes(t *testing.T) {
+	t.Parallel()
+	type Word string
+	type Number int
+	type Promoted struct {
+		Value string `json:"value"`
+	}
+	type members struct {
+		*Promoted
+		Word
+		*Number
+		Dash    string `json:"-,"`
+		Ignored string `json:"-"`
+	}
+	type body struct {
+		Members []*members      `json:"members"`
+		At      time.Time       `json:"at"`
+		Raw     json.RawMessage `json:"raw"`
+	}
+	number := Number(7)
+	for _, test := range []struct {
+		what, raw string
+		want      any
+		names     string
+	}{
+		{what: "a dash member after whitespace", raw: " \t\r\n" + `{"-":"dash"}` + "\n", want: members{Dash: "dash"}},
+		{what: "an anonymous scalar's named member", raw: `{"Word":"word"}`, want: members{Word: "word"}},
+		{what: "an anonymous scalar pointer's named member", raw: `{"Number":7}`, want: members{Number: &number}},
+		{what: "a promoted struct's member", raw: `{"value":"promoted"}`, want: members{Promoted: &Promoted{Value: "promoted"}}},
+		{
+			what: "members below pointers and slices beside time and raw JSON",
+			raw:  `{"members":[{"-":"dash","Word":"word","Number":7,"value":"promoted"}],"at":"2026-11-01T00:00:00Z","raw":{"custom":"member"}}`,
+			want: body{
+				Members: []*members{{Promoted: &Promoted{Value: "promoted"}, Word: "word", Number: &number, Dash: "dash"}},
+				At:      time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+				Raw:     json.RawMessage(`{"custom":"member"}`),
+			},
+		},
+		{what: "a field with the exact ignored tag", raw: `{"Ignored":"not stored"}`, want: members{}, names: `"Ignored"`},
+		{what: "an unknown member", raw: `{"other":"not stored"}`, want: members{}, names: `"other"`},
+		{what: "a member spelled in another case", raw: `{"word":"word"}`, want: members{Word: "word"}, names: `"word"`},
+		{
+			what:  "a key repeated below pointers and slices",
+			raw:   `{"members":[{"Word":"first","Word":"last"}]}`,
+			want:  body{Members: []*members{{Word: "last"}}},
+			names: `members[0] holds the key "Word" twice`,
+		},
+		{
+			what:  "a key repeated inside raw JSON",
+			raw:   `{"raw":{"key":1,"key":2}}`,
+			want:  body{Raw: json.RawMessage(`{"key":1,"key":2}`)},
+			names: `raw holds the key "key" twice`,
+		},
+	} {
+		t.Run(test.what, func(t *testing.T) {
+			shape := reflect.TypeOf(test.want)
+			decoded := reflect.New(shape)
+			if err := json.Unmarshal([]byte(test.raw), decoded.Interface()); err != nil {
+				t.Fatalf("encoding/json refuses %s: %v", test.raw, err)
+			}
+			if got := decoded.Elem().Interface(); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("encoding/json decodes %s as %+v, want %+v", test.raw, got, test.want)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/projects/EVL/evals", strings.NewReader(test.raw))
+			request.Header.Set("Content-Type", "application/json")
+			value := reflect.New(shape)
+			_, err := decodeEvalBody(request, value.Interface(), bodyKeysOf(value.Type()))
+			if test.names != "" {
+				refused, ok := err.(*apiError)
+				if !ok || refused.code.V1Status() != http.StatusBadRequest || refused.code.V1Name() != apicode.InvalidJSON.V1Name() ||
+					!strings.Contains(refused.message, test.names) {
+					t.Fatalf("%s is answered %v, want 400 INVALID_JSON naming %s", test.raw, err, test.names)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the eval body decoder refuses %s: %v", test.raw, err)
+			}
+			if got := value.Elem().Interface(); !reflect.DeepEqual(got, test.want) {
+				t.Errorf("the eval body decoder reads %s as %+v, want %+v", test.raw, got, test.want)
+			}
+		})
+	}
 }
 
 // TestABodyNamingAKeyTwiceInOneObjectIsRefused: the one walk of an eval write's body

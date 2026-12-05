@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -594,8 +595,8 @@ func threeBadRequests(t *testing.T) {
 	// the route declares, whatever its plain read answered. An eval read (strictQueryReads), a
 	// row of the INFRA-979 tree the decoder does not read, refuses every key it does not declare
 	// in its own handler, at both versions, so its walked read must be that refusal, 400
-	// INVALID_QUERY, which answers no row at all. No other route refuses an undeclared query
-	// parameter, and the base
+	// INVALID_QUERY naming one of the traversal words it was sent, which answers no row at all.
+	// No other route refuses an undeclared query parameter, and the base
 	// build answered each of them as it answers the plain read, so the walked read must answer
 	// exactly that: a refusal is an answer production never gave, and fails as any other. A word
 	// a route does declare - `kind` on GET /api/v1/me/replies and GET /api/v2/me/threads - is
@@ -667,9 +668,14 @@ func threeBadRequests(t *testing.T) {
 		if reason, refuses := strictQueryReads[name]; refuses {
 			strict[name] = true
 			want, _, _ := codePair(route.Version, apicode.InvalidQuery)
-			if code := responseCode(t, walked); walked.Code != http.StatusBadRequest || code != want {
-				t.Errorf("%s refuses every query key it does not declare (%s), and answers %d %s at %s with a traversal parameter, want 400 %s: %s",
-					name, reason, walked.Code, code, target, want, firstLine(walked.Body.String()))
+			refusal := decodeBody[errorBody](t, walked)
+			sent, _ := url.ParseQuery(walk)
+			namesTraversal := slices.ContainsFunc(traversalWords, func(word string) bool {
+				return sent.Has(word) && strings.HasPrefix(refusal.Error, strconv.Quote(evals.BoundedField(word))+" is no query key of this route")
+			})
+			if walked.Code != http.StatusBadRequest || refusal.Code != want || !namesTraversal {
+				t.Errorf("%s refuses every query key it does not declare (%s), and answers %d %s at %s with a traversal parameter, want 400 %s naming one of the traversal words it was sent: %s",
+					name, reason, walked.Code, refusal.Code, target, want, firstLine(walked.Body.String()))
 			}
 			continue
 		}
