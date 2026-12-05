@@ -23,7 +23,6 @@ import {
 } from "./composer-draft";
 import {
   type ComposerAnchor,
-  type ComposerKind,
   type DraftIntake,
   hasUnsavedInput,
   type ReplyListing,
@@ -40,6 +39,7 @@ import {
   type SentDraft,
   type SentRequest,
   sameAddress,
+  sameAnchor,
   waitsBesideComment,
 } from "./send-request";
 import {
@@ -47,7 +47,6 @@ import {
   type AwayDraft,
   awayAddressOf,
   awayDraftOf,
-  sameAnchor,
   sameReply,
   sameTarget,
   type UnsentDrafts,
@@ -168,6 +167,7 @@ export function mountDraft({
   anchor,
   edit,
   held,
+  kind,
   owner,
   replyTo,
   seedMentions,
@@ -192,7 +192,7 @@ export function mountDraft({
       : { draft: unsentHere };
   const heldElsewhere =
     held?.status === "refused" &&
-    !sameAddress(held.request, { anchor, edit, owner, replyTo, statement });
+    !sameAddress(held.request, { anchor, edit, kind, owner, replyTo, statement });
   const fresh = {
     ask: undefined,
     away: false,
@@ -250,13 +250,13 @@ export interface OfferedDraft extends AwayDraft {
   readonly anchor: ComposerAnchor;
   /** Discard my draft: drops it where it is kept. */
   readonly drop: () => void;
-  /** What the offer says of a send the reader stopped: it may have been delivered where it went,
-   *  and taken here it goes as a new message (`movedSendNote`). */
+  /** What the offer says of a send the reader stopped: the comment may have been posted where it
+   *  went, and taken here it goes as a new write (`movedSendNote`). */
   readonly note: string | undefined;
   /** Use my draft, once the field holds the draft: a draft kept by address is kept there no
    *  longer, and a stopped send is carried into the compose at `at`, its words and its kind, as
    *  the reader's own move carries one (`HeldSends.carryInto`), so it says it may have been
-   *  delivered until that compose sends it or the reader discards it (`SendMovedError`). */
+   *  posted until that compose sends it or the reader discards it (`SendMovedError`). */
   readonly take: (at: Pick<SentRequest, "anchor" | "kind">) => void;
 }
 
@@ -460,7 +460,6 @@ export function useKeptDrafts({
     readonly homes: DraftHomes;
     readonly initial: MountDraft;
     readonly intake: Ref<DraftIntake> | undefined;
-    readonly kind: ComposerKind;
     /** How the host lists the comment or message `reply` answers (`ListedReplies`): a draft kept
      *  for a reply it no longer lists, or lists deleted, is drawn itself (`goneAway`), and a
      *  refusal held for a reply the composer has left goes back to it by its Reply only while it
@@ -570,7 +569,7 @@ export function useKeptDrafts({
   const heldRefusal = outgoing.held?.status === "refused" ? outgoing.held : undefined;
   const refusedElsewhere =
     heldRefusal !== undefined &&
-    !sameAddress(heldRefusal.request, { anchor, edit, owner, replyTo, statement });
+    !sameAddress(heldRefusal.request, { anchor, edit, kind, owner, replyTo, statement });
   /** What the field holds at this address before the reader writes anything: the comment an edit
    *  opens with, a reply's prefill, or what the channel seeds. */
   const freshBody =
@@ -604,8 +603,8 @@ export function useKeptDrafts({
       holdsSend ||
       hasUnsavedInput(body, replacement, askOptions) ||
       !sameAddress(
-        { anchor, edit, owner, replyTo, statement },
-        { ...to, anchor: undefined, edit: undefined }
+        { anchor, edit, kind, owner, replyTo, statement },
+        { ...to, anchor: undefined, edit: undefined, kind }
       )
     ) {
       return false;
@@ -786,7 +785,7 @@ export function useKeptDrafts({
     | undefined
   >(undefined);
   useLayoutEffect(() => {
-    const address: Address = { anchor, edit, owner, replyTo, statement };
+    const address: Address = { anchor, edit, kind, owner, replyTo, statement };
     const before = shown.current;
     shown.current = { address, fresh: freshBody, moves, uploadOwner: homes.uploadOwner };
     // A commit that still draws this composer after the reader's Cancel reply or Discard: the

@@ -2,12 +2,13 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import {
   KeptEditNotHeldError,
   KeptEditUncheckedError,
   requestFor,
   type SentRequest,
+  sameAddressSendNote,
   saveCommentEdit,
   sendAttempt,
 } from "./send-request";
@@ -91,6 +92,41 @@ test("a comment's Retry after Dispatch's refusal is the request the composer sho
   expect(retried.plainDelivery).toBe("aside");
   expect(retried.sendKey).not.toBe("send-1");
   expect(requestFor(undefined, undefined, next).sendKey).not.toBe("send-1");
+});
+
+// Inbox Compose says of an earlier send at its editor's address what sending its text again does,
+// in the words of what that send is: a comment on an issue, which may have been posted, or a
+// message to a session, which may have been delivered. Under its key the same text is that send
+// again; once Dispatch has forgotten the key it is a new one of its kind.
+test("an earlier Compose send says what sending it again does in its kind's words: a comment posted, a message delivered", () => {
+  const comment: SentRequest = { ...refused, owner: { issueKey: "CORE-1", kind: "issue" } };
+  const stopped = new SendStoppedError();
+  const expired = new SendExpiredError();
+  expect({
+    comment: sameAddressSendNote(comment, stopped),
+    expiredComment: sameAddressSendNote(comment, expired),
+    expiredMessage: sameAddressSendNote(refused, expired),
+    message: sameAddressSendNote(refused, stopped),
+  }).toEqual({
+    comment:
+      "Send this exact text here within 24 hours of the first attempt to reuse the original key. " +
+      "After that, sending it again makes a new comment. If the first comment was posted, the same " +
+      "text can be posted twice. If you close this dialog without discarding, find this send in " +
+      "Pending changes.",
+    expiredComment:
+      "Its key has already expired (24 hours old or more). Sending this text again makes a new " +
+      "comment. If the first comment was posted, the same text can be posted twice. If you close " +
+      "this dialog without discarding, find this send in Pending changes.",
+    expiredMessage:
+      "Its key has already expired (24 hours old or more). Sending this text again makes a new " +
+      "message. If the first message arrived, the same text can be delivered twice. If you close " +
+      "this dialog without discarding, find this send in the recipient's session.",
+    message:
+      "Send this exact text here within 24 hours of the first attempt to reuse the original key. " +
+      "After that, sending it again makes a new message. If the first message arrived, the same " +
+      "text can be delivered twice. If you close this dialog without discarding, find this send in " +
+      "the recipient's session.",
+  });
 });
 
 // An edit an older build kept was saved with no revision, so it is never saved again: an unedited

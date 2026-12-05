@@ -69,10 +69,10 @@ export function notConfirmedText(what: string, made: string): string {
 /** What a composer's send is, in the reader's words, and what it does once it lands: a comment,
  *  posted on an issue or a document - a suggestion, a question and an edit of a comment among
  *  them - or a message, delivered to a session or as a reply to a message. `label` names the send
- *  on its own, as a row of Kept changes does (`Write.label`). */
+ *  on its own, as a row of Kept changes does (`Write.label`), and `noun` inside a sentence. */
 export const SEND_KIND_WORDS = {
-  comment: { label: "Comment", made: "posted", what: "your comment" },
-  message: { label: "Message", made: "delivered", what: "your message" },
+  comment: { label: "Comment", made: "posted", noun: "comment", what: "your comment" },
+  message: { label: "Message", made: "delivered", noun: "message", what: "your message" },
 } as const;
 
 /** What a composer's send says once it ended without Dispatch's verdict after a request of it
@@ -130,22 +130,27 @@ export function notSentRowText(label: string): string {
 export const KEYED_SEND_LATE_TEXT = stillSendingText("message", STOPPED_SEND_WORDS.made);
 
 /** What Inbox Compose says of an earlier send at its editor's address that Dispatch has not
- *  confirmed (`sameAddressSendNote`), around that send's text: first that Dispatch has not
- *  confirmed it (`lead`); then what sending the same text again does - it goes under the send's
- *  own key while Dispatch keeps it (`underKey`), and is a new message once Dispatch has forgotten
- *  the key (`expired`) - that a first send that landed makes two (`twice`), and where the send is
- *  found once the dialog closes without Discard (`recovery`): a direct message's session, or
- *  Pending changes. */
+ *  confirmed (`sameAddressSendNote`), around that send's text, in the words of what the send is
+ *  (`SEND_KIND_WORDS`): first that Dispatch has not confirmed it (`lead`); then what sending the
+ *  same text again does - it goes under the send's own key while Dispatch keeps it (`underKey`),
+ *  and is a new comment or message, its `noun`, once Dispatch has forgotten the key (`expired`) -
+ *  that a first send that landed makes two (`twice`), and where the send is found once the dialog
+ *  closes without Discard (`recovery`): a direct message's session, or Pending changes. */
 export const SAME_ADDRESS_SEND_WORDS = {
-  expired: `Its key has already expired (${KEY_HOURS} hours old or more). Sending this text again makes a new message.`,
+  expired: (noun: string) =>
+    `Its key has already expired (${KEY_HOURS} hours old or more). Sending this text again makes a new ${noun}.`,
   lead: "Dispatch has not confirmed this earlier send:",
   recovery: {
     before: "If you close this dialog without discarding, find this send in ",
     elsewhere: "Pending changes",
     session: "the recipient's session",
   },
-  twice: "If the first message arrived, the same text can be delivered twice.",
-  underKey: `Send this exact text here within ${KEY_HOURS} hours of the first attempt to reuse the original key. After that, sending it again makes a new message.`,
+  twice: {
+    comment: "If the first comment was posted, the same text can be posted twice.",
+    message: "If the first message arrived, the same text can be delivered twice.",
+  },
+  underKey: (noun: string) =>
+    `Send this exact text here within ${KEY_HOURS} hours of the first attempt to reuse the original key. After that, sending it again makes a new ${noun}.`,
 } as const;
 
 /** Why Stop trying takes no press once pressed: what a screen reader reads beside it, and its

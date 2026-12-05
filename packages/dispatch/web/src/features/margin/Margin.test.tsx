@@ -1947,7 +1947,7 @@ test("a newer compose on the document offers the open compose's draft beside it,
 // reader can press Use my draft. Taken, the draft is carried here as the reader's own move carries
 // a stopped send (`HeldSends.carryInto`), so the same words stay with Discard draft until this
 // compose sends it or the reader discards it.
-test("a stopped compose that gives way to a newer one is offered saying it may have been delivered, and says so until discarded", async () => {
+test("a stopped compose that gives way to a newer one is offered saying it may have been posted, and says so until discarded", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
     markId: `${markId}-${kind}`,

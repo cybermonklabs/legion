@@ -164,8 +164,9 @@ const WRITTEN_FOR_ISSUE = `${elsewhere.address.before}${COMPOSER_ANSWER_WORDS.ad
 const WRITTEN_AS_REPLY = elsewhere.reply;
 
 /** What the box says of a stopped reply the reader carried to the issue (`SendMovedError`): the
- *  page's sentence around where it went, as a reply. */
-const MOVED_REPLY_NOTE = `${COMPOSER_ANSWER_WORDS.stopped.moved.before}${COMPOSER_ANSWER_WORDS.address.reply}${COMPOSER_ANSWER_WORDS.stopped.moved.after}`;
+ *  page's sentence around where it went, as a reply, in the words of what it was - a comment. */
+const { moved } = COMPOSER_ANSWER_WORDS.stopped;
+const MOVED_REPLY_NOTE = `${moved.comment.before}${COMPOSER_ANSWER_WORDS.address.reply}${moved.comment.after}`;
 
 /** What the box says of a send Dispatch refused with a code the box has no sentence of its own
  *  for (`REFUSAL`), in place of Dispatch's words. */

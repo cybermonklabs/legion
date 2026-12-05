@@ -26,7 +26,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { SAME_ADDRESS_SEND_WORDS, type SEND_KIND_WORDS } from "../writes/write-words";
+import { SAME_ADDRESS_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
 import { textareaValue } from "./block-spans";
 import type { SeededMention } from "./composer-draft";
 import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
@@ -95,6 +95,20 @@ export function sameStatement(
   b: StatementAnchor | undefined
 ): boolean {
   return a?.artifact === b?.artifact && a?.quote === b?.quote;
+}
+
+/** Whether `a` and `b` name the same words of the same document: the same mark, or, where neither
+ *  names one (a closed issue's document, which takes no mark), the same quote at the same reading
+ *  of it. A composer with no anchor has none on either side. A kind switch writes the mark again
+ *  under a new id, and the margin re-addresses that compose to it, so a draft the compose keeps
+ *  is kept under the anchor it shows when it goes. */
+export function sameAnchor(a: ComposerAnchor | undefined, b: ComposerAnchor | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return (
+    a.artifact === b.artifact &&
+    a.mark_id === b.mark_id &&
+    (a.mark_id !== undefined || (a.quote === b.quote && a.occurrence === b.occurrence))
+  );
 }
 
 /**
@@ -184,8 +198,11 @@ export function heldSeeds(request: SentRequest | undefined): readonly SeededMent
  *  session or answers a message, and a comment otherwise - a suggestion, a question and an edit
  *  of a comment among them. Its composer says in that kind's words what became of a send that
  *  ended without Dispatch's verdict, and its write names by it what it does once it lands
- *  (`HeldSends.send`, `WriteSpec.made`). */
-export function sendKind(request: SentRequest): keyof typeof SEND_KIND_WORDS {
+ *  (`HeldSends.send`, `WriteSpec.made`). An address with no edit - a stopped send's that the
+ *  reader moved its draft away from (`SendMovedError.stopped`) - is one by where it goes alone. */
+export function sendKind(
+  request: Pick<SentRequest, "owner" | "replyTo"> & { readonly edit?: SentRequest["edit"] }
+): keyof typeof SEND_KIND_WORDS {
   return request.edit === undefined &&
     (request.owner.kind === "session" || request.replyTo?.parentKind === "message")
     ? "message"
@@ -285,10 +302,10 @@ function sameOwner(a: ComposerOwner, b: ComposerOwner): boolean {
   }
 }
 
-/** Where a send goes: its owner, the mark it is anchored to, the statement it is on, the reply it
- *  answers, and, for an edit, the comment it saves - a send's, or a composer's as its props name
- *  it. */
-export type Address = Pick<SentRequest, "anchor" | "owner" | "replyTo" | "statement"> & {
+/** Where a send goes: its owner, the words it is anchored to and the kind it is written as there,
+ *  the statement it is on, the reply it answers, and, for an edit, the comment it saves - a
+ *  send's, or a composer's as its props name it. */
+export type Address = Pick<SentRequest, "anchor" | "kind" | "owner" | "replyTo" | "statement"> & {
   readonly edit: { readonly id: string } | undefined;
 };
 
@@ -297,15 +314,21 @@ export type Address = Pick<SentRequest, "anchor" | "owner" | "replyTo" | "statem
  *  box's own end of its target; `HeldSends.carry`). */
 export type CarriedAddress = Pick<SentRequest, "owner" | "replyTo" | "statement">;
 
-/** Whether `next` goes where `sent` went. A refused send's draft lives at that address: a press
- *  from a composer its host has moved to another is not its Retry (`HeldSends.send`), and only a
- *  move the reader makes with the composer's own controls takes the send there with it
- *  (`HeldSends.carry`). */
+/** Whether `next` goes where `sent` went: to the same owner, at the same words of the same
+ *  document (`sameAnchor`: the same mark, or the same quote at the same occurrence) in the same
+ *  kind, on the same statement, as a reply to the same post, and as an edit of the same comment.
+ *  The kind counts only at words of a document, where the mark the margin or the server writes
+ *  over them is of that kind; a composer with no anchor (the issue page's box, with its Comment
+ *  and Question) switches kind at one address. A refused send's draft lives at that address: a
+ *  press from a composer its host has moved to another is not its Retry (`HeldSends.send`), and
+ *  only a move the reader makes with the composer's own controls takes the send there with it
+ *  (`HeldSends.carry`). A stopped send keeps its key only at the address it went to
+ *  (`HeldSends.carryInto`). */
 export function sameAddress(sent: Address, next: Address): boolean {
   return (
     sameOwner(sent.owner, next.owner) &&
-    sent.anchor?.artifact === next.anchor?.artifact &&
-    sent.anchor?.mark_id === next.anchor?.mark_id &&
+    sameAnchor(sent.anchor, next.anchor) &&
+    (sent.anchor === undefined || sent.kind === next.kind) &&
     sameStatement(sent.statement, next.statement) &&
     sent.replyTo?.id === next.replyTo?.id &&
     sent.edit?.id === next.edit?.id
@@ -349,31 +372,37 @@ export function addressWords(
 
 /**
  * What a send the reader stopped says once they have moved its draft to another address with the
- * composer's own controls (`HeldSends.carry`): the stopped write may have reached Dispatch at
- * `stopped`, its own address, and its key is used only there, so the draft sent from here is a new
- * message under a key of its own, which can make two. It says so in the words of every surface's
- * stopped write (`stoppedWriteNote`). A margin compose says the same beside a stopped send it
- * offers for its words (`stoppedOfferOf` in `useKeptDrafts`).
+ * composer's own controls (`HeldSends.carry`): the stopped write - a comment or a message, as
+ * `sendKind` says of `stopped`, its own address - may have been posted or delivered there, and its
+ * key is used only there, so the draft sent from here is a new write under a key of its own, which
+ * can make two. That write is of the kind its new address makes it - a direct message taken to an
+ * issue is a comment there - so that warning names no kind (`MOVED_SEND_WORDS`). It says so in the
+ * words of every surface's stopped write (`stoppedWriteNote`). A margin compose says the same
+ * beside a stopped send it offers for its words (`stoppedOfferOf` in `useKeptDrafts`).
  */
 export function movedSendNote(stopped: CarriedAddress): string {
+  const kind = SEND_KIND_WORDS[sendKind(stopped)];
   const { anew, made, what } = MOVED_SEND_WORDS;
-  return stoppedWriteNote(`${what}${addressWords(stopped, "to")}`, made, {
+  return stoppedWriteNote(`${what(kind.noun)}${addressWords(stopped, "to")}`, made(kind.made), {
     anew,
   });
 }
 
 /** What an earlier unconfirmed Compose send says when the editor is still at its address, in the
- *  words of `SAME_ADDRESS_SEND_WORDS`: what sending its text again does, by whether Dispatch
- *  still keeps its key, and where the send is found once the dialog closes. */
-export function sameAddressSendNote(
-  { owner, sendKey }: Pick<SentRequest, "owner" | "sendKey">,
-  refusal: Error
-): string {
+ *  words of `SAME_ADDRESS_SEND_WORDS` and of what the send is (`sendKind`): a comment that may
+ *  have been posted, or a message that may have been delivered. It says what sending its text
+ *  again does, by whether Dispatch still keeps its key, and where the send is found once the
+ *  dialog closes. */
+export function sameAddressSendNote(request: SentRequest, refusal: Error): string {
   const { expired, recovery, twice, underKey } = SAME_ADDRESS_SEND_WORDS;
-  const place = owner.kind === "session" ? recovery.session : recovery.elsewhere;
+  const kind = sendKind(request);
+  const { noun } = SEND_KIND_WORDS[kind];
+  const place = request.owner.kind === "session" ? recovery.session : recovery.elsewhere;
   const resend =
-    refusal instanceof SendExpiredError || keyExpired(sendKey, Date.now()) ? expired : underKey;
-  return `${resend} ${twice} ${recovery.before}${place}.`;
+    refusal instanceof SendExpiredError || keyExpired(request.sendKey, Date.now())
+      ? expired(noun)
+      : underKey(noun);
+  return `${resend} ${twice[kind]} ${recovery.before}${place}.`;
 }
 
 /** A send the reader stopped whose draft they have since moved to another address, which says so

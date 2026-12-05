@@ -353,12 +353,13 @@ message, select **Stop trying** to stop the earlier request without leaving the 
 Return to the original recipient and destination to see a stopped or refused send.
 Below the editor, a separate notice shows the exact text you typed for each other unconfirmed
 send to that destination. **Retry** sends the text in the editor, as **Send** does.
-If you change the destination for that recipient, the editor names where each earlier unconfirmed
-message may have arrived, even after its key expires. It does not show a Dispatch refusal at
-another destination.
-For an unconfirmed send, Compose reuses the original key and request within 24 hours of the
-first attempt if the text and destination match. After that, sending the same text makes a
-new message. If the first message arrived, the same text can be delivered twice.
+If you change the destination for that recipient, the editor names where each earlier unconfirmed send went, even after its key expires.
+It names each as what it was there: a comment that may have been posted, or a message that may have been delivered.
+Sending from the new destination is a new write, so your text may appear twice.
+It does not show a Dispatch refusal at another destination.
+For an unconfirmed send, Compose reuses the original key and request within 24 hours of the first attempt if the text and destination match.
+After that, sending the same text makes a new comment on the issue, or a new direct message.
+If the first comment was posted or the first message delivered, the same text can appear twice.
 If no send matches, Compose makes a new request and keeps the earlier unconfirmed sends.
 A resend replaces every earlier Dispatch refusal for that recipient at the destination you send to.
 **Discard** drops all the stopped or refused one-recipient sends from the open dialog.

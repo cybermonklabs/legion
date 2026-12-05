@@ -30,10 +30,13 @@ export const ADDRESS_WORDS = {
   reply: "as a reply",
 } as const;
 
-/** The words of `movedSendNote`: what the stopped write is, before its address; what it may have
- *  done there; and what a send from here does. */
+/** The words of `movedSendNote`, around what the stopped write is (`SEND_KIND_WORDS`' `noun`) and
+ *  what it does once it lands (`made`): what it is, before its address; what it may have done
+ *  there; and what a send from here does. A draft can move from one kind to the other - a direct
+ *  message taken to an issue goes there as a comment - so what a send from here does names no
+ *  kind. */
 export const MOVED_SEND_WORDS = {
-  anew: "Sending it from here is a new message, which can be delivered a second time if the first one was.",
-  made: "delivered there",
-  what: "this message, sent ",
+  anew: "Sending from here is a new write. Your text may appear twice.",
+  made: (made: string) => `${made} there`,
+  what: (noun: string) => `this ${noun}, sent `,
 } as const;

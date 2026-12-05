@@ -385,7 +385,9 @@ export interface OutlineAnswers {
   readonly stopped: {
     readonly expired: string;
     readonly interrupted: Readonly<Record<keyof typeof SEND_KIND_WORDS, string>>;
-    readonly moved: { readonly after: string; readonly before: string };
+    readonly moved: Readonly<
+      Record<keyof typeof SEND_KIND_WORDS, { readonly after: string; readonly before: string }>
+    >;
     readonly unconfirmed: { readonly after: string; readonly before: string };
   };
   readonly upload: {
@@ -415,17 +417,17 @@ function isOutlineRefusalCode(code: string | undefined): code is OutlineRefusalC
 
 /** What the issue page's box says of `refusal`, which ended the send `request`, in its host's
  *  words (`OutlineAnswers`): a send that ended without Dispatch's verdict by how it ended - one a
- *  reload interrupted before any request of it went out by what it is (`sendKind`) - a refusal by
- *  its code, and one sentence for every other end - never Dispatch's own words. A sentence that
- *  names how many hours Dispatch keeps a write's key is joined around them (`KEY_HOURS`), as
- *  `moved` is around where the send went. */
+ *  reload interrupted before any request of it went out, and a stopped one the reader carried to
+ *  another address, by what it is (`sendKind`) - a refusal by its code, and one sentence for every
+ *  other end - never Dispatch's own words. A sentence that names how many hours Dispatch keeps a
+ *  write's key is joined around them (`KEY_HOURS`), as `moved` is around where the send went. */
 function outlineRefusalMessage(
   refusal: Error,
   request: SentRequest,
   answers: OutlineAnswers
 ): string {
   if (refusal instanceof SendMovedError) {
-    const { after, before } = answers.stopped.moved;
+    const { after, before } = answers.stopped.moved[sendKind(refusal.stopped)];
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
   if (refusal instanceof SendExpiredError) return answers.stopped.expired;
@@ -982,8 +984,8 @@ export function MentionComposer({
     [hostEdit, readComment]
   );
   const composeAddress = useMemo<Address | undefined>(
-    () => (hosted ? { anchor, edit, owner, replyTo, statement } : undefined),
-    [anchor, edit, hosted, owner, replyTo, statement]
+    () => (hosted ? { anchor, edit, kind, owner, replyTo, statement } : undefined),
+    [anchor, edit, hosted, kind, owner, replyTo, statement]
   );
   // This composer's send, held by its target rather than by this mount (`useComposerSend`): a
   // composer that mounts where a send is out, or was refused, shows that send and its draft.
@@ -1018,6 +1020,7 @@ export function MentionComposer({
       edit,
       held: outgoing.held,
       inline,
+      kind,
       owner,
       replyTo,
       seedMentions,
@@ -1737,7 +1740,14 @@ export function MentionComposer({
   // empties as soon as Send's reason changes or goes - the reader writes, picks another kind, or
   // the draft can go - or the line moves to another address (`sameAddress`), where the reader
   // pressed nothing; the next press of a refused Send says it again.
-  const pressedAt: Address = { anchor, edit: edit ?? outline?.editing, owner, replyTo, statement };
+  const pressedAt: Address = {
+    anchor,
+    edit: edit ?? outline?.editing,
+    kind,
+    owner,
+    replyTo,
+    statement,
+  };
   const [pressed, setPressed] = useState<{ readonly at: Address; readonly said: string }>();
   if (
     pressed !== undefined &&

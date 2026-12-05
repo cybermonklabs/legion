@@ -101,6 +101,16 @@ export const ADDRESS_FALLBACK_WORDS = freeze({
  */
 export const CURRENT_POINT = "location" as const;
 
+/** The box's one-sentence moved-send warning, split around the original address.
+ *  Its kind comes from `SEND_KIND_WORDS`.
+ *  A new write can repeat that unconfirmed send. */
+function movedAnswer({ noun }: { readonly noun: string }) {
+  return {
+    after: ", and a new write here can repeat it.",
+    before: `Dispatch has not confirmed this ${noun} sent `,
+  };
+}
+
 /**
  * What the box at the foot of the outline says in answer to the reader's act (root R22): each
  * answer one sentence, in the page's own words where the composer every other surface draws
@@ -125,8 +135,8 @@ export const CURRENT_POINT = "location" as const;
  * - `refused`: a send Dispatch refused, by its code, and `other` for any other code, a failure to
  *   reach Dispatch and a send it did not answer in time; each says the words are kept;
  * - `stopped`: a send that ended without Dispatch's verdict, by how it ended, and for a reload
- *   that interrupted it before any request of it went out (`interrupted`), by whether it is a
- *   comment or a message;
+ *   that interrupted it before any request of it went out (`interrupted`) and for one the reader
+ *   carried to another address (`moved`), by whether it is a comment or a message;
  * - `upload`: a file uploading into the draft that the reader stopped, that Dispatch refused by
  *   its code, or that ended any other way;
  * - `elsewhere`: Send's refusal of a refused draft written for another place than the box shows;
@@ -256,9 +266,8 @@ export const COMPOSER_ANSWER_WORDS = freeze({
       message: notSentText(SEND_KIND_WORDS.message.what),
     },
     moved: {
-      after:
-        ", so it may have been delivered there, and sending it from here is a new message that may be delivered a second time.",
-      before: "Dispatch has not confirmed this message, sent ",
+      comment: movedAnswer(SEND_KIND_WORDS.comment),
+      message: movedAnswer(SEND_KIND_WORDS.message),
     },
     unconfirmed: {
       after:

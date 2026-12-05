@@ -48,6 +48,7 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
+import { SEND_KIND_WORDS } from "../features/writes/write-words";
 import { commentDeliveryFields } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { graphNode } from "./graph-fixture";
@@ -69,11 +70,15 @@ export const STOPPED_NOTES = {
 } as const;
 
 /** What a composer says of a stopped send the reader took to another address with its own
- *  control, the send having gone `sent`: as a reply, or as a direct message (`SendMovedError`). */
-export function movedNote(sent: string): string {
+ *  control, the send having been `kind` - a comment, or a message to a session or in answer to
+ *  one - and gone `sent`: as a reply, as a direct message, or to an issue (`SendMovedError`).
+ *  What a send from here makes names no kind: a direct message taken to an issue is a comment
+ *  there. */
+export function movedNote(kind: keyof typeof SEND_KIND_WORDS, sent: string): string {
+  const { made, noun } = SEND_KIND_WORDS[kind];
   return (
-    `Dispatch has not confirmed this message, sent ${sent}: it may have been delivered there. ` +
-    "Sending it from here is a new message, which can be delivered a second time if the first one was."
+    `Dispatch has not confirmed this ${noun}, sent ${sent}: it may have been ${made} there. ` +
+    "Sending from here is a new write. Your text may appear twice."
   );
 }
 

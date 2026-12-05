@@ -1773,7 +1773,7 @@ test.each([
     refused: `Couldn't send — ${refusal.message}`,
     stopped: STOPPED_NOTES.comment,
   }[state];
-  const movedFromOriginal = movedNote("to CORE-1");
+  const movedFromOriginal = movedNote("comment", "to CORE-1");
   const pending = () =>
     within(recovery.container).queryByRole("region", { name: "Pending changes" });
   try {
@@ -1923,7 +1923,7 @@ test("an unchanged Compose resend after a 503 then 400 uses a new key and clears
     expect(pane.getByText(`Couldn't send — ${refused}`)).toBeVisible();
 
     await pickIssue(user);
-    expect(pane.queryByText(movedNote("as a direct message"))).not.toBeInTheDocument();
+    expect(pane.queryByText(movedNote("message", "as a direct message"))).not.toBeInTheDocument();
     expect(pane.queryByText(`Couldn't send — ${refused}`)).not.toBeInTheDocument();
     await pickIssue(user, "No issue");
     expect(pane.getByRole("textbox", { name: "Comment" })).toHaveValue(draft);
@@ -2098,9 +2098,12 @@ test.each([
   }
 });
 
+// Each stopped send is named, wherever the editor has moved since, as what it was where it went:
+// the direct message as a message that may have been delivered, the comment on CORE-1 as a
+// comment that may have been posted, with no kind named for what a send from here makes.
 test("a returning recipient can send to another issue and still retry the original request", async () => {
-  const directWarning = movedNote("as a direct message");
-  const issueWarning = movedNote("to CORE-1");
+  const directWarning = movedNote("message", "as a direct message");
+  const issueWarning = movedNote("comment", "to CORE-1");
   const word = "Keep the original request.";
   const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
   const refusal = new ApiError(400, { code: "SEND_REFUSED", error: "The new comment was refused" });
@@ -2363,7 +2366,7 @@ test("an expired send still warns when Compose moves to another address", async 
     expect(pane.getByText(expired)).toBeVisible();
 
     await pickIssue(user);
-    expect(pane.getByText(movedNote("as a direct message"))).toBeVisible();
+    expect(pane.getByText(movedNote("message", "as a direct message"))).toBeVisible();
     expect(pane.queryByText(expired)).not.toBeInTheDocument();
 
     await pickIssue(user, "No issue");
@@ -2476,7 +2479,7 @@ test.each(["Cancel", "reload"] as const)(
       await pickRecipients(user, ["Reviewer"]);
       await pickIssue(user);
       await user.click(pane.getByTitle("Remove Reviewer from this comment"));
-      expect(pane.getByText(movedNote("as a direct message"))).toBeVisible();
+      expect(pane.getByText(movedNote("message", "as a direct message"))).toBeVisible();
 
       let client = dialog.queryClient;
       if (exit === "Cancel") {

@@ -564,7 +564,8 @@ const views = new WeakMap<Write, HeldSend>();
 
 /** `write`, a composer's send, as its composers read it: one value while the write stands. A
  *  stopped send whose draft the reader has carried to another address reads as stopped there in
- *  words of its own (`SendMovedError`): the first write may have been delivered where it went. */
+ *  words of its own (`SendMovedError`): the first write may have been posted or delivered where
+ *  it went, as what it was there. */
 function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
   // A newly opened Inbox dialog cannot take or act on a recovered write.
   if (write.presentation === "indicator" && isInboxComposeIssueComment(write.detail)) {
@@ -660,8 +661,9 @@ function heldUnder(
  *  whose key is used only at its own address. The statement it is on is `to`'s, so a send the
  *  issue page's box carries off a statement is on none, and it keeps none of the mentions the box
  *  wrote for the reply it leaves (`SentRequest.seeds`). `at` is the words and kind of a margin
- *  compose the reader takes the draft into (`carryInto`), which is another address of the same
- *  owner. */
+ *  compose the reader takes the draft into (`carryInto`), another address of the same owner unless
+ *  it names the stopped send's own words in its own kind (`sameAddress`): other words, the same
+ *  words at another occurrence, or another kind there take the draft on under a new key. */
 function carriedTo(
   { stoppedSend, ...detail }: ComposerSend,
   refusal: Error,
@@ -926,10 +928,10 @@ export class HeldSends {
    *  there. Only a refusal whose draft lives at `from`, the address the composer showed before
    *  the move, goes along (`sameAddress`): one the host moved the composer off stays with the
    *  address it was written for. A refusal Dispatch gave judged the send's key, so that Retry is
-   *  a new write anyway. A send the reader stopped may have been delivered where it went, so its
-   *  key is used only there: carried away, it keeps the request it went out as (`stoppedSend`)
-   *  and the draft goes on under a key nothing has gone out under, its refusal saying the first
-   *  may have been delivered (`SendMovedError`); carried back, it is that request again, under
+   *  a new write anyway. A send the reader stopped may have landed where it went, so its key is
+   *  used only there: carried away, it keeps the request it went out as (`stoppedSend`) and the
+   *  draft goes on under a key nothing has gone out under, its refusal saying the first may have
+   *  been posted or delivered (`SendMovedError`); carried back, it is that request again, under
    *  its own key. A move of the host's carries nothing (`send`). */
   carry(mutationKey: MutationKey, from: Address, to: CarriedAddress): void {
     // Compose derives its refusal from the new address, without changing any stored request.

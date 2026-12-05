@@ -16,6 +16,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   endAsAReload,
+  movedNote,
   newQueryClient,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
@@ -4418,10 +4419,9 @@ async function sendReply(user: UserEvent): Promise<HTMLTextAreaElement> {
 const WRITTEN_AS_REPLY =
   "This message was written as a reply. Reply to that message again to send it, or discard it.";
 
-/** What a stopped reply says once the reader has taken its draft off the reply. */
-const STOPPED_AS_REPLY =
-  "Dispatch has not confirmed this message, sent as a reply: it may have been delivered there. " +
-  "Sending it from here is a new message, which can be delivered a second time if the first one was.";
+/** What a stopped reply - a message, in answer to one - says once the reader has taken its draft
+ *  off the reply. */
+const STOPPED_AS_REPLY = movedNote("message", "as a reply");
 
 /** The first send of a message the server keeps failing, Stop trying pressed once it is late;
  *  answers how many attempts `createAgentMessage` saw go out under its key. */

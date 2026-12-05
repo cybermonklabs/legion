@@ -625,6 +625,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
       : {
           anchor: undefined,
           edit: undefined,
+          kind: "comment",
           owner: commentOwner ?? { kind: "session", sessionId: one },
           replyTo: null,
           statement: undefined,
