@@ -106,7 +106,7 @@ import {
   useAgentFilters,
 } from "./agent-search";
 import { tallyBySession } from "./ask-tally";
-import { deliveryAttempts } from "./attempts";
+import { deliveryAttempts, replyRetry } from "./attempts";
 import { BroadcastComposer } from "./BroadcastComposer";
 import { BroadcastSends, useBroadcastQueue } from "./BroadcastSends";
 import { compositionDelivery, useBroadcastComposition } from "./broadcast-composition";
@@ -188,13 +188,7 @@ function AgentExchangeReply({
           : {
               answeredBy: answer?.author,
               attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent), reply.target),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
+              retry: replyRetry(capabilities, retry),
               targetName: rowTarget(agent),
             }
       }

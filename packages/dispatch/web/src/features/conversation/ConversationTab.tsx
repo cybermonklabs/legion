@@ -41,7 +41,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { deliveryAttempts } from "../agents/attempts";
+import { deliveryAttempts, replyRetry } from "../agents/attempts";
 import { placeInView } from "../doc/readers-place";
 import { AskCard } from "../inbox/AskCard";
 import { writePin } from "../issue/pin-write";
@@ -282,13 +282,7 @@ function ConversationReply({
           : {
               answeredBy: answer?.author,
               attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
+              retry: replyRetry(capabilities, retry),
               targetName,
             }
       }
