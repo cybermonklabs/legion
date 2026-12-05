@@ -99,8 +99,7 @@ A reviewer step after yours reviews the new head when it runs.
 
 ## A review thread GitHub will not resolve
 
-Only the pull request author's App resolves a thread, so the implementer resolves them all.
-When GitHub refuses its `resolveReviewThread`, open a `dispatch ask` with the thread's URL and GitHub's message, for a person to resolve it, with the options resolved and could not.
+The implementer resolves every thread; when GitHub refuses one, follow the section of this name in `skill://legion-architect/references/acceptance-steps.md`.
 
 ## The close
 
