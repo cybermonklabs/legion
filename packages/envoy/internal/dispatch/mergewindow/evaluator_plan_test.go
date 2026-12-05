@@ -13,11 +13,11 @@ func plannedRank(p int, project, board string) DeliveryRank {
 
 // The post plan alone (planPosts), with no GitHub and no database: it compares each head's verdict
 // with the one posted there and orders what changed. Failures come first and a new run before a
-// patch, as before ranks ordered anything; within each, a merge group's commit, then the higher
-// delivery rank, a rank not read last, and two projects at one priority by board rank; the head
-// breaks a tie. A head whose verdict is posted already gets nothing, a head whose publication was
-// not observed gets no new success, and a queue stay patches its published run's summary or, with
-// none published, withholds one. The heads are named so their own order is not the plan's.
+// patch; within each, a merge group's commit, then the higher delivery rank, a rank not read
+// last, and two projects at one priority by board rank; the head breaks a tie. A head whose
+// verdict is posted already gets nothing, a head whose publication was not observed gets no new
+// success, and a queue stay patches its published run's summary or, with none published,
+// withholds one. The heads are named so their own order is not the plan's.
 // Negative control: ordering the successes by head, as they arrive from Evaluate, puts a-p3
 // before c-p0, and the test fails.
 func TestEvaluatorPlansThePostOrder(t *testing.T) {

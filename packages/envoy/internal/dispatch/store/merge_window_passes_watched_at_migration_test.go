@@ -7,7 +7,7 @@ import (
 )
 
 // mergeWindowWatchedAtVersion adds merge_window_passes.watched_at, when the merge window's
-// evaluator began reading each repository, which every evaluator replica reads (INFRA-7905).
+// evaluator began reading each repository, which every evaluator replica reads.
 const mergeWindowWatchedAtVersion = 20261205120502
 
 // TestMigrationAddsMergeWindowWatchedAt runs the shipped files: a pass row stored before the

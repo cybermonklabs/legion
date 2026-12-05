@@ -702,12 +702,11 @@ const gaveWayPrefix = "Could not judge, holds nothing: "
 // meanwhile, a queued pull request's included. A queued pull request stays queued and a merge
 // group lands. When the reads come back, every head is judged again: the head the higher pull
 // request holds is held again, and the queued one is still queued. A single pull request whose
-// rank cannot be read while the rest of the repository is read still gets no new success. A queue
-// cap, which would hold a new entry until the queue is under it, is not in this tree.
+// rank cannot be read while the rest of the repository is read still gets no new success.
 //
-// Negative controls: failing the heads after 15 minutes with no read, as the window did before;
-// keeping the hold during the read gap; and judging as in the gap after the reads come back, which
-// frees the entry the higher one holds. Each fails a row.
+// Negative controls: failing the heads after 15 minutes with no read; keeping the hold during the
+// read gap; and judging as in the gap after the reads come back, which frees the entry the higher
+// one holds. Each fails a row.
 func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)

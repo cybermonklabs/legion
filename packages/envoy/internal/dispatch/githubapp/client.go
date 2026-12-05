@@ -1069,10 +1069,10 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 // (https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#primary-rate-limit),
 // as it documents the REST API's primary limit of an installation token per installation
 // (https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-github-app-installations).
-// Dispatch's own rate reading agrees (its github_rate_reading lines, read 2026-12-05): three
-// installations of one App answered GraphQL limits of 10,000, 11,850 and 12,500 in one pass, each
-// with a reset of its own. A limit met with a token that names no installation holds the App's
-// scope, GraphQLScope: all this client knows to hold.
+// Dispatch's own rate reading agrees (its github_rate_reading lines): three installations of one
+// App answered GraphQL limits of 10,000, 11,850 and 12,500 in one pass, each with a reset of its
+// own. A limit met with a token that names no installation holds the App's scope, GraphQLScope:
+// all this client knows to hold.
 //
 // A secondary limit -- too many points a minute, too many requests at once -- is shared between
 // REST and GraphQL for the installation whose token met it, so it goes under that installation's
