@@ -1,5 +1,5 @@
 import { DISPATCH_SCOPES } from "@legion/contracts/dispatch-api-constants";
-import { type FormEvent, type ReactNode, type RefObject, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import type { AgentToken, DispatchScope, DispatchTokenScope } from "../../api/types";
 import {
@@ -10,9 +10,6 @@ import {
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
-  backdrop50,
-  borderDefault,
-  card,
   inputClasses,
   secondaryButton,
   secondaryButtonBorder,
@@ -21,7 +18,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { useDialog } from "../shell/useDialog";
+import { ModalForm } from "../shell/ModalForm";
 import {
   DEFAULT_EXPIRY,
   daysLeftLabel,
@@ -43,51 +40,6 @@ import type { DispatchScopeChoice } from "./dispatch-scope-choices";
 const submitButton = `min-h-11 ${primaryButton}`;
 
 const groupLegend = `text-xs font-semibold ${textSecondaryOnSurface}`;
-
-/**
- * The small modal the token dialogs share, built as `EpicNameDialog` is: it traps the focus,
- * closes on Escape and on the backdrop, and gives the focus back to the control that opened it
- * (`useDialog`). 512 px wide from `xl`, the whole width below it. Its title wraps rather than
- * being cut, so a token's whole name is in it: a phone has no hover to show a name its card cut.
- */
-function TokenDialog({
-  children,
-  initialFocusRef,
-  onCancel,
-  onSubmit,
-  title,
-}: {
-  children: ReactNode;
-  initialFocusRef?: RefObject<HTMLElement | null>;
-  onCancel: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-  /** The dialog's own heading and accessible name. */
-  title: string;
-}): ReactNode {
-  const dialog = useDialog<HTMLFormElement>({ initialFocusRef, onClose: onCancel, open: true });
-  return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onCancel} />
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        <form
-          aria-label={title}
-          aria-modal="true"
-          className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
-          onSubmit={onSubmit}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <h2
-            className={`text-base font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}
-          >
-            {title}
-          </h2>
-          {children}
-        </form>
-      </div>
-    </>
-  );
-}
 
 /** A token's prefix as the list and the dialogs show it. */
 export function tokenPrefix(token: AgentToken): string {
@@ -148,7 +100,7 @@ export function EditTokenDialog({
     else onSave([...chosen]);
   };
   return (
-    <TokenDialog
+    <ModalForm
       onCancel={onCancel}
       onSubmit={submit}
       title={live ? `Edit ${token.name}` : token.name}
@@ -188,7 +140,7 @@ export function EditTokenDialog({
           </button>
         )}
       </div>
-    </TokenDialog>
+    </ModalForm>
   );
 }
 
@@ -250,7 +202,7 @@ export function NewTokenDialog({
     onMint({ expiresAt, name, scopes: drawn });
   };
   return (
-    <TokenDialog initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
+    <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
       <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
         Label
         <input
@@ -330,6 +282,6 @@ export function NewTokenDialog({
           Create token
         </button>
       </div>
-    </TokenDialog>
+    </ModalForm>
   );
 }
