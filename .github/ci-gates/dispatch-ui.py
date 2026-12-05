@@ -13,8 +13,8 @@ DISPATCH_UI_PROGRAMS = at("dispatch-ui-harness", "Check every TypeScript file is
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
     (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
-    ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
-    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it"),
+    ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes, check:asset-sizes and check:clones in packages/dispatch"),
+    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it; {at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')} scans its src for copies of code"),
     (".github/scripts/ci_ts_programs.py", "`packages/dispatch/scripts/check-programs.ts#ciTable` reads its dispatch_ui entries of PROGRAMS with python3, "
                                           f"and {DISPATCH_UI_PROGRAMS} runs that census, which fails unless they are exactly the programs whose files it holds"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
