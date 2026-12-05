@@ -19,14 +19,16 @@ const KEYS = {
   "Mod-Shift-z": { key: "Z", keyCode: 90, ctrlKey: true, shiftKey: true },
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
+  Tab: { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: false },
+  "Shift-Tab": { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: true },
 } as const;
 
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
-  /** Presses Mod-z (undo) or Mod-Shift-z (redo), or a bare Backspace or Enter, in the editor, as a
-   *  reader does: the history keymap takes Mod-z first, and the collab keymap when that one
-   *  declines. */
+  /** Presses Mod-z (undo) or Mod-Shift-z (redo), or a bare Backspace, Enter, Tab or Shift-Tab, in
+   *  the editor, as a reader does: the history keymap takes Mod-z first, and the collab keymap when
+   *  that one declines. */
   press(chord: keyof typeof KEYS): void;
   depths(): { history: number; yjs: number };
   readonly ydoc: Y.Doc;

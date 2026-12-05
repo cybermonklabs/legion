@@ -131,6 +131,7 @@ import {
   pulseHighlight,
   setActiveHighlights,
 } from "./editor-highlights";
+import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
@@ -774,6 +775,7 @@ async function theConstruction(
         : []
     )
     .use(blockIdPlugins)
+    .use(sublistOnMarkerLineSchema)
     .use(history)
     .use(listener)
     .use(collab)
@@ -835,6 +837,9 @@ async function theConstruction(
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,
         },
+        // A blank line goes between an item's paragraph holding text and a sublist right after it
+        // that cannot interrupt it (./empty-list-paragraph.ts).
+        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
     })
