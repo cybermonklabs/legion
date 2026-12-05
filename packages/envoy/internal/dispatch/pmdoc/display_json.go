@@ -63,24 +63,26 @@ func DisplayJSONOf(sum [32]byte, markdown string, mode DisplayMode) json.RawMess
 	return tree
 }
 
-// DisplayJSONWithSourcesOf serves the display tree and its sources for a text
-// whose sum the caller already holds. A cache miss counts as one display build.
-func DisplayJSONWithSourcesOf(sum [32]byte, markdown string, mode DisplayMode) (json.RawMessage, DisplaySources) {
+// DisplayJSONWithSourcesOf serves the display tree and its sources for a text whose sum the caller
+// already holds, and the sources' row as text_tree_sources stores it (AppendDisplaySources): the
+// row the cache holds, or the one this call encoded and kept. A cache miss counts as one display
+// build. A text with no tree has no row either.
+func DisplayJSONWithSourcesOf(sum [32]byte, markdown string, mode DisplayMode) (json.RawMessage, DisplaySources, []byte) {
 	if markdown == "" {
-		return nil, DisplaySources{}
+		return nil, DisplaySources{}, nil
 	}
 	key := displayCacheKey{sum: sum, mode: mode}
-	tree, sources, held := heldTreeAndSources(key)
+	tree, sources, encoded, held := heldTreeAndSources(key)
 	if held {
-		return tree, sources
+		return tree, sources, encoded
 	}
 	displayTreeBuilds.Add(1)
-	tree, sources = readDisplayTreeWithSources(markdown, mode, tree)
+	tree, sources, encoded = readDisplayTreeWithSources(markdown, mode, tree)
 	if len(tree) != 0 {
 		keepDisplayTree(key, tree)
-		keepDisplaySources(key, AppendDisplaySources(nil, sources))
+		keepDisplaySources(key, encoded)
 	}
-	return tree, sources
+	return tree, sources, encoded
 }
 
 // DisplayTreeToStore is the tree DisplayJSON answers, for a caller that is storing it rather
@@ -105,36 +107,48 @@ func DisplayTreeToStore(markdown string, mode DisplayMode) json.RawMessage {
 	return encodeDisplayTree(markdown, mode)
 }
 
-// DisplayTreeWithSourcesToStore returns the display tree and its sources for
-// storage, without filling either cache or counting a display build. The sum must be TextSum of markdown.
-func DisplayTreeWithSourcesToStore(sum [32]byte, markdown string, mode DisplayMode) (json.RawMessage, DisplaySources) {
+// DisplayTreeWithSourcesToStore returns the display tree, its sources and the sources' row
+// (AppendDisplaySources) for storage: the ones the caches hold, else a reading of markdown, which
+// fills neither cache and counts no display build. The sum must be TextSum of markdown. A text with
+// no tree has no row either.
+func DisplayTreeWithSourcesToStore(sum [32]byte, markdown string, mode DisplayMode) (json.RawMessage, DisplaySources, []byte) {
 	if markdown == "" {
-		return nil, DisplaySources{}
+		return nil, DisplaySources{}, nil
 	}
 	key := displayCacheKey{sum: sum, mode: mode}
-	tree, sources, held := heldTreeAndSources(key)
+	tree, sources, encoded, held := heldTreeAndSources(key)
 	if held {
-		return tree, sources
+		return tree, sources, encoded
 	}
 	return readDisplayTreeWithSources(markdown, mode, tree)
 }
 
-func heldTreeAndSources(key displayCacheKey) (json.RawMessage, DisplaySources, bool) {
+// heldTreeAndSources is the tree, the sources and the sources' row the caches hold under key, and
+// whether they hold all of them. Where they do not, it answers the tree alone if the cache holds
+// it, which the reading that follows keeps rather than encoding the tree again.
+func heldTreeAndSources(key displayCacheKey) (json.RawMessage, DisplaySources, []byte, bool) {
 	tree, _ := displayCache.Get(key)
 	if len(tree) != 0 {
-		if sources, held := heldDisplaySources(key); held {
-			return tree, sources, true
+		if encoded, held := displaySourcesCache.Get(key); held {
+			if sources, ok := ReadDisplaySources(encoded); ok {
+				return tree, sources, encoded, true
+			}
 		}
 	}
-	return tree, DisplaySources{}, false
+	return tree, DisplaySources{}, nil, false
 }
 
-func readDisplayTreeWithSources(markdown string, mode DisplayMode, tree json.RawMessage) (json.RawMessage, DisplaySources) {
+// readDisplayTreeWithSources reads markdown for display with its sources, keeping tree where the
+// caller holds it, and encodes the sources' row; a reading whose tree failed to encode has no row.
+func readDisplayTreeWithSources(markdown string, mode DisplayMode, tree json.RawMessage) (json.RawMessage, DisplaySources, []byte) {
 	doc, sources := ReadForDisplayWithSources(markdown, mode)
 	if len(tree) == 0 {
 		tree = marshalDisplayTree(doc)
 	}
-	return tree, sources
+	if len(tree) == 0 {
+		return nil, sources, nil
+	}
+	return tree, sources, AppendDisplaySources(nil, sources)
 }
 
 // encodeDisplayTree reads markdown for display in mode and encodes that reading, or answers nil
@@ -206,13 +220,6 @@ func PutStoredDisplaySources(sum [32]byte, mode DisplayMode, encoded []byte) {
 	if len(encoded) != 0 {
 		keepDisplaySources(displayCacheKey{sum: sum, mode: mode}, encoded)
 	}
-}
-
-func heldDisplaySources(key displayCacheKey) (DisplaySources, bool) {
-	if encoded, held := displaySourcesCache.Get(key); held {
-		return ReadDisplaySources(encoded)
-	}
-	return DisplaySources{}, false
 }
 
 var displayTreeBuilds atomic.Uint64

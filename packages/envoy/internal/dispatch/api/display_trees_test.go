@@ -115,7 +115,8 @@ func sameShape(t *testing.T, tree json.RawMessage) json.RawMessage {
 
 // Every route class the dashboard reads stored text from carries that text's display tree beside
 // it when, and only when, the request holds `Dispatch-Trees: 1`. The document's current text
-// serves live IDs and marks on its tree; the other routes serve the plain display reading.
+// serves live IDs on its tree, and marks too under `Dispatch-Marks: 1` (currentTextRequest); the
+// other routes serve the plain display reading.
 // The document the route table emits declares each tree where the answer carries it. The routes
 // covered here are the issue's comment list and one comment's thread, the issue's ask list and one ask, the issue's message
 // list, the issue's event log, a document's text, the caller's own answers, the caller's own
@@ -276,7 +277,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 		if _, present := valueAt(t, bare, "markdown_tree"); present {
 			t.Error("GET document text without the header carries markdown_tree")
 		}
-		response := treesRequest(t, handler, target, true)
+		response := currentTextRequest(t, handler, target, true)
 		answer := decodeBody[struct {
 			sourceTextAnswer
 			Blocks []model.ArtifactBlock

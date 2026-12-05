@@ -8533,7 +8533,9 @@ Each item below names a path with its method and identity, then its purpose.
   Each top-level node that can be paired with one live block of the same type carries that block's `attrs.blockId`.
   Pairing uses both trees' ranges in the same markdown, never equal text (`pmdoc.StampTopLevelBlockIDs`).
   A repeated id, a missing id, a block drawn as several nodes or a node whose range or type cannot be paired gets no id.
-  Anchor marks (`proofComment`, `proofSuggestion`, `dispatchAsk`) are added over their own characters, including marks in table cells, only when their row is readable (`api/text_sources.go`, `currentTextField.stamp`).
+  Anchor marks (`proofComment`, `proofSuggestion`, `dispatchAsk`) are added only for a request that also sends `Dispatch-Marks: 1` (`contracts.DispatchMarksHeader`); a tree read without it carries the block ids and no anchor mark, and each of these routes names `Dispatch-Marks` in `Vary`.
+  A server of a build before the header does not read it and serves no anchor mark, which a page reads as none.
+  They are added over their own characters, including marks in table cells, only when their row is readable (`api/text_sources.go`, `currentTextField.stamp`).
   They carry `id`, `by`, any `createdAt`, a comment's `resolved`, and a suggestion's `kind`, `status` and pending insert or replacement `content`.
   Only marks still in the current tree are served: a resolved comment keeps its mark, but accepting or rejecting a suggestion removes its live mark.
   Unproved mark segments are left off and logged; block identity and character pairing are independent, so a node without a block id can still carry a mark.

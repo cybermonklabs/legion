@@ -1217,7 +1217,8 @@ type artifactText struct {
 	Asks     []model.TextAsk `json:"asks,omitzero"`
 	Markdown string          `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
-	// sent `Dispatch-Trees: 1`.
+	// sent `Dispatch-Trees: 1`, with anchor marks only for one that also sent `Dispatch-Marks: 1`
+	// (wantsAnchorMarks).
 	MarkdownTree model.CurrentTextTree `json:"markdown_tree,omitempty"`
 	Token        string                `json:"token"`
 	// Version is the newest version whose stored markdown is Markdown, read after the markdown by
@@ -1234,9 +1235,11 @@ type artifactText struct {
 }
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
-	// The markdown depends on the request's Dispatch-Asks header, so no cache between a reader and
-	// Dispatch hands a reader that sent it the answer written for one that did not.
+	// The markdown depends on the request's Dispatch-Asks header, and the anchor marks on its tree
+	// on its Dispatch-Marks header, so no cache between a reader and Dispatch hands a reader that
+	// sent either the answer written for one that did not.
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	w.Header().Add("Vary", contracts.DispatchMarksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1251,7 +1254,7 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r)); reader != nil {
-		reader.currentText(&answer.MarkdownTree, artifact.ID, answer.Markdown, answer.sources)
+		reader.currentText(&answer.MarkdownTree, artifact.ID, answer.Markdown, answer.sources, wantsAnchorMarks(r))
 		reader.resolve()
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -1282,6 +1285,16 @@ func textDocument(artifact model.Artifact, err error) (model.Artifact, error) {
 // token. The /api/v2 artifact reads with include=text read it as the text routes do (documentText).
 func readsAsks(r *http.Request) bool {
 	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
+}
+
+// wantsAnchorMarks reports whether this request asked for the anchor marks on the tree of a
+// document's current text: `Dispatch-Marks: 1` (contracts.DispatchMarksHeader) and nothing else,
+// beside `Dispatch-Trees: 1`, which asks for the tree. Such a tree carries the marks of the
+// comments, suggestions and anchored asks its reader may read; every other tree read is served
+// the top-level block ids and no anchor mark (displayTreeReader.currentText), so a page of a
+// release before the header, which sends none, is served no mark it does not draw.
+func wantsAnchorMarks(r *http.Request) bool {
+	return r.Header.Get(contracts.DispatchMarksHeader) == "1"
 }
 
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with

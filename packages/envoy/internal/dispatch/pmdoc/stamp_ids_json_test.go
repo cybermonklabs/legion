@@ -117,7 +117,7 @@ func TestStampTopLevelBlockIDsJSONWritesTheDecodedStampsBytes(t *testing.T) {
 				mode DisplayMode
 			}{{"latest", DisplayLatest}, {"version", DisplayVersion}, {"body", DisplayBody}} {
 				name := dir + "/" + filepath.Base(path) + " " + mode.name
-				stored, sources := DisplayTreeWithSourcesToStore(TextSum(markdown), markdown, mode.mode)
+				stored, sources, _ := DisplayTreeWithSourcesToStore(TextSum(markdown), markdown, mode.mode)
 				if len(stored) == 0 {
 					continue
 				}

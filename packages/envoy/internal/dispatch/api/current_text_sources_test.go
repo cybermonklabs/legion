@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -40,6 +41,9 @@ type sourceTextMark struct {
 	Attrs pmdoc.Attrs `json:"attrs"`
 }
 
+// readSourceText is GET /api/v1/artifacts/{id}/text as alice. Where trees, it reads the tree as a
+// reader of its marks does (`Dispatch-Trees: 1` and `Dispatch-Marks: 1`); where asks, it reads the
+// asks member (`Dispatch-Asks: 1`).
 func readSourceText(t *testing.T, handler http.Handler, artifactID string, trees, asks bool) sourceTextAnswer {
 	t.Helper()
 	path := "/api/v1/artifacts/" + artifactID + "/text"
@@ -47,6 +51,7 @@ func readSourceText(t *testing.T, handler http.Handler, artifactID string, trees
 	request.Header.Set("X-Dispatch-User", "alice")
 	if trees {
 		request.Header.Set("Dispatch-Trees", "1")
+		request.Header.Set(contracts.DispatchMarksHeader, "1")
 	}
 	if asks {
 		request.Header.Set("Dispatch-Asks", "1")
@@ -465,7 +470,7 @@ func TestASettledReadPairsFromItsStoredRecordAsAFreshReadDoes(t *testing.T) {
 	// The persisted display input represents a display reader that drew the middle directive as
 	// literal Markdown. Keeping its byte range but no character sources makes its type and its
 	// anchor independently unprovable. The surrounding paragraphs keep the real source readings.
-	encoded, sources := pmdoc.DisplayTreeWithSourcesToStore(pmdoc.TextSum(markdown), markdown, pmdoc.DisplayLatest)
+	encoded, sources, _ := pmdoc.DisplayTreeWithSourcesToStore(pmdoc.TextSum(markdown), markdown, pmdoc.DisplayLatest)
 	var tree sourceTextNode
 	if err := json.Unmarshal(encoded, &tree); err != nil || len(tree.Content) != 3 || len(sources.Blocks) != 3 || len(sources.Textblocks) != 3 {
 		t.Fatalf("fixture needs three display blocks and three textblocks: tree=%s blocks=%v textblocks=%d error=%v", encoded, sources.Blocks, len(sources.Textblocks), err)

@@ -266,12 +266,13 @@ type besideText struct {
 	Tree     besideTreeNode `json:"markdown_tree"`
 }
 
-// readBesideText is artifactID's text read on p, as the test's login, with the served tree
-// (Dispatch-Trees: 1).
+// readBesideText is artifactID's text read on p, as the test's login, with the served tree and its
+// anchor marks (Dispatch-Trees: 1 and Dispatch-Marks: 1, contracts.DispatchMarksHeader written out
+// so the file compiles in a tree of main).
 func readBesideText(t *testing.T, p *dispatchProcess, artifactID string) besideText {
 	t.Helper()
 	path := "/api/v1/artifacts/" + artifactID + "/text"
-	answer := p.send(t, http.MethodGet, path, "", http.Header{"X-Dispatch-User": {dispatchTestLogin}, "Dispatch-Trees": {"1"}})
+	answer := p.send(t, http.MethodGet, path, "", http.Header{"X-Dispatch-User": {dispatchTestLogin}, "Dispatch-Trees": {"1"}, "Dispatch-Marks": {"1"}})
 	var text besideText
 	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &text) != nil || text.Token == "" {
 		t.Fatalf("GET %s: %s", path, answer)

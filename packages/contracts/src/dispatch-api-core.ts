@@ -56,7 +56,13 @@ interface CurrentTextBlock extends CurrentTextNode {
   };
 }
 
-/** A current document's display tree, with live block IDs and anchor marks where present. */
+/**
+ * A current document's display tree (`markdown_tree`), served for a request that sent
+ * `Dispatch-Trees: 1`: each top-level block the server pairs with the live document carries that
+ * block's id (`attrs.blockId`). It carries anchor marks (`CurrentTextAnchorMark`) only for a
+ * request that also sent `Dispatch-Marks: 1` (`DISPATCH_MARKS_HEADER`); a request without it, as
+ * any request to a server of a build before that header, is served no anchor mark.
+ */
 export interface CurrentTextTree extends CurrentTextNode {
   readonly content?: readonly CurrentTextBlock[];
 }

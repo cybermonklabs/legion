@@ -101,6 +101,7 @@ Current-text reads with `Dispatch-Trees: 1` serve `model.CurrentTextTree` (`arti
 `displayTreeReader.currentText` records each document's live sources separately from the shared text slot, and `resolveCurrentTextSources` reads missing `text_tree_sources` rows together.
 A missing source row or tree is parsed once with `pmdoc.DisplayJSONWithSourcesOf` and stored before the answer, outside a held transaction.
 `currentTextField.stamp` applies `pmdoc.StampTopLevelBlockIDs` and `StampAnchorMarks` to the answer, pairing by markdown byte ranges rather than equal words.
+It adds anchor marks only for a request that also sends `Dispatch-Marks: 1` (`contracts.DispatchMarksHeader`, `wantsAnchorMarks`), which each of these routes names in `Vary`; every other tree read takes only the top-level ids, written into the tree's bytes (`pmdoc.StampTopLevelBlockIDsJSON`), and a server of a build before the header serves no anchor mark.
 The comment-row read shares `readableCommentRows` with the comment read; only marks with readable rows are served, enriched with resolution or suggestion state and their live margin record's creation time.
 Neither live ids nor anchor marks enter the text-keyed cache or form part of `DisplayTreeVersion`.
 An unloadable-history read that renders a stored version again to remove ask attributes cannot prove live sources: it keeps only ids written in that markdown, adds no anchor mark and logs the omission (`docs.storedAskedText`).

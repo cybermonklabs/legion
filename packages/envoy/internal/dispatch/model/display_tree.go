@@ -50,8 +50,9 @@ func (DisplayTree) JSONSchemaBytes() ([]byte, error) {
 // which this schema matches; a declaration here would export a second name for the same shape.
 func (DisplayTree) InlineJSONSchema() {}
 
-// CurrentTextTree is the display tree of a current document, with its live block IDs and anchors
-// applied to the answer rather than stored in the display cache.
+// CurrentTextTree is the display tree of a current document, with its live block IDs and, for a
+// request that sent `Dispatch-Marks: 1` (contracts.DispatchMarksHeader), its anchor marks, applied
+// to the answer rather than stored in the display cache.
 type CurrentTextTree DisplayTree
 
 func (t CurrentTextTree) MarshalJSON() ([]byte, error) {
@@ -100,6 +101,6 @@ func (CurrentTextTree) JSONSchemaBytes() ([]byte, error) {
 			"content": schema{"type": "array", "items": schema{"$ref": "#/components/schemas/CurrentTextTree"}},
 			"marks":   schema{"type": "array", "items": mark},
 		},
-		"description": "The current text's ProseMirror display tree, with live block IDs and anchor marks the reader may see. Present only for a caller that sent `Dispatch-Trees: 1`.",
+		"description": "The current text's ProseMirror display tree, present only for a caller that sent `Dispatch-Trees: 1`: each top-level block the server pairs with the live document carries that block's id, and only for a caller that also sent `Dispatch-Marks: 1` does it carry the anchor marks the reader may see.",
 	})
 }

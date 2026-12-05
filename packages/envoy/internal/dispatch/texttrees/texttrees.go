@@ -150,14 +150,15 @@ func (t Table) Store(ctx context.Context, mode pmdoc.DisplayMode, texts ...strin
 }
 
 // StoreDocumentTexts stores the latest-mode display tree and its sources for each document text.
-// It uses both cached encodings when available, otherwise reads the text once, without adding
-// to the display caches or counting a build. Empty texts and duplicate keys need no reading.
+// It takes both from the display caches where they hold them, and otherwise reads the text once,
+// without adding to the caches or counting a build (pmdoc.DisplayTreeWithSourcesToStore). Empty
+// texts and duplicate keys need no reading.
 func (t Table) StoreDocumentTexts(ctx context.Context, texts ...string) error {
 	if t.pool == nil {
 		return errNoPool
 	}
 	const mode = pmdoc.DisplayLatest
-	batch := newModeWriteBatch(len(texts))
+	batch := newSourceWriteBatch(len(texts))
 	seen := make(map[[32]byte]struct{}, len(texts))
 	for _, text := range texts {
 		if text == "" {
@@ -169,17 +170,12 @@ func (t Table) StoreDocumentTexts(ctx context.Context, texts ...string) error {
 		}
 		seen[sum] = struct{}{}
 
-		tree, _ := pmdoc.HeldDisplayTree(sum, mode)
-		encoded, _ := pmdoc.HeldDisplaySources(sum, mode)
-		if len(tree) == 0 || len(encoded) == 0 {
-			var sources pmdoc.DisplaySources
-			tree, sources = pmdoc.DisplayTreeWithSourcesToStore(sum, text, mode)
-			if len(tree) == 0 {
-				continue
-			}
-			encoded = pmdoc.AppendDisplaySources(nil, sources)
+		tree, _, encoded := pmdoc.DisplayTreeWithSourcesToStore(sum, text, mode)
+		if len(tree) == 0 {
+			continue
 		}
-		batch.addSources(Key{Sum: sum, Mode: mode}, encoded, tree)
+		batch.add(Key{Sum: sum, Mode: mode}, encoded)
+		batch.trees = append(batch.trees, tree)
 	}
 	return t.storeSourceBatch(ctx, batch)
 }
@@ -263,7 +259,7 @@ func (t Table) StoreModeSources(ctx context.Context, sources []ModeSources) erro
 	if t.pool == nil {
 		return errNoPool
 	}
-	batch := newModeWriteBatch(len(sources))
+	batch := newSourceWriteBatch(len(sources))
 	seen := make(map[Key]struct{}, len(sources))
 	for _, row := range sources {
 		if len(row.Sources) == 0 {
@@ -273,7 +269,12 @@ func (t Table) StoreModeSources(ctx context.Context, sources []ModeSources) erro
 			continue
 		}
 		seen[row.Key] = struct{}{}
-		batch.addSources(row.Key, row.Sources, row.Tree)
+		tree := []byte(row.Tree)
+		if len(tree) == 0 {
+			tree = nil // a tree of no bytes is no tree, which the statement leaves unstored
+		}
+		batch.add(row.Key, row.Sources)
+		batch.trees = append(batch.trees, tree)
 	}
 	return t.storeSourceBatch(ctx, batch)
 }
@@ -282,7 +283,9 @@ type modeWriteBatch struct {
 	sums    [][]byte
 	modes   []int16
 	encoded [][]byte
-	trees   [][]byte // nil when the source batch has no trees; nil elements mean no tree for that key
+	// trees is, in a batch of source rows (newSourceWriteBatch), the display tree stored beside
+	// each row, nil where the row stores none; a batch of trees alone leaves it empty.
+	trees [][]byte
 }
 
 func newModeWriteBatch(size int) modeWriteBatch {
@@ -293,32 +296,22 @@ func newModeWriteBatch(size int) modeWriteBatch {
 	}
 }
 
+// newSourceWriteBatch is a batch of source rows whose callers append each row's tree, or nil, to
+// trees as they add the row (storeSourceBatch).
+func newSourceWriteBatch(size int) modeWriteBatch {
+	batch := newModeWriteBatch(size)
+	batch.trees = make([][]byte, 0, size)
+	return batch
+}
+
 func (b *modeWriteBatch) add(key Key, encoded []byte) {
 	b.sums = append(b.sums, key.Sum[:])
 	b.modes = append(b.modes, int16(key.Mode))
 	b.encoded = append(b.encoded, encoded)
 }
 
-func (b *modeWriteBatch) addSources(key Key, sources, tree []byte) {
-	if len(tree) == 0 {
-		tree = nil
-	} else if b.trees == nil {
-		b.trees = make([][]byte, len(b.encoded), cap(b.encoded))
-	}
-	if b.trees != nil {
-		b.trees = append(b.trees, tree)
-	}
-	b.add(key, sources)
-}
-
-const storeSources = `
-	insert into text_tree_sources (sum, mode, version, sources)
-	select stored.sum, stored.mode, $1, stored.sources
-	from unnest($2::bytea[], $3::smallint[], $4::bytea[]) as stored (sum, mode, sources)
-	order by stored.sum, stored.mode
-	on conflict do nothing
-`
-
+// storeTreesAndSources stores each source row of a batch, and the tree beside it in text_trees
+// where the row carries one.
 const storeTreesAndSources = `
 	with stored as (
 		select * from unnest($2::bytea[], $3::smallint[], $4::bytea[], $5::bytea[])
@@ -341,14 +334,7 @@ func (t Table) storeSourceBatch(ctx context.Context, batch modeWriteBatch) error
 	if len(batch.encoded) == 0 {
 		return nil
 	}
-	version := pmdoc.DisplayTreeVersionNow()
-	var err error
-	if batch.trees == nil {
-		_, err = t.pool.Exec(ctx, storeSources, version, batch.sums, batch.modes, batch.encoded)
-	} else {
-		_, err = t.pool.Exec(ctx, storeTreesAndSources, version, batch.sums, batch.modes, batch.encoded, batch.trees)
-	}
-	if err != nil {
+	if _, err := t.pool.Exec(ctx, storeTreesAndSources, pmdoc.DisplayTreeVersionNow(), batch.sums, batch.modes, batch.encoded, batch.trees); err != nil {
 		return fmt.Errorf("store %d display sources: %w", len(batch.encoded), err)
 	}
 	return nil
