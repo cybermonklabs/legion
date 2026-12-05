@@ -550,7 +550,11 @@ func TestRunnerBoundsSumToTheExhaustiveBudget(t *testing.T) {
 		},
 		"faults": []any{
 			map[string]any{"name": "loose-bound", "patch": patch("loose-bound", "bounded"), "violates": "bounded"},
-			map[string]any{"name": "no-mutex", "patch": patch("no-mutex", "mutex"), "violates": "mutex"},
+			// A must-hold observation from the primary's own selectors, and a permitted one from
+			// anyInit, which the fault's tree transpiles once more.
+			map[string]any{"name": "no-mutex", "patch": patch("no-mutex", "mutex"), "violates": "mutex", "checks": []any{
+				map[string]any{"property": "second", "stage": "exhaustive"},
+				map[string]any{"property": "induced", "stage": "exhaustive", "co_violation": "the fault frees induced too"}}},
 		},
 		"inputs": []any{},
 		"depths": map[string]any{"ci": map[string]any{"limit": "5m", "exhaustive": exhaustive}, "deep": map[string]any{"exhaustive": exhaustive}},
@@ -590,21 +594,21 @@ func TestRunnerBoundsSumToTheExhaustiveBudget(t *testing.T) {
 		}
 		op := tlcCheckOf(t, c)
 		commands = append(commands, fmt.Sprintf("tlc %s %v", op, c.Timeout))
-		if op == "q_inv == expected" || strings.HasPrefix(tlcSourceOf(t, c), "patched") {
+		if op == "q_inv == expected" || strings.HasPrefix(tlcSourceOf(t, c), "patched") && op != "q_inv == second" {
 			return checker.Output{Text: tlcBad, Code: 12}
 		}
 		return checker.Output{Text: tlcOK}
 	}
 	s.model(t.Context(), selected(m, "exhaustive"), nil)
-	if s.results.ExitCode() != 0 || len(s.results.Rows) != 8 {
+	if s.results.ExitCode() != 0 || len(s.results.Rows) != 10 {
 		t.Fatalf("rows %+v\ncommands %q", s.results.Rows, commands)
 	}
 	budget := catalog.ExhaustiveBudget("budget", "deep")
-	if want := big.NewInt(int64(28*time.Minute + 30*time.Second)); budget.Cmp(want) != 0 || budget.Cmp(big.NewInt(int64(total))) != 0 {
-		t.Fatalf("budget %s, runner bounds %v, want both 28m30s: the commands\n%s", time.Duration(budget.Int64()), total, strings.Join(commands, "\n"))
+	if want := big.NewInt(int64(38*time.Minute + 40*time.Second)); budget.Cmp(want) != 0 || budget.Cmp(big.NewInt(int64(total))) != 0 {
+		t.Fatalf("budget %s, runner bounds %v, want both 38m40s: the commands\n%s", time.Duration(budget.Int64()), total, strings.Join(commands, "\n"))
 	}
 	job := buildjob.Manifest(m, budget, buildjob.Options{Depth: "deep", Image: buildjob.Image})
-	if deadline := job["spec"].(map[string]any)["activeDeadlineSeconds"]; deadline != int64(1800+28*60+30) {
+	if deadline := job["spec"].(map[string]any)["activeDeadlineSeconds"]; deadline != int64(1800+38*60+40) {
 		t.Fatalf("Job deadline %v, want the setup allowance and the budget", deadline)
 	}
 }

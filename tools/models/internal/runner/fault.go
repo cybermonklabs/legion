@@ -143,7 +143,24 @@ type faultSearch struct {
 	base verdict.Verdict
 }
 
-func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool) []faultCheck {
+// patchedTree is fault f's one patched tree, made on the first call, which every check of the
+// fault runs in, and remove, which removes it with the TLA+ transpiled from it.
+func (s *session) patchedTree(ctx context.Context, m manifest.Model, f manifest.Fault) (tree func() (string, error), remove func()) {
+	var made bool
+	var dir string
+	var err error
+	return func() (string, error) {
+		if !made {
+			made = true
+			dir, err = s.faultTree(ctx, m, f, treeOptions{})
+		}
+		return dir, err
+	}, func() { s.removeTree(dir) }
+}
+
+// quintFault checks fault f's primary detection, its property p, in the stages searches names,
+// in f's patched tree.
+func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool, patched func() (string, error)) []faultCheck {
 	if len(searches) == 0 {
 		v := verdict.Verdict{Status: verdict.NotRun, Detail: "fault requires exhaustive"}
 		if detail := limitDetail(ctx, ""); detail != "" {
@@ -156,7 +173,7 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 	for _, q := range searches {
 		if !q.unavailable() && q.base.Status == verdict.Pass && limitDetail(ctx, "") == "" {
 			var err error
-			tree, err = s.faultTree(ctx, m, f, treeOptions{})
+			tree, err = patched()
 			if err != nil {
 				if limitDetail(ctx, "") != "" {
 					break // Emit every unfinished stage below.
@@ -165,7 +182,6 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 				row.Fault = f.Name
 				return unmetered(faultTreeError(ctx, row, err)...)
 			}
-			defer s.removeTree(tree)
 			break
 		}
 	}

@@ -222,3 +222,24 @@ func Fault(v Verdict) Verdict {
 	}
 	return v
 }
+
+// Observation reads a check of a planted fault's additional observation on the patched tree.
+// Without a reason the property must still hold there, so its own verdict stands and a
+// counterexample fails it. With one, the fault may violate it: the property's own counterexample
+// and a completed clean result both pass, each saying which it was. A check that decided nothing,
+// such as a deadlock, a timeout or an incomplete sample, stays undecided either way.
+func Observation(v Verdict, reason string) Verdict {
+	switch {
+	case v.Status != Pass && v.Status != Fail:
+		return v
+	case reason == "" && v.Counterexample:
+		v.Detail = "unlisted violation: " + v.Detail
+	case reason == "":
+		v.Detail = "holds under the fault: " + v.Detail
+	case v.Counterexample:
+		v.Status, v.Detail = Pass, "co-violation observed: "+reason+": "+v.Detail
+	case v.Status == Pass:
+		v.Detail = "co-violation not observed: " + v.Detail + " (permitted: " + reason + ")"
+	}
+	return v
+}

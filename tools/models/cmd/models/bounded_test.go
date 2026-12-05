@@ -105,7 +105,9 @@ func boundedRoot(t *testing.T, properties, faults []any) string {
 	for _, name := range []string{"README.md", "bounded.qnt", "bounded_checks.qnt", "faults/three-step.patch", "faults/malformed.patch", "faults/stay-moves.patch"} {
 		copyFile(filepath.Join(boundedDir, name), filepath.Join(root, "tests/models/bounded", name))
 	}
-	exhaustive := map[string]any{"workers": 1, "heap": "1G"}
+	// Each run of this small counter ends in seconds; bounds of 300s keep the deep budget, which
+	// counts every run of the fixture at its bound, inside the 350-minute limit.
+	exhaustive := map[string]any{"workers": 1, "heap": "1G", "timeout": "300s"}
 	model := map[string]any{
 		"id": "bounded", "kind": "quint", "protocol": "A counter that the bounded checks run.", "owner": "INFRA-6540",
 		"dir": "tests/models/bounded", "code": []any{}, "quint": map[string]any{"main": "bounded.qnt", "module": "bounded", "tests": []any{}},
@@ -143,6 +145,22 @@ func boundedRequire(t *testing.T) {
 	t.Helper()
 	if os.Getenv("MODELS_JAVA") != "1" {
 		t.Skip("needs MODELS_JAVA=1 and the pinned tools in MODELS_TOOLS_DIR, as in a build Job")
+	}
+}
+
+// Every manifest the Java-gated bounded tests write validates, budget included, so a build Job
+// never finds the fixture refused before its checks run. It needs no Java.
+func TestBoundedFixtureManifestsValidate(t *testing.T) {
+	observe := []any{map[string]any{"property": "noThree", "stage": "exhaustive", "co_violation": "a step of 3 reaches 3 from init"},
+		map[string]any{"property": "neverThree", "stage": "exhaustive"}, map[string]any{"property": "noThreeStaying", "stage": "exhaustive"}}
+	observed := map[string]any{"name": "three-step", "patch": "tests/models/bounded/faults/three-step.patch", "violates": "noThreeCounting", "checks": observe}
+	for name, faults := range map[string][]any{"every check": boundedFaults(), "a fault's observations": {observed}} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := execute(boundedRoot(t, boundedProperties(), faults), []string{"validate"}, &stdout, &stderr); code != 0 {
+				t.Fatalf("validate exit %d: %s%s", code, stdout.String(), stderr.String())
+			}
+		})
 	}
 }
 
@@ -234,6 +252,71 @@ func TestBoundedTranslationsKeepTheirSelectorsInEitherOrder(t *testing.T) {
 				if r.status != "PASS" {
 					t.Errorf("%+v, want PASS", r)
 				}
+			}
+		})
+	}
+}
+
+// A fault's additional observations through the real command: the step of 3 breaks noThreeCounting,
+// its primary detection, and also noThree and neverThree, but not noThreeStaying, which stays from
+// inductiveInit. An observation of noThree fails the run unless it lists the reason, a permitted
+// noThreeStaying stays clean and says so with its own selectors, and with noThree listed, neverThree,
+// still unlisted, fails the run. The primary is caught each time.
+func TestBoundedFaultObservationsThroughTheCommand(t *testing.T) {
+	boundedRequire(t)
+	named := map[string]any{}
+	for _, p := range boundedProperties() {
+		named[p.(map[string]any)["name"].(string)] = p
+	}
+	props := []any{named["noThreeCounting"], named["noThree"], named["noThreeStaying"], named["neverThree"]}
+	observe := func(property, reason string) map[string]any {
+		c := map[string]any{"property": property, "stage": "exhaustive"}
+		if reason != "" {
+			c["co_violation"] = reason
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		name   string
+		checks []any
+		code   int
+		want   map[string]string // Observed property to the start of its row: status and detail.
+	}{
+		{"an unlisted second violation", []any{observe("noThree", "")}, 1,
+			map[string]string{"noThree": "FAIL unlisted violation: noThree was violated"}},
+		{"the second violation listed", []any{observe("noThree", "a step of 3 reaches 3 from init"), observe("noThreeStaying", "staying could move")}, 0,
+			map[string]string{"noThree": "PASS co-violation observed: a step of 3 reaches 3 from init: noThree was violated",
+				"noThreeStaying": "PASS co-violation not observed: no violation of noThreeStaying found"}},
+		{"another violation unlisted", []any{observe("noThree", "a step of 3 reaches 3 from init"), observe("neverThree", "")}, 1,
+			map[string]string{"noThree": "PASS co-violation observed:", "neverThree": "FAIL unlisted violation: neverThree was violated"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fault := map[string]any{"name": "three-step", "patch": "tests/models/bounded/faults/three-step.patch", "violates": "noThreeCounting", "checks": tc.checks}
+			root := boundedRoot(t, props, []any{fault})
+			code, rows, _ := boundedRun(t, root, "--jobs", "1", "--stage", "exhaustive")
+			if code != tc.code {
+				t.Errorf("exit %d, want %d", code, tc.code)
+			}
+			observed := map[string]boundedResult{}
+			primary := false
+			for _, r := range rows {
+				switch {
+				case r.fault == "three-step" && r.property == "noThreeCounting":
+					primary = r.status == "PASS" && strings.HasPrefix(r.detail, "caught: noThreeCounting was violated")
+				case r.fault == "three-step":
+					observed[r.property] = r
+				}
+			}
+			if !primary || len(observed) != len(tc.checks) {
+				t.Fatalf("primary caught %t, %d observation rows; want the primary caught and one row for each of %d observations: %+v", primary, len(observed), len(tc.checks), rows)
+			}
+			for property, want := range tc.want {
+				if r := observed[property]; !strings.HasPrefix(r.status+" "+r.detail, want) {
+					t.Errorf("%s: %s %s, want %q", property, r.status, r.detail, want)
+				}
+			}
+			if r, ok := observed["noThreeStaying"]; ok && !strings.Contains(r.bounds, " init=inductiveInit step=stay") {
+				t.Errorf("noThreeStaying's observation lost its selectors: %s", r.bounds)
 			}
 		})
 	}
