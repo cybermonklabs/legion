@@ -418,7 +418,7 @@ jobs:
   # event: a called workflow's `github` context is its caller's.
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   dispatch-two-builds-same:
-    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule') && inputs.dispatch_two_builds_go == 'true'
+    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.dispatch_two_builds_go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
