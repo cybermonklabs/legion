@@ -43,7 +43,9 @@ function messageInput(body: string, address: MessageAddress): CreateMessageInput
 
 /** The card's reply look over a message write: Field, then Recipient and Send on one line.
  * The field stays 96 px tall. A refused reply holds Reply and keeps Retry as its one retry.
- * New thread keeps its existing disabled Send rules and the server's refusal text. */
+ * New thread keeps its disabled Send rules and the server's refusal text, and holds Send while the
+ * refusal of the same words to the same agent stands, so Retry is the one control that sends them
+ * again; a new word or another agent lifts the hold (content NEW-19). */
 export function MessageBox({
   address,
   autoFocus = false,
@@ -94,7 +96,13 @@ export function MessageBox({
   const words = body.trim();
   const refusal = emptyDraftRefusal(body);
   const failed = write.isError && !sending;
-  const held = reply && failed;
+  const refused = write.variables;
+  const held =
+    failed &&
+    (reply ||
+      (refused !== undefined &&
+        refused.body === body &&
+        refused.input.target === address?.thread?.target));
   const serverRefusal = !reply && write.error instanceof ApiError ? write.error.message : undefined;
   const send = () => {
     if (sending || held) return;
@@ -180,7 +188,7 @@ export function MessageBox({
         ) : (
           <button
             className={`${PAGE_LOOKS.card} ml-auto`}
-            disabled={sending || words === "" || address === undefined}
+            disabled={sending || held || words === "" || address === undefined}
             type="submit"
             {...pageChrome}
           >

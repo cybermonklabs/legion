@@ -381,10 +381,12 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
       )
     ) : newThread ? (
       <NewThread
-        issueKey={issue.key}
-        onSent={(message) => {
-          setSent(message);
-          go(recordPath(message.id), { replace: false });
+        issue={issue}
+        onSent={(sent) => {
+          // A message is drawn from Dispatch's answer until a page holds it; a post's thread is
+          // in the comment pages its box reads again.
+          if (sent.kind === "message") setSent(sent.message);
+          go(recordPath(sent.kind === "message" ? sent.message.id : sent.id), { replace: false });
         }}
       />
     ) : null;

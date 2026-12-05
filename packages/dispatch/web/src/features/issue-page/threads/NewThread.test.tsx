@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { IssueCollaboratorAgent } from "@legion/contracts";
+import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -8,30 +9,47 @@ import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
+import type { Agent } from "../../../api/types";
+import { agentsQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { relativeTimeLabel } from "../../refs/relative-time";
+import { draftParties } from "../../refs/party-references";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+import agentsBody from "./fixtures/agents-registry.json";
+import commentHeadBody from "./fixtures/comment-head.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
- * New thread (dispatch://INFRA-5704/spec#b-r-new-thread, R10, R11, R15) in each of its states:
- * opened, no agent or no words, sending, refused and sent. The reads of Threads
- * and Dispatch's `201` are the server's answers captured at the stack base (`fixtures/README.md`).
- * No capture holds the agent registry or the issue's collaborators, so the two reads of the `@`
- * picker are answered as every picker's test answers them (`__tests__/search-fixture.ts`): the
- * planner live and holding its role, and the issue's reviewer role, which no live session holds.
+ * New thread (dispatch://INFRA-6935, spec R4 and content section 11;
+ * dispatch://INFRA-5704/spec#b-r-new-thread, R10, R11, R15) in each of its states. The reads of
+ * Threads and Dispatch's `201`s are the server's answers captured at the stack base, and the agent
+ * registry is the first slice's capture of production's (`fixtures/README.md`,
+ * `agents-registry.json`): 40 sessions, most holding one Legion role, some holding none, two with
+ * no title. No capture holds the issue's collaborators, so that read is answered as every picker's
+ * test answers it (`__tests__/search-fixture.ts`): one session of the registry that wrote in the
+ * issue, and the issue's reviewer role, which no live session holds.
  */
 
-/** The role the live planner holds, the planner's session, and the reviewer's role. */
-const PLANNER_ROLE = "role:planner";
-const PLANNER_SESSION = "session:planner-session";
-const REVIEWER_TOKEN = "legion-p-core-1-reviewer";
-const STOPPED_ROLE = `role:${REVIEWER_TOKEN}`;
+/** The captured registry, each session as `GET /api/v1/agents` lists it. */
+const REGISTRY: readonly Agent[] = agentsBody.map((entry) => plannerAgent(entry));
 
-/** The reviewer as the issue's collaborators record it: a Legion session of the issue whose role
- *  no live session holds now. */
+function listed(title: string): Agent {
+  const agent = REGISTRY.find((one) => one.title === title);
+  if (agent === undefined) throw new Error(`The registry capture lists no "${title}".`);
+  return agent;
+}
+
+/** A session that holds a Legion role, one that holds none, and the one that wrote in the issue. */
+const ROLE_HOLDER = listed("Legion reviewer · ACME-1");
+const ROLE_TARGET = "role:legion-acme-acme-1-reviewer";
+const NO_ROLE = listed("agent-1");
+const NO_ROLE_TARGET = `session:${NO_ROLE.session_id}`;
+const WRITER = listed("agent-4");
+const WRITER_TARGET = `session:${WRITER.session_id}`;
+
+/** The issue's reviewer role as the collaborators record it: no live session holds it now. */
+const REVIEWER_TOKEN = "legion-p-core-1-reviewer";
+const STOPPED_TARGET = `role:${REVIEWER_TOKEN}`;
 const REVIEWER: IssueCollaboratorAgent = {
   kind: "session",
   last_at: null,
@@ -47,42 +65,88 @@ const REVIEWER: IssueCollaboratorAgent = {
   title: "Reviewer",
 };
 
-/** Dispatch's `201` to New thread's send. */
-const CREATED = messageCreatedBody as unknown as Message;
+/** The registry's session that wrote in the issue, as the collaborators record it. */
+const WROTE: IssueCollaboratorAgent = {
+  kind: "session",
+  last_at: "2026-11-26T11:30:00Z",
+  legion: null,
+  reasons: ["posted"],
+  session_id: WRITER.session_id,
+  title: WRITER.title,
+};
 
-const WORDS = "A new thread to the planner.";
+/** Each registry session's one address: the role it holds, else its session. */
+const EXPECTED_TARGETS = [
+  ...REGISTRY.map((agent) =>
+    agent.roles?.[0] === undefined ? `session:${agent.session_id}` : `role:${agent.roles[0]}`
+  ),
+  STOPPED_TARGET,
+];
+
+/** Dispatch's `201` to a message's send, and to a post's (the captured comment). */
+const CREATED = messageCreatedBody;
+const POSTED = commentHeadBody.comment;
+
+const WORDS = "Start the copies after the checks.";
 
 const panel = () => document.querySelector<HTMLElement>("[data-new-thread]") ?? undefined;
 const inPanel = () => within(panel() ?? document.body);
+const box = () => document.querySelector<HTMLElement>('[data-thread-box="new"]') ?? document.body;
+const filterBox = () =>
+  inPanel().getByRole<HTMLInputElement>("combobox", { name: THREADS_WORDS.chooser_filter });
+const chooser = () => inPanel().getByRole("listbox");
 const messageField = () =>
-  inPanel().getByRole<HTMLTextAreaElement>("textbox", { name: THREADS_WORDS.message_box });
+  within(box()).getByRole<HTMLTextAreaElement>("textbox", { name: THREADS_WORDS.message_box });
+const postField = () =>
+  within(box()).getByRole<HTMLTextAreaElement>("textbox", { name: THREADS_WORDS.post_box });
 const sendButton = () =>
-  within(document.querySelector<HTMLElement>('[data-thread-box="new"]') ?? document.body).getByRole(
-    "button"
-  );
+  within(box()).getByRole("button", {
+    name: new RegExp(`^(${CONTROL_LABELS.send}|${ANSWER_LINES.sending})$`),
+  });
 const option = (target: string) =>
-  panel()?.querySelector<HTMLElement>(`[data-thread-party="${target}"]`) ?? undefined;
+  panel()?.querySelector<HTMLElement>(`[data-agent-choice="${target}"]`) ?? undefined;
 
-/** The targets the chooser offers, in its order. */
-function partiesOffered(): (string | null)[] {
-  return inPanel()
-    .queryAllByRole("option")
-    .map((one) => one.getAttribute("data-thread-party"));
+/** The options the chooser offers, in its order. */
+function offered(): HTMLElement[] {
+  return within(chooser()).queryAllByRole("option");
+}
+
+/** The addresses the chooser offers, in its order. */
+function targetsOffered(): (string | null)[] {
+  return offered().map((one) => one.getAttribute("data-agent-choice"));
+}
+
+/** The address of each option marked chosen. */
+function chosenTargets(): (string | null)[] {
+  return offered()
+    .filter((one) => one.getAttribute("aria-selected") === "true")
+    .map((one) => one.getAttribute("data-agent-choice"));
+}
+
+/** The option the arrows mark, which the filter names as its active descendant. */
+function marked(): string | null {
+  const id = filterBox().getAttribute("aria-activedescendant");
+  return id === null
+    ? null
+    : (document.getElementById(id)?.getAttribute("data-agent-choice") ?? null);
 }
 
 /**
- * Threads at 1440 px, with every read answered: Threads' own with the captured answers, and the
- * picker's two with the planner and the reviewer. `reads` holds the path of each read under `/api/`
- * the page sends once `record()` is called, whichever handler answers it.
+ * Threads at 1440 px, with every read answered: Threads' own with the captured answers, the issue's
+ * collaborators with `collaborators`, and the registry with `registry`. `reads` holds the path of
+ * each read under `/api/` the page sends once `record()` is called, whichever handler answers it.
  */
-function drawWithParties() {
+function drawWithAgents(
+  registry: readonly Agent[] = REGISTRY,
+  collaborators: readonly IssueCollaboratorAgent[] = [WROTE, REVIEWER]
+) {
   const window = stubWindow(1440);
   const sent = answerThreads();
-  const collaborators = { reads: 0 };
+  const asked = { collaborators: 0 };
   answerRequests(
     http.get("/api/v1/issues/:key/collaborators", () => {
-      collaborators.reads += 1;
-      return Response.json(issueCollaborators({ agents: [REVIEWER], issue_key: KEY }));
+      asked.collaborators += 1;
+      return Response.json(issueCollaborators({ agents: [...collaborators], issue_key: KEY }));
     })
   );
   const reads: string[] = [];
@@ -95,10 +159,11 @@ function drawWithParties() {
     })
   );
   const drawn = drawThreads(threadsAt());
-  const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
+  const agents = spyOn(api, "listAgents").mockResolvedValue([...registry]);
   return {
     agents,
-    collaborators,
+    asked,
+    drawn,
     reads,
     sent,
     record(): void {
@@ -112,20 +177,32 @@ function drawWithParties() {
   };
 }
 
-/** Waits for All's rows, then opens New thread and waits for its chooser's parties. */
+/** Reads the registry again, as the shell's poller does every 15 s while New thread is open. */
+async function readRegistryAgain(client: QueryClient): Promise<void> {
+  await act(async () => {
+    await client.refetchQueries({ queryKey: agentsQuery().queryKey });
+  });
+}
+
+/** Waits for All's rows, then opens New thread and waits for its chooser's options. */
 async function openNewThread(user: UserEvent): Promise<void> {
   await waitFor(() => expect(document.querySelector("[data-thread-row]")).toBeTruthy());
   await user.click(screen.getByRole("button", { name: THREADS_WORDS.new_thread }));
-  await waitFor(() => expect(partiesOffered().length).toBeGreaterThan(0));
+  await waitFor(() => expect(offered().length).toBeGreaterThan(0));
+}
+
+/** Turns New thread to a post (content NEW-3). */
+async function toPost(user: UserEvent): Promise<void> {
+  await user.click(inPanel().getByRole("button", { name: THREADS_WORDS.write_post }));
 }
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-describe("New thread (R10, R11, R15)", () => {
-  test("New thread opened puts the caret in its box and reads only what the @ picker reads, once it opens", async () => {
-    const at = drawWithParties();
+describe("New thread's chooser (spec R4, content NEW-4 to NEW-15)", () => {
+  test("New thread opens with the caret in the chooser's filter, and reads only the registry and the issue's agents, once it opens", async () => {
+    const at = drawWithAgents();
     const user = userEvent.setup();
     try {
       await waitFor(() => expect(document.querySelector("[data-thread-row]")).toBeTruthy());
@@ -133,16 +210,17 @@ describe("New thread (R10, R11, R15)", () => {
         at.agents,
         "the chooser read the registry before New thread opened"
       ).not.toHaveBeenCalled();
-      expect(at.collaborators.reads, "the chooser read the collaborators before it opened").toBe(0);
+      expect(at.asked.collaborators, "the chooser read the collaborators before it opened").toBe(0);
       const before = { ...at.sent };
       at.record();
       await user.click(screen.getByRole("button", { name: THREADS_WORDS.new_thread }));
       await waitFor(() =>
-        expect(messageField(), "New thread put no caret in its box").toHaveFocus()
+        expect(filterBox(), "New thread put no caret in the filter").toHaveFocus()
       );
-      await waitFor(() =>
-        expect(partiesOffered()).toEqual([PLANNER_ROLE, PLANNER_SESSION, STOPPED_ROLE])
-      );
+      expect(filterBox()).toHaveAttribute("placeholder", THREADS_WORDS.chooser_filter);
+      expect(chooser()).toHaveAccessibleName(THREADS_WORDS.chooser);
+      expect(filterBox()).toHaveAttribute("aria-controls", chooser().id);
+      await waitFor(() => expect(offered().length).toBeGreaterThan(0));
       expect(at.agents).toHaveBeenCalledTimes(1);
       expect(at.reads, "New thread read what the @ picker does not").toEqual([
         `/api/v1/issues/${KEY}/collaborators`,
@@ -153,87 +231,197 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
-  test("the chooser names each party by its name and its detail, and its field keeps the parties whose name or detail holds the words", async () => {
-    const at = drawWithParties();
+  test("the captured registry is one option per agent: the issue's own agents first, then every other agent by name, each with the card's avatar and its state", async () => {
+    const at = drawWithAgents();
     const user = userEvent.setup();
     try {
       await openNewThread(user);
-      const stopped = option(STOPPED_ROLE);
-      expect(stopped).toHaveAccessibleName(`${REVIEWER_TOKEN} reviewer · not running, not told`);
-      const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
-      const chooser = inPanel().getByRole("listbox", { name: THREADS_WORDS.chooser });
-      expect(chooser.id).not.toBe("");
-      expect(filter).toHaveAttribute("aria-controls", chooser.id);
-      expect(filter).toHaveAttribute("placeholder", THREADS_WORDS.chooser_filter);
-      await user.type(filter, "running");
-      expect(partiesOffered(), "the filter kept a party whose words do not hold it").toEqual([
-        STOPPED_ROLE,
-      ]);
-      await user.clear(filter);
-      await user.type(filter, "PLANNER");
-      expect(partiesOffered(), "the filter reads the words in one case only").toEqual([
-        PLANNER_ROLE,
-        PLANNER_SESSION,
-      ]);
-    } finally {
-      at.done();
-    }
-  });
-
-  test("Tab from the filter reaches a matching party and Enter chooses it", async () => {
-    const at = drawWithParties();
-    const user = userEvent.setup();
-    try {
-      await openNewThread(user);
-      const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
-      await user.type(filter, "not running");
-      await user.tab();
-      expect(option(STOPPED_ROLE)).toHaveFocus();
-      await user.keyboard("{Enter}");
-      expect(option(STOPPED_ROLE)).toHaveAttribute("aria-selected", "true");
-    } finally {
-      at.done();
-    }
-  });
-
-  // A live party's last activity is the relative `<Timestamp>` the `@` picker draws after its
-  // folder, never lost from the line once the folder alone is its detail. The issue page carries
-  // no `title` (`NoTooltips`), so the exact time is the `<time>`'s `datetime`.
-  test("the chooser shows a live party's last activity after its folder as a relative timestamp", async () => {
-    const at = drawWithParties();
-    const seen = new Date(Date.now() - 5 * 60_000);
-    at.agents.mockResolvedValue([plannerAgent({ last_seen: seen.getTime() })]);
-    const user = userEvent.setup();
-    try {
-      await openNewThread(user);
-      for (const target of [PLANNER_ROLE, PLANNER_SESSION]) {
-        const shown = option(target)?.querySelector("time");
-        expect(shown?.getAttribute("datetime"), `${target} shows no last activity`).toBe(
-          seen.toISOString()
-        );
-        expect(shown?.textContent).toBe(relativeTimeLabel(seen, Date.now()));
-        expect(shown, "the issue page carries a title").not.toHaveAttribute("title");
-        expect(option(target)?.textContent).toContain(
-          `/workspaces/planner · ${relativeTimeLabel(seen, Date.now())}`
-        );
+      const targets = targetsOffered();
+      expect(targets, "an agent is offered twice").toHaveLength(new Set(targets).size);
+      expect([...targets].sort()).toEqual([...EXPECTED_TARGETS].sort());
+      // The issue's own: the session that wrote in it, then its role no live session holds.
+      expect(targets.slice(0, 2)).toEqual([WRITER_TARGET, STOPPED_TARGET]);
+      const names = offered()
+        .slice(2)
+        .map((one) => (one.getAttribute("aria-label") ?? "").replace(/, [^,]+$/, ""));
+      for (const [index, name] of names.entries()) {
+        const next = names[index + 1];
+        if (next !== undefined)
+          expect(name.localeCompare(next), `${name} before ${next}`).toBeLessThanOrEqual(0);
       }
-      expect(option(STOPPED_ROLE)?.querySelector("time"), "a stopped role shows a time").toBeNull();
+      expect(option(ROLE_TARGET)).toHaveAccessibleName(`${ROLE_HOLDER.title}, Running`);
+      expect(option(STOPPED_TARGET)).toHaveAccessibleName("Reviewer, Not running");
+      for (const one of offered()) {
+        expect(
+          one.querySelector("[data-ask-avatar]"),
+          `${one.getAttribute("aria-label")} draws no avatar`
+        ).not.toBeNull();
+      }
+      expect(chosenTargets(), "an option is chosen before a pick").toEqual([]);
     } finally {
       at.done();
     }
   });
 
+  test("the registry read again with new last_seen times, a session gone and one come, moves no option and keeps the marked option marked", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+      const before = targetsOffered();
+      const active = marked();
+      expect(active, "the arrows marked no option").not.toBeNull();
+      // Every session seen again, in the reverse order of the first read, the session with no
+      // role gone, and a new one listed.
+      const newcomer = plannerAgent({ roles: [], session_id: "newcomer", title: "Aardvark" });
+      const now = Date.now();
+      at.agents.mockResolvedValue([
+        ...REGISTRY.filter((agent) => agent !== NO_ROLE).map((agent, index) => ({
+          ...agent,
+          last_seen: now + index * 1_000,
+        })),
+        newcomer,
+      ]);
+      await readRegistryAgain(at.drawn.client);
+      await waitFor(() => expect(option("session:newcomer")).toBeDefined());
+      expect(at.agents).toHaveBeenCalledTimes(2);
+      expect(targetsOffered(), "an option moved").toEqual([...before, "session:newcomer"]);
+      expect(option(NO_ROLE_TARGET), "the session gone is not running").toHaveAccessibleName(
+        `${NO_ROLE.title}, Not running`
+      );
+      expect(marked(), "the marked option is no longer marked").toBe(active);
+    } finally {
+      at.done();
+    }
+  });
+
+  test("from the filter ArrowDown walks the options and Enter chooses: that option alone is selected, the caret goes to the box, and the box names the agent", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      const first = targetsOffered()[0] ?? null;
+      expect(marked(), "the filter marks the first option").toBe(first);
+      await user.keyboard("{ArrowDown}");
+      expect(marked()).toBe(targetsOffered()[1] ?? null);
+      await user.keyboard("{ArrowUp}");
+      expect(marked()).toBe(first);
+      await user.type(filterBox(), "reviewer · ACME-1");
+      expect(targetsOffered()).toEqual([ROLE_TARGET]);
+      await user.keyboard("{ArrowDown}{Enter}");
+      expect(chosenTargets()).toEqual([ROLE_TARGET]);
+      expect(option(ROLE_TARGET)?.textContent, "the chosen option carries no mark").toContain("✓");
+      await waitFor(() =>
+        expect(messageField(), "the pick left the caret in the filter").toHaveFocus()
+      );
+      expect(box().textContent).toContain(`${THREADS_WORDS.box.to} ${ROLE_HOLDER.title}`);
+    } finally {
+      at.done();
+    }
+  });
+
+  test("a press on an option chooses it, and a press on another moves the choice", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      await user.click(option(NO_ROLE_TARGET) as HTMLElement);
+      expect(chosenTargets()).toEqual([NO_ROLE_TARGET]);
+      await waitFor(() => expect(messageField()).toHaveFocus());
+      await user.click(option(STOPPED_TARGET) as HTMLElement);
+      expect(chosenTargets()).toEqual([STOPPED_TARGET]);
+      expect(option(STOPPED_TARGET)?.textContent).toContain("✓");
+      expect(option(NO_ROLE_TARGET)?.textContent).not.toContain("✓");
+    } finally {
+      at.done();
+    }
+  });
+
+  test("one Tab from the filter reaches the box, in message mode and in post mode", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      await waitFor(() => expect(filterBox()).toHaveFocus());
+      await user.tab();
+      expect(messageField(), "Tab from the filter stopped short of the box").toHaveFocus();
+      await toPost(user);
+      act(() => filterBox().focus());
+      await user.tab();
+      expect(postField(), "Tab from the filter stopped short of the post's box").toHaveFocus();
+    } finally {
+      at.done();
+    }
+  });
+
+  test("the filter keeps the agents whose name holds its words, in any case, and says so where it names none", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      await user.type(filterBox(), "LEGION REVIEWER");
+      expect([...targetsOffered()].sort()).toEqual(
+        [ROLE_TARGET, "role:legion-acme-acme-27-reviewer"].sort()
+      );
+      await user.clear(filterBox());
+      await user.type(filterBox(), "zebra");
+      expect(targetsOffered()).toEqual([]);
+      expect(within(chooser()).getByText("No agent's name holds zebra.")).toBeInTheDocument();
+    } finally {
+      at.done();
+    }
+  });
+
+  test("while the registry is read the list says it loads, and the options take its place", async () => {
+    const at = drawWithAgents();
+    const answered = Promise.withResolvers<Agent[]>();
+    at.agents.mockReturnValue(answered.promise);
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(document.querySelector("[data-thread-row]")).toBeTruthy());
+      await user.click(screen.getByRole("button", { name: THREADS_WORDS.new_thread }));
+      expect(await within(chooser()).findByText(THREADS_WORDS.loading_agents)).toBeInTheDocument();
+      expect(offered()).toEqual([]);
+      await act(async () => answered.resolve([...REGISTRY]));
+      await waitFor(() => expect(offered().length).toBe(EXPECTED_TARGETS.length));
+      expect(within(chooser()).queryByText(THREADS_WORDS.loading_agents)).toBeNull();
+    } finally {
+      at.done();
+    }
+  });
+
+  test("a failed registry read draws its line with no Retry, and the next read draws the agents", async () => {
+    const at = drawWithAgents();
+    at.agents.mockRejectedValue(new TypeError("The registry could not be read."));
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(document.querySelector("[data-thread-row]")).toBeTruthy());
+      await user.click(screen.getByRole("button", { name: THREADS_WORDS.new_thread }));
+      const failed = `${ANSWER_LINES.threads_agents_unreadable} ${ANSWER_LINES.threads_agents_retry}`;
+      expect(await inPanel().findByRole("alert")).toHaveTextContent(failed);
+      expect(failed).toBe("Could not load the agents. The list tries again every 15 seconds.");
+      expect(inPanel().queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
+      at.agents.mockResolvedValue([...REGISTRY]);
+      await readRegistryAgain(at.drawn.client);
+      await waitFor(() => expect(option(ROLE_TARGET)).toBeDefined());
+      expect(inPanel().queryByRole("alert")).toBeNull();
+    } finally {
+      at.done();
+    }
+  });
+});
+
+describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
   test("no agent chosen or no words: Send is not offered", async () => {
-    const at = drawWithParties();
+    const at = drawWithAgents();
     const user = userEvent.setup();
     try {
       await openNewThread(user);
       expect(sendButton(), "Send is offered with no agent and no words").toBeDisabled();
       await user.type(messageField(), WORDS);
       expect(sendButton(), "Send is offered with no agent chosen").toBeDisabled();
-      await user.click(option(PLANNER_ROLE) as HTMLElement);
-      expect(option(PLANNER_ROLE)).toHaveAttribute("aria-selected", "true");
-      expect(option(STOPPED_ROLE)).toHaveAttribute("aria-selected", "false");
+      await user.click(option(ROLE_TARGET) as HTMLElement);
       expect(sendButton(), "Send is not offered once an agent and words are there").toBeEnabled();
       await user.clear(messageField());
       expect(sendButton(), "Send is offered with no words").toBeDisabled();
@@ -242,69 +430,91 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
-  test("a live party that advertises no delivery mode: New thread says that a send to it records a failed attempt, as a direct message's box on main says", async () => {
-    const at = drawWithParties();
+  test("a live agent that advertises no delivery mode: New thread says that a send to it records a failed attempt", async () => {
     // The session is live and listed, but its capabilities hold no delivery mode
     // (`deliveryModesOf`), as a session whose plugin cannot reach its conversation advertises.
-    // `plainDelivery` then answers steer, which the server records as a failed attempt.
-    at.agents.mockResolvedValue([plannerAgent({ capabilities: [] })]);
+    const at = drawWithAgents([plannerAgent({ capabilities: [], roles: [] })]);
     const user = userEvent.setup();
     try {
       await openNewThread(user);
-      await user.click(option(PLANNER_SESSION) as HTMLElement);
+      await user.click(option("session:planner-session") as HTMLElement);
       await user.type(messageField(), WORDS);
-      expect(
-        (panel()?.textContent ?? "").match(/records a failed attempt/i),
-        "New thread says nothing of a chosen agent that takes no message: its send records a failed attempt in silence"
-      ).not.toBeNull();
+      expect(box().textContent).toContain(ANSWER_LINES.threads_no_delivery);
     } finally {
       at.done();
     }
   });
 
-  test("sending: a live party's message goes as its session takes a plain message, and the box holds the words with Send busy", async () => {
-    const at = drawWithParties();
+  test("Send writes a root message to the chosen agent: a role its live holder takes as a plain message, a session by its own address; the box holds the words with Send busy", async () => {
+    const at = drawWithAgents();
     const user = userEvent.setup();
-    const answered = Promise.withResolvers<Message>();
-    const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
+    const answered = Promise.withResolvers<never>();
+    const create = spyOn(api, "createMessage").mockReturnValue(answered.promise);
     try {
       await openNewThread(user);
-      await user.click(option(PLANNER_ROLE) as HTMLElement);
+      await user.click(option(NO_ROLE_TARGET) as HTMLElement);
+      await user.click(option(ROLE_TARGET) as HTMLElement);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
-        [KEY, { body: WORDS, delivery: "steer", target: PLANNER_ROLE }],
+        [KEY, { body: WORDS, delivery: "steer", target: ROLE_TARGET }],
       ]);
       await waitFor(() => expect(messageField()).toBeDisabled());
       expect(sendButton()).toHaveTextContent(ANSWER_LINES.sending);
       expect(sendButton()).toBeDisabled();
       expect(messageField().value, "the send took the reader's words").toBe(WORDS);
     } finally {
-      await act(async () => answered.resolve(CREATED));
+      await act(async () => answered.resolve(CREATED as never));
       create.mockRestore();
       at.done();
     }
   });
 
-  test("refused: the words stay and Retry sends them again, to a role no live session holds as an aside", async () => {
-    const at = drawWithParties();
+  test("a session with no role is written to by its session's address", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createMessage").mockResolvedValue(CREATED as never);
+    try {
+      await openNewThread(user);
+      await user.click(option(NO_ROLE_TARGET) as HTMLElement);
+      await user.type(messageField(), WORDS);
+      await user.click(sendButton());
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      expect(create.mock.calls[0]?.[1]).toEqual({
+        body: WORDS,
+        delivery: "steer",
+        target: NO_ROLE_TARGET,
+      });
+    } finally {
+      create.mockRestore();
+      at.done();
+    }
+  });
+
+  test("refused: the words stay, Send is held while the refusal stands, Retry sends them again to a role no live session holds as an aside, and a new word lifts the hold", async () => {
+    const at = drawWithAgents();
     const user = userEvent.setup();
     const create = spyOn(api, "createMessage").mockRejectedValue(REFUSAL);
     try {
       await openNewThread(user);
-      await user.click(option(STOPPED_ROLE) as HTMLElement);
+      await user.click(option(STOPPED_TARGET) as HTMLElement);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
       await inPanel().findByText(REFUSAL.message);
       expect(messageField().value, "the refusal took the reader's words").toBe(WORDS);
+      expect(sendButton(), "Send stays live beside the refusal").toBeDisabled();
       expect(create.mock.calls[0]?.[1]).toEqual({
         body: WORDS,
         delivery: "aside",
-        target: STOPPED_ROLE,
+        target: STOPPED_TARGET,
       });
       await user.click(inPanel().getByRole("button", { name: CONTROL_LABELS.retry }));
       await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
       expect(create.mock.calls[1]?.[1]).toEqual(create.mock.calls[0]?.[1]);
+      await inPanel().findByText(REFUSAL.message);
+      expect(sendButton()).toBeDisabled();
+      await user.type(messageField(), " Now.");
+      expect(sendButton(), "a new word left Send held").toBeEnabled();
     } finally {
       create.mockRestore();
       at.done();
@@ -312,7 +522,7 @@ describe("New thread (R10, R11, R15)", () => {
   });
 
   test("refused with no words of Dispatch's: the line says the message was not sent, not a reply", async () => {
-    const at = drawWithParties();
+    const at = drawWithAgents();
     const user = userEvent.setup();
     // A failure with no answer of Dispatch's: the write store holds a lost connection's send and
     // sends it again, so the line is for any other failure, such as an answer it cannot read.
@@ -321,10 +531,10 @@ describe("New thread (R10, R11, R15)", () => {
     );
     try {
       await openNewThread(user);
-      await user.click(option(STOPPED_ROLE) as HTMLElement);
+      await user.click(option(STOPPED_TARGET) as HTMLElement);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
-      expect(await inPanel().findByRole("alert")).toHaveTextContent(
+      expect(await within(box()).findByRole("alert")).toHaveTextContent(
         ANSWER_LINES.threads_message_not_sent
       );
       expect(inPanel().queryByText(ANSWER_LINES.threads_reply_not_sent)).toBeNull();
@@ -336,7 +546,7 @@ describe("New thread (R10, R11, R15)", () => {
   });
 
   test("sent: the new thread opens at its address, drawn from Dispatch's answer with no lookup", async () => {
-    const at = drawWithParties();
+    const at = drawWithAgents();
     const user = userEvent.setup();
     const create = spyOn(api, "createMessage").mockResolvedValue(CREATED as never);
     const lookups = [
@@ -347,7 +557,7 @@ describe("New thread (R10, R11, R15)", () => {
     ];
     try {
       await openNewThread(user);
-      await user.click(option(STOPPED_ROLE) as HTMLElement);
+      await user.click(option(STOPPED_TARGET) as HTMLElement);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
       await waitFor(() =>
@@ -366,6 +576,119 @@ describe("New thread (R10, R11, R15)", () => {
     } finally {
       for (const lookup of lookups) lookup.mockRestore();
       create.mockRestore();
+      at.done();
+    }
+  });
+
+  test("with the caret out of every box, Escape leaves New thread at the list's address", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      act(() => filterBox().blur());
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(panel(), "Escape left New thread open").toBeUndefined());
+      expect(at.drawn.address()).toBe(threadsAt());
+      expect(document.querySelector("[data-thread-row]")).toBeTruthy();
+    } finally {
+      at.done();
+    }
+  });
+});
+
+describe("New thread's post on the issue (content NEW-3, NEW-17, NEW-18)", () => {
+  test("a post names no agent where none is chosen: the label reads Agent (optional), the line reads On the issue, and Send writes the words alone", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createComment").mockResolvedValue(POSTED as never);
+    try {
+      await openNewThread(user);
+      await toPost(user);
+      expect(inPanel().getByRole("button", { name: THREADS_WORDS.write_post })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      expect(chooser()).toHaveAccessibleName(THREADS_WORDS.chooser_optional);
+      expect(inPanel().getByText(THREADS_WORDS.on_issue, { exact: true })).toBeInTheDocument();
+      await user.click(postField());
+      await user.paste(WORDS);
+      await user.click(sendButton());
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      const [key, input] = create.mock.calls[0] ?? [];
+      expect(key).toBe(KEY);
+      expect(input?.body).toBe(WORDS);
+      expect(draftParties(input?.body ?? "").named, "a post with no agent named one").toBe(false);
+      // The new thread opens at the id of the comment Dispatch answered.
+      await waitFor(() =>
+        expect(document.querySelector("[data-thread-record]")).toHaveAttribute(
+          "data-thread-record",
+          POSTED.id
+        )
+      );
+    } finally {
+      create.mockRestore();
+      at.done();
+    }
+  });
+
+  test("a post names the agent chosen last, and the line under the choice names it", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createComment").mockResolvedValue(POSTED as never);
+    try {
+      await openNewThread(user);
+      await toPost(user);
+      await user.click(option(NO_ROLE_TARGET) as HTMLElement);
+      await user.click(option(ROLE_TARGET) as HTMLElement);
+      expect(panel()?.textContent).toContain(
+        `${THREADS_WORDS.on_issue_naming} ${ROLE_HOLDER.title}`
+      );
+      expect(postField().value, "the pick wrote into the reader's words").toBe("");
+      await user.click(postField());
+      await user.paste(WORDS);
+      await user.click(sendButton());
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      const body = create.mock.calls[0]?.[1].body ?? "";
+      expect(draftParties(body).targets).toEqual([ROLE_TARGET]);
+      expect(body.endsWith(`\n\n${WORDS}`), body).toBe(true);
+    } finally {
+      create.mockRestore();
+      at.done();
+    }
+  });
+
+  test("a post with an agent and no words is refused, and sends nothing", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createComment").mockResolvedValue(POSTED as never);
+    try {
+      await openNewThread(user);
+      await toPost(user);
+      await user.click(option(ROLE_TARGET) as HTMLElement);
+      await user.click(sendButton());
+      expect(await within(box()).findByText("Write something first.")).toBeInTheDocument();
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      create.mockRestore();
+      at.done();
+    }
+  });
+
+  test("each mode keeps its own words: the post's stay through a trip to the message and back", async () => {
+    const at = drawWithAgents();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      await user.type(messageField(), "To the agent.");
+      await toPost(user);
+      expect(postField().value).toBe("");
+      await user.click(postField());
+      await user.paste("On the issue.");
+      await user.click(inPanel().getByRole("button", { name: THREADS_WORDS.write_message }));
+      expect(messageField().value).toBe("To the agent.");
+      await toPost(user);
+      expect(postField().value).toBe("On the issue.");
+    } finally {
       at.done();
     }
   });

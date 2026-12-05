@@ -170,12 +170,26 @@ export const THREADS_WORDS = freeze({
    *  (R8). A record that a reply with a quote begins links to the post that reply answers, which
    *  Conversation draws. */
   open_in_conversation: "Open in Conversation",
-  /** New thread's chooser of the agent, and the placeholder of the field that filters it
-   *  (R10). */
+  /** New thread's chooser of the agent (spec R4, content NEW-13 and NEW-17): its label, which
+   *  reads "Agent (optional)" in post mode, where a post may name no agent; the name and
+   *  placeholder of its filter; and the line its list draws while the agent registry is read. */
   chooser: "Agent",
+  chooser_optional: "Agent (optional)",
   chooser_filter: "Filter agents",
-  /** New thread's box, which writes a message to the chosen agent (R10). */
+  loading_agents: "Loading agents…",
+  /** New thread's two-way choice and the name of its group (content NEW-3): a message to the
+   *  chosen agent, or a post on the issue. */
+  writes: "What New thread writes",
+  write_message: "Message to the agent",
+  write_post: "Post on the issue",
+  /** In post mode, the line under the two-way choice that says where the words go (content
+   *  NEW-3): "On the issue", or "On the issue, naming" and then the chosen agent. */
+  on_issue: "On the issue",
+  on_issue_naming: "On the issue, naming",
+  /** New thread's box: "Message" for a message to the chosen agent (R10), "Post" for a post on the
+   *  issue (content NEW-17, BOX-3). */
   message_box: "Message",
+  post_box: "Post",
   /** Opened records share the card's frame and reply words (REC, BOX, U2 to U5). */
   unread: "Unread",
   newest_reply: "Go to the newest reply",
@@ -213,6 +227,12 @@ export const THREADS_WORDS = freeze({
 export const THREADS_ANSWERS = freeze({
   no_match: {
     before: "No thread of this issue holds ",
+    after: ".",
+  },
+  /** What New thread's chooser says where its search matches the name of no agent (content
+   *  NEW-14): "No agent's name holds" and the words typed, then the full stop. */
+  no_agent: {
+    before: "No agent's name holds ",
     after: ".",
   },
 } as const);
@@ -269,6 +289,11 @@ export default {
        *  chose the agent, and each box of an opened record. */
       threads_no_delivery:
         "This agent advertises no delivery mode, so a message sent to it records a failed attempt.",
+      /** The agent registry's read that failed under New thread's chooser (content NEW-15), with
+       *  `threads_agents_retry` after it and no Retry: the shell's one poller reads the registry
+       *  again every 15 seconds by itself. */
+      threads_agents_unreadable: "Could not load the agents.",
+      threads_agents_retry: "The list tries again every 15 seconds.",
     },
     EMPTY_STATE_LINES: {
       /** All, where the issue holds no thread that All lists (R3, content ST-3). */
@@ -286,6 +311,9 @@ export default {
       threads_no_kind: "No kind matches.",
       threads_no_state: "No state matches.",
       threads_no_person: "No person or agent matches.",
+      /** New thread's chooser, where the agent registry lists no agent and the issue records no
+       *  role (content NEW-13 to NEW-15): the words the Inbox's recipient list says there. */
+      threads_no_agents: "No agent is connected.",
     },
     FILTER_SIGNAL_WORDS: {
       /** After the number of the rows of Waiting on me, on the Threads control (R1). */

@@ -259,7 +259,7 @@ test(`${HOST} · the thread New thread sent, then a page holds it · typed`, asy
   const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   try {
     await user.click(await screen.findByRole("button", { name: THREADS_WORDS.new_thread }));
-    await user.click(await screen.findByRole("option", { name: /^planner\b/ }));
+    await user.click(await screen.findByRole("option", { name: /^Planner\b/ }));
     await write(
       user,
       screen.getByRole("textbox", { name: THREADS_WORDS.message_box }),

@@ -5106,8 +5106,18 @@ const CARD_REPLY = {
   sending: "Replying…",
 } as const;
 
-/** A reply box of a comment thread, in the card's reply look where `card` holds. */
-function CardReplyBox({ card = true }: { card?: boolean }): ReactNode {
+/** A reply box of a comment thread, in the card's reply look where `card` holds, with the host's
+ *  name of its field where `field` gives one. Not `inline`, it is a box on the issue that answers
+ *  no post. */
+function CardReplyBox({
+  card = true,
+  field,
+  inline = true,
+}: {
+  card?: boolean;
+  field?: string;
+  inline?: boolean;
+}): ReactNode {
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -5119,15 +5129,21 @@ function CardReplyBox({ card = true }: { card?: boolean }): ReactNode {
       <QueryClientProvider client={queryClient}>
         <MentionComposer
           box="inbox-thread-reply"
-          cardReply={card ? CARD_REPLY : undefined}
-          inline
+          cardReply={
+            card ? (field === undefined ? CARD_REPLY : { ...CARD_REPLY, field }) : undefined
+          }
+          inline={inline}
           kind="comment"
           mutationKey={["thread-reply", "comment-9"]}
           onClose={() => {}}
           onSent={() => {}}
           owner={{ issueKey: "CORE-1", kind: "issue" }}
-          replyTo={{ actor: plannerAuthor, excerpt: "", id: "comment-9", parentKind: "comment" }}
-          standing
+          replyTo={
+            inline
+              ? { actor: plannerAuthor, excerpt: "", id: "comment-9", parentKind: "comment" }
+              : null
+          }
+          standing={inline}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -5258,5 +5274,33 @@ test("with no card reply look a refusal leaves Send live, in the composer's own 
   } finally {
     view.unmount();
     createComment.mockRestore();
+  }
+});
+
+test("in the card's reply look a host's name for the field names it and stands above it as its visible label", () => {
+  const view = render(<CardReplyBox field="Post" inline={false} />);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Post" });
+    expect(screen.getByText("Post", { selector: "label" })).toContainElement(field);
+    expect(screen.queryByRole("textbox", { name: "Comment" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("in the card's reply look a host that names no field keeps the composer's own name: Reply unseen in a reply box, Comment drawn on a box that answers no post", () => {
+  const reply = render(<CardReplyBox />);
+  try {
+    expect(screen.getByRole("textbox", { name: "Reply" })).toBeInTheDocument();
+    expect(screen.queryByText("Reply", { selector: "label" })).not.toBeInTheDocument();
+  } finally {
+    reply.unmount();
+  }
+  const root = render(<CardReplyBox inline={false} />);
+  try {
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    expect(screen.getByText("Comment", { selector: "label" })).toContainElement(field);
+  } finally {
+    root.unmount();
   }
 });

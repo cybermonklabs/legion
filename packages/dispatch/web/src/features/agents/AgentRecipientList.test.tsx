@@ -1,13 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
+import type { IssueCollaboratorAgent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
 import { pickNamed } from "../../__tests__/list-picks";
-import { plannerAgent } from "../../__tests__/search-fixture";
+import { issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import { AgentRecipientList } from "./AgentRecipientList";
+import type { Agent } from "../../api/types";
+import { agentsQuery } from "../refs/agent-registry";
+import { type AgentChoiceWords, AgentRecipientList, type ChosenAgent } from "./AgentRecipientList";
 
 test("opening reads the registry again and keeps an unlisted pick under its last title", async () => {
   const planner = plannerAgent();
@@ -48,5 +51,210 @@ test("opening reads the registry again and keeps an unlisted pick under its last
   } finally {
     view.unmount();
     listAgents.mockRestore();
+  }
+});
+
+// --- The single choice New thread turns on (dispatch://INFRA-6935, spec R4) -----------------------
+
+const WORDS: AgentChoiceWords = {
+  failed: "Could not load the agents. The list tries again every 15 seconds.",
+  label: "Agent",
+  loading: "Loading agents…",
+  none: "No agent is connected.",
+  noMatch: (words) => `No agent's name holds ${words}.`,
+  search: "Filter agents",
+  states: { "not-running": "Not running", running: "Running", unresponsive: "Unresponsive" },
+};
+
+/** The issue's route holder, its claim holder (who holds a role), a session that wrote in it, and
+ *  three agents of other issues, listed newest first, which is no order of their names. */
+const ROUTE = plannerAgent({ last_seen: 1_000, roles: [], session_id: "route", title: "Route" });
+const CLAIM = plannerAgent({
+  last_seen: 6_000,
+  roles: ["legion-acme-acme-1-architect"],
+  session_id: "claim",
+  title: "Claim",
+});
+const AUTHOR = plannerAgent({ last_seen: 2_000, roles: [], session_id: "author", title: "Zed" });
+const ALPHA = plannerAgent({
+  last_seen: 3_000,
+  roles: ["role-a"],
+  session_id: "a",
+  title: "Alpha",
+});
+const BRAVO = plannerAgent({ last_seen: 5_000, roles: [], session_id: "b", title: "Bravo" });
+const CHARLIE = plannerAgent({ last_seen: 4_000, roles: [], session_id: "c", title: "charlie" });
+const REGISTRY: readonly Agent[] = [CLAIM, BRAVO, CHARLIE, ALPHA, AUTHOR, ROUTE];
+
+/** The issue's agents as its collaborators record them: the session that wrote in it, and its
+ *  reviewer role, which no live session holds. */
+const COLLABORATORS: readonly IssueCollaboratorAgent[] = [
+  {
+    kind: "session",
+    last_at: "2026-11-26T11:30:00Z",
+    legion: null,
+    reasons: ["posted"],
+    session_id: AUTHOR.session_id,
+    title: AUTHOR.title,
+  },
+  {
+    kind: "session",
+    last_at: null,
+    legion: {
+      replaced_at: null,
+      replaced_by: null,
+      role: "reviewer",
+      role_token: "legion-acme-acme-1-reviewer",
+      started_at: "2026-11-26T11:00:00Z",
+    },
+    reasons: ["claimed"],
+    session_id: "old-reviewer",
+    title: "Old reviewer",
+  },
+];
+
+/** The order spec R4 asks: the issue's own agents, then every other agent by name, each once. */
+const ORDER = [
+  "session:route",
+  "role:legion-acme-acme-1-architect",
+  "session:author",
+  "role:legion-acme-acme-1-reviewer",
+  "role:role-a",
+  "session:b",
+  "session:c",
+];
+
+/** The single choice over `REGISTRY` on ACME-1, with a box after it, as New thread draws it. */
+function drawChoice(registry: readonly Agent[] = REGISTRY) {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([...registry]);
+  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
+    issueCollaborators({ agents: [...COLLABORATORS], issue_key: "ACME-1" })
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const picks: ChosenAgent[] = [];
+
+  function Host() {
+    const [chosen, setChosen] = useState<ChosenAgent>();
+    return (
+      <>
+        <AgentRecipientList
+          choice={{
+            chosen,
+            focusOnMount: true,
+            issue: {
+              claim: {
+                actor: { id: CLAIM.session_id, kind: "session" },
+                at: "2026-11-26T10:00:00Z",
+              },
+              key: "ACME-1",
+              route_holder: ROUTE.session_id,
+            },
+            onChoose: (next) => {
+              picks.push(next);
+              setChosen(next);
+            },
+            words: WORDS,
+          }}
+        />
+        <textarea aria-label="Message" />
+      </>
+    );
+  }
+
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <Host />
+    </QueryClientProvider>
+  );
+  return {
+    listAgents,
+    picks,
+    queryClient,
+    done(): void {
+      view.unmount();
+      listAgents.mockRestore();
+      collaborators.mockRestore();
+    },
+  };
+}
+
+const filter = () => screen.getByRole<HTMLInputElement>("combobox", { name: WORDS.search });
+const options = () =>
+  within(screen.getByRole("listbox", { name: WORDS.label })).queryAllByRole("option");
+const targets = () => options().map((one) => one.getAttribute("data-agent-choice"));
+const selected = () =>
+  options()
+    .filter((one) => one.getAttribute("aria-selected") === "true")
+    .map((one) => one.getAttribute("data-agent-choice"));
+
+test("the single choice's filter is the shared search box, holding the caret, over a listbox of one option per agent: the issue's own agents first, then every other agent by name", async () => {
+  const drawn = drawChoice();
+  try {
+    await waitFor(() => expect(targets()).toEqual(ORDER));
+    expect(filter()).toHaveAttribute("data-control", "search-box");
+    expect(filter()).toHaveAttribute("type", "search");
+    expect(filter()).toHaveFocus();
+    // A role's holder is one option, by its role: the `@` picker's session option of it is not a
+    // second one.
+    expect(targets()).not.toContain("session:claim");
+    expect(options().every((one) => one.getAttribute("aria-selected") === "false")).toBe(true);
+    expect(options()[3]).toHaveAccessibleName("Old reviewer, Not running");
+    expect(options()[0]).toHaveAccessibleName("Route, Running");
+  } finally {
+    drawn.done();
+  }
+});
+
+test("the registry read again with new last_seen times moves no row, and keeps the marked row marked", async () => {
+  const drawn = drawChoice();
+  const user = userEvent.setup();
+  try {
+    await waitFor(() => expect(targets()).toEqual(ORDER));
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    const marked = filter().getAttribute("aria-activedescendant");
+    expect(marked).not.toBeNull();
+    drawn.listAgents.mockResolvedValue(
+      REGISTRY.map((agent, index) => ({ ...agent, last_seen: 100_000 - index * 7_000 }))
+    );
+    await act(async () => {
+      await drawn.queryClient.refetchQueries({ queryKey: agentsQuery().queryKey });
+    });
+    expect(drawn.listAgents).toHaveBeenCalledTimes(2);
+    expect(targets()).toEqual(ORDER);
+    expect(filter().getAttribute("aria-activedescendant")).toBe(marked);
+  } finally {
+    drawn.done();
+  }
+});
+
+test("from the filter ArrowDown walks the rows and Enter chooses; a press on a row chooses it; the chosen row alone is selected and carries its mark", async () => {
+  const drawn = drawChoice();
+  const user = userEvent.setup();
+  try {
+    await waitFor(() => expect(targets()).toEqual(ORDER));
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    expect(drawn.picks).toEqual([{ name: "Zed", target: "session:author" }]);
+    expect(selected()).toEqual(["session:author"]);
+    expect(options()[2]?.textContent).toContain("✓");
+    await user.click(options()[5] as HTMLElement);
+    expect(drawn.picks.at(-1)).toEqual({ name: "Bravo", target: "session:b" });
+    expect(selected()).toEqual(["session:b"]);
+    expect(options()[2]?.textContent).not.toContain("✓");
+    expect(filter(), "a press took the caret out of the filter").toHaveFocus();
+  } finally {
+    drawn.done();
+  }
+});
+
+test("one Tab from the filter reaches what follows the single choice", async () => {
+  const drawn = drawChoice();
+  const user = userEvent.setup();
+  try {
+    await waitFor(() => expect(targets()).toEqual(ORDER));
+    expect(filter()).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
+  } finally {
+    drawn.done();
   }
 });

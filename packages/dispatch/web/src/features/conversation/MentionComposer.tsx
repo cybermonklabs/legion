@@ -734,6 +734,11 @@ export interface CardReplyLook {
   /** Why the send refuses an empty draft, said once the reader presses it: "Write something
    *  first." */
   readonly empty: string;
+  /** The field's name, drawn above it as its visible label, where the box answers no post above
+   *  it: "Post" in Threads' New thread (dispatch://INFRA-6935, content NEW-17 and BOX-3). None by
+   *  default: the field keeps the composer's own name ("Reply" in a reply box, else "Comment"),
+   *  and a reply box keeps that name unseen. */
+  readonly field?: string;
   /** The key that sends, in the field's corner from 768 px and under it below, while the field
    *  is empty: "Ctrl/⌘+Enter sends". */
   readonly keySends: string;
@@ -1693,7 +1698,8 @@ export function MentionComposer({
   };
   discardNow.current = discard;
   const ownLabel =
-    edit !== undefined
+    cardReply?.field ??
+    (edit !== undefined
       ? "Edit comment"
       : inline
         ? "Reply"
@@ -1701,7 +1707,7 @@ export function MentionComposer({
           ? "Question"
           : kind === "suggestion"
             ? "Reason"
-            : "Comment";
+            : "Comment");
   // The issue page's line writes a comment, a question or an edit, each named in its host's words
   // where it gives them (`OutlineLook.names`).
   const hostField = outline?.names?.field;
@@ -2193,7 +2199,7 @@ export function MentionComposer({
       issueKey={pickerIssue}
       label={bodyLabel}
       labelClassName={tones.label}
-      labelHidden={compact}
+      labelHidden={compact && cardReply?.field === undefined}
       onChange={onBodyChange}
       onDrop={homes.drop}
       onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
