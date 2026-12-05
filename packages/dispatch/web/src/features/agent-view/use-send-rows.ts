@@ -240,7 +240,7 @@ function reconcile(
       if (current.kind === "held" || matchesBody) return { matchesBody, slot: current };
     }
     const acknowledged = awaitingRead.find(
-      (candidate) => candidate !== current && matchTurnBody(turn, candidate.body) !== undefined
+      (candidate) => matchTurnBody(turn, candidate.body) !== undefined
     );
     return acknowledged === undefined ? undefined : { matchesBody: true, slot: acknowledged };
   }

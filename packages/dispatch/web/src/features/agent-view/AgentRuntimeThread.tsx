@@ -284,10 +284,9 @@ function mergeTranscript(
   }
 
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
-    const sourceMarks =
-      source.author.kind === "user" && withdrawnFromSession(source.deliveries, sessionId)
-        ? { ...marks, withdrawnBody: source.body }
-        : marks;
+    const sourceMarks = withdrawnFromSession(source.deliveries, sessionId)
+      ? { ...marks, withdrawnBody: source.body }
+      : marks;
     const slot = byMessage.get(source.id);
     if (slot === undefined) {
       timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });

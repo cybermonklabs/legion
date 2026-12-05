@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 
 import stop from "../fixtures/agent-stream-stop.json";
 import {
@@ -8,6 +8,7 @@ import {
   isTypableCommandName,
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
+  shellCommandFrom,
   shellCommandReportOutput,
 } from "./agent-stream";
 
@@ -23,6 +24,27 @@ test("a command name is one token a person can type", () => {
   expect(isTypableCommandName("nul\u0000name")).toBe(false);
   expect(isTypableCommandName("del\u007f")).toBe(false);
   expect(isTypableCommandName("c1\u0085")).toBe(false);
+});
+
+describe("the command a person's message says to run", () => {
+  test("is the rest of a line whose first character is the mark, trimmed as the CLI trims it", () => {
+    expect(shellCommandFrom("!printf hi")).toBe("printf hi");
+    expect(shellCommandFrom("!!printf hi")).toBe("!printf hi");
+    expect(shellCommandFrom("!   printf hi  ")).toBe("printf hi");
+    expect(shellCommandFrom("!cd /tmp\nls")).toBe("cd /tmp\nls");
+  });
+
+  test("is nothing for a message that is no command, a bare mark included", () => {
+    expect(shellCommandFrom("printf hi")).toBeUndefined();
+    expect(shellCommandFrom(" !printf hi")).toBeUndefined();
+    expect(shellCommandFrom("Where is the dashboard?")).toBeUndefined();
+    expect(shellCommandFrom("")).toBeUndefined();
+    // A mark with nothing after it leaves no command at all, so it is the person's prompt and
+    // starts no empty shell.
+    expect(shellCommandFrom("!")).toBeUndefined();
+    expect(shellCommandFrom("!   ")).toBeUndefined();
+    expect(shellCommandFrom("!\n")).toBeUndefined();
+  });
 });
 
 // The one rule the session writes a `!command`'s report by and the Agents page reads it back by:

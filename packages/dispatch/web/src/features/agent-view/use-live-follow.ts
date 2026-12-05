@@ -46,7 +46,12 @@ export interface LiveFollowControl {
 
 /**
  * The live end is the first content child's bounding-box height minus the viewport's
- * bounding-box height. This keeps fractional CSS pixels and excludes the reserved scroll range.
+ * bounding-box height. This preserves fractional pixels. For the difference to match the
+ * transcript's `scrollTop` range, the viewport must have no vertical padding, border or
+ * horizontal scrollbar.
+ * Neither the viewport nor its ancestors may have a scale transform.
+ * The reserve is outside the transcript, so the live end excludes it.
+ *
  * Fitting content is at its live end. Otherwise, the reader is at the live end if they are
  * no more than one CSS pixel short of it.
  */

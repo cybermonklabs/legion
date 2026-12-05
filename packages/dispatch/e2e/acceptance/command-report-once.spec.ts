@@ -4,7 +4,7 @@
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import type { AgentConversationRead, AgentStreamFrame, AgentStreamReplay } from "@legion/contracts";
-import { type Browser, expect, type Page, test } from "@playwright/test";
+import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 
 import type { LiveServerFrame } from "../../web/src/api/types";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
@@ -338,8 +338,18 @@ function installReportProbe({
   };
 }
 
-async function coldLoad(browser: Browser, fixture: ShellFixture, load: number): Promise<void> {
-  const release = load <= replayLoads;
+type ReplayPhase = "before" | "after";
+
+async function withHeldReportReplay(
+  browser: Browser,
+  fixture: ShellFixture,
+  { applyReplay, markerMessage }: { applyReplay: boolean; markerMessage: string },
+  check: (load: {
+    page: Page;
+    thread: Locator;
+    release: (measure?: (phase: ReplayPhase) => Promise<void>) => Promise<ReportVerdict>;
+  }) => Promise<void>
+): Promise<void> {
   const context = await browser.newContext(contextOptions);
   try {
     const page = await context.newPage();
@@ -347,74 +357,94 @@ async function coldLoad(browser: Browser, fixture: ShellFixture, load: number): 
     await page.addInitScript(installReportProbe, fixture);
     await page.goto(liveURL);
     const thread = page.getByTestId("agent-thread");
-    const output = page.locator("pre code").filter({ hasText: fixture.output });
-    const reportRow = thread.locator("[data-message-id]").filter({ has: output }).first();
-    const ordinaryReply = thread
-      .getByTestId("agent-dispatch-reply")
-      .and(page.locator(`[data-message-id="dispatch:${fixture.ordinaryReplyId}"]`))
-      .getByText(replyLabel, { exact: true });
+    await check({
+      page,
+      thread,
+      async release(measure) {
+        await expect.poll(replay.marker, { message: markerMessage, timeout }).toBeTruthy();
+        const markerId = replay.marker();
+        if (markerId === undefined) throw new Error("No assistant marker in the held replay");
+        const marker = thread
+          .getByTestId("agent-message-assistant")
+          .and(page.locator(`[data-message-id=${JSON.stringify(markerId)}]`));
+        await expect(marker).toHaveCount(0);
+        const probe = await page.evaluateHandle((): ReportProbe => {
+          const watch = (window as ProbeWindow).commandReportProbe;
+          if (watch === undefined) throw new Error("No report observer before paint");
+          return watch;
+        });
+        await nextFrames(page);
+        await probe.evaluate((watch) => watch.captureBefore());
+        if (measure !== undefined) await measure("before");
 
-    // Capture the first painted report wherever it appears. The verdict checks which row
-    // contains it and whether replay draws it again.
-    await expect(reportRow.locator(output).first()).toBeVisible({ timeout });
-    await expect(reportRow.getByText(fixture.exit, { exact: true }).first()).toBeVisible({
-      timeout,
+        if (applyReplay) {
+          replay.releaseReplay();
+          await expect(marker).toBeVisible({ timeout });
+        }
+        await nextFrames(page);
+        if (measure !== undefined) await measure("after");
+        const verdict = await probe.evaluate((watch) => watch.verdict());
+        if (!applyReplay) await expect(marker).toHaveCount(0);
+        return verdict;
+      },
     });
-    await expect(ordinaryReply).toBeVisible({ timeout });
-    await expect
-      .poll(replay.marker, {
-        message:
-          "the held replay contains this shell report and an independent streamed assistant turn",
-        timeout,
-      })
-      .toBeTruthy();
-    const markerId = replay.marker();
-    if (markerId === undefined) throw new Error("No assistant marker in the held replay");
-    const marker = thread
-      .getByTestId("agent-message-assistant")
-      .and(page.locator(`[data-message-id=${JSON.stringify(markerId)}]`));
-    await expect(marker).toHaveCount(0);
-    const probe = await page.evaluateHandle((): ReportProbe => {
-      const watch = (window as ProbeWindow).commandReportProbe;
-      if (watch === undefined) throw new Error("No report observer before paint");
-      return watch;
-    });
-    await nextFrames(page);
-    await probe.evaluate((watch) => watch.captureBefore());
-
-    if (release) {
-      replay.releaseReplay();
-      await expect(marker).toBeVisible({ timeout });
-    }
-    await nextFrames(page);
-    const verdict = await probe.evaluate((watch) => watch.verdict());
-    if (!release) await expect(marker).toHaveCount(0);
-
-    const ownRow = [`agent-message-user/dispatch:${fixture.commandId}`];
-    const inOwnRow: ReportRows = {
-      commandRows: ownRow,
-      exitRows: ownRow,
-      fenceRows: ownRow,
-      lineRows: ownRow,
-      outputRows: ownRow,
-    };
-    expect(
-      verdict,
-      `cold load ${load}: ${release ? "report replay applied" : "report replay withheld"}`
-    ).toEqual({
-      added: { exit: 1, fence: 1, line: 1, output: 1 },
-      after: inOwnRow,
-      before: inOwnRow,
-      removed: { exit: 0, fence: 0, line: 0, output: 0 },
-      replyRows: [],
-      sameCommandRow: true,
-      sameReportElements: true,
-    });
-    await expect(ordinaryReply).toBeVisible();
-    if (release) replay.releaseRest();
+    // Keep later frames held until the case asserts its measurements.
+    if (applyReplay) replay.releaseRest();
   } finally {
     await context.close();
   }
+}
+
+async function coldLoad(browser: Browser, fixture: ShellFixture, load: number): Promise<void> {
+  const applyReplay = load <= replayLoads;
+  await withHeldReportReplay(
+    browser,
+    fixture,
+    {
+      applyReplay,
+      markerMessage:
+        "the held replay contains this shell report and an independent streamed assistant turn",
+    },
+    async ({ page, thread, release }) => {
+      const output = page.locator("pre code").filter({ hasText: fixture.output });
+      const reportRow = thread.locator("[data-message-id]").filter({ has: output }).first();
+      const ordinaryReply = thread
+        .getByTestId("agent-dispatch-reply")
+        .and(page.locator(`[data-message-id="dispatch:${fixture.ordinaryReplyId}"]`))
+        .getByText(replyLabel, { exact: true });
+
+      // Capture the first painted report wherever it appears. The verdict checks which row
+      // contains it and whether replay draws it again.
+      await expect(reportRow.locator(output).first()).toBeVisible({ timeout });
+      await expect(reportRow.getByText(fixture.exit, { exact: true }).first()).toBeVisible({
+        timeout,
+      });
+      await expect(ordinaryReply).toBeVisible({ timeout });
+      const verdict = await release();
+
+      const ownRow = [`agent-message-user/dispatch:${fixture.commandId}`];
+      const inOwnRow: ReportRows = {
+        commandRows: ownRow,
+        exitRows: ownRow,
+        fenceRows: ownRow,
+        lineRows: ownRow,
+        outputRows: ownRow,
+      };
+      expect(
+        verdict,
+        `cold load ${load}: ${applyReplay ? "report replay applied" : "report replay withheld"}`
+      ).toEqual({
+        added: { exit: 1, fence: 1, line: 1, output: 1 },
+        after: inOwnRow,
+        before: inOwnRow,
+        removed: { exit: 0, fence: 0, line: 0, output: 0 },
+        replyRows: [],
+        sameCommandRow: true,
+        sameReportElements: true,
+      });
+      await expect(ordinaryReply).toBeVisible();
+    }
+  );
 }
 
 test("c-command-report-once: one painted command report across a cold replay", async ({
@@ -510,79 +540,55 @@ async function seedWithInterveningSend(browser: Browser) {
 test("replay leaves a stored shell report below an intervening Send", async ({ browser }) => {
   test.setTimeout(120_000);
   const { fixture, interveningId, times } = await seedWithInterveningSend(browser);
-  const context = await browser.newContext(contextOptions);
-  try {
-    const page = await context.newPage();
-    const replay = await holdReplay(page, fixture);
-    await page.addInitScript(installReportProbe, fixture);
-    await page.goto(liveURL);
+  await withHeldReportReplay(
+    browser,
+    fixture,
+    { applyReplay: true, markerMessage: "the real report replay is held" },
+    async ({ page, thread, release }) => {
+      const commandKey = `dispatch:${fixture.commandId}`;
+      const interveningKey = `dispatch:${interveningId}`;
+      const own = thread.getByTestId("agent-message-user");
+      const commandRow = own.and(page.locator(`[data-message-id=${JSON.stringify(commandKey)}]`));
+      const interveningRow = own.and(
+        page.locator(`[data-message-id=${JSON.stringify(interveningKey)}]`)
+      );
+      await expect(commandRow.locator("pre code").filter({ hasText: fixture.output })).toBeVisible({
+        timeout,
+      });
+      await expect(commandRow.getByText(fixture.exit, { exact: true })).toBeVisible({ timeout });
+      await expect(interveningRow.getByText("/model", { exact: true })).toBeVisible({ timeout });
 
-    const thread = page.getByTestId("agent-thread");
-    const commandKey = `dispatch:${fixture.commandId}`;
-    const interveningKey = `dispatch:${interveningId}`;
-    const own = thread.getByTestId("agent-message-user");
-    const commandRow = own.and(page.locator(`[data-message-id=${JSON.stringify(commandKey)}]`));
-    const interveningRow = own.and(
-      page.locator(`[data-message-id=${JSON.stringify(interveningKey)}]`)
-    );
-    await expect(commandRow.locator("pre code").filter({ hasText: fixture.output })).toBeVisible({
-      timeout,
-    });
-    await expect(commandRow.getByText(fixture.exit, { exact: true })).toBeVisible({ timeout });
-    await expect(interveningRow.getByText("/model", { exact: true })).toBeVisible({ timeout });
-    await expect
-      .poll(replay.marker, { message: "the real report replay is held", timeout })
-      .toBeTruthy();
-    const markerId = replay.marker();
-    if (markerId === undefined) throw new Error("No assistant marker in the held replay");
-    const marker = thread
-      .getByTestId("agent-message-assistant")
-      .and(page.locator(`[data-message-id=${JSON.stringify(markerId)}]`));
-    await expect(marker).toHaveCount(0);
+      const measuredRows = thread.locator(
+        `[data-message-id=${JSON.stringify(interveningKey)}], [data-message-id=${JSON.stringify(commandKey)}]`
+      );
+      const order: Partial<Record<ReplayPhase, (string | null)[]>> = {};
+      const verdict = await release(async (phase) => {
+        order[phase] = await measuredRows.evaluateAll((rows) =>
+          rows.map((row) => row.getAttribute("data-message-id"))
+        );
+      });
+      const { before, after } = order;
 
-    const measuredRows = thread.locator(
-      `[data-message-id=${JSON.stringify(interveningKey)}], [data-message-id=${JSON.stringify(commandKey)}]`
-    );
-    const probe = await page.evaluateHandle((): ReportProbe => {
-      const watch = (window as ProbeWindow).commandReportProbe;
-      if (watch === undefined) throw new Error("No report observer before paint");
-      return watch;
-    });
-    await nextFrames(page);
-    await probe.evaluate((watch) => watch.captureBefore());
-    const before = await measuredRows.evaluateAll((rows) =>
-      rows.map((row) => row.getAttribute("data-message-id"))
-    );
-    replay.releaseReplay();
-    await expect(marker).toBeVisible({ timeout });
-    await nextFrames(page);
-    const after = await measuredRows.evaluateAll((rows) =>
-      rows.map((row) => row.getAttribute("data-message-id"))
-    );
-    const verdict = await probe.evaluate((watch) => watch.verdict());
-
-    expect({ before, after }).toEqual({
-      after: [interveningKey, commandKey],
-      before: [interveningKey, commandKey],
-    });
-    expect(verdict).toMatchObject({
-      added: { exit: 1, fence: 1, line: 1, output: 1 },
-      removed: { exit: 0, fence: 0, line: 0, output: 0 },
-      replyRows: [],
-      sameCommandRow: true,
-      sameReportElements: true,
-    });
-    console.log(
-      JSON.stringify({
-        check: "c-command-report-placement",
-        times,
-        before,
-        after,
-        sameCommandRow: verdict.sameCommandRow,
-      })
-    );
-    replay.releaseRest();
-  } finally {
-    await context.close();
-  }
+      expect({ before, after }).toEqual({
+        after: [interveningKey, commandKey],
+        before: [interveningKey, commandKey],
+      });
+      expect(verdict).toMatchObject({
+        added: { exit: 1, fence: 1, line: 1, output: 1 },
+        removed: { exit: 0, fence: 0, line: 0, output: 0 },
+        replyRows: [],
+        sameCommandRow: true,
+        sameReportElements: true,
+      });
+      console.log(
+        JSON.stringify({
+          check: "c-command-report-placement",
+          times,
+          before,
+          after,
+          sameCommandRow: verdict.sameCommandRow,
+        })
+      );
+    }
+  );
 });

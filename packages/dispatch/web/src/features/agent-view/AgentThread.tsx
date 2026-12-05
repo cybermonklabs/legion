@@ -868,8 +868,12 @@ export function AgentThread({
             scrollToBottomOnRunStart={false}
             scrollToBottomOnThreadSwitch={false}
           >
-            {/* Contain the turns' margins so the first child's height measures the whole
-                transcript. The viewport pseudo-element is not part of this wrapper. */}
+            {/* The flow root contains the turns' margins. The viewport's reserve is not part
+                of the transcript, so it stays outside this wrapper.
+                `atLiveEnd` needs the fractional box difference to match the transcript's
+                `scrollTop` range. Do not add vertical padding, a border or a horizontal
+                scrollbar to the viewport. Do not apply a scale transform to the viewport
+                or its ancestors. */}
             <div className="flow-root">
               <ThreadPrimitive.Empty>
                 {/* Why there is nothing here is the page's to say: a session that cannot stream

@@ -131,27 +131,6 @@ function wroteIn(directory: string, name: string): () => boolean {
  *  its directory with a `pong`: a row reads that answer as the command still running then. */
 const ANSWERS_PINGS = "while :; do if [ -f ping ]; then rm -f ping; : > pong; fi; sleep 0.01; done";
 
-describe("the command a person's message says to run", () => {
-  test("is the rest of a line whose first character is the mark, trimmed as the CLI trims it", () => {
-    expect(shellCommandFrom("!printf hi")).toBe("printf hi");
-    expect(shellCommandFrom("!!printf hi")).toBe("!printf hi");
-    expect(shellCommandFrom("!   printf hi  ")).toBe("printf hi");
-    expect(shellCommandFrom("!cd /tmp\nls")).toBe("cd /tmp\nls");
-  });
-
-  test("is nothing for a message that is no command, a bare mark included", () => {
-    expect(shellCommandFrom("printf hi")).toBeUndefined();
-    expect(shellCommandFrom(" !printf hi")).toBeUndefined();
-    expect(shellCommandFrom("Where is the dashboard?")).toBeUndefined();
-    expect(shellCommandFrom("")).toBeUndefined();
-    // A mark with nothing after it leaves no command at all, so it is the person's prompt and
-    // starts no empty shell.
-    expect(shellCommandFrom("!")).toBeUndefined();
-    expect(shellCommandFrom("!   ")).toBeUndefined();
-    expect(shellCommandFrom("!\n")).toBeUndefined();
-  });
-});
-
 describe("running a person's command", () => {
   // The host builds its shell configuration once and keeps it until it refreshes it
   // (`procmgr.refreshShellConfigCache()`: the host after a session event, `extensions/envoy.ts`

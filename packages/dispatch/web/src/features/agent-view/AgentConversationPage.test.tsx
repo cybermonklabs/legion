@@ -648,9 +648,21 @@ describe("Stop", () => {
   });
 
   test("11: a new viewer sees Not run and Send again without pressing Stop", async () => {
-    openStopView({ messages: [withdrawnRead("m1", "Queued for the session")] });
-    expect(await screen.findByText("Not run")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+    const fromOtherSession = withdrawnRead("m2", "Queued from another session");
+    openStopView({
+      messages: [
+        withdrawnRead("m1", "Queued for the session"),
+        {
+          ...fromOtherSession,
+          message: { ...fromOtherSession.message, author: { id: OTHER, kind: "session" } },
+        },
+      ],
+    });
+    for (const testId of ["agent-message-user", "agent-message-other"]) {
+      const turn = within(await screen.findByTestId(testId));
+      expect(turn.getByText("Not run")).toBeInTheDocument();
+      expect(turn.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+    }
     expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
   });
 
