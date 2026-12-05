@@ -484,7 +484,7 @@ describe("the session's turn state", () => {
     expect(published).toEqual([
       { ...idle, kind: "turn", seq: SEQ_START + 2, v: AGENT_STREAM_PROTOCOL },
     ]);
-    expect(publisher.replay("s1").frames).toEqual(published);
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(published);
 
     const changed = { ...idle, reason: "This session cannot stop turns." };
     publisher.setTurn(SUBJECT, changed);
@@ -495,7 +495,7 @@ describe("the session's turn state", () => {
       seq: SEQ_START + 3,
       v: AGENT_STREAM_PROTOCOL,
     });
-    expect(publisher.replay("s1").frames).toEqual(published.slice(1));
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(published.slice(1));
   });
 
   test("a turn state equal to the slot publishes nothing", () => {
@@ -504,7 +504,7 @@ describe("the session's turn state", () => {
     publisher.setTurn(SUBJECT, running);
     publisher.setTurn(SUBJECT, { turnId: running.turnId, stoppable: true, running: true });
     expect(published).toHaveLength(1);
-    expect(publisher.replay("s1").frames).toEqual(published);
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(published);
 
     publisher.setTurn(SUBJECT, { ...running, turnId: "turn-2" });
     expect(published).toHaveLength(2);
@@ -587,7 +587,7 @@ describe("the session's turn state", () => {
 
     publisher.setTurn(SUBJECT, running);
     expect(published.map((frame) => frame.seq)).toEqual([SEQ_START + 1, SEQ_START + 2]);
-    expect(publisher.replay("s2").frames).toEqual(published.slice(1));
+    expect<readonly LiveFrame[]>(publisher.replay("s2").frames).toEqual(published.slice(1));
   });
 });
 
