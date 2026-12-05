@@ -7,8 +7,14 @@
 -- this one, so every store runs it first. Those rows are type nodes, and nothing but a migration
 -- writes a type node: no route and no command writes one (cmd/dispatch's
 -- requireNoRouteOrCommandWritesAType), and no migration between 20261201081635 and this one writes
--- a supertag or attribute node. So the nine nodes hold what 20261201081635 left, and the updates
--- rewrite only the values they move. The insert appends tuples under no unique key, so it meets no
--- existing row. It reads no row of another table. The number of existing rows this migration would
--- refuse or rewrite is therefore 0.
+-- a supertag or attribute node. Every database on legion-envoy-v35.119.0 has also applied the
+-- migrations that sort above this one, 20261202010918_pull_request_link_reads,
+-- 20261202010919_merge_window_publication_intents,
+-- 20261202010920_pull_request_window_facts_closed_head, 20261202061244_pull_request_closes,
+-- 20261203101732_priority_members, 20261203101733_priority_members_tuples and
+-- 20261203101734_priority_members_fill, before it runs this one, and none of them writes
+-- graph_nodes. So the nine nodes hold what 20261201081635 left, and the updates rewrite only the
+-- values they move. The insert appends tuples under no unique key, so it meets no existing row. It
+-- reads no row of another table. The number of existing rows this migration would refuse or
+-- rewrite is therefore 0.
 select 0;

@@ -738,33 +738,49 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 	if err != nil {
 		t.Fatalf("read an ask: %v", err)
 	}
-	for _, write := range []struct {
+	// created holds the elements this build creates, and staged the ones it reads and stages for a
+	// later build to create.
+	created := []struct{ what, markdown string }{
+		{"a decision carrying its attributes", question + "\n:::decision{#d1 uncertainty=\"low\" uncertainty_reason=\"Friday is the only free day.\" shaped=\"dispatch://CORE-1/spec#b-r1\" from_ask=\"" + ask + "\" replaced=\"false\"}\nWe chose Friday.\n:::\n"},
+		{"a reading at the end of an ask", "::::ask{#a1}\nWhich day?\n\n- Friday\n- Monday\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n"},
+		{"an ask's shaped", ":::ask{#a1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich day?\n\n- Friday\n- Monday\n:::\n"},
+	}
+	staged := []struct {
 		what     string
 		element  Element
 		markdown string
 	}{
-		{"a decision carrying its attributes", Element{Kind: TypedBlockElement, Name: "decision"}, question + "\n:::decision{#d1 uncertainty=\"low\" uncertainty_reason=\"Friday is the only free day.\" shaped=\"dispatch://CORE-1/spec#b-r1\" from_ask=\"" + ask + "\" replaced=\"false\"}\nWe chose Friday.\n:::\n"},
-		{"a reading at the end of an ask", Element{Kind: TypedBlockElement, Name: "reading"}, "::::ask{#a1}\nWhich day?\n\n- Friday\n- Monday\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n"},
-		{"an ask's shaped", Element{Kind: AttributeElement, Block: "ask", Name: "shaped"}, ":::ask{#a1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich day?\n\n- Friday\n- Monday\n:::\n"},
 		{"a plan_role", Element{Kind: TypedBlockElement, Name: "plan_role"}, question + "\n:::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n:::\n"},
 		{"a check's ci_repo", Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}, question + "\n" + checkWithCIRepo},
-	} {
-		stored, err := Parse(write.markdown)
+	}
+	// readAndWriteBeside reads a stored document that holds what and writes beside it there, which
+	// this build does for an element it creates and for one it stages.
+	readAndWriteBeside := func(t *testing.T, what, markdown string) {
+		t.Helper()
+		stored, err := Parse(markdown)
 		if err != nil {
-			t.Errorf("this build, at version %d, reading a stored document that holds %s: %v", version, write.what, err)
-			continue
+			t.Fatalf("this build, at version %d, reading a stored document that holds %s: %v", version, what, err)
 		}
-		_, err = ParseForWrite(write.markdown, plain)
-		if want[write.element].CreatableSince <= version {
-			if err != nil {
+		if _, err := ParseForWrite(markdown+"\nMore.\n", stored); err != nil {
+			t.Errorf("this build, at version %d, writing beside %s in a document that holds it = %v, want it taken", version, what, err)
+		}
+	}
+	for _, write := range created {
+		t.Run("created/"+write.what, func(t *testing.T) {
+			readAndWriteBeside(t, write.what, write.markdown)
+			if _, err := ParseForWrite(write.markdown, plain); err != nil {
 				t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want it taken", version, write.what, err)
 			}
-		} else if refusal := "this Dispatch build reads " + write.element.String() + " but cannot write it yet"; !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
-			t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want ErrSchema saying %q", version, write.what, err, refusal)
-		}
-		if _, err := ParseForWrite(write.markdown+"\nMore.\n", stored); err != nil {
-			t.Errorf("this build, at version %d, writing beside %s in a document that holds it = %v, want it taken", version, write.what, err)
-		}
+		})
+	}
+	for _, write := range staged {
+		t.Run("staged/"+write.what, func(t *testing.T) {
+			readAndWriteBeside(t, write.what, write.markdown)
+			refusal := "this Dispatch build reads " + write.element.String() + " but cannot write it yet"
+			if _, err := ParseForWrite(write.markdown, plain); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+				t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want ErrSchema saying %q", version, write.what, err, refusal)
+			}
+		})
 	}
 }
 

@@ -75,9 +75,9 @@ func shapedRowNode(t *testing.T, database *store.Store, artifactID, target strin
 }
 
 // The decision and reading types and ask's shaped attribute are creatable from this build's block
-// schema version, 15, the version of the build that writes their nodes, which the test reads from
-// the installed manifest (pmdoc.SchemaVersion) rather than as a literal, and one write brings all
-// three in with their nodes. An agent's upload of the spec gives the answered ask a shaped to a
+// schema version, the version of the build that writes their nodes, which the test reads from the
+// installed manifest (pmdoc.SchemaVersion) rather than as a literal, and one write brings all three
+// in with their nodes. An agent's upload of the spec gives the answered ask a shaped to a
 // requirement and adds a decision shaping the same requirement, holding a reading. The write is
 // accepted, and with no block-index reconcile started the decision's node and the reading's carry
 // their own types' supertags, the reading states its part_of to the decision, and the requirement

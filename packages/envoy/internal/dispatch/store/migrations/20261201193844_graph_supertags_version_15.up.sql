@@ -55,9 +55,16 @@
 -- as 20261201075933's and 20261201081635's do, requires legion-envoy-v35.69.0, the first release
 -- that holds 20261129073743, to be applied first. The migrations that sort between 20261201081635
 -- and this one, 20261201082431_search_items, 20261201082432_search_items_queue and
--- 20261201131239_spec_check_run_reads, write no supertag or attribute node. The rows are stated
--- here rather than read from the file, since a
--- migration states what the database held at one version and must not change when the file does;
+-- 20261201131239_spec_check_run_reads, write no supertag or attribute node. Every database on
+-- legion-envoy-v35.119.0 has also applied the migrations that sort above this one,
+-- 20261202010918_pull_request_link_reads, 20261202010919_merge_window_publication_intents,
+-- 20261202010920_pull_request_window_facts_closed_head, 20261202061244_pull_request_closes,
+-- 20261203101732_priority_members, 20261203101733_priority_members_tuples and
+-- 20261203101734_priority_members_fill, before it runs this one, and none of them writes
+-- graph_nodes.
+--
+-- The rows are stated here rather than read from the file, since a migration states what the
+-- database held at one version and must not change when the file does;
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
 -- after a backfill, with the census at a one-byte limit, and
