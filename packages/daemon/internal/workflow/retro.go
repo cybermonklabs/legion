@@ -138,7 +138,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return retroClosePlan{}, err
 	}
 	w := rs.walk
-	if step, ok := stepAt(w, issue, phase.Retro); ok {
+	if step, ok := retroStep(w, issue); ok {
 		latest, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
 		if err != nil {
 			return retroClosePlan{}, err
@@ -207,7 +207,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	w := rs.walk
 	retroStart := plan.retroStart
 	if plan.kind == retroCloseOwed {
-		step, ok := standingStep(w, stood)
+		step, ok := retroStep(w, stood)
 		if !ok {
 			return fmt.Errorf("open the retro after the close of %s run %d: the walk of its run holds no retro", issue.Key, plan.run)
 		}
@@ -250,7 +250,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 			return fmt.Errorf("open the retro after the close of %s run %d: settle its tree-unit experiments: %w", issue.Key, plan.run, err)
 		}
 	}
-	at, err := e.standingPart(ctx, tx, stood, w, standingInputs{})
+	at, err := e.standingPart(ctx, tx, stood, retroWalk(w), standingInputs{})
 	if err != nil {
 		return err
 	}
@@ -268,6 +268,29 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 func retroStood(issue record.Issue, run uint64) record.Issue {
 	issue.Generation, issue.Phase, issue.Hold, issue.Awaiting = run, phase.Retro, nil, nil
 	return issue
+}
+
+// retroStep is the retro's step on w, the walk of issue's run, and false where the walk holds no
+// retro or the run's steps are not recorded (stepAt). The retro's place is named, not read from
+// where the task stands: retroStood moves only the phase, and on a walk with plan rows the task's
+// stored place is still the step it stood at when the issue closed — the implementer's, say, for a
+// child an architect ended mid-run — where no step runs as retro. A walk with no plan rows finds
+// the retro on today's line either way. The retro's rating is written at the same place
+// (rateRetro).
+func retroStep(w Walk, issue record.Issue) (standing, bool) {
+	return stepAt(w, issue, placeNamed(record.TaskPlace{Kind: record.PlaceRetro}, phase.Retro))
+}
+
+// retroWalk is w, the walk of a run whose issue closed before its retro, with its task standing at
+// the retro. The close moves no task to its retro, so a walk with plan rows still holds the place
+// its task stood at when the issue closed, and the retro's task, which standingPart composes from
+// where the walk's task stands in the issue's phase (Walk.placeIn), would find no retro there. A
+// walk with no plan rows finds the retro on today's line by its phase, and is left as it is.
+func retroWalk(w Walk) Walk {
+	if w.Stored {
+		w.Place = record.TaskPlace{Kind: record.PlaceRetro}
+	}
+	return w
 }
 
 // retroScope is the scope of the retro of stood, the issue as it stood in the retro of its run
@@ -478,7 +501,7 @@ func (e *Engine) nameRetroEnd(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return err
 	}
-	step, ok := standingStep(w, stood)
+	step, ok := retroStep(w, stood)
 	if !ok {
 		return nil
 	}

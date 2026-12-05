@@ -61,7 +61,7 @@ func TestTheControllersSecondStopWithChildrenIncludeKeepsTheChildItsFirstCounted
 	child.DispatchStatus = "in_progress"
 	seedIssue(t, pool, child)
 	seedStepsPlan(t, pool, child.Key, child.Generation, "implementer", "tester")
-	move(t, pool, engine, child.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, child.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	seedPhaseWorker(t, pool, child.Key, claim.RoleImplementer, "")
 	assertWalksAt(t, pool, engine, child.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	apply := applyFacts(t, pool, engine)

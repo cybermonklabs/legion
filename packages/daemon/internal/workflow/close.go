@@ -100,7 +100,7 @@ func (e *Engine) closeLanded(ctx context.Context, tx pgx.Tx, issue record.Issue)
 		if err != nil {
 			return err
 		}
-		if err := e.nameMoveEnd(ctx, s.walk, s.issue, TriggerPullRequestMerged, phase.Done, record.PhaseRow{}); err != nil {
+		if err := e.nameMoveEnd(ctx, s.walk, s.issue, TriggerPullRequestMerged, placeNamed(s.walk.Place, phase.Done), record.PhaseRow{}); err != nil {
 			return err
 		}
 	}

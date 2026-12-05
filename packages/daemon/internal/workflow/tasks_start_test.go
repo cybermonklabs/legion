@@ -164,6 +164,8 @@ func TestTheGatesOpeningStartsADeploymentRoleThatIsATasksFirstStep(t *testing.T)
 	const critic = claim.Role("critic")
 	pool := migratedPool(t)
 	engine := returnEngine()
+	// The deployment defines the critic, so its step is no step of a role the deployment lost.
+	engine.cfg.Deployment = checkerAndCriticDeployment()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedStepsPlan(t, pool, root.Key, root.Generation, string(critic), "implementer")

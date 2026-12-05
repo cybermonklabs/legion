@@ -1094,6 +1094,7 @@
   - TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt  # 1.4 s
   - TestOnlyAPhaseWorkerHoldsAMembersPhase  # 0.0 s
   - TestOnlyThePhaseOwnersTaskAdoptsTheWorkingCopy  # 1.8 s
+  - TestOnlyTheSignOffAndTheMergeWaitForDispatch  # 11.5 s
   - TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers  # 0.1 s
   - TestOutboxDropsSupersededStatusWrite  # 0.0 s
   - TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDispatch  # 10.8 s

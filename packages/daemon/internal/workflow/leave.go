@@ -411,7 +411,7 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 	}
 	for i := range scopes {
 		s := &scopes[i]
-		if err := e.moveTask(ctx, tx, s, phase.Done, endedState(s.walk, merged && s.walk.Merges)); err != nil {
+		if err := e.moveTask(ctx, tx, s, phase.Done, s.walk.Place, endedState(s.walk, merged && s.walk.Merges)); err != nil {
 			return err
 		}
 		issue.Running = s.issue.Running

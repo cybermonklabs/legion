@@ -24,7 +24,7 @@ func refusedRoot(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue 
 	root.DispatchStatus = "in_progress"
 	seedIssue(t, pool, root)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	seedPhaseWorker(t, pool, root.Key, claim.RoleArchitect, "")
 	seedPhaseWorker(t, pool, root.Key, claim.RoleImplementer, "")
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
@@ -52,8 +52,8 @@ func refusalOf(t *testing.T, pool *pgxpool.Pool, issue, status string) intake.St
 		Issues: []string{"LEGION-209 (in_progress)"}, Controller: true}
 }
 
-// rolesOf is the role of each supervise row of op that key's outbox holds, oldest first.
-func rolesOf(t *testing.T, pool *pgxpool.Pool, key, op string) []claim.Role {
+// superviseRolesOf is the role of each supervise row of op that key's outbox holds, oldest first.
+func superviseRolesOf(t *testing.T, pool *pgxpool.Pool, key, op string) []claim.Role {
 	t.Helper()
 	var roles []claim.Role
 	for _, request := range superviseRowsOf(t, pool, key, op) {
@@ -164,7 +164,7 @@ func TestARefusedReturnLeavesWork(t *testing.T) {
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
 		t.Fatalf("task a after the refusal is %s at %+v, want stopped at step 1", task.State, task.Place)
 	}
-	if got := rolesOf(t, pool, root.Key, "suspend")[suspends:]; !slices.Contains(got, claim.RoleImplementer) || !slices.Contains(got, claim.RoleArchitect) {
+	if got := superviseRolesOf(t, pool, root.Key, "suspend")[suspends:]; !slices.Contains(got, claim.RoleImplementer) || !slices.Contains(got, claim.RoleArchitect) {
 		t.Fatalf("the claims suspended after the refusal = %v, want each of them, the implementer's and the architect's among them", got)
 	}
 }
@@ -193,7 +193,7 @@ func TestAnUnsentReturnLeavesWork(t *testing.T) {
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped {
 		t.Fatalf("the task after the unsent return is %s, want stopped", task.State)
 	}
-	if got := rolesOf(t, pool, root.Key, "suspend")[suspends:]; !slices.Contains(got, claim.RoleImplementer) || !slices.Contains(got, claim.RoleArchitect) {
+	if got := superviseRolesOf(t, pool, root.Key, "suspend")[suspends:]; !slices.Contains(got, claim.RoleImplementer) || !slices.Contains(got, claim.RoleArchitect) {
 		t.Fatalf("claims suspended after the unsent return = %v, want implementer and architect", got)
 	}
 }

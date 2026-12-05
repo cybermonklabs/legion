@@ -1153,7 +1153,7 @@ func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks 
 // scopedWorkerClaim returns the claim a start must name explicitly. The role's own claim
 // is represented by an empty field (record.SuperviseRequest.ClaimOf).
 func scopedWorkerClaim(s TaskScope, role claim.Role) (claim.Token, error) {
-	place, ok := s.walk.PlaceOf(record.StandsAt(s.issue))
+	place, ok := s.walk.placeIn(record.StandsAt(s.issue))
 	if !s.walk.Stored || !ok || !recordsSteps(s.issue) {
 		return "", nil
 	}
@@ -1516,7 +1516,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	}
 	w := s.walk
 	agent := claim.Agent(role)
-	if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {
+	if place, placed := w.placeIn(record.StandsAt(issue)); placed {
 		agent = agentOf(w, place)
 	}
 	if err := e.baselineTold(ctx, tx, issue, w, agent, token); err != nil {
