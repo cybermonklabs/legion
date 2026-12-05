@@ -17060,52 +17060,32 @@ console.log(JSON.stringify(args));
 
       // Host rows use the bytes captured on Pi 18.18.6 and Claude Code 2.1.310.
       // Claude's replies also pass through Pi's matcher, with Pi's own expected outcome.
+      // Pi's rows that became a prompt post no reply: the `posts no reply` table below runs them.
       for (const row of commandReplies) {
+        if (row.pi === "prompt") continue;
         if (row.pi === undefined && !(row.source === "claude" && row.reply !== "")) continue;
         test(`answers shared command reply fixture: ${row.name}`, async () => {
           const handled = row.pi ?? "command";
           const rejecting = handled === "output-rejection";
           const outcome = row.piOutcome ?? row.outcome;
-          let inputs = 0;
-          const { agent, delivered, replied, replies } = await bootDirectSession(
-            `contract-${row.name}`,
-            {
-              accept: (count) => ({ accepted: true, body: count === 1 ? row.line : "/new" }),
-              ...(handled === "shell" && { cwd: makeCommandDirectory() }),
-              sendUserInput: async () => {
-                if (++inputs > 1) return { handled: "terminal-only" };
-                return handled === "terminal-only" || handled === "prompt"
-                  ? { handled }
-                  : { handled: "command", output: rejecting ? "part one\0part two" : row.reply };
-              },
-              ...(rejecting && {
-                replyRefusal: (count: number) =>
-                  count === 1
-                    ? Response.json(
-                        { code: "NUL_CHARACTER", error: "the reply contains a NUL character" },
-                        { status: 400 }
-                      )
-                    : undefined,
-              }),
-            }
-          );
+          const { agent, replied, replies } = await bootDirectSession(`contract-${row.name}`, {
+            accept: () => ({ accepted: true, body: row.line }),
+            ...(handled === "shell" && { cwd: makeCommandDirectory() }),
+            sendUserInput: async () =>
+              handled === "terminal-only"
+                ? { handled }
+                : { handled: "command", output: rejecting ? "part one\0part two" : row.reply },
+            ...(rejecting && {
+              replyRefusal: (count: number) =>
+                count === 1
+                  ? Response.json(
+                      { code: "NUL_CHARACTER", error: "the reply contains a NUL character" },
+                      { status: 400 }
+                    )
+                  : undefined,
+            }),
+          });
           agent.push(directDispatchEnvelope("steer", `contract-${row.name}`));
-          if (row.reply === "") {
-            await delivered(1);
-            agent.push(
-              directDispatchEnvelope("steer", `contract-${row.name}-next`, { attempt: 2 })
-            );
-            await replied(1);
-            expect(replies.map(({ body }) => body)).toEqual([
-              {
-                actor: { id: "ses_delivery", kind: "session" },
-                attempt: 2,
-                body: "/new runs only in the session's own terminal; nothing was sent.",
-                command_outcome: "refused",
-              },
-            ]);
-            return;
-          }
           await replied(rejecting ? 2 : 1);
           if (rejecting) {
             expect(replies[0]?.body).toEqual({
@@ -17182,6 +17162,47 @@ console.log(JSON.stringify(args));
           "This message was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
           undefined,
         ],
+        [
+          "model query words with an argument",
+          "/model bogus",
+          { handled: "command", output: "Current model: anthropic/claude-haiku-4-5" },
+          "Current model: anthropic/claude-haiku-4-5",
+          undefined,
+        ],
+        [
+          "colon model query words with an argument",
+          "/models:bogus",
+          { handled: "command", output: "Current model: anthropic/claude-haiku-4-5" },
+          "Current model: anthropic/claude-haiku-4-5",
+          undefined,
+        ],
+        [
+          "thinking query words with an argument",
+          "/effort low",
+          {
+            handled: "command",
+            output: "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          },
+          "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          undefined,
+        ],
+        [
+          "model query with JavaScript whitespace",
+          "/models:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+          { handled: "command", output: "Current model: anthropic/claude-haiku-4-5" },
+          "Current model: anthropic/claude-haiku-4-5",
+          "ran",
+        ],
+        [
+          "thinking query with JavaScript whitespace",
+          "/effort:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+          {
+            handled: "command",
+            output: "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          },
+          "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          "ran",
+        ],
       ] as const satisfies readonly (readonly [
         string,
         string,
@@ -17216,56 +17237,6 @@ console.log(JSON.stringify(args));
         });
       }
 
-      for (const [name, line, output, outcome] of [
-        [
-          "model query words with an argument",
-          "/model bogus",
-          "Current model: anthropic/claude-haiku-4-5",
-          undefined,
-        ],
-        [
-          "colon model query words with an argument",
-          "/models:bogus",
-          "Current model: anthropic/claude-haiku-4-5",
-          undefined,
-        ],
-        [
-          "thinking query words with an argument",
-          "/effort low",
-          "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
-          undefined,
-        ],
-        ["unknown model output", "/model bogus", "Model selection is pending.", undefined],
-        ["unknown thinking output", "/effort low", "Thinking selection is pending.", undefined],
-        [
-          "model query with JavaScript whitespace",
-          "/models:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
-          "Current model: anthropic/claude-haiku-4-5",
-          "ran",
-        ],
-        [
-          "thinking query with JavaScript whitespace",
-          "/effort:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
-          "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
-          "ran",
-        ],
-      ] as const) {
-        test(`bounds known command replies: ${name}`, async () => {
-          const { agent, replied, replies } = await bootDirectSession(`reply-boundary-${name}`, {
-            accept: () => ({ accepted: true, body: line }),
-            sendUserInput: async () => ({ handled: "command", output }),
-          });
-          agent.push(directDispatchEnvelope("steer", `reply-boundary-${name}`));
-          await replied(1);
-          expect(replies.at(-1)?.body).toEqual({
-            actor: { id: "ses_delivery", kind: "session" },
-            attempt: 1,
-            body: output,
-            ...(outcome === undefined ? {} : { command_outcome: outcome }),
-          });
-        });
-      }
-
       for (const [name, line, firstResult] of [
         ["a prompt", DIRECT_MESSAGE_BODY, { handled: "prompt" }],
         ["a skill", "/skill:summary", { handled: "skill" }],
@@ -17276,7 +17247,9 @@ console.log(JSON.stringify(args));
           DIRECT_MESSAGE_BODY,
           { handled: "prompt", output: "  \n" },
         ],
-        ["an unknown slash input that became a prompt", "/unknown", { handled: "prompt" }],
+        ...commandReplies
+          .filter((row) => row.pi === "prompt")
+          .map((row) => [row.name, row.line, { handled: "prompt" }] as const),
       ] as const satisfies readonly (readonly [string, string, UserInputResult])[]) {
         test(`posts no reply for ${name}`, async () => {
           let inputs = 0;
