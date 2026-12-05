@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
+import { QueryClient } from "@tanstack/react-query";
 
 import { runningPage } from "../__tests__/running-page";
 import { deploymentChanged } from "../features/shell/DeploymentResilience";
@@ -8,14 +9,12 @@ import {
   createApiClient,
   type FetchImplementation,
   isNoRoute,
+  MissingReadContextError,
   type UploadImplementation,
 } from "./client";
-import {
-  type ReadPurpose,
-  type WebReadKind,
-  webBrowserIdentifier,
-  webTabIdentifier,
-} from "./request-context";
+import { DispatchQueryClient, queryRetry } from "./query-client";
+import { readerOf } from "./read-purpose";
+import { type WebReadKind, webBrowserIdentifier, webTabIdentifier } from "./request-context";
 
 // While a release rolls out, an older Dispatch process answers a route only the newer build serves
 // with this 404. No handler ran, so the page sends the request again, and the next attempt may
@@ -278,10 +277,10 @@ test("an initial, an interactive, a background and a write read each name their 
   const wait = recordedSleep();
   const { upload, uploads } = recordedUpload();
   const api = createApiClient(stub.fetch, upload, wait.sleep);
-  const context: { purpose: ReadPurpose } = { purpose: "interactive" };
+  const context: { purpose: "initial" | "interactive" } = { purpose: "interactive" };
   const interactive = api.reading(context);
-  context.purpose = "background";
-  const background = interactive.reading({ purpose: "background" });
+  context.purpose = "initial";
+  const background = interactive.reading({ origin: "targeted", purpose: "background" });
 
   await api.whoAmI();
   await api.reading({ purpose: "initial" }).whoAmI();
@@ -326,4 +325,46 @@ test("a page with no build names none", async () => {
   ]);
   await createApiClient(stub.fetch).whoAmI();
   expect(new Headers(stub.requests[0]?.init?.headers).get("Dispatch-Web-Build")).toBeNull();
+});
+
+// The migration guard: a client made to refuse a read bound to no read context - the page's
+// shared client once every read is bound to one (task T4b) - fails such a read before it sends
+// anything, with `MissingReadContextError`, which no query retries; so does a query function a
+// client that binds nothing hands no client (`readerOf`, a plain `QueryClient`). The same read
+// through the client `DispatchQueryClient` bound its fetch to goes out, and names the purpose of
+// the call that started it in `Dispatch-Web-Read`: here a person's `fetchQuery`.
+test("a query that reads through the shared raw client fails before transport, and its contextual equivalent names its purpose", async () => {
+  const stub = scriptedFetch([
+    () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
+  ]);
+  const raw = createApiClient(stub.fetch, undefined, recordedSleep().sleep, "refuse");
+  const queryClient = new DispatchQueryClient({
+    api: raw,
+    defaultOptions: { queries: { retry: queryRetry } },
+  });
+  const unbound = new QueryClient();
+  try {
+    const refused = await queryClient
+      .fetchQuery({ queryFn: () => raw.whoAmI(), queryKey: ["whoami", "raw"] })
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(MissingReadContextError);
+    expect(queryRetry(0, refused)).toBe(false);
+    const handedNone = await unbound
+      .fetchQuery({ queryFn: (context) => readerOf(context).whoAmI(), queryKey: ["whoami"] })
+      .catch((error: unknown) => error);
+    expect(handedNone).toBeInstanceOf(MissingReadContextError);
+    expect(stub.requests).toHaveLength(0);
+
+    const user = await queryClient.fetchQuery({
+      queryFn: (context) => readerOf(context).whoAmI(),
+      queryKey: ["whoami"],
+    });
+    expect(user).toEqual({ event_head: "0", kind: "user", login: "alice" });
+    expect(stub.requests.map(({ init }) => attribution(init)["Dispatch-Web-Read"])).toEqual([
+      "interactive",
+    ]);
+  } finally {
+    queryClient.clear();
+    unbound.clear();
+  }
 });

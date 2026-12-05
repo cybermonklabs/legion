@@ -8,6 +8,8 @@ import {
 
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
+import { readFetchMeta } from "./read-purpose";
+import type { ReadOrigin } from "./request-context";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
  *  by events. */
@@ -52,6 +54,12 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * it settles. A refresh is owed from the moment it is asked for, and any fetch that begins later -
  * one this scheduler starts, a mount's, a mutation's - pays it. The live-owned queries
  * (`meta.live`, `api/live-socket.ts`) are never touched: their subscription keeps them current.
+ *
+ * Every fetch it starts is a background read (`api/read-purpose.ts`), and says so in TanStack's
+ * fetch metadata with where its debt came from: `recovery` for the whole-cache refresh after an
+ * incomplete replay, `targeted` for every other refresh - an event's targets, an owner's read -
+ * and for a query that owes both when its fetch starts, so a correction never waits behind the
+ * replay's backlog for the background budget.
  */
 
 /** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
@@ -86,15 +94,17 @@ interface DeferredCheck {
 }
 
 // Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
-// `fetch` action), the moment each owed refresh was asked for, the timer that will start a
-// refresh the interval holds back, and the checks waiting for the response of a fetch that is out
-// (a first load or a refetch) to land. Every entry of a hash leaves when its query is removed,
-// but for `owners`, the refresh listeners of each `ownQuery` owner, which their owners remove.
-// `unhold` is the subscription to `focusManager` held while the hidden page holds a fetch back,
-// and only then, so no client stays subscribed to the page's visibility once it owes nothing.
+// `fetch` action), the moment each owed refresh was asked for and where it came from, the timer
+// that will start a refresh the interval holds back, and the checks waiting for the response of a
+// fetch that is out (a first load or a refetch) to land. Every entry of a hash leaves when its
+// query is removed, but for `owners`, the refresh listeners of each `ownQuery` owner, which their
+// owners remove. `unhold` is the subscription to `focusManager` held while the hidden page holds a
+// fetch back, and only then, so no client stays subscribed to the page's visibility once it owes
+// nothing.
 interface SchedulerState {
   readonly started: Map<string, number>;
   readonly owed: Map<string, number>;
+  readonly origins: Map<string, ReadOrigin>;
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
@@ -110,6 +120,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
   }
   const state: SchedulerState = {
     deferred: new Map(),
+    origins: new Map(),
     owed: new Map(),
     owners: new Map(),
     started: new Map(),
@@ -146,7 +157,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.deferred.delete(hash);
       const data = query.state.data;
       if (data !== undefined && check?.when.some((when) => when(data, query)) === true) {
-        owe(state, query, check.requestedAt);
+        owe(state, query, check.requestedAt, "targeted");
       }
     }
     if (action.type === "success" && action.manual !== true) {
@@ -156,7 +167,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
         const started = state.started.get(hash);
         const composedAfter = started !== undefined && started > check.requestedAt;
         if (!composedAfter && check.when.some((when) => when(query.state.data, query))) {
-          owe(state, query, check.requestedAt);
+          owe(state, query, check.requestedAt, "targeted");
         }
       }
     }
@@ -216,6 +227,7 @@ export function ownQuery(
     read: () => {
       const requestedAt = Date.now();
       state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
+      state.origins.set(hash, "targeted");
       drive(state, queryClient, hash);
     },
     stop: () => {
@@ -228,10 +240,12 @@ export function ownQuery(
 }
 
 /** Marks a query stale and, while something renders it or a fetch of it is out, records that it
- *  owes a fetch begun after `requestedAt`. A fetch out settles by clearing the stale mark, so the
- *  debt is what keeps the query stale when nothing renders it once that fetch lands (`drive`). A
- *  static query and a search held after its timeout (`heldAfterSearchTimeout`) owe nothing. */
-function owe(state: SchedulerState, query: Query, requestedAt: number): void {
+ *  owes a fetch begun after `requestedAt`, for a refresh that came from `origin`: a query that
+ *  owes a targeted refresh owes a targeted fetch, whatever else it owes. A fetch out settles by
+ *  clearing the stale mark, so the debt is what keeps the query stale when nothing renders it once
+ *  that fetch lands (`drive`). A static query and a search held after its timeout
+ *  (`heldAfterSearchTimeout`) owe nothing. */
+function owe(state: SchedulerState, query: Query, requestedAt: number, origin: ReadOrigin): void {
   query.invalidate();
   if (
     query.isStatic() ||
@@ -242,6 +256,7 @@ function owe(state: SchedulerState, query: Query, requestedAt: number): void {
   }
   const hash = query.queryHash;
   state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
+  if (state.origins.get(hash) !== "targeted") state.origins.set(hash, origin);
 }
 
 /** Starts the fetch a query owes, now or once the in-flight, interval and hidden-page rules allow
@@ -293,8 +308,14 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     driveAfter(state, queryClient, hash, wait);
     return;
   }
+  const origin = state.origins.get(hash) ?? "targeted";
   forgive(state, hash);
-  void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+  void query
+    .fetch(undefined, {
+      cancelRefetch: false,
+      meta: readFetchMeta({ origin, purpose: "background" }),
+    })
+    .catch(() => undefined);
 }
 
 /** Subscribes, once, to the page's visibility while the hidden page holds a fetch back; the page
@@ -320,6 +341,7 @@ function holdUntilShown(state: SchedulerState, queryClient: QueryClient): void {
  *  fetch. */
 function forgive(state: SchedulerState, hash: string): void {
   state.owed.delete(hash);
+  state.origins.delete(hash);
   if (state.owed.size === 0 && state.unhold !== undefined) {
     state.unhold();
     state.unhold = undefined;
@@ -351,6 +373,7 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   const state = schedulerFor(queryClient);
   const cache = queryClient.getQueryCache();
   const requestedAt = Date.now();
+  const origin: ReadOrigin = targets === undefined ? "recovery" : "targeted";
   // One entry per query, however many targets reach it: `true` when one reaches it whatever its
   // data, else every predicate that does.
   const reached = new Map<Query, true | RefreshCheck[]>();
@@ -404,7 +427,7 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
     accepted.push(query);
   }
   for (const query of accepted) {
-    owe(state, query, requestedAt);
+    owe(state, query, requestedAt, origin);
     drive(state, queryClient, query.queryHash);
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {
       listener();

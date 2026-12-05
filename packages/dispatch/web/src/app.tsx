@@ -17,6 +17,7 @@ import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
+import { useNavigationReadScope, useReadScopeHold } from "./api/read-purpose";
 import type { AuthenticatedUser } from "./api/types";
 import {
   type AgentWorkspace,
@@ -211,6 +212,9 @@ const SettingsPage = lazy(() =>
 );
 
 function IssuePageFallback(): ReactNode {
+  // While the page's code is on its way, every scope open stays open for the reads the page
+  // mounts once it comes (`useReadScopeHold`).
+  useReadScopeHold();
   return (
     <div aria-busy="true">
       <header className={`mb-6 border-b pb-6 ${borderDefault}`}>
@@ -268,6 +272,7 @@ function IssuePageFallback(): ReactNode {
  * `IssuePageFallback`.
  */
 function IssueFrameFallback(): ReactNode {
+  useReadScopeHold();
   return (
     <div aria-busy="true" className="px-3.5 pt-2 md:px-7">
       <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
@@ -361,6 +366,10 @@ function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
 }
 
 function ShellSkeleton(): ReactNode {
+  // While it stands in for the shell - drawn once the sign-in check has answered and the stores
+  // have loaded the person's drafts - every scope open stays open for the reads the shell then
+  // mounts (`useReadScopeHold`).
+  useReadScopeHold();
   return (
     <div aria-busy="true" className={`xl:flex ${canvasText}`}>
       <header
@@ -1502,6 +1511,18 @@ export function AuthGate(): ReactNode {
   return <ConnectionErrorPage onRetry={() => void whoAmI.refetch()} />;
 }
 
+/** Opens a person's scope at each navigation (`useNavigationReadScope`): a leaf of its own, so
+ *  the location it reads redraws nothing else. */
+function NavigationReadScope(): null {
+  useNavigationReadScope();
+  return null;
+}
+
 export function App(): ReactNode {
-  return <AuthGate />;
+  return (
+    <>
+      <NavigationReadScope />
+      <AuthGate />
+    </>
+  );
 }

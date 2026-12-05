@@ -48,7 +48,12 @@ import {
   routeUrl,
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
-import { type ReadRequestContext, type WebReadKind, webRequestHeaders } from "./request-context";
+import {
+  attemptReadKind,
+  type ReadRequestContext,
+  type WebReadKind,
+  webRequestHeaders,
+} from "./request-context";
 
 import type {
   ArtifactVersionContent,
@@ -597,10 +602,11 @@ export function isAgentListRefilling(error: unknown): boolean {
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
 // source, an unconfigured credential broker or delivery timeline, a stored document outside
 // Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
-// bound, or a GitHub read of a repository without the App installed is definitive or too costly to
-// send again at once; any other failure (dropped connection, a read past its deadline, 5xx, a
-// document holding content this build cannot read yet) is worth a couple of automatic attempts
-// before surfacing a Retry affordance to the user.
+// bound, a GitHub read of a repository without the App installed, or a read made with no read
+// context (`MissingReadContextError`, the code's own mistake) is definitive or too costly to send
+// again at once; any other failure (dropped connection, a read past its deadline, 5xx, a document
+// holding content this build cannot read yet) is worth a couple of automatic attempts before
+// surfacing a Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -611,7 +617,8 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
-    !isGitHubTokenUnavailable(error)
+    !isGitHubTokenUnavailable(error) &&
+    !(error instanceof MissingReadContextError)
   );
 }
 
@@ -981,29 +988,58 @@ function watchBody(response: Response, arrived: () => void): Response {
   });
 }
 
+/**
+ * A read made with no read context to name: through a client bound to none that refuses such a
+ * read (`ContextlessReads`), which it does before it sends anything, or by a query function its
+ * query client handed no bound client (`readerOf` in `read-purpose.ts`: a plain `QueryClient`,
+ * which binds none). It is a read the code forgot to give its purpose, never a refusal of
+ * Dispatch's, so no query asks it again (`isRetryableQueryError`).
+ */
+export class MissingReadContextError extends Error {
+  /** The read's path, for a read the client refused; absent for a query function handed none. */
+  readonly path: string | undefined;
+
+  constructor(path?: string) {
+    super(
+      path === undefined
+        ? "this query function was handed no client bound to a read context"
+        : `the read of ${path} names no read context`
+    );
+    this.name = "MissingReadContextError";
+    this.path = path;
+  }
+}
+
+/** What a client bound to no read context does with a read (`DispatchApiClient`): names it
+ *  `initial`, as the page's shared client (`api`) does until every read is made through a client
+ *  bound to its context, or refuses it before it is sent (`MissingReadContextError`), so a read
+ *  that misses its context shows rather than going out under a purpose it never had. */
+export type ContextlessReads = "initial" | "refuse";
+
 export class DispatchApiClient {
   /** `upload` is the transport of a multipart form; left out, it goes by `fetchImpl`, which
    *  reports no upload progress, so an upload's deadline then runs from its send. `wait` is how
-   *  a no-route retry waits (`answered`). `readContext` is the purpose every read made through
-   *  this client names (`reading`); a client made with none names `initial` (`answered`). */
+   *  a no-route retry waits (`answered`). `contextless` is what a read made through this client
+   *  while it is bound to no read context does (`ContextlessReads`). `readContext` is the purpose
+   *  every read made through this client names (`reading`). */
   constructor(
     private readonly fetchImpl: FetchImplementation,
     private readonly upload?: UploadImplementation,
     private readonly wait: Sleep = sleep,
+    private readonly contextless: ContextlessReads = "initial",
     private readonly readContext?: ReadRequestContext
   ) {}
 
-  /** A client over this one's transports and wait whose reads name `context`'s purpose. This
-   *  client is left as it was, and so is the new one whatever the caller does with `context`
-   *  afterwards: the new client keeps a frozen copy of it. Its writes name `write`, as every
-   *  client's do. */
+  /** A client over this one whose reads name `context`'s purpose. This client is left as it was,
+   *  and so is the new one whatever the caller does with `context` afterwards: the new client
+   *  keeps a frozen copy of it. Its writes name `write`, as every client's do. The new client
+   *  carries nothing of its own but that context: it takes every member from this one, the same
+   *  transports and wait, and the same methods, so what a test puts in place of one of this
+   *  client's methods (`spyOn(api, …)`) answers the bound client's calls of it too. */
   reading(context: ReadRequestContext): DispatchApiClient {
-    return new DispatchApiClient(
-      this.fetchImpl,
-      this.upload,
-      this.wait,
-      Object.freeze({ ...context })
-    );
+    return Object.create(this, {
+      readContext: { value: Object.freeze({ ...context }) },
+    }) as DispatchApiClient;
   }
 
   /** One request to Dispatch, answered with what `read` makes of its response. It is held to a
@@ -1020,12 +1056,13 @@ export class DispatchApiClient {
     read: (response: Response) => Promise<T>,
     uploaded?: (loaded: number, total: number) => void
   ): Promise<T> {
-    const limit =
-      deadlineMs !== undefined
-        ? deadlineMs
-        : (init.method ?? "GET").toUpperCase() === "GET"
-          ? REQUEST_DEADLINE_MS
-          : null;
+    const get = (init.method ?? "GET").toUpperCase() === "GET";
+    // A read with no context to name, through a client that refuses one, fails before it is sent
+    // and before any deadline starts (`ContextlessReads`).
+    if (get && this.readContext === undefined && this.contextless === "refuse") {
+      throw new MissingReadContextError(path);
+    }
+    const limit = deadlineMs !== undefined ? deadlineMs : get ? REQUEST_DEADLINE_MS : null;
     if (limit === null) return read(await this.answered(path, init, undefined, uploaded));
     const deadline = new AbortController();
     let timer = setTimeout(() => deadline.abort(), limit);
@@ -1062,10 +1099,11 @@ export class DispatchApiClient {
    *  could not be.
    *
    *  A no-route answer is sent again after each of `NO_ROUTE_RETRY_DELAYS_MS`, with the same
-   *  `init`, so the same body and the same headers: while a release rolls out, the next attempt
-   *  may reach the build that serves the route. After the last attempt it throws
-   *  `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of `init.signal` during a wait - the caller's,
-   *  or the deadline's - rejects at once with the abort's reason and sends nothing more. */
+   *  `init`, so the same body and the same headers but for the read's purpose, which each attempt
+   *  names afresh: while a release rolls out, the next attempt may reach the build that serves the
+   *  route. After the last attempt it throws `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of
+   *  `init.signal` during a wait - the caller's, or the deadline's - rejects at once with the
+   *  abort's reason and sends nothing more. */
   private answered(
     path: string,
     init: RequestInit,
@@ -1079,23 +1117,31 @@ export class DispatchApiClient {
     // request's log line and grants nothing by, on every attempt: the fetch or the upload, and
     // each no-route retry of it. A request that is not a GET is a write - every one `send` makes,
     // and `logout` - and names `write`. A read names the purpose of this client's read context
-    // (`reading`). A client made with none names `initial`, the purpose of the page-load reads
-    // every read was taken for before reads named their own, until every read is made through a
-    // client bound to its context.
-    const kind: WebReadKind =
-      (init.method ?? "GET").toUpperCase() === "GET"
-        ? (this.readContext?.purpose ?? "initial")
-        : "write";
-    const sent = {
-      credentials: "same-origin",
-      ...init,
-      headers: [...new Headers(init.headers), ["Dispatch-Trees", "1"], ...webRequestHeaders(kind)],
-    } satisfies RequestInit;
+    // (`reading`) as each attempt goes, so a background read a person's own read has met since an
+    // earlier attempt names `interactive` from then on (`attemptReadKind`). A client bound to no
+    // context names `initial`, the purpose of the page-load reads every read was taken for before
+    // reads named their own, while it takes such reads at all (`ContextlessReads`): one that
+    // refuses them refused this one in `exchange`, before it got here.
+    const get = (init.method ?? "GET").toUpperCase() === "GET";
     const progress = (part?: UploadProgress) => {
       arrived?.();
       if (part !== undefined) uploaded?.(part.loaded, part.total);
     };
     const attempt = async (): Promise<Response> => {
+      const kind: WebReadKind = !get
+        ? "write"
+        : this.readContext === undefined
+          ? "initial"
+          : attemptReadKind(this.readContext);
+      const sent = {
+        credentials: "same-origin",
+        ...init,
+        headers: [
+          ...new Headers(init.headers),
+          ["Dispatch-Trees", "1"],
+          ...webRequestHeaders(kind),
+        ],
+      } satisfies RequestInit;
       let answer: Response;
       try {
         answer =
@@ -2391,15 +2437,19 @@ export class DispatchApiClient {
 
 /** A client over `fetchImpl`. The page's own (`api`) sends its uploads through `XMLHttpRequest`
  *  (`xhrUpload`), so their progress counts against the silence deadline; one given a `fetchImpl`
- *  of its own sends them through it unless it is given an `upload` too. */
+ *  of its own sends them through it unless it is given an `upload` too. `contextless` is what a
+ *  read through it bound to no read context does (`ContextlessReads`): named `initial`, as every
+ *  client's are while the page's reads are moved onto clients bound to their contexts, or refused
+ *  before it is sent. */
 export function createApiClient(
   fetchImpl?: FetchImplementation,
   upload?: UploadImplementation,
-  wait: Sleep = sleep
+  wait: Sleep = sleep,
+  contextless: ContextlessReads = "initial"
 ): DispatchApiClient {
   return fetchImpl === undefined
-    ? new DispatchApiClient((...args) => fetch(...args), upload ?? xhrUpload(), wait)
-    : new DispatchApiClient(fetchImpl, upload, wait);
+    ? new DispatchApiClient((...args) => fetch(...args), upload ?? xhrUpload(), wait, contextless)
+    : new DispatchApiClient(fetchImpl, upload, wait, contextless);
 }
 
 export const api = createApiClient();

@@ -1,0 +1,512 @@
+/**
+ * What each read of the page is for, decided once for each fetch of a query and carried to the
+ * request as `Dispatch-Web-Read`: `initial`, a read of the page's first load; `interactive`, a
+ * read a person's own press, key, navigation or write asked for; `background`, a refresh no one
+ * asked for at that moment, which alone waits for the browser's shared budget of background starts
+ * (`background-admission.ts`). `DispatchQueryClient` (`query-client.ts`) decides it in the wrapper
+ * every query function runs through, as the function is first called for a fetch, and keeps it for
+ * that fetch - each retry TanStack makes within the fetch, each page an infinite query reads in it -
+ * by the fetch's own promise (`Query.promise`, the one TanStack's retryer keeps from the fetch's
+ * start to its end). It takes, in this order:
+ *
+ * 1. what the fetch says itself, in TanStack's fetch metadata (`ReadFetchMeta`): the scheduler's
+ *    refresh says `background` and where it comes from (`query-refresh.ts`), and the refetches
+ *    `DispatchQueryClient` starts itself say the purpose of the call that asked for them;
+ * 2. what the call in progress that started it says (`readingAs`), when it started inside one: a
+ *    `fetchQuery`, `prefetchQuery` or `ensureQueryData` of the app's is a person's unless its
+ *    caller says otherwise, as is every `invalidateQueries`, `refetchQueries` and `resetQueries`;
+ *    an automatic caller says `background` (`readInBackground`);
+ * 3. a page TanStack reads more of (`fetchNextPage`), which only a person's Show more asks for
+ *    unless its caller says otherwise as above;
+ * 4. the scope open as it starts: the page's first load (`initial`), or a person's press or
+ *    navigation (`interactive`), each closing by the rule below;
+ * 5. else `background`: TanStack's focus, reconnect and interval refetches, and every mount
+ *    outside a scope.
+ *
+ * A call says its purpose for the fetches it starts while it runs, and for nothing after it: the
+ * declaration lasts exactly as long as the synchronous call (TanStack starts a fetch, and calls its
+ * query function, inside the call that asked for it), so a call that found the cache fresh and
+ * started nothing leaves nothing behind for a later fetch to take, and no asynchronous "current
+ * request" is kept anywhere. A fetch the network paused as it started (TanStack's `networkMode`
+ * holds it offline) calls its function only once the network returns; it takes its call's purpose
+ * as the call ends. A refetch `DispatchQueryClient` holds behind a read already out carries the
+ * purpose of the call that asked for it to the fetch it starts once that read settles.
+ *
+ * The scopes. The page-load scope opens as the page loads (`main.tsx`), and a person's scope
+ * opens at each press or key (`watchReadGestures`; a key typed into a field is no press) and at
+ * each navigation (`useNavigationReadScope`). A scope takes every fetch with no purpose of its own
+ * that starts while it is open, and closes once every read it took has settled - an answer, an
+ * error or a cancel - and no read has joined it for `READ_SCOPE_QUIET_MS`; it never opens again,
+ * and an event's refresh never joins one (it says `background` itself). That rule holds because of
+ * what React and TanStack do between a press, a navigation or an answer and the reads it mounts:
+ *
+ * - TanStack starts a mounted query's fetch as its observer subscribes, which `useQuery` does from
+ *   a passive effect of the commit that mounted it, and calls the query function inside that
+ *   fetch, synchronously.
+ * - A press: React renders the update of a discrete event (a click, a key) synchronously, and runs
+ *   that render's passive effects at the end of the same commit, so the reads a press mounts start
+ *   before its event's task ends. The scope opened as the event reached the window, in its capture
+ *   phase, before any handler ran.
+ * - A navigation: the router renders the new location as such an update too (the page's
+ *   `BrowserRouter` uses no transition), and `useNavigationReadScope` opens the scope in a layout
+ *   effect, which React runs for the whole commit before any of its passive effects: before the
+ *   new address's mounts subscribe.
+ * - An answer: a read that lands notifies its observers in a task TanStack schedules
+ *   (`notifyManager`, `setTimeout` 0), and the store update it makes re-renders synchronously, so
+ *   the reads that wait for it start in that task. An update a passive effect schedules - the
+ *   shell drawn once the sign-in check has answered - renders in React's scheduled, time-sliced
+ *   tasks, within a few frames: the quiet wait covers both.
+ * - What the page shows while it waits for code or for a read it needs first - a lazy route's
+ *   Suspense fallback, the shell's skeleton - holds every scope open as it was mounted
+ *   (`useReadScopeHold`), since a chunk can take longer than any wait: the commit that unmounts the
+ *   placeholder mounts what it stood for, whose reads then join the scope the placeholder held.
+ * - The page-load scope starts its quiet wait only from its first read: no fetch can start before
+ *   the page's first render, which reads who is signed in, however long the page's script takes
+ *   to load after `main.tsx` opened the scope. A person's scope starts it as it opens, so a press
+ *   that mounts nothing closes its scope a wait later.
+ *
+ * A person's read that meets a background fetch of the same query still waiting to send - a
+ * prefetch, a refetch or an invalidation that joins the fetch already out rather than starting
+ * another - promotes it (`ReadOwner.promoted`): a wait for the budget ends at once, and its
+ * attempts name `interactive` from then on (`attemptReadKind`). A fetch whose query leaves the
+ * cache is released (`ReadOwner.released`), so a wait to send it ends without sending.
+ *
+ * Each fetch's query function is handed a client bound to the fetch's read, which it reads through
+ * `readerOf`: the wrapper adds it to the very context object TanStack made for the call, with
+ * `Object.defineProperty`, and reads nothing else of it. TanStack makes the context's `signal` a
+ * getter whose first read tells it the query function takes charge of cancelling its own request,
+ * and then cancels the fetch, and puts back the state from before it, once its last observer
+ * leaves; a copy of the context would read it, and an automatic refresh nobody renders any more
+ * would be thrown away rather than land its answer.
+ */
+import {
+  type Query,
+  type QueryClient,
+  type QueryKey,
+  type QueryState,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useLayoutEffect, useRef } from "react";
+import { useLocation } from "react-router-dom";
+
+import { type DispatchApiClient, MissingReadContextError } from "./client";
+import type { ReadOrigin, ReadOwner, ReadPurpose, ReadRequestContext } from "./request-context";
+
+/** How long a scope stays open with no read of its own out and none joining it before it closes:
+ *  longer than the frames React takes to draw what a press, a navigation or an answer led to and
+ *  subscribe its reads (the module's comment says why), and short enough that a refresh TanStack
+ *  starts on its own soon after is rarely taken for a person's. */
+export const READ_SCOPE_QUIET_MS = 500;
+
+/** A person's read: what every imperative refetch, prefetch and fetch of the app reads unless its
+ *  caller says otherwise (`readingAs`). */
+export const INTERACTIVE_READ: ReadRequestContext = Object.freeze({ purpose: "interactive" });
+
+/** A background read some event, owner or timer of the page asked for on its own: what an
+ *  automatic caller of an imperative refetch says (`readInBackground`), and what a fetch with no
+ *  purpose of its own reads outside every scope. */
+export const BACKGROUND_READ: ReadRequestContext = Object.freeze({
+  origin: "targeted",
+  purpose: "background",
+});
+
+/** TanStack's fetch metadata, whose declaration it exports under no name a module could merge
+ *  more members into. */
+type TanStackFetchMeta = NonNullable<QueryState["fetchMeta"]>;
+
+/** TanStack's fetch metadata (`query.fetch(options, { meta })`, kept as `query.state.fetchMeta`
+ *  from the fetch's start to the next fetch's) with what a fetch says of its own read: its purpose
+ *  and, for a background read, where it comes from. Only Dispatch writes these two
+ *  (`readFetchMeta`). */
+export interface ReadFetchMeta extends TanStackFetchMeta {
+  readonly read?: ReadPurpose;
+  readonly origin?: ReadOrigin;
+}
+
+/** The fetch metadata of a fetch that is a `read`. */
+export function readFetchMeta(read: ReadRequestContext): ReadFetchMeta {
+  return read.purpose === "background"
+    ? { origin: read.origin, read: "background" }
+    : { read: read.purpose };
+}
+
+/** One fetch's read: the fetch (its promise; none for a query function called outside a query of
+ *  the cache), its read context, the client bound to it, and what promotes and releases it. */
+interface FetchRead {
+  readonly fetch: Promise<unknown> | undefined;
+  readonly context: ReadRequestContext;
+  readonly reader: DispatchApiClient;
+  readonly promote: () => void;
+  readonly release: () => void;
+}
+
+/** Where the wrapper puts a fetch's read on the query function's context: a key no other code
+ *  can name, read only through `readerOf` and `readContextOf`. */
+const BOUND_READ = Symbol("dispatch read");
+
+/** What a query function is handed: TanStack's context, which the wrapper added the fetch's read
+ *  to. Only its key is named, so any query's context, an infinite query's included, is one. */
+interface QueryFunctionContextLike {
+  readonly queryKey: QueryKey;
+}
+
+function boundRead(context: QueryFunctionContextLike): FetchRead {
+  const read: FetchRead | undefined = Reflect.get(context, BOUND_READ);
+  if (read === undefined) throw new MissingReadContextError();
+  return read;
+}
+
+/** The client a query function reads through: bound to its fetch's read, so each request names
+ *  that read's purpose. A query client that binds none - a plain `QueryClient` - hands none, and
+ *  this throws `MissingReadContextError`. */
+export function readerOf(context: QueryFunctionContextLike): DispatchApiClient {
+  return boundRead(context).reader;
+}
+
+/** The read context of a query function's fetch (`readerOf`'s client carries it): for a function
+ *  that starts fetches of its own as part of its read (`readingAs`), or listens to its fetch being
+ *  promoted or released (`ReadOwner`). */
+export function readContextOf(context: QueryFunctionContextLike): ReadRequestContext {
+  return boundRead(context).context;
+}
+
+/**
+ * One scope (the module's comment says what opens each and the rule that closes it): open from
+ * its making until no read it took is out, nothing holds it, and none has joined it for
+ * `READ_SCOPE_QUIET_MS`. `armed`: whether that wait starts as it opens (a person's scope) or only
+ * from its first read (the page's load).
+ */
+class ReadScope {
+  readonly purpose: "initial" | "interactive";
+  #open = true;
+  #out = 0;
+  #holds = 0;
+  #quiet: number | undefined;
+
+  constructor(purpose: "initial" | "interactive", armed: boolean) {
+    this.purpose = purpose;
+    if (armed) this.rearm();
+  }
+
+  get open(): boolean {
+    return this.#open;
+  }
+
+  /** Takes `fetch`, a fetch that read this scope's purpose: the scope stays open until it settles,
+   *  however it ends, and a wait after. */
+  join(fetch: Promise<unknown>): void {
+    this.#out += 1;
+    this.#disarm();
+    const settled = () => {
+      this.#out -= 1;
+      this.rearm();
+    };
+    fetch.then(settled, settled);
+  }
+
+  /** Holds the scope open until the answered function is called (once; again does nothing). */
+  hold(): () => void {
+    this.#holds += 1;
+    this.#disarm();
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.#holds -= 1;
+      this.rearm();
+    };
+  }
+
+  /** Starts the quiet wait over, if nothing holds the scope open. */
+  rearm(): void {
+    this.#disarm();
+    if (!this.#open || this.#out > 0 || this.#holds > 0) return;
+    this.#quiet = window.setTimeout(() => {
+      this.#quiet = undefined;
+      this.#open = false;
+    }, READ_SCOPE_QUIET_MS);
+  }
+
+  /** Closes the scope at once. */
+  end(): void {
+    this.#open = false;
+    this.#disarm();
+  }
+
+  #disarm(): void {
+    window.clearTimeout(this.#quiet);
+    this.#quiet = undefined;
+  }
+}
+
+/** Each `DispatchQueryClient`'s purposes, for the functions below that the page calls with the
+ *  client it holds (`useQueryClient`), which do nothing for a client that keeps none. */
+const readPurposes = new WeakMap<QueryClient, ReadPurposes>();
+
+/**
+ * The reads of one `DispatchQueryClient` (the module's comment says how each is decided): each
+ * fetch's read, the purpose the call in progress declares, and the scopes. `api` is the client
+ * each fetch's reader is bound from.
+ */
+export class ReadPurposes {
+  readonly #api: DispatchApiClient;
+  /** Each query's last fetch's read, by the query: the one current while its fetch is out. */
+  readonly #reads = new WeakMap<Query, FetchRead>();
+  /** The read the synchronous call in progress declares for the fetches it starts (`declaring`),
+   *  and the queries whose fetch began during it. */
+  #declared: ReadRequestContext | undefined;
+  #started: Set<Query> | undefined;
+  #pageLoad: ReadScope | undefined;
+  #interactive: ReadScope | undefined;
+
+  constructor(client: QueryClient, api: DispatchApiClient) {
+    this.#api = api;
+    readPurposes.set(client, this);
+    // One subscription for the client: a fetch that begins inside a declaring call is noted for
+    // it, and a query that leaves the cache releases its fetch's read.
+    client.getQueryCache().subscribe((event) => {
+      if (event.type === "removed") {
+        this.#reads.get(event.query)?.release();
+        return;
+      }
+      if (event.type === "updated" && event.action.type === "fetch") {
+        this.#started?.add(event.query);
+      }
+    });
+  }
+
+  /** Adds to `context`, the context TanStack made for this call of a query function of `query`,
+   *  the read of the fetch the call belongs to, deciding it on the fetch's first call. `query` is
+   *  absent for a function called outside a query of the cache. */
+  bind(query: Query | undefined, context: object): void {
+    Object.defineProperty(context, BOUND_READ, { value: this.#readOf(query) });
+  }
+
+  /** The read a fetch an imperative call starts now takes: what the call in progress declares,
+   *  else a person's. */
+  imperativeRead(): ReadRequestContext {
+    return this.#declared ?? INTERACTIVE_READ;
+  }
+
+  /** Runs `call`, every fetch it starts taking `read` (`readingAs`), and answers what it answers. */
+  declaring<T>(read: ReadRequestContext, call: () => T): T {
+    const declared = this.#declared;
+    const started = this.#started;
+    const ours = new Set<Query>();
+    this.#declared = read;
+    this.#started = ours;
+    try {
+      return call();
+    } finally {
+      // A fetch this call started whose query function has not run - the network paused it as it
+      // started, and it calls its function once the network returns - takes the call's read now.
+      for (const query of ours) {
+        if (query.promise !== undefined && this.#reads.get(query)?.fetch !== query.promise) {
+          this.#readOf(query);
+        }
+      }
+      this.#declared = declared;
+      this.#started = started;
+    }
+  }
+
+  /** Promotes the fetch of `query` out now, where it is a background read: a person's read met
+   *  it. */
+  promote(query: Query): void {
+    const read = this.#reads.get(query);
+    if (read !== undefined && read.fetch !== undefined && read.fetch === query.promise) {
+      read.promote();
+    }
+  }
+
+  /** Opens the page-load scope, once for the client's life: asked again, even once it has closed,
+   *  it opens nothing. */
+  openPageLoad(): void {
+    this.#pageLoad ??= new ReadScope("initial", false);
+  }
+
+  /** Opens a person's scope, or starts the quiet wait of the one open over. */
+  openInteractive(): void {
+    if (this.#interactive?.open === true) this.#interactive.rearm();
+    else this.#interactive = new ReadScope("interactive", true);
+  }
+
+  /** Closes a person's scope at once: what follows is the page's own. */
+  endInteractive(): void {
+    this.#interactive?.end();
+  }
+
+  /** Holds every scope open now until the answered function is called. */
+  hold(): () => void {
+    const releases = [this.#pageLoad, this.#interactive].flatMap((scope) =>
+      scope?.open === true ? [scope.hold()] : []
+    );
+    return () => {
+      for (const release of releases) release();
+    };
+  }
+
+  #readOf(query: Query | undefined): FetchRead {
+    const fetch = query?.promise;
+    const known = query === undefined ? undefined : this.#reads.get(query);
+    if (known !== undefined && fetch !== undefined && known.fetch === fetch) return known;
+    const read = this.#decide(query, fetch);
+    if (query !== undefined && fetch !== undefined) this.#reads.set(query, read);
+    return read;
+  }
+
+  #decide(query: Query | undefined, fetch: Promise<unknown> | undefined): FetchRead {
+    // Read as what `ReadFetchMeta` says, since TanStack names no type to merge it into; only
+    // Dispatch writes its `read` and `origin` (`readFetchMeta`).
+    const meta = (query?.state.fetchMeta ?? null) as ReadFetchMeta | null;
+    const declared = this.#declared;
+    let purpose: ReadPurpose;
+    let origin: ReadOrigin = "targeted";
+    let scope: ReadScope | undefined;
+    if (meta?.read !== undefined) {
+      purpose = meta.read;
+      origin = meta.origin ?? "targeted";
+    } else if (declared !== undefined) {
+      purpose = declared.purpose;
+      if (declared.purpose === "background") origin = declared.origin;
+    } else if (meta?.fetchMore !== undefined) {
+      purpose = "interactive";
+    } else {
+      scope =
+        this.#pageLoad?.open === true
+          ? this.#pageLoad
+          : this.#interactive?.open === true
+            ? this.#interactive
+            : undefined;
+      purpose = scope?.purpose ?? "background";
+    }
+    const promotion = new AbortController();
+    const release = new AbortController();
+    const owner: ReadOwner | undefined =
+      query === undefined
+        ? undefined
+        : Object.freeze({
+            promoted: promotion.signal,
+            queryHash: query.queryHash,
+            released: release.signal,
+          });
+    const context: ReadRequestContext = Object.freeze(
+      purpose === "background" ? { origin, purpose, query: owner } : { purpose, query: owner }
+    );
+    const read: FetchRead = {
+      context,
+      fetch,
+      promote: () => {
+        if (purpose === "background") promotion.abort();
+      },
+      reader: this.#api.reading(context),
+      release: () => release.abort(),
+    };
+    if (fetch !== undefined) scope?.join(fetch);
+    // A background fetch a person's call started in passing is theirs from its first attempt.
+    if (declared?.purpose === "interactive") read.promote();
+    return read;
+  }
+}
+
+/** The read a fetch an imperative call on `client` starts now takes: what the call in progress
+ *  declares (`readingAs`), else a person's. */
+export function callerRead(client: QueryClient): ReadRequestContext {
+  return readPurposes.get(client)?.imperativeRead() ?? INTERACTIVE_READ;
+}
+
+/**
+ * Runs `call`, every fetch it starts on `client` taking `read`, and answers what `call` answers:
+ * how a caller of an imperative refetch, prefetch or fetch (`invalidateQueries`, `fetchQuery`,
+ * `fetchNextPage`, …) says what it reads for, where a person's is not it. A query function that
+ * starts fetches of its own as part of its read passes its own read (`readContextOf`). It covers
+ * the fetches `call` starts while it runs, and the refetch `DispatchQueryClient` holds behind a
+ * read already out; a fetch started after `call` has returned is not its.
+ */
+export function readingAs<T>(client: QueryClient, read: ReadRequestContext, call: () => T): T {
+  const purposes = readPurposes.get(client);
+  return purposes === undefined ? call() : purposes.declaring(read, call);
+}
+
+/** `readingAs` a background read: what an automatic caller of an imperative refetch says - a
+ *  timer's, an event's, a write's that no press of this page made. */
+export function readInBackground<T>(client: QueryClient, call: () => T): T {
+  return readingAs(client, BACKGROUND_READ, call);
+}
+
+/** Opens the page-load scope of `client`: `main.tsx` does as the page loads. Once for the client's
+ *  life: once closed, nothing opens it again. */
+export function openPageLoadScope(client: QueryClient): void {
+  readPurposes.get(client)?.openPageLoad();
+}
+
+/** Opens a person's scope on `client`, as a press does (`watchReadGestures`): for a component
+ *  whose reads follow a person's act by a pause of its own - a search typed, then read once the
+ *  typing stops - which opens it as that pause ends, before the update that mounts the read. */
+export function openInteractiveScope(client: QueryClient): void {
+  readPurposes.get(client)?.openInteractive();
+}
+
+/** The events a person's press or key reaches the page by. */
+const PRESSES = ["pointerdown", "click", "keydown"] as const;
+
+/** Whether `event` is a key typed into a field: a character, or one taken back, with no modifier
+ *  that makes it a command. Typing opens nothing; Enter, Escape, Tab, an arrow or a chord does. */
+function typedIntoAField(event: Event): boolean {
+  if (!(event instanceof KeyboardEvent) || event.ctrlKey || event.metaKey || event.altKey) {
+    return false;
+  }
+  const { target } = event;
+  const field =
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLElement && target.isContentEditable);
+  return field && (event.key.length === 1 || event.key === "Backspace" || event.key === "Delete");
+}
+
+/**
+ * Opens a person's scope on `client` at each press or key that reaches `page` (a key typed into a
+ * field is none), in the event's capture phase at the window, before any handler of the page runs.
+ * The page shown again or hidden, and the network back, close it at once: the refetches TanStack
+ * starts on its own at that moment are the page's, though a press brought the window forward.
+ * Answers what stops watching. `main.tsx` watches the page's window for its life.
+ */
+export function watchReadGestures(client: QueryClient, page: Window): () => void {
+  const purposes = readPurposes.get(client);
+  if (purposes === undefined) return () => {};
+  const pressed = (event: Event) => {
+    if (!typedIntoAField(event)) purposes.openInteractive();
+  };
+  const pageOwn = () => purposes.endInteractive();
+  const options = { capture: true };
+  for (const type of PRESSES) page.addEventListener(type, pressed, options);
+  page.addEventListener("visibilitychange", pageOwn, options);
+  page.addEventListener("online", pageOwn, options);
+  return () => {
+    for (const type of PRESSES) page.removeEventListener(type, pressed, options);
+    page.removeEventListener("visibilitychange", pageOwn, options);
+    page.removeEventListener("online", pageOwn, options);
+  };
+}
+
+/** Opens a person's scope in the commit where the router's location changes - every navigation
+ *  after the address the page loaded at - before that commit's mounts read (the module's comment
+ *  says why it is in time). The app renders it once, inside its router. */
+export function useNavigationReadScope(): void {
+  const client = useQueryClient();
+  const { key } = useLocation();
+  const drawn = useRef(key);
+  useLayoutEffect(() => {
+    if (drawn.current === key) return;
+    drawn.current = key;
+    readPurposes.get(client)?.openInteractive();
+  }, [client, key]);
+}
+
+/** Holds every scope open as the calling component mounts until it unmounts: for what the page
+ *  shows while it waits for code or a read it needs first (a lazy route's Suspense fallback, the
+ *  shell's skeleton), which can wait longer than the quiet wait. */
+export function useReadScopeHold(): void {
+  const client = useQueryClient();
+  useLayoutEffect(() => readPurposes.get(client)?.hold(), [client]);
+}

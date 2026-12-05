@@ -2,8 +2,10 @@ import { expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import {
   focusManager,
+  InfiniteQueryObserver,
   onlineManager,
   QueryClient,
+  type QueryFunctionContext,
   QueryObserver,
   skipToken,
 } from "@tanstack/react-query";
@@ -21,6 +23,15 @@ import {
   queryRetryDelay,
   replaceQueryData,
 } from "./query-client";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "./query-refresh";
+import {
+  openPageLoadScope,
+  READ_SCOPE_QUIET_MS,
+  readContextOf,
+  readerOf,
+  readInBackground,
+  watchReadGestures,
+} from "./read-purpose";
 import type { DispatchEvent } from "./types";
 import { snoozeWritten } from "./write-events";
 
@@ -1360,4 +1371,552 @@ test("the sign-in check's EVENT_HEAD_UNAVAILABLE is asked again without limit, e
   expect(queryRetryDelay(0, unproven)).toBe(500);
   expect(queryRetryDelay(4, unproven)).toBe(5_000);
   expect(queryRetryDelay(4, readFailed)).toBe(500);
+});
+
+/**
+ * A Dispatch that answers every read with the sign-in check's body, its `login` naming how many
+ * requests it had been sent by then, and keeps the read purpose each request names
+ * (`Dispatch-Web-Read`): the client a `DispatchQueryClient` built over it hands each fetch's
+ * query function, bound to that fetch's read (`readerOf`). `refuse(n)` answers the next `n`
+ * requests `503`; while `hold(true)` holds, each request waits until `release()` answers the
+ * oldest one held.
+ */
+function purposeServer() {
+  const named: string[] = [];
+  const held: (() => void)[] = [];
+  let holding = false;
+  let refusing = 0;
+  const api = createApiClient(async (_path, init) => {
+    named.push(new Headers(init?.headers).get("Dispatch-Web-Read") ?? "none");
+    const request = named.length;
+    const refused = refusing > 0;
+    if (refused) refusing -= 1;
+    if (holding) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held.push(resolve);
+      await promise;
+    }
+    return refused
+      ? Response.json({ error: "service unavailable" }, { status: 503 })
+      : Response.json({ event_head: "0", kind: "user", login: `alice-${request}` });
+  });
+  return {
+    api,
+    hold: (on: boolean) => {
+      holding = on;
+    },
+    named,
+    refuse: (count: number) => {
+      refusing = count;
+    },
+    release: () => held.shift()?.(),
+  };
+}
+
+/** A query function that reads the sign-in check through the client its fetch is bound to. */
+function readsWhoAmI(context: QueryFunctionContext) {
+  return readerOf(context).whoAmI();
+}
+
+/** Subscribes an observer of `queryKey` that reads through its bound client, as a mounted
+ *  component's `useQuery` does, and answers its unsubscribe. */
+function mounted(queryClient: QueryClient, queryKey: readonly unknown[]): () => void {
+  return new QueryObserver(queryClient, { queryFn: readsWhoAmI, queryKey }).subscribe(() => {});
+}
+
+// A fetch's purpose is decided once, as its query function is first called, and kept for that
+// fetch: its retry, which TanStack makes later within the same fetch, and every page an infinite
+// query reads in one fetch, the second and third after the first has answered, name the purpose
+// its first attempt named. Here that is a person's (`prefetchQuery`, `fetchInfiniteQuery`), whose
+// call is over long before the retry and the later pages go out, so a purpose decided again at
+// each of them would be the page's own.
+test("a fetch's retries and every page of an infinite query name the purpose of its first attempt", async () => {
+  jest.useFakeTimers();
+  const server = purposeServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: 1, retryDelay: QUERY_RETRY_DELAY_MS } },
+  });
+  try {
+    server.refuse(1);
+    void queryClient.prefetchQuery({ queryFn: readsWhoAmI, queryKey: ["whoami"] });
+    await settle();
+    expect(server.named).toEqual(["interactive"]);
+    jest.advanceTimersByTime(QUERY_RETRY_DELAY_MS);
+    await settle();
+    expect(server.named).toEqual(["interactive", "interactive"]);
+    expect(queryClient.getQueryData(["whoami"])).toMatchObject({ login: "alice-2" });
+
+    const pages = await queryClient.fetchInfiniteQuery({
+      getNextPageParam: (last: number) => (last < 3 ? last + 1 : undefined),
+      initialPageParam: 1,
+      pages: 3,
+      queryFn: (context) =>
+        readerOf(context)
+          .whoAmI()
+          .then(() => context.pageParam),
+      queryKey: ["pages"],
+    });
+    expect(pages).toEqual({ pageParams: [1, 2, 3], pages: [1, 2, 3] });
+    expect(server.named).toEqual(Array(5).fill("interactive"));
+  } finally {
+    jest.useRealTimers();
+    queryClient.clear();
+  }
+});
+
+// A fetch that names no purpose of its own - a mount, TanStack's focus, reconnect and interval
+// refetches - reads `initial` while the page's first load lasts, and `background` after it. The
+// page-load scope opens as the page loads (`main.tsx`) and closes once every read it took has
+// answered and none has joined them for `READ_SCOPE_QUIET_MS`: a read still out holds it open
+// however long it takes, and a mount inside the quiet wait joins it. Once closed it stays closed:
+// an event's refresh after the load is the scheduler's background read, and asking to open the
+// scope again opens nothing.
+test("a fetch that names no purpose reads initial while the page-load scope is open and background once it has closed, and nothing opens it again", async () => {
+  jest.useFakeTimers();
+  const server = purposeServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const observers: (() => void)[] = [];
+  try {
+    openPageLoadScope(queryClient);
+    observers.push(mounted(queryClient, ["whoami"]), mounted(queryClient, ["user-agent-state"]));
+    await settle();
+    jest.advanceTimersByTime(READ_SCOPE_QUIET_MS - 1);
+    observers.push(mounted(queryClient, ["issue", "CORE-1"]));
+    await settle();
+    expect(server.named).toEqual(["initial", "initial", "initial"]);
+
+    // A read that takes longer than the quiet wait holds the scope open until it answers.
+    server.hold(true);
+    jest.advanceTimersByTime(READ_SCOPE_QUIET_MS - 1);
+    observers.push(mounted(queryClient, ["issue-comments", "CORE-1"]));
+    await settle();
+    jest.advanceTimersByTime(READ_SCOPE_QUIET_MS * 3);
+    observers.push(mounted(queryClient, ["issue-asks", "CORE-1"]));
+    await settle();
+    expect(server.named.slice(3)).toEqual(["initial", "initial"]);
+    server.hold(false);
+    server.release();
+    server.release();
+    await settle();
+
+    jest.advanceTimersByTime(READ_SCOPE_QUIET_MS);
+    observers.push(mounted(queryClient, ["issue-history", "CORE-1"]));
+    await settle();
+    jest.advanceTimersByTime(MIN_REFETCH_INTERVAL_MS);
+    refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-1"] }]);
+    await settle();
+    openPageLoadScope(queryClient);
+    observers.push(mounted(queryClient, ["issue-pins", "CORE-1"]));
+    await settle();
+    expect(server.named.slice(5)).toEqual(["background", "background", "background"]);
+  } finally {
+    jest.useRealTimers();
+    for (const unsubscribe of observers) unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A person's click or key opens an interactive scope (`watchReadGestures`, which `main.tsx`
+// installs on the page) by the closing rule of the page's load: the reads its press mounts - the
+// thread a click opens, the drawer Shift+M opens - read `interactive`, and a mount once it has
+// closed reads `background`. A key typed into a field opens none, so a read that typing leads to
+// is the page's own unless its component says otherwise. The page shown again (or hidden) and the
+// network back close a person's scope at once: what TanStack refetches on its own then is the
+// page's, though a press brought the window forward.
+test("a person's click or key mounts reads that read interactive, and typing into a field, the page shown again or the network back leaves no scope open", async () => {
+  jest.useFakeTimers();
+  const server = purposeServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const stop = watchReadGestures(queryClient, window);
+  const field = document.body.appendChild(document.createElement("textarea"));
+  const observers: (() => void)[] = [];
+  try {
+    observers.push(mounted(queryClient, ["issues", "pinned"]));
+    await settle();
+    field.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "a" }));
+    observers.push(mounted(queryClient, ["related", "a"]));
+    await settle();
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    observers.push(mounted(queryClient, ["thread", "CORE-1"]));
+    await settle();
+    jest.advanceTimersByTime(READ_SCOPE_QUIET_MS);
+    observers.push(mounted(queryClient, ["issue", "CORE-2"]));
+    await settle();
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: "M", shiftKey: true })
+    );
+    observers.push(mounted(queryClient, ["issue-history", "CORE-1"]));
+    await settle();
+    window.dispatchEvent(new Event("online"));
+    observers.push(mounted(queryClient, ["issue-pins", "CORE-1"]));
+    await settle();
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    observers.push(mounted(queryClient, ["issue-asks", "CORE-1"]));
+    await settle();
+
+    expect(server.named).toEqual([
+      "background",
+      "background",
+      "interactive",
+      "background",
+      "interactive",
+      "background",
+      "background",
+    ]);
+  } finally {
+    jest.useRealTimers();
+    stop();
+    field.remove();
+    for (const unsubscribe of observers) unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A person's press reads `interactive`: Show more (`fetchNextPage`, which names the page it
+// fetches more of), the refetch their own write makes (`invalidateQueries`, as every imperative
+// refetch the app makes reads unless its caller says otherwise), including the one
+// `DispatchQueryClient` makes once a read already out settles, and a Retry (`refetch`, inside the
+// press's scope). An automatic caller of the same refetch says `background` (`readInBackground`).
+test("Show more, an own write's refetch, its refetch after a running read included, and a Retry read interactive, and an automatic refetch reads background", async () => {
+  const server = purposeServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const history = new InfiniteQueryObserver(queryClient, {
+    getNextPageParam: (last: number) => last + 1,
+    initialPageParam: 1,
+    queryFn: (context) =>
+      readerOf(context)
+        .whoAmI()
+        .then(() => context.pageParam),
+    queryKey: ["issue-history", "CORE-1"],
+  });
+  const observers = [history.subscribe(() => {})];
+  const stop = watchReadGestures(queryClient, window);
+  try {
+    await settle();
+    await history.fetchNextPage();
+    expect(server.named.splice(0)).toEqual(["background", "interactive"]);
+
+    observers.push(mounted(queryClient, ["inbox"]));
+    await settle();
+    await queryClient.invalidateQueries({ queryKey: ["inbox"] });
+    await readInBackground(queryClient, () =>
+      queryClient.invalidateQueries({ queryKey: ["inbox"] })
+    );
+    expect(server.named.splice(0)).toEqual(["background", "interactive", "background"]);
+
+    server.hold(true);
+    observers.push(mounted(queryClient, ["issues", "pinned"]));
+    await settle();
+    const invalidated = queryClient.invalidateQueries({ queryKey: ["issues", "pinned"] });
+    await settle();
+    server.hold(false);
+    server.release();
+    await invalidated;
+    expect(server.named.splice(0)).toEqual(["background", "interactive"]);
+
+    server.refuse(1);
+    const failing = new QueryObserver(queryClient, {
+      queryFn: readsWhoAmI,
+      queryKey: ["projects"],
+    });
+    observers.push(failing.subscribe(() => {}));
+    await settle();
+    expect(failing.getCurrentResult().isError).toBe(true);
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await failing.refetch();
+    expect(server.named.splice(0)).toEqual(["background", "interactive"]);
+  } finally {
+    stop();
+    for (const unsubscribe of observers) unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A person who opens a thread the page already holds, and hovers over a reference it already
+// holds, starts no read: each finds the cache fresh. Nothing of either outlives it - no purpose
+// of a person's is left behind for a later fetch to take - so when an event then refreshes both,
+// both reads are the page's own and read `background`.
+test("opening a cached thread and hovering over a cached reference leave nothing behind, and an event's refetch of each reads background", async () => {
+  const server = purposeServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const user = { event_head: "0", kind: "user", login: "alice" };
+  queryClient.setQueryData(["thread", "CORE-1"], user);
+  queryClient.setQueryData(["issue-summary", "CORE-2"], user);
+  // The reference, drawn on the page; the thread, drawn by the click that opens it.
+  const observers = [mounted(queryClient, ["issue-summary", "CORE-2"])];
+  const stop = watchReadGestures(queryClient, window);
+  try {
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    observers.push(mounted(queryClient, ["thread", "CORE-1"]));
+    await queryClient.prefetchQuery({
+      queryFn: readsWhoAmI,
+      queryKey: ["issue-summary", "CORE-2"],
+    });
+    await settle();
+    expect(server.named).toEqual([]);
+
+    refreshQueries(queryClient, [
+      { exact: true, queryKey: ["thread", "CORE-1"] },
+      { exact: true, queryKey: ["issue-summary", "CORE-2"] },
+    ]);
+    await settle();
+    expect(server.named).toEqual(["background", "background"]);
+  } finally {
+    stop();
+    for (const unsubscribe of observers) unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// The wrapper adds the bound client to the very context TanStack made, and reads nothing else of
+// it: TanStack counts a read of its `signal` as the query function taking charge of cancelling
+// its own request, and then cancels the fetch, and puts back the state from before it, once its
+// last observer leaves. A query function that never reads its signal - and Dispatch's read it
+// only to pass it on - keeps its fetch running: an event's refresh whose observer leaves while it
+// is out still lands its answer.
+test("a query function is handed TanStack's own context with its signal unread, and a refresh whose last observer leaves lands its answer", async () => {
+  jest.useFakeTimers();
+  const server = purposeServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  let signalReads = 0;
+  let handed: unknown;
+  const { queryFn } = queryClient.defaultQueryOptions({
+    queryFn: (context: QueryFunctionContext) => {
+      handed = context;
+      return readerOf(context).whoAmI();
+    },
+    queryKey: ["projects"],
+  });
+  // Made as TanStack makes it (`addSignalProperty` in query-core's `query.ts`): its signal an
+  // enumerable getter, here one that counts its reads.
+  const made: Omit<QueryFunctionContext<string[]>, "signal"> = {
+    client: queryClient,
+    meta: undefined,
+    queryKey: ["projects"],
+  };
+  Object.defineProperty(made, "signal", {
+    enumerable: true,
+    get: () => {
+      signalReads += 1;
+      return new AbortController().signal;
+    },
+  });
+  const context = made as QueryFunctionContext<string[]>;
+  const unsubscribe = mounted(queryClient, ["issue", "CORE-1"]);
+  try {
+    if (typeof queryFn !== "function") throw new Error("the query has no function of its own");
+    await queryFn(context);
+    expect({ handed: handed === context, signalReads }).toEqual({ handed: true, signalReads: 0 });
+
+    await settle();
+    jest.advanceTimersByTime(MIN_REFETCH_INTERVAL_MS);
+    server.hold(true);
+    refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-1"] }]);
+    await settle();
+    unsubscribe();
+    server.hold(false);
+    server.release();
+    await settle();
+    expect(server.named).toEqual(["background", "background", "background"]);
+    expect(queryClient.getQueryState(["issue", "CORE-1"])).toMatchObject({
+      data: { login: "alice-3" },
+      fetchStatus: "idle",
+      status: "success",
+    });
+  } finally {
+    jest.useRealTimers();
+    unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A background read waiting for admission (task T5 builds that wait; here the query function holds
+// on a promise of the test's before it reads) is promoted by a person's read of the same query,
+// which meets it rather than starting another: the hook the wait listens to fires
+// (`ReadOwner.promoted`), once however often a person asks, and the read, once it goes out, names
+// `interactive`. A background read no person asked for still names `background`.
+test("an interactive read that meets a background read still waiting promotes it: the hook fires and the attempt names interactive", async () => {
+  const server = purposeServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const admission = Promise.withResolvers<void>();
+  const promoted: unknown[] = [];
+  const purposes: string[] = [];
+  const waitsForAdmission = async (context: QueryFunctionContext) => {
+    const reader = readerOf(context);
+    const read = readContextOf(context);
+    purposes.push(read.purpose);
+    read.query?.promoted.addEventListener("abort", () => promoted.push(context.queryKey[1]));
+    await admission.promise;
+    return reader.whoAmI();
+  };
+  const observers = [
+    new QueryObserver(queryClient, {
+      queryFn: waitsForAdmission,
+      queryKey: ["issue", "CORE-1"],
+    }).subscribe(() => {}),
+    new QueryObserver(queryClient, {
+      queryFn: waitsForAdmission,
+      queryKey: ["issue", "CORE-2"],
+    }).subscribe(() => {}),
+  ];
+  try {
+    await settle();
+    expect({ promoted, purposes }).toEqual({
+      promoted: [],
+      purposes: ["background", "background"],
+    });
+    void queryClient.prefetchQuery({ queryFn: waitsForAdmission, queryKey: ["issue", "CORE-1"] });
+    void queryClient.prefetchQuery({ queryFn: waitsForAdmission, queryKey: ["issue", "CORE-1"] });
+    await settle();
+    expect({ promoted, purposes }).toEqual({
+      promoted: ["CORE-1"],
+      purposes: ["background", "background"],
+    });
+
+    admission.resolve();
+    await settle();
+    expect(server.named).toEqual(["interactive", "background"]);
+  } finally {
+    for (const unsubscribe of observers) unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A read waiting for admission whose query leaves the cache - removed, or every query removed at a
+// sign-out - is released (`ReadOwner.released`), so the wait listening to it ends without sending;
+// a read of a query still held is not.
+test("a waiting read is released when its query leaves the cache", async () => {
+  const server = purposeServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const owners = new Map<unknown, AbortSignal | undefined>();
+  const waits = async (context: QueryFunctionContext) => {
+    owners.set(context.queryKey[1], readContextOf(context).query?.released);
+    return new Promise<never>(() => {});
+  };
+  const observers = ["CORE-1", "CORE-2"].map((key) =>
+    new QueryObserver(queryClient, { queryFn: waits, queryKey: ["issue", key] }).subscribe(() => {})
+  );
+  try {
+    await settle();
+    queryClient.removeQueries({ exact: true, queryKey: ["issue", "CORE-1"] });
+    expect({
+      held: owners.get("CORE-2")?.aborted,
+      removed: owners.get("CORE-1")?.aborted,
+    }).toEqual({ held: false, removed: true });
+    expect(server.named).toEqual([]);
+  } finally {
+    for (const unsubscribe of observers) unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// The sign-in check is read again for news no one asked for at that moment - a refused socket, a
+// write answered 401, another tab's sign-in (`askSignInAgain`'s callers) - so it reads in the
+// background.
+test("asking for the sign-in check again reads it in the background", async () => {
+  const server = purposeServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const unsubscribe = mounted(queryClient, ["whoami"]);
+  try {
+    await settle();
+    await askSignInAgain(queryClient);
+    expect(server.named).toEqual(["background", "background"]);
+  } finally {
+    unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A read a write's hold gave up - cancelled while it waited, by a press that cancels it bare (a
+// board move) - is read again once the hold ends (`holdBackReads`): as the person's read when
+// their write's answer ends it, and as the page's own when its deadline or the write's live event
+// does, which no one pressed.
+test("a read a write's hold gave up is read again as the person's when the write's answer ends the hold, and in the background when its deadline or its event does", async () => {
+  jest.useFakeTimers();
+  try {
+    for (const ending of ["answer", "deadline", "event"] as const) {
+      const server = purposeServer();
+      const queryClient = new DispatchQueryClient({
+        api: server.api,
+        defaultOptions: { queries: { retry: false } },
+      });
+      const unsubscribe = mounted(queryClient, ["user-state"]);
+      try {
+        await settle();
+        const answered = holdBackReads(queryClient, {
+          endsOn: (event) => event.type === "user_state.updated",
+          keys: [["user-state"]],
+        });
+        void queryClient.invalidateQueries({ queryKey: ["user-state"] });
+        await settle();
+        void queryClient.cancelQueries({ queryKey: ["user-state"] });
+        await settle();
+        if (ending === "answer") answered();
+        if (ending === "deadline") jest.advanceTimersByTime(SEND_DEADLINE_MS);
+        if (ending === "event") hearLiveEvent(queryClient, snoozeEvent(), "alice");
+        await settle();
+        expect({ ending, named: server.named }).toEqual({
+          ending,
+          named: ["background", ending === "answer" ? "interactive" : "background"],
+        });
+      } finally {
+        unsubscribe();
+        queryClient.clear();
+      }
+    }
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+// A fetch the network holds paused at its start (offline) calls its query function only once the
+// network returns, long after the call that started it is over: it still names that call's
+// purpose, here a person's prefetch.
+test("a read the network paused at its start names the purpose of the call that started it when it goes out", async () => {
+  const server = purposeServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  // Mounted, as the page's provider mounts it, so its queries hear the network come back.
+  queryClient.mount();
+  try {
+    onlineManager.setOnline(false);
+    void queryClient.prefetchQuery({ queryFn: readsWhoAmI, queryKey: ["issue-summary", "CORE-1"] });
+    await settle();
+    expect(server.named).toEqual([]);
+    onlineManager.setOnline(true);
+    await settle();
+    expect(server.named).toEqual(["interactive"]);
+  } finally {
+    onlineManager.setOnline(true);
+    queryClient.unmount();
+    queryClient.clear();
+  }
 });

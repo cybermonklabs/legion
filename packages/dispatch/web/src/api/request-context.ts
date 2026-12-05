@@ -25,10 +25,41 @@ export type WebReadKind = (typeof DISPATCH_WEB_READ_KINDS)[number];
  *  person's own gesture started; `background`, a refresh no one asked for at that moment. */
 export type ReadPurpose = Exclude<WebReadKind, "write">;
 
+/** Where a background read comes from: `targeted`, a read some event, owner or timer of the page
+ *  asked for on its own; `recovery`, a read of the whole-cache refresh after an incomplete replay
+ *  (`refreshQueries` with no targets), which a targeted read is let start before. */
+export type ReadOrigin = "targeted" | "recovery";
+
+/**
+ * The fetch of a query a read is made for, as `DispatchQueryClient` binds it to its query
+ * function (`api/read-purpose.ts`): the query, by its hash, and two signals of what becomes of
+ * that fetch while it waits to send. `promoted` aborts once a person's own read meets this fetch
+ * while it is a background read: from then on its attempts name `interactive`
+ * (`attemptReadKind`), and a wait for the background budget ends at once. `released` aborts once
+ * the query leaves the cache - removed, or every query removed at a sign-out - so a wait to send
+ * ends without sending.
+ */
+export interface ReadOwner {
+  readonly queryHash: string;
+  readonly promoted: AbortSignal;
+  readonly released: AbortSignal;
+}
+
 /** The read context a client carries (`DispatchApiClient.reading`): the purpose each read made
- *  through it names. It never changes: a read of another purpose goes through another client. */
-export interface ReadRequestContext {
-  readonly purpose: ReadPurpose;
+ *  through it names, for a background read where it comes from, and, for a read
+ *  `DispatchQueryClient` bound to a query's fetch, that fetch (`query`). It never changes: a read
+ *  of another purpose goes through another client. */
+export type ReadRequestContext =
+  | { readonly purpose: "initial" | "interactive"; readonly query?: ReadOwner }
+  | { readonly purpose: "background"; readonly origin: ReadOrigin; readonly query?: ReadOwner };
+
+/** What an attempt of a read made under `context` names in `Dispatch-Web-Read`: its purpose,
+ *  but `interactive` for a background read a person's read has met since (`ReadOwner.promoted`),
+ *  which is theirs from its next attempt on. */
+export function attemptReadKind(context: ReadRequestContext): ReadPurpose {
+  return context.purpose === "background" && context.query?.promoted.aborted === true
+    ? "interactive"
+    : context.purpose;
 }
 
 /** Where the page keeps its browser's identifier: the origin's `localStorage`, which every tab of
