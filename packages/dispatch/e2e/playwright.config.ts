@@ -327,6 +327,10 @@ const parallelProjects = [
   // WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
   // `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
   // exercises. Every clause here names one engine behaviour and the rows that exercise it.
+  // Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+  // Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
+  // Scroll containment in each host: `markdown-table-width`'s each-place rows.
+  // Caret placement after a click in a cell: `markdown-table-width`'s edits row.
   // Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
   // A closed select's `change` dispatched inside the key's own task, which the live header
   // pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
@@ -430,7 +434,7 @@ const parallelProjects = [
   // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
   // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
   // before the read they count answers, that a Move with only closed issues marked keeps no
-  // press live, that each chip Tab reaches in the Inbox's +N more panel stands wholly inside it,
+  // press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
   // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
   // The rows the round-26 tester pinned, each measured in this engine: the
   // rows that the shared list keeps the option it marks active inside its box when a typed word
@@ -496,9 +500,8 @@ const parallelProjects = [
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
   // clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore
-  // is what keeps the three clock-read files to the `-alone` projects at the end of this list and
-  // out of every project above them, here and in the three other projects
-  // that name it.
+  // keeps the clock-read files in the `-alone` projects at the end of this list. The other
+  // parallel projects that name the ignore also leave these files out.
   {
     name: "webkit",
     testIgnore: [
@@ -526,6 +529,8 @@ const parallelProjects = [
   // row that answers, reviews and hands on a question, and the three rows in which a dialog meets
   // More (the search bar opened over it, Request changes and Reviews opened in it), as on an
   // iPhone.
+  // The saved-file chooser row also runs in WebKit at phone width, in addition to both
+  // Chromium projects.
   // This project keeps its file `testMatch` and its title `grep` rather than an engine tag. The
   // titles select only those rows. Playwright reads an array of regexes as OR
   // (`createTitleMatcher` answers on the first that matches), so adding a tag beside the titles
@@ -535,8 +540,10 @@ const parallelProjects = [
   // fragment is written, and the comment above it says why the row is this project's.
   {
     name: "webkit-iphone",
-    testMatch:
+    testMatch: [
       /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|decision-card-first-line|ask-header-at-width|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
+      /\/agent-attach-file\.e2e\.ts$/,
+    ],
     grep: [
       /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view|on a phone the decision card|the empty Request changes reason box/,
       webkitPhoneDeliveryRow,
@@ -554,12 +561,17 @@ const parallelProjects = [
       /on a phone the approval chip and Request changes, pressed in More/,
       /a refused snooze wraps beside its own control and never widens the page:/,
       /on a phone the reading view answers a decision block/,
+      /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
     ],
     use: { ...devices["iPhone 13"] },
   },
   // Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
   // `@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
   // exercises. Every clause here names one engine behaviour and the rows that exercise it.
+  // Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+  // Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
+  // Scroll containment in each host: `markdown-table-width`'s each-place rows.
+  // Caret placement after a click in a cell: `markdown-table-width`'s edits row.
   // Native editing over what follows a block's last line break, which this engine mishandles:
   // `code-line-replace`'s two rows.
   // The engine's focus rule for a click on a link inside the editor, where Firefox focuses the
@@ -620,7 +632,7 @@ const parallelProjects = [
   // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
   // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
   // before the read they count answers, that a Move with only closed issues marked keeps no
-  // press live, that each chip Tab reaches in the Inbox's +N more panel stands wholly inside it,
+  // press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
   // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
   // The rows the round-26 tester pinned, each measured in this engine: the
   // rows that the shared list keeps the option it marks active inside its box when a typed word
@@ -722,7 +734,7 @@ const parallelProjects = [
  * That field is also what keeps a file filter cheap, and it replaced something that did not.
  * Each of these projects named every project before it in `dependencies`: that ordered the run,
  * and it also pulled the whole suite in behind any
- * command naming one of their three files, because a filter narrows a project it selects and
+ * command naming one of their files, because a filter narrows a project it selects and
  * never a project selected to run before it. With no dependency and no place in the default
  * selection, such a command now selects nothing at all, so the configuration refuses it at the
  * top of this file and prints the command that runs the file.
@@ -731,10 +743,10 @@ const parallelProjects = [
  * worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
  * the run to that: its guard fails a measuring row in a run of more than one worker rather than
  * letting it report a reading of what the other workers were running, so such a reading survives
- * only where it was taken alone, whatever project it was taken in. The rows of
- * `agent-workspace-timing.e2e.ts` read a clock of their own and reach that guard nowhere, so
- * what holds them to one worker is the command: the refusal at the top of this file prints
- * `--workers=1`, and `bun run e2e:clock` names it too.
+ * only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`
+ * and `agent-workspace-budget.e2e.ts` read their own clocks rather than using that guard.
+ * For those files, the refusal at the top of this file prints `--workers=1`, and
+ * `bun run e2e:clock` names it too.
  *
  * Each still caps its own workers at one, which holds a project's own rows to one at a time
  * however wide the run is: the `workers: 1` below is this config's default, which a command
@@ -755,6 +767,8 @@ const parallelProjects = [
  * `agent-workspace-timing.e2e.ts`, whose rows time the live view and the Agents page in the one
  * engine the timed halves are claimed for (the untimed halves of those checks stay in `chromium`
  * and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
+ * `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
+ * conversation's wake after exercising the pane and subscription budget.
  *
  * These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
  * their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it

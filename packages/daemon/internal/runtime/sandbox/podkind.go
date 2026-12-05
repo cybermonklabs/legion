@@ -244,7 +244,7 @@ func (issuePod) claimToken(project, issue string, slot claim.Agent) (claim.Token
 // The plan read is bounded (call). A plan that cannot be read fails nothing, as the stored claims'
 // failed read fails nothing in gitHubBundles: the pod gets the slots of the kind's roles and of l's
 // own claim, the launch is not charged to the claim's launch budget for an outage of the store, and
-// nothing adds another slot until the pod is built again.
+// its update round adds any other agent's slot once the plan reads again (slotsDrift).
 func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	if _, issue := l.kind.(issuePod); !issue {
 		return
@@ -253,7 +253,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	agents, err := r.store.PlanAgents(reading, r.project, l.spec.Issue)
 	cancel()
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read the agents of its issue's plan; its pod gets the slots of its roles and of its own claim, and nothing adds another slot until the pod is built again",
+		r.log.Warn("sandbox runtime: a launch cannot read the agents of its issue's plan; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once the plan reads again",
 			"claim", l.spec.Claim, "err", err)
 	}
 	// The kind's roles are the runtime's own slice (issuePod.roles), so the pod's slots are a copy.
@@ -555,7 +555,7 @@ func templateRoles(s *sandbox) []claim.Role {
 // the order roles gives them. built is what builtRoles reads off the live pod's spec, the one
 // source every caller reads. A pod built from a template no launcher of this layout wrote names no
 // role and is judged by no role: it lacks none. drift, for rolesDrift and for the facets of each
-// role, PodLacksRole and relaunch's lacksRole read this.
+// role, and podLack (which PodLacks and the launch's refusal read), read this.
 func lackedRoles(built, roles []claim.Role) []claim.Role {
 	if len(built) == 0 {
 		return nil
