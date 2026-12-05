@@ -1162,13 +1162,17 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // on a next change whose start there has not run in its generation
 // (record.Issue.BranchStartedGeneration), and none otherwise. The branch is legion/<KEY>, the
 // issue's own, and the merge is the issue's, the pull request of its task that merges, which its
-// merge snapshot names (record.Issue.Merge, which only that merge writes: merged). So only a start
-// on the issue's own working copy names it: a run with no plan rows, which every next change is
-// until a plan of its generation is registered, and a task of a plan that holds the issue's branch
-// (Walk.Branch). The start of a task on a branch of its own starts that branch from its needs'
-// work (record.TaskBranch), in a working copy of its own, and names none, so the start at the
-// branch, the mark it raises and the head it fills (record.Store.FillMergeHead) are the issue's
-// working copy's alone.
+// merge snapshot names (record.Issue.Merge). So only a start on the issue's own working copy names
+// it: a run with no plan rows, which every next change is until a plan of its generation is
+// registered, and a task of a plan that holds the issue's branch (Walk.Branch). The start of a task
+// on a branch of its own starts that branch from its needs' work (record.TaskBranch), in a working
+// copy of its own, and names none, so the start at the branch, the mark it raises and the head it
+// fills (record.Store.FillMergeHead) are the issue's working copy's alone.
+//
+// The merged handler writes the snapshot only for the merge of the task that merges (merged). The
+// store writes it too, from a merged row of any task: record.Store.PutPullRequest from the row it
+// replaces, and the clear from a row it deletes (record's clearPullRequests). Each such row is a
+// row of the task that merges only because plan.Supported refuses a plan of more than one task.
 func startAtOf(s TaskScope) *record.StartAt {
 	issue := s.issue
 	if issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {

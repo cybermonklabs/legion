@@ -339,7 +339,7 @@ func validateTable(line []phase.Phase, rows []Row) error {
 		}
 	}
 	for _, merge := range []phase.Phase{phase.Done, phase.Verifying} {
-		if slices.Contains(line, phase.Merging) && !slices.ContainsFunc(rows, func(row Row) bool {
+		if !slices.ContainsFunc(rows, func(row Row) bool {
 			return row.From == phase.Merging && row.Trigger == TriggerPullRequestMerged && row.To == merge
 		}) {
 			return fmt.Errorf("merging/%s -> %s is missing a transition row", TriggerPullRequestMerged, merge)
@@ -382,7 +382,7 @@ func workflowTransitionRequired(line []phase.Phase, from phase.Phase, trigger Tr
 	case TriggerPullRequestMerged:
 		return in(phase.Merging)
 	case TriggerChecksPassed:
-		return from == phase.Verifying && slices.Contains(line, phase.Merging)
+		return from == phase.Verifying
 	case TriggerSignOff:
 		return in(phase.Accepting)
 	case TriggerBackward:

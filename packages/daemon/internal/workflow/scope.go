@@ -120,22 +120,13 @@ func scopeOfRow(issue record.Issue, stored *record.StoredPlan, row record.PlanTa
 // scopeStanding is where the copy of issue read for row's task, of stored, stands, w being that
 // task's walk: record.StandingOfTask on the line the task walks (Walk.Line), the one rule of where
 // a task stands, which starts from the task's own phase and hold (taskStanding) and keeps the
-// issue's own standing over it in three cases: a running task whose issue stands at that task's
+// issue's own standing over it in four cases: a running task whose issue stands at that task's
 // phase, held by the release before or waiting in awaiting_children on that task's start; a root
-// waiting on a person over the admitted of a task at no act; and a task waiting at no act while no
-// other task of the plan has started. The completion route reads a task of a plan of several by
-// the same rule (api's handoffPosition).
-//
-// One reading is the workflow's own, over that rule: the task that merges (Walk.Merges), done at
-// its merge, stands in verifying where its issue does, since verifying is the wait of that task's
-// merge for its close (enterVerifying, derivedStanding), and every reader of that wait reads the
-// merge's task: the merger's completion owed in verifying (leftItsPhase), a pull request opened
-// from its branch after the merge (pullRequestOpened) and the merge's own redelivery (merged). A
-// task that does not merge, done at its last step, stands in done whatever its issue stands in.
+// waiting on a person over the admitted of a task at no act; a task waiting at no act while no
+// other task of the plan has started; and the task that merges, done at its merge, while its issue
+// stands in verifying. The completion route reads a task of a plan of several by the same rule
+// (api's handoffPosition).
 func scopeStanding(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, w Walk) (phase.Phase, *record.Hold) {
-	if issue.Phase == phase.Verifying && w.Merges && row.State == record.TaskDone {
-		return issue.Phase, nil
-	}
 	return record.StandingOfTask(issue, stored, row, w.Line)
 }
 

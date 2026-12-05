@@ -241,7 +241,7 @@ func (w Walk) MovesBack(from, to phase.Phase) bool {
 // taskStanding is where an issue stands for w's task alone (record.TaskStanding) at the phase its
 // place derives (placePhase): the phase and the hold a copy of the issue read for that task
 // (record.Issue.ViewTask) starts from, which stands where scopeStanding puts it, keeping the
-// issue's own standing in three cases; and the one reading of each task that issuePhaseOfTasks
+// issue's own standing in four cases; and the one reading of each task that issuePhaseOfTasks
 // ranks. A held task is read by its own state (record.TaskHeld) and its own hold reason
 // (Walk.HoldReason), not from the issue's hold.
 func taskStanding(w Walk) (phase.Phase, *record.Hold) {
@@ -342,15 +342,18 @@ func orderRank(p phase.Phase) int {
 // carries into the move: each caller clears that hold after the move, or sets one from the phase
 // the move reached, and a hold from that phase reads the same steps. s's walk then stands where the
 // task does, for whatever the caller reads of it after the move. A move to verifying keeps the
-// task's place too, done at its merge, and the copy stands in verifying over it: the task's work
-// merged, and what the issue waits for is its close (enterVerifying), which the issue's write
-// keeps over the done its tasks derive (derivedStanding). No move writes a wait of the step it
-// moves to: the store's move ends any wait the task had, and the start that follows the move
-// (Engine.start) writes the wait of a step whose agent does a step of another task, so the moved
-// task's step is a running step until that start. A run with no plan rows has no task to move: its
-// copy's phase is to, as it always was, and its one running step stands at to (record.RunningOf). A
-// move to where the task already stands writes nothing. s's copy and walk are moved together, so no
-// move of a task is written on a bare issue.
+// task's place too, and the copy stands in verifying over done, the phase a done or left task
+// derives (record.PhaseAt). Two moves reach verifying. The merge's (closeMerged, enterVerifying)
+// moves the task that merges, done at its merge: the task's work merged, and what the issue waits
+// for is its close. The end of a next change with no pull request (endChange) moves every task of
+// the change's run, in the state leaveState gives: done, except that a task already left stays
+// left. The issue's write keeps verifying over the done its tasks derive (derivedStanding). No move
+// writes a wait of the step it moves to: the store's move ends any wait the task had, and the start
+// that follows the move (Engine.start) writes the wait of a step whose agent does a step of another
+// task, so the moved task's step is a running step until that start. A run with no plan rows has no
+// task to move: its copy's phase is to, as it always was, and its one running step stands at to
+// (record.RunningOf). A move to where the task already stands writes nothing. s's copy and walk are
+// moved together, so no move of a task is written on a bare issue.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	if !w.Stored {

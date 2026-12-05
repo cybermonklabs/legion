@@ -138,8 +138,7 @@ func TestStackedMergeSnapshotsUpgradeClearsStackedSnapshots(t *testing.T) {
 }
 
 // The database before the migration holds every lower migration, including 20261204000400_tree_run
-// and the four of dispatch://INFRA-4113 below it, 20261204000100_task_held to
-// 20261204000300_delivery_branch.
+// and the four below it, 20261204000100_task_held to 20261204000300_delivery_branch.
 // The migration clears stacked merge snapshots and leaves every control snapshot unchanged. The way
 // back deletes only this migration's schema_version row (and runs again with no error), and the
 // roll forward applies this migration again with the same result.

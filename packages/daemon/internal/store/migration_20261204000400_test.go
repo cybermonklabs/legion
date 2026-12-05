@@ -28,7 +28,7 @@ func runTheTreeRunWayBack(t *testing.T, conn *wayBackConn) {
 }
 
 // runTheWaysBackBetweenTheTreeRunAndTheClaimSessionAgent runs on conn, newest first, the ways back
-// of the four migrations of dispatch://INFRA-4113 that stand below the tree run's and above
+// of the four migrations that stand below the tree run's and above
 // 20261203110224_claim_session_agent, as a rollback past them runs them after the tree run's way
 // back (runTheTreeRunWayBack) and before the claim session agent's, each the last paragraph of its
 // migration's header: 20261204000300_delivery_branch's, which takes branch off each queued
@@ -112,7 +112,7 @@ func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 // name the tree's run 3, beside a notice of the release before. The way back gives each of the three
 // pod rows the tree generation the release before reads, the root's generation 4, keeps the notice
 // and every issue as it was, tree_generation included, and leaves the store exactly the store the
-// release before migrated, every migration below this one, the four of dispatch://INFRA-4113 from
+// release before migrated, every migration below this one, the four from
 // 20261204000100_task_held to 20261204000300_delivery_branch among them. The store is migrated
 // through 20261204000400 and no migration above it, whose own way back would run before this one.
 // The header says each statement runs again with no error, so the block runs a second time and

@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -33,10 +32,8 @@ import (
 // pull request is that task's own row among the issue's rows (record.Store.TaskPullRequestRows),
 // which for the one task of a plan of one is the issue's merge pull request, and branch its branch
 // (record.PlanTask.BranchOf), and taskState its state. Of a plan of several tasks, issue stands
-// where the issue stands for that task alone (record.StandingOfTask, and verifying for the done
-// task that merges while its issue stands in verifying, as workflow's scopeStanding reads it); of a
-// plan of one task, issue is the issue itself, as before tasks. recorded is the issue itself
-// whatever its plan, the record
+// where the issue stands for that task alone (record.StandingOfTask); of a plan of one task, issue
+// is the issue itself, as before tasks. recorded is the issue itself whatever its plan, the record
 // a refusal about the issue reads (the done issue's, CHECK_LOOK_NOT_SERVED). noStep says the
 // completion is of no task of the plan, and of no phase of it. Of an issue with no plan rows, task
 // and taskState are "", branch the issue's own and the pull request the issue's own row, as before
@@ -117,18 +114,14 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 				// (workflow's scopeStanding, over record.StandingOfTask), on the line that task
 				// walks, read from the plan as the workflow reads it (walkOfTask): a task whose
 				// agent runs no step, a late report, a step that waits or a stopped task among
-				// them, stands where its own place puts it; and the task that merges, done at its
-				// merge, stands in verifying while its issue does, so the merger's owed completion
-				// in verifying reaches the workflow rather than being refused as a finished task's.
-				// An issue whose plan holds one task is keyed and judged where it stands itself, as
-				// before tasks, wherever its task stands.
+				// them, stands where its own place puts it. The merger's owed completion in
+				// verifying reaches the workflow rather than being refused as a finished task's,
+				// by the case of record.StandingOfTask that holds it. An issue whose plan holds
+				// one task is keyed and judged where it stands itself, as before tasks, wherever
+				// its task stands.
 				if len(stored.Tasks) > 1 {
 					standing := *issue
-					if issue.Phase == phase.Verifying && pos.merges && task.State == record.TaskDone {
-						standing.Phase, standing.Hold = issue.Phase, nil
-					} else {
-						standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges))
-					}
+					standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges))
 					pos.issue = &standing
 				}
 			}

@@ -583,10 +583,17 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	// The issue's merge is the pull request of its task that merges (Walk.Merges: the task of a run
 	// with no plan rows, the one task of a plan of one, and the one task no task needs), which the
-	// scope reads (pullRequestScope), so only that merge writes the issue's merge snapshot and is
-	// taken (closeMerged): a merged pull request of a task another task needs is no merge of the
-	// issue, and the architect is told of it below as of a merge outside merging, since that task's
-	// line holds no merging.
+	// scope reads (pullRequestScope). This handler writes the issue's merge snapshot only for the
+	// merge of that task, and takes only that merge (closeMerged): a merged pull request of a task
+	// another task needs is no merge of the issue, and the architect is told of it below as of a
+	// merge outside merging, since that task's line holds no merging. The store writes the snapshot
+	// too, and filters no row by its task's merge (record.PullRequest.merges, which
+	// record.Store.PullRequestsOf reads). record.Store.PutPullRequest saves the merge of the merged
+	// row it replaces on a branch with another number, whatever that row's task. The clear saves the
+	// merge of one merged row it deletes (record's clearPullRequests): clearedMerge prefers the row
+	// of the task that merges among several, and takes a lone merged row of any task. Both save the
+	// merge of the task that merges only because plan.Supported refuses a plan of more than one
+	// task, so every merged row of an issue is that task's row.
 	if s.walk.Merges {
 		merge := record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: fact.MergeSHA, Base: pr.Base, Repo: fact.Repo, MergedAt: fact.MergedAt.UTC()}
 		written, err := e.store.PutMergeSnapshot(ctx, tx, pr.Issue, merge)

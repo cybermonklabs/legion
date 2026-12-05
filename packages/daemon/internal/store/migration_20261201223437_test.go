@@ -358,8 +358,8 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // the rows the release before cannot decode and keeps every other. Fourteen migrations stand above
 // this one. The test migrates the store through 20261204000400_tree_run, so it holds thirteen of
 // them, and their ways back run first, newest first: 20261204000400_tree_run's, which gives each
-// pod row of the outbox its root's generation, 3, those of the four of dispatch://INFRA-4113 below
-// it, 20261204000300_delivery_branch's, 20261204000201_waited_starts', 20261204000200_step_wait's
+// pod row of the outbox its root's generation, 3, those of the four below it,
+// 20261204000300_delivery_branch's, 20261204000201_waited_starts', 20261204000200_step_wait's
 // and 20261204000100_task_held's, which take their keys off the queued supervise starts and drop
 // their columns of plan_tasks and pending_task_deliveries
 // (runTheWaysBackBetweenTheTreeRunAndTheClaimSessionAgent), 20261203110224_claim_session_agent's,
@@ -466,7 +466,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	// first, newest first, as a rollback past them runs them:
 	// 20261204000500_stacked_merge_snapshots', which deletes only its version row,
 	// 20261204000400_tree_run's, which gives each pod row of the outbox its root's generation, those
-	// of the four of dispatch://INFRA-4113 below it, 20261204000300_delivery_branch's,
+	// of the four below it, 20261204000300_delivery_branch's,
 	// 20261204000201_waited_starts', 20261204000200_step_wait's and 20261204000100_task_held's,
 	// which take their keys off the queued supervise starts and drop their columns of plan_tasks and
 	// pending_task_deliveries, 20261203110224_claim_session_agent's, which drops

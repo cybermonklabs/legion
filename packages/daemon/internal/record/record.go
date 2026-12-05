@@ -411,7 +411,7 @@ type Issue struct {
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
 	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
 	// stands where StandingOfTask puts it (the workflow's scopeStanding), which starts from that
-	// task's phase and hold (TaskStanding) and keeps the issue's own standing in three cases. It has
+	// task's phase and hold (TaskStanding) and keeps the issue's own standing in four cases. It has
 	// no column, and PutIssue refuses a copy that names one, which the workflow writes as the
 	// issue, in the phase each of its tasks derives (workflow's putScope).
 	ViewTask string
@@ -735,7 +735,7 @@ const HoldForChildren HoldReason = "children"
 // (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
 // (HoldTaskStopped). It is the one reading of a task's own standing: the copy of an issue read for
 // one task (Issue.ViewTask) starts from it, and stands where StandingOfTask puts it, which keeps
-// the issue's own standing in three cases; and the derivation of an issue's phase from its tasks
+// the issue's own standing in four cases; and the derivation of an issue's phase from its tasks
 // ranks it (workflow's issuePhaseOfTasks).
 func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Phase, *Hold) {
 	switch state {
@@ -749,10 +749,10 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 
 // StandingOfTask is where the copy of issue read for task alone, a task of stored, the plan of
 // issue's run, stands, task's place on line, the line of phases it walks (Line), deriving its
-// phase (PhaseAt): the task's own phase and hold (TaskStanding), with three readings of the issue's
+// phase (PhaseAt): the task's own phase and hold (TaskStanding), with four readings of the issue's
 // own standing kept over it. It reads task's state (PlanTask.State), place (PlanTask.Place), hold
-// reason (PlanTask.HoldReason) and held start (PlanTask.HeldStart), and of the other tasks of
-// stored their state alone.
+// reason (PlanTask.HoldReason) and held start (PlanTask.HeldStart), whether line holds the merge
+// (phase.Merging), and of the other tasks of stored their state alone.
 //   - A running task whose issue stands at that task's phase (issueStandsAt) stands where the
 //     issue does: held, with the issue's hold, where the release before wrote a hold on the issue
 //     alone beside its running task, which RunningOf reads as that step held; and in
@@ -768,11 +768,19 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 //     waits while another task has run, done among them, stands at admitted, so no step of it
 //     stands before its start: no run of it is opened (workflow's OpenUncountedRuns) or ended
 //     before its first step.
+//   - A done task whose line holds the merge stands in verifying, with no hold, while its issue
+//     stands in verifying. Line adds the retro and the merge only to the line of the task that
+//     merges (plan.Line), so this case reads that task alone. Verifying is the wait of that task's
+//     merge for its close (workflow's enterVerifying and derivedStanding). Its readers read the
+//     copy of that task: the merger's completion owed in verifying (workflow's leftItsPhase, api's
+//     handoffPosition) and a pull request opened from its branch after the merge (workflow's
+//     pullRequestOpened).
 //
-// A held or stopped task stands in its own hold (TaskStanding), whatever the issue's, and a done or
-// left task in done. It is the one rule of where a task stands: the workflow's copy of an issue
-// read for one task (workflow's scopeStanding) and the completion route's position of a task of a
-// plan of several (api's handoffPosition) each read it.
+// A held or stopped task stands in its own hold (TaskStanding), whatever the issue's. A left task
+// stands in done. A done task stands in done too, except the done task whose line holds the merge
+// while its issue stands in verifying. It is the one rule of where a task stands: the workflow's
+// copy of an issue read for one task (workflow's scopeStanding) and the completion route's
+// position of a task of a plan of several (api's handoffPosition) each read it.
 func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
 	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason)
 	switch {
@@ -782,6 +790,8 @@ func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase
 		return issue.Phase, issue.Hold
 	case task.State == TaskWaiting && task.Place.Kind == "" && !otherTaskStarted(stored, task.Task):
 		return issue.Phase, issue.Hold
+	case task.State == TaskDone && issue.Phase == phase.Verifying && slices.Contains(line, phase.Merging):
+		return issue.Phase, nil
 	}
 	return at, hold
 }

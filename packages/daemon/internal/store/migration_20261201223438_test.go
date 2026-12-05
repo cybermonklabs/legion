@@ -164,7 +164,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // unconditional deletes, the column drop and the version-row delete still run. The store is
 // migrated through 20261204000400_tree_run, and the ways back of the twelve of the thirteen
 // migrations above this one that it holds run first, newest first, as a rollback runs them: the
-// tree run's, those of the four of dispatch://INFRA-4113 below it, the delivery branch's
+// tree run's, those of the four below it, the delivery branch's
 // 20261204000300, the waited starts' 20261204000201, the step wait's 20261204000200 and the held
 // task's 20261204000100, the claim session agent's 20261203110224, the phase step key's
 // 20261203085337, the outbox kinds' 20261203030347, the stacked merge record's
