@@ -15,6 +15,7 @@ dynamic func Service.recordedMarkRefs sites=1 writes=
 dynamic func Service.refreshAnchors sites=1 writes=
 dynamic func Service.rejectLiveTableAnchors sites=1 writes=
 dynamic func Service.rejectUnindexedTableMarks sites=1 writes=
+dynamic func askHistories sites=1 writes=
 dynamic func askNodeAnswers sites=1 writes=
 dynamic func checkTableAnchorRows sites=2 writes=
 dynamic func copiesOf sites=1 writes=
@@ -173,6 +174,7 @@ place func clearSettlementPendingRow sites=1 writes=doc_settlements_pending
 place func compactRule.foldPointSQL sites=2 writes=
 place func compactionCandidates sites=1 writes=
 place func contentChangedSinceVersion sites=1 writes=
+place func copiedAskHistoryStatement sites=1 writes=
 place func copiesOf sites=1 writes=
 place func createAskBlock sites=2 writes=asks
 place func currentUpdateCursor sites=1 writes=

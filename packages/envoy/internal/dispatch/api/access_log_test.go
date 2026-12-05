@@ -371,7 +371,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 			url.Values{"q": {degradedQuery}}, "keyword-degraded"},
 		{"meaning over every project", "/api/v1/search",
 			url.Values{"q": {"lighthouse"}}, "meaning-every"},
-		{"meaning over one project once the fill is done", "/api/v1/search",
+		{"meaning over one project", "/api/v1/search",
 			url.Values{"q": {"lighthouse"}, "project": {"SHAPE"}}, "meaning-scoped"},
 		{"meaning joined for a filtered search", "/api/v1/search/results",
 			url.Values{"q": {"lighthouse"}, "author": {"alice"}}, "meaning-joined"},
@@ -551,10 +551,12 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 
 // A search at a cut names its key and its shape on its request line as a search of the present
 // does (TestASearchsRequestLineNamesItsKeyAndShape): keyword and keyword-degraded for the keyword
-// statement at the cut, meaning-as-of for the one meaning statement a search at a cut runs, whatever
-// project or filter it names, and none for a query of stop words alone. The line holds no query
-// text and no hash of it a reader could make without the key, the cut among the request's members
-// (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
+// statement at the cut, meaning-as-of for the meaning statement a search at a cut naming no
+// project runs, whatever filter it names, meaning-as-of-scoped for the one a search of one project
+// runs, whatever filter it names (meaningStatementAtACut), and none for a query of stop words
+// alone. The line holds no query text and no hash of it a reader could make without the key, the
+// cut among the request's members (unkeyedHashes). Each search is answered at the cut (sendSearch
+// reads Dispatch-As-Of).
 //
 // Each search statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s),
 // a timer of another process that no test clock reaches; it bounds statements over the row's few
@@ -589,10 +591,12 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 			at(url.Values{"q": {degradedQuery}}), "keyword-degraded"},
 		{"meaning at a cut", "/api/v1/search",
 			at(url.Values{"q": {"lighthouse"}}), "meaning-as-of"},
-		{"meaning at a cut over one project", "/api/v1/search",
-			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), "meaning-as-of"},
 		{"meaning at a cut narrowed by an author", "/api/v1/search/results",
 			at(url.Values{"q": {"lighthouse"}, "author": {"alice"}}), "meaning-as-of"},
+		{"meaning at a cut over one project", "/api/v1/search",
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), "meaning-as-of-scoped"},
+		{"meaning at a cut over one project narrowed by an author", "/api/v1/search/results",
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}, "author": {"alice"}}), "meaning-as-of-scoped"},
 		{"stop words alone at a cut", "/api/v1/search",
 			at(url.Values{"q": {"the of"}}), "none"},
 	} {

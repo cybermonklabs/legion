@@ -5940,7 +5940,7 @@ Each item below names a field of the line, then what it holds.
   The shape ends in `+broadened` when a query that matched nothing ran a second time over its rarest words.
   `none` is a query of stop words alone, which runs no statement.
   `busy` is a meaning search answered `503 SEARCH_BUSY` because all four meaning slots were held, which calls no embedder and runs no statement.
-  A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and `meaning-as-of` for the one meaning statement it runs at its cut, and is never broadened.
+  A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, whatever filter it names) or `meaning-as-of` (of every project), and is never broadened.
 
 - `search_fallback`
 
