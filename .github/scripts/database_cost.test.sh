@@ -65,6 +65,12 @@
 #                      checkpoints, M5i's nested spans, M5ac's 200 ms OpenFrom callback (the
 #                      capture of M3a's own is not among the fixtures), M5j's and M5o's suites
 #                      (M5j's second attempts are jobs pages alone) and M5k's cuts.
+#   the main tips      main-tip/checkout-600918f7.txt, the checkout step cut from the skip
+#                      counter's log of run 47502597145 attempt 2 (its head merged into main tip
+#                      600918f7...), and main-tip/checkout-other-tip.txt, the same step made to
+#                      merge that head into another tip: each is the log of a `changes` job that
+#                      tools.py changes adds to a run, in the runs of the cuts (M5j, M5k) and of
+#                      kept (M5l), and the log collect reads of the changes job (M5t).
 #
 # M5u is label-texts.test.ts's own test ("build with RUNNER_TEMP set and no LABEL_TEXTS_EVENTS
 # ..."), which the pi-legion job's bun run holds; it is not run here.
@@ -554,6 +560,24 @@ def drop_job(args):
         path.write_text(json.dumps(page))
 
 
+def changes(args):
+    """changes <run dir> <job id> <log>: the run's `changes` job as collect keeps it: a job of that
+    name on its first jobs page, which ran for the minute ending one minute before the page's first
+    job started, and the log copied byte for byte as job-<job id>.log."""
+    into, job_id, log = Path(args[0]), int(args[1]), Path(args[2])
+    path = into / "jobs-page-1.json"
+    page = json.loads(path.read_text())
+    first = page["jobs"][0]
+    start = epoch(first["started_at"]) - 120
+    page["jobs"].append({"id": job_id, "run_id": first.get("run_id"), "run_attempt": first.get("run_attempt"),
+                         "name": "changes", "head_sha": first.get("head_sha"), "status": "completed",
+                         "conclusion": "success", "started_at": iso(start)[:19] + "Z",
+                         "completed_at": iso(start + 60)[:19] + "Z", "steps": []})
+    page["total_count"] += 1
+    path.write_text(json.dumps(page))
+    (into / f"job-{job_id}.log").write_bytes(log.read_bytes())
+
+
 def section(args):
     """section <doc> <heading>: the lines of the document from the `## <heading>` line to the next
     `## ` line."""
@@ -572,7 +596,7 @@ COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "dr
             "seed-gap": seed_gap, "cell": cell, "set-cell": set_cell, "swap": swap, "keys": keys,
             "seed-tests": seed_tests, "synth": synth, "col": col, "store-run-inside": store_run_inside,
             "add-reading": add_reading, "rows-from": rows_from, "row-with": row_with, "margins": margins,
-            "reading-delta": reading_delta, "c6a": c6a, "drop-job": drop_job, "section": section}
+            "reading-delta": reading_delta, "c6a": c6a, "drop-job": drop_job, "changes": changes, "section": section}
 COMMANDS[sys.argv[1]](sys.argv[2:])
 EOF
 tools() { python3 "$work/tools.py" "$@"; }
@@ -691,6 +715,11 @@ race6=144949691689
 daemon2=144949691160
 daemon1=144949691239
 race_impossible=144949692073
+changes=144944968096
+tip_a="$fixtures/main-tip/checkout-600918f7.txt"
+tip_a_sha=600918f74c58ded2a1a087812bc1ab1ac8c289af
+tip_b="$fixtures/main-tip/checkout-other-tip.txt"
+tip_b_sha=d1ffe7e4b0a9c8f7e6d5c4b3a2918070f6e5d4c3
 envoy=github.com/sjawhar/envoy
 daemon=github.com/sjawhar/legion/daemon
 
@@ -763,11 +792,11 @@ variant() {
   echo "$work/$1"
 }
 
-# fails_naming <description> <regex>...: check exited 1 and its output names each regex.
-fails_naming() {
-  local description=$1 ok=true pattern
-  shift
-  [ "$code" = 1 ] || ok=false
+# exits_naming <exit> <description> <regex>...: the reader exited so and its output names each regex.
+exits_naming() {
+  local want=$1 description=$2 ok=true pattern
+  shift 2
+  [ "$code" = "$want" ] || ok=false
   for pattern; do
     grep -qE -- "$pattern" <<<"$out" || ok=false
   done
@@ -776,6 +805,13 @@ fails_naming() {
     printf '    exit %s; output:\n%s\n' "$code" "$(head -n 40 <<<"$out" | sed 's/^/      /')"
   fi
 }
+
+# fails_naming <description> <regex>...: check exited 1 and its output names each regex.
+fails_naming() { exits_naming 1 "$@"; }
+
+# refuses_naming <description> <regex>...: the reader exited 2, an input it cannot read whole, and
+# its output names each regex.
+refuses_naming() { exits_naming 2 "$@"; }
 
 echo "M5a: the report of the coherent run equals its golden file, whose method section names the run, event, attempt, heads, sources, classification and workload"
 if diff -u "$golden" "$doc" >"$work/golden.diff"; then same=true; else same=false; head -n 40 "$work/golden.diff" | sed 's/^/    /'; fi
@@ -1278,14 +1314,17 @@ check "... having read gh api --include rate_limit" "$(contains "$(cat "$GH_CALL
 check "... and waited for the reset ($waited s)" "$( [ "$waited" -ge 1 ] && echo true || echo false)"
 check "collect records each job's artifacts" \
   "$(is "$(jq -r --arg id "$pi" '.jobs[$id] | "\(.events) \(.bun)"' "$work/collected-pi/collected.json")" "downloaded downloaded")"
+check "... and, as the attempt has no job named changes, records none for its log" \
+  "$(is "$(jq -r '.changes' "$work/collected-pi/collected.json")" "none: the attempt has no job named changes")"
 report_of "$work/collected-pi" "$work/users-pi.txt" "$work/pi.md"
 check_of "$work/pi.md" "$work/users-pi.txt" "$work/collected-pi"
 check "check passes the collected pi-legion job" "$(is "$code" 0)"
 [ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
 served_skips="$work/served-skips"
-tools page "$served_skips" "$historical" "$skips" "$race_api3"
+tools page "$served_skips" "$historical" "$skips" "$race_api3" "$changes"
 cp "$historical/run.json" "$served_skips/"
 cp "$historical/log-$skips.txt" "$served_skips/job-$skips.log"
+cp "$tip_a" "$served_skips/job-$changes.log"
 cp -R "$historical/go-test-events-$skips" "$served_skips/"
 : >"$GH_CALLS"
 GH_FIXTURE="$served_skips" reader collect --run "$run" --attempt 1 --into "$work/collected-skips" --repo "$repo"
@@ -1293,9 +1332,18 @@ check "collect reads the skip counter's log through gh api --allow-escape-sequen
   "$(contains "$(cat "$GH_CALLS")" "^api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/$skips/logs\$")"
 check "... keeps it byte for byte as job-<id>.log" \
   "$(cmp -s "$historical/log-$skips.txt" "$work/collected-skips/job-$skips.log" && echo true || echo false)"
-check "... and records a job with no artifact as having none, asking no log of a job that runs no skip counter" \
+check "... and records a job with no artifact as having none, asking no log of a job that is neither the changes job nor a skip counter" \
   "$(is "$(jq -r --arg a "$skips" --arg b "$race_api3" '"\(.jobs[$a].events) \(.jobs[$a].log) \(.jobs[$b].events) \(.jobs[$b].log)"' "$work/collected-skips/collected.json")" \
     "downloaded downloaded none: no artifact go-test-events-$race_api3 null")"
+check "collect reads the changes job's log through gh api --allow-escape-sequences" \
+  "$(contains "$(cat "$GH_CALLS")" "^api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/$changes/logs\$")"
+check "... keeps it byte for byte as job-<id>.log, and records it as downloaded" \
+  "$(cmp -s "$tip_a" "$work/collected-skips/job-$changes.log" && is "$(jq -r --arg id "$changes" '"\(.jobs[$id].log) \(.changes)"' "$work/collected-skips/collected.json")" "downloaded null" || echo false)"
+tools page "$work/served-nochanges" "$historical" "$changes"
+cp "$historical/run.json" "$work/served-nochanges/"
+GH_FIXTURE="$work/served-nochanges" reader collect --run "$run" --attempt 1 --into "$work/collected-nochanges" --repo "$repo"
+check "collect records a changes job whose log GitHub does not serve as having none, in gh's words" \
+  "$(is "$code $(jq -r --arg id "$changes" '.jobs[$id].log' "$work/collected-nochanges/collected.json")" "0 none: gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/$changes/logs exited 1: gh: Not Found (HTTP 404)")"
 check "the two runs of TestRigWorld in each batch are two executions each" \
   "$(is "$(tools col "$work/pi.md" "Each binary" binary package packages/daemon/internal/workflow | wc -l)" 4)"
 rm -rf "$work/collected-pi-nobun"
@@ -1361,6 +1409,8 @@ EOF
 tools synth "$work/m5j" "$work/m5j.json" "$repo"
 jq '.run = 9000000004 | .jobs = [.jobs[2] | .seconds = 495 | .binaries[0].wall = 420]' "$work/m5j.json" >"$work/m5j-after.json"
 tools synth "$work/m5j-after" "$work/m5j-after.json" "$repo"
+# Both sides of a cut are pull-request runs on one main tip, each with its changes job's log.
+for into in "$work/m5j" "$work/m5j-after"; do tools changes "$into" 50 "$tip_a"; done
 printf '%s\t%s\t%s\t%s\n' \
   packages/envoy/cmd/dispatch "dispatch-multiprocess / dispatch-multiprocess" clones "carried by #6073 (INFRA-6363)" \
   packages/envoy/cmd/dispatch "dispatch-multiprocess / dispatch-multiprocess" migrations "what the test checks: TestP2" \
@@ -1442,6 +1492,7 @@ EOF
 tools synth "$work/m5j-held" "$work/m5j-held.json" "$repo"
 jq '.run = 9000000010 | .jobs[0].seconds = 500 | .jobs[0].binaries[0].wall = 420' "$work/m5j-held.json" >"$work/m5j-held-after.json"
 tools synth "$work/m5j-held-after" "$work/m5j-held-after.json" "$repo"
+for into in "$work/m5j-held" "$work/m5j-held-after"; do tools changes "$into" 50 "$tip_a"; done
 printf '%s\t%s\t%s\t%s\n' \
   packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" clones "cut here (C10)" \
   packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" migrations "carried by #6818 (INFRA-7309)" \
@@ -1543,6 +1594,9 @@ tools drop-job "$work/m5ak-one-cut" "$leg3race"
 reader check --doc "$work/m5ak.md" --detail "$work/m5ak-detail.txt" --users "$b9/users.txt" --into "$two" --repo "$repo" --second "$work/m5ak-one-cut"
 fails_naming "with $leg3race taken out of the second attempt, check names it as a job whose line it cannot read" \
   'daemon-go / daemon-go-race \(leg 3\): the job is over the bar and the second attempt holds no run of it: cannot read its line'
+reader kept --before "$two" --after "$two" --package packages/envoy/cmd/cipher --job "envoy-go / envoy-go (skip counter)" --repo "$repo"
+check "kept reads the main tip of the pull-request run from its skip counter's log as GitHub served it" \
+  "$(is "$code $(sed -n 1p <<<"$out")" "0 kept: every run of both sides merged its head into main tip $tip_a_sha")"
 
 echo "M5am: a scratch Dispatch's first start is a boot of its own in internal/daemon's row, no migration and no seed (Appendix B item 11)"
 c6a_spans="$fixtures/c6a/database-cost/none-44491.jsonl"
@@ -1580,7 +1634,8 @@ fails_naming "with the build's gap counted as seed time, check names the seed fi
 # ----------------------------------------------------------------------------------- the cuts
 
 echo "M5k: a cut whose after time equals its before time saves nothing; each cut has its own before and after"
-# side <name> <P1 wall> <P2 wall> <P1 wall of the re-run> <P2 wall of the re-run>: two runs of one head.
+# side <name> <P1 wall> <P2 wall> <P1 wall of the re-run> <P2 wall of the re-run>: two runs of one head,
+# each a pull-request run on main tip 600918f7 with its changes job's log.
 side() {
   local name=$1
   for run_n in 1 2; do
@@ -1592,6 +1647,7 @@ side() {
                   {package: "packages/envoy/internal/dispatch/store/storetest", at: 10, wall: $p2, tests: [{name: "TestT", elapsed: 1}]}]}]}' \
       >"$work/$name-$run_n.json"
     tools synth "$work/cuts/$name/run-$run_n" "$work/$name-$run_n.json" "$repo"
+    tools changes "$work/cuts/$name/run-$run_n" 70 "$tip_a"
   done
 }
 side h0 100 100 101 99
@@ -1602,24 +1658,73 @@ REPORT_RUN=9000000011 report_of "$work/cuts/h0/run-1" "$work/users-synth.txt" "$
   --cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0" --after "$work/cuts/h1" \
   --cut B packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h1" --after "$work/cuts/h2" \
   --cut C packages/envoy/internal/dispatch/store/storetest "$job71" --before "$work/cuts/h1" --after "$work/cuts/h2"
-check "cut A (H0 to H1) is kept with its own four times" \
-  "$(is "$(tools keys "$work/m5k.md" Cuts 12 | sed -n 1p)" "A / packages/envoy/internal/dispatch/store / $job71 / 100.03 / 101.03 / 80.03 / 81.03 / 101.03 / 81.03 / 500.00 / 471.00 / kept: saves 20.00 s")"
+check "cut A (H0 to H1) is kept with its own main tip and four times" \
+  "$(is "$(tools keys "$work/m5k.md" Cuts 13 | sed -n 1p)" "A / packages/envoy/internal/dispatch/store / $job71 / $tip_a_sha / 100.03 / 101.03 / 80.03 / 81.03 / 101.03 / 81.03 / 500.00 / 471.00 / kept: saves 20.00 s")"
 check "cut B of the same package and job (H1 to H2, H2's time equal to H1's) saves nothing" \
   "$(is "$(tools cell "$work/m5k.md" Cuts verdict B)" "saves nothing")"
 check "cut C of another package of the job, faster at H1 from A alone, saves nothing" \
   "$(is "$(tools cell "$work/m5k.md" Cuts verdict C)" "saves nothing")"
+check "the four runs of each cut merged their heads into one main tip, which the table names" \
+  "$(is "$(tools col "$work/m5k.md" Cuts "main tip" | tr '\n' '|')" "$tip_a_sha|$tip_a_sha|$tip_a_sha|")"
 
-echo "M5l: kept holds a package's tests and their results at two runs"
-reader kept --before "$work/coherent" --after "$work/coherent" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
+echo "M5k: a cut whose runs merged their heads into more than one main tip, or one whose tip cannot be read, fails report"
+# cut_a <after dir>: report with cut A from H0 to that after side; sets out and code.
+cut_a() {
+  reader report --into "$work/cuts/h0/run-1" --users "$work/users-synth.txt" --run 9000000011 --repo "$repo" \
+    --cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0" --after "$1"
+}
+cp -R "$work/cuts/h1" "$work/cuts/h1-later"
+for run_n in 1 2; do cp "$tip_b" "$work/cuts/h1-later/run-$run_n/job-70.log"; done
+cut_a "$work/cuts/h1-later"
+refuses_naming "with both runs of the after side merged on another main tip, report exits 2 naming the cut, each run and both tips" \
+  "^database_cost.py report: cut A: the runs name more than one main tip: $work/cuts/h0/run-1 $tip_a_sha, $work/cuts/h0/run-2 $tip_a_sha, $work/cuts/h1-later/run-1 $tip_b_sha, $work/cuts/h1-later/run-2 $tip_b_sha\$"
+cp -R "$work/cuts/h1" "$work/cuts/h1-unread"
+rm "$work/cuts/h1-unread/run-2/job-70.log"
+cut_a "$work/cuts/h1-unread"
+refuses_naming "with the after side's re-run holding no log, report exits 2 naming the cut and that run" \
+  "^database_cost.py report: cut A: $work/cuts/h1-unread/run-2 holds no job log"
+cp "$historical/log-$skips.txt" "$work/cuts/h1-unread/run-2/job-70.log"
+cut_a "$work/cuts/h1-unread"
+refuses_naming "with the merge group's log there, whose checkout is no merge commit, report exits 2 naming the cut and the log" \
+  "^database_cost.py report: cut A: $work/cuts/h1-unread/run-2/job-70.log holds no .Merge <head> into <base>. line"
+cp "$tip_a" "$work/cuts/h1-unread/run-2/job-70.log"
+cp "$tip_b" "$work/cuts/h1-unread/run-2/job-71.log"
+cut_a "$work/cuts/h1-unread"
+refuses_naming "with two logs of one run naming two tips, report exits 2 naming the cut, that run and each log's tip" \
+  "^database_cost.py report: cut A: the logs of $work/cuts/h1-unread/run-2 name more than one main tip: job-70.log $tip_a_sha, job-71.log $tip_b_sha\$"
+
+echo "M5l: kept holds a package's tests and their results at two runs, and names the main tip both merged"
+# kept_run <name>: a copy of the coherent run as a pull-request run on main tip 600918f7: its
+# changes job and that job's log, in place of the pod's stdout as the skip counter's log, which
+# shows no checkout; prints its path.
+kept_run() {
+  local into
+  into=$(variant "$1")
+  rm "$into/job-$skips.log"
+  tools changes "$into" "$changes" "$tip_a"
+  echo "$into"
+}
+kept_before=$(kept_run m5l-before)
+reader kept --before "$kept_before" --after "$kept_before" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
 check "the same run twice keeps every test" "$(is "$code" 0)"
-into=$(variant m5l-lost)
+check "... and kept names the main tip both sides merged their heads into" \
+  "$(contains "$out" "^kept: every run of both sides merged its head into main tip $tip_a_sha\$")"
+into=$(kept_run m5l-lost)
 for file in "$into/go-test-events-$pi"/pi-legion-*-workflow-TestRigWorld-*.jsonl; do tools drop-test "$file" TestRigWorld/the_task; done
-reader kept --before "$work/coherent" --after "$into" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
+reader kept --before "$kept_before" --after "$into" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
 fails_naming "a lost subtest exits 1" '^kept: ran before and not after: TestRigWorld/the_task$'
-into=$(variant m5l-skip)
+into=$(kept_run m5l-skip)
 for file in "$into/go-test-events-$pi"/pi-legion-*-workflow-TestRigWorld-*.jsonl; do tools set-result "$file" TestRigWorld skip; done
-reader kept --before "$work/coherent" --after "$into" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
+reader kept --before "$kept_before" --after "$into" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
 fails_naming "a new skip exits 1" '^kept: a new skip: TestRigWorld$'
+into=$(kept_run m5l-later)
+cp "$tip_b" "$into/job-$changes.log"
+reader kept --before "$kept_before" --after "$into" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
+refuses_naming "an after run merged on another main tip exits 2, naming each run and its tip" \
+  "^database_cost.py kept: packages/daemon/internal/workflow in pi-legion: the runs name more than one main tip: $kept_before $tip_a_sha, $into $tip_b_sha\$"
+reader kept --before "$work/coherent" --after "$work/coherent" --package packages/daemon/internal/workflow --job pi-legion --repo "$repo"
+refuses_naming "the merge group's coherent run, whose one log shows no merge commit, exits 2 naming that log" \
+  "^database_cost.py kept: packages/daemon/internal/workflow in pi-legion: $work/coherent/job-$skips.log holds no .Merge <head> into <base>. line"
 
 echo "M5ab: test_assertions.go's harness"
 set +e

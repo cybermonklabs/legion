@@ -272,6 +272,16 @@ for spec in sys.argv[6:]:
 print(f"escapes: {escapes}")
 ```
 
+## main-tip
+
+The main tip each run of a cut merged its head into, which the reader holds equal across the cut's four runs (the decision for db-cost, dispatch://INFRA-7830/comment/81e48588-0bde-4195-82f6-f71927b8236b, option B): two job logs in the form GitHub serves them, each line after a time, the first after the byte order mark such a log starts with.
+Each holds the line `HEAD is now at <sha> Merge <head> into <base>` that actions/checkout prints when it checks out a pull request's merge commit, and the commit that `git log -1 --format=%H` prints after it.
+database_cost.test.sh puts each into its runs as the log of a `changes` job (tools.py changes): on a pull request ci.yaml's changes job checks out the same merge commit with actions/checkout and no ref, and prints the same lines.
+M5t serves the first to collect as the changes job's log.
+
+- checkout-600918f7.txt: cut on 2026-12-05 from the skip counter's log in run-47502597145/attempts.tar.gz (attempt-2/job-145628982745.log, as collect wrote it), with `sed -n '1p;294,295p;337,357p' attempt-2/job-145628982745.log`: the log's first line; the checkout step's group line and its `git checkout --progress --force refs/remotes/pull/7215/merge`; and git's lines from `Note: switching to 'refs/remotes/pull/7215/merge'.` to the commit git log printed. The 41 `Updating files` lines between the command and the note are dropped. It merges head 762c16fec856a42d052e5bb61207ac46e4c3af20 (H0″) into main tip 600918f74c58ded2a1a087812bc1ab1ac8c289af.
+- checkout-other-tip.txt: made from the first, the same head merged into another tip, with `sed -e 's/2f3b72bf/4c5d6e7f/g' -e 's/600918f74c58ded2a1a087812bc1ab1ac8c289af/d1ffe7e4b0a9c8f7e6d5c4b3a2918070f6e5d4c3/' checkout-600918f7.txt`. Another base makes another merge commit, so both change; the tip d1ffe7e4b0a9c8f7e6d5c4b3a2918070f6e5d4c3 and the merge commit 4c5d6e7fa5c4d0862276c08243c583112e9479f5 are made up and name no commit of the repository.
+
 ## c6a
 
 The span file of a scratch Dispatch's first start (Appendix B item 11), which row M5am reads: database-cost/none-44491.jsonl, as `go test -count=1 -run '^TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone$' ./internal/daemon/`, run in packages/daemon on 2026-12-05 on the pod's PostgreSQL server with DATABASE_COST_DIR set, wrote it, copied whole. It holds the test process's open line, and for each of the test's two subtests the create of the scratch Dispatch's database, the `migrate` span of key `daemon scratch dispatch` (process=child) around the child's first start, and the drop; the span of the first start that fails holds its error. Between the first subtest's create and its child's launch lie 9 s in which the test builds the Dispatch binary. The run kept no go test events, so database_cost.test.sh writes them around the file's lines, each test and subtest from just before its first span to just after its last.
@@ -294,7 +304,9 @@ The size of each file in bytes.
 
 - c6a/database-cost/none-44491.jsonl (2574)
 - golden/database-cost-m5ak.md (53212)
-- golden/database-cost.md (58049)
+- golden/database-cost.md (58251)
+- main-tip/checkout-600918f7.txt (1622)
+- main-tip/checkout-other-tip.txt (1622)
 - pod-b3/pg16.2-bgwriter.tsv (60)
 - pod-b3/pg16.2-pg-counters.jsonl (378)
 - pod-b3/pg16.2-start.tsv (41)

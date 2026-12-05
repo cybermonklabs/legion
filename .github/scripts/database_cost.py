@@ -22,12 +22,14 @@ GitHub sends it, until the pages hold the attempt's total_count), each job's go 
 artifact into go-test-events-<job id>/ (`gh run download <id> -R cybermonklabs/legion -n
 go-test-events-<job id> -D <dir>/go-test-events-<job id>`), the bun test report of each job of
 ci.yaml's pi-legion job into bun-test-reports-<job id>/ (artifact bun-test-reports-<job id>),
-and the log of each job whose workflow runs packages/envoy/scripts/database-skips.test.sh as
-job-<job id>.log, read with go_cpu_record.py's read_log (`gh api --allow-escape-sequences
-.../actions/jobs/<job id>/logs`; gh refuses a log that holds escape sequences without the flag,
-and the skip counter's does). A skipped job is asked for nothing. What it got for each job goes
-in collected.json: `downloaded`, or `none: <why>` for a job with no such artifact or log, or with
-an artifact GitHub holds and refuses to serve (an HTTP 5xx answer, named with GitHub's words). A gh
+and the log of the job named `changes` and of each job whose workflow runs
+packages/envoy/scripts/database-skips.test.sh as job-<job id>.log, read with go_cpu_record.py's
+read_log (`gh api --allow-escape-sequences .../actions/jobs/<job id>/logs`; gh refuses a log that
+holds escape sequences without the flag, and the skip counter's does). A skipped job is asked for
+nothing. What it got for each job goes in collected.json: `downloaded`, or `none: <why>` for a
+job with no such artifact or log, or with an artifact GitHub holds and refuses to serve (an HTTP
+5xx answer, named with GitHub's words); an attempt with no job named `changes` records `none: the
+attempt has no job named changes` as its `changes`. A gh
 answer that says a rate limit was hit makes it wait until the x-ratelimit-reset that `gh api
 --include rate_limit` gives (60 s when that time has passed, as a secondary limit asks), then
 ask again, ten times at most. It writes nothing else, and is the one subcommand that calls gh.
@@ -170,8 +172,14 @@ A cut is `--cut <name> <package dir> <job> --before <dir> --after <dir>`, the i-
 the i-th --before and --after; each such <dir> is one collected run, or a directory of one or
 two of them (the run and its re-run). A side's time is the slower of its runs, for the package's
 binary elapsed in that job and for the job's run time; the four package times are listed, and a
-cut whose after time is not lower is `saves nothing`. --carried takes lines `<cost>\\t<carrier
-pull request>\\t<issue>\\t<state>`.
+cut whose after time is not lower is `saves nothing`. The two sides of a cut are pull requests
+opened at one moment, so that each run tests its head merged with the same `main` tip: a run's
+main tip is the first parent of the merge commit it checked out, the <base> of the `HEAD is now
+at <sha> Merge <head> into <base>` line that actions/checkout prints in each job-*.log of the run
+(the changes job's, the skip counter's). The table of cuts names the one main tip of each cut's
+runs. report fails, naming the cut, when a run holds no log, a log holds no such line, the logs of
+one run name two tips, or the cut's runs name more than one tip, each run listed with its tip.
+--carried takes lines `<cost>\\t<carrier pull request>\\t<issue>\\t<state>`.
 
 With --detail, `report` writes the per-binary and per-test listings (each binary, each binary's
 servers, phase 3's tests, and each suite's tests whose spans explain less than half their
@@ -206,12 +214,15 @@ only then), names a package the case's controls hold no execution of. Each named
 document names that the artifacts lack fails as a row the artifacts do not give.
 
 `kept` reads one package (an import path or a directory) in one job (a jobs API name or a
-suite) at two collected runs: each executed top-level test and subtest and its result. It prints
-each test that ran before and not after, each new skip and each result that changed, and exits 1
-on any, 0 on none; 2 when either side holds no execution of the package in that job.
+suite) at two collected runs: each executed top-level test and subtest and its result. It reads
+the main tip of each run of both sides as a cut's runs are read, fails as a cut does when they do
+not name one tip, and prints that tip. It prints each test that ran before and not after, each
+new skip and each result that changed, and exits 1 on any, 0 on none; 2 when either side holds no
+execution of the package in that job.
 
-Exit 2 is a usage error, an unreadable input or a gh call that failed outright, with the reason
-on stderr. Standard library only, and gh.
+Exit 2 is a usage error, an unreadable input (runs of a cut, or of kept, that do not name one main
+tip among them) or a gh call that failed outright, with the reason on stderr. Standard library
+only, and gh.
 """
 
 import argparse
@@ -250,6 +261,9 @@ NOT_COLLECTED = "not collected"
 REFUSED_DOWNLOAD = "none: GitHub refused the download of "
 SKIP_HARNESS = "database-skips.test.sh"
 SKIP_HARNESS_PATH = "packages/envoy/scripts/database-skips.test.sh"
+# The job of ci.yaml whose log collect reads beside the skip counter's: its checkout step shows the
+# merge commit a pull-request run tested, and so the main tip a cut's run merged its head into.
+CHANGES_JOB = "changes"
 PI_LEGION_SUITE = "pi-legion"
 PI_LEGION_GATE = ".github/ci-gates/pi-legion.py"
 GATE_CONSTANTS = ".github/scripts/ci_job_reads.py"
@@ -2215,7 +2229,8 @@ class Document:
             checkouts.append([job.name, checkout or "not read: the log shows no checkout",
                               parent or "not read: the checkout is no merge commit"])
         self.add(Table("The commit each job checked out", ["job", "commit", "first parent"], 1, checkouts),
-                 ["A job whose log the run does not hold is not listed: collect reads only the skip counter's log.", ""])
+                 ["A job whose log the run does not hold is not listed: collect reads only the logs of the changes job "
+                  "and the skip counter's.", ""])
         jobs = []
         for job in run.jobs:
             if not job.ran:
@@ -2498,19 +2513,22 @@ class Document:
         return self._cuts
 
     def cuts(self) -> None:
-        self.section("Cuts", ["Each side's time is the slower of its runs; a cut whose after time is not lower saves nothing.", ""])
+        self.section("Cuts", [
+            "Each side's time is the slower of its runs; a cut whose after time is not lower saves nothing. Its main "
+            "tip is the first parent of the merge commit each of its runs checked out: every run, before and after, "
+            "merged its head into that commit of main.", ""])
         rows = []
         for cut in self.cut_results():
             times = [shown(value) for value in cut["before"]] + [""] * (2 - len(cut["before"]))
             times += [shown(value) for value in cut["after"]] + [""] * (2 - len(cut["after"]))
-            rows.append([cut["name"], cut["package"], cut["job"]] + times +
+            rows.append([cut["name"], cut["package"], cut["job"], cut["tip"]] + times +
                         [shown(cut["before_s"]), shown(cut["after_s"]), shown(cut["job_before_s"]),
                          shown(cut["job_after_s"]), cut["verdict"]])
-        self.add(Table("Cuts", ["cut", "package", "job", "before run 1 s", "before run 2 s", "after run 1 s",
+        self.add(Table("Cuts", ["cut", "package", "job", "main tip", "before run 1 s", "before run 2 s", "after run 1 s",
                                 "after run 2 s", "before s", "after s", "job before s", "job after s", "verdict"],
-                       1, rows, human=tuple(["before run 1 s", "before run 2 s", "after run 1 s", "after run 2 s",
-                                             "before s", "after s", "job before s", "job after s", "verdict",
-                                             "package", "job"])))
+                       1, rows, human=tuple(["main tip", "before run 1 s", "before run 2 s", "after run 1 s",
+                                             "after run 2 s", "before s", "after s", "job before s", "job after s",
+                                             "verdict", "package", "job"])))
 
     def carried(self) -> None:
         self.section("Carried costs")
@@ -2744,6 +2762,33 @@ def run_dirs(path: str) -> list[Path]:
     return found
 
 
+def main_tip(what: str, runs: list[Path]) -> str:
+    """The commit of main every run merged its head into: the first parent of the merge commit each
+    run checked out, which read_checkout reads from each job-*.log the run holds (the changes job's,
+    the skip counter's). A Failure naming `what` when a run holds no log, a log holds no merge
+    commit, the logs of one run name two tips, or the runs name more than one."""
+    tips: dict[Path, str] = {}
+    for directory in runs:
+        parents = {}
+        for log in sorted(directory.glob("job-*.log")):
+            _, parent = read_checkout(log)
+            if parent is None:
+                raise Failure(f"{what}: {log} holds no `Merge <head> into <base>` line: the main tip its run merged "
+                              f"its head into cannot be read")
+            parents[log.name] = parent
+        if not parents:
+            raise Failure(f"{what}: {directory} holds no job log (job-<id>.log): the main tip its run merged its head "
+                          f"into cannot be read")
+        if len(set(parents.values())) > 1:
+            raise Failure(f"{what}: the logs of {directory} name more than one main tip: "
+                          + ", ".join(f"{name} {tip}" for name, tip in parents.items()))
+        tips[directory] = next(iter(parents.values()))
+    if len(set(tips.values())) > 1:
+        raise Failure(f"{what}: the runs name more than one main tip: "
+                      + ", ".join(f"{directory} {tip}" for directory, tip in tips.items()))
+    return next(iter(tips.values()))
+
+
 def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dict]:
     cuts = args.cut or []
     befores, afters = args.before or [], args.after or []
@@ -2752,10 +2797,12 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
     out = []
     for (name, package_dir, job_name), before, after in zip(cuts, befores, afters, strict=True):
         package = users.path_of.get(package_dir.strip("/")) or repo.import_path(package_dir.strip("/"))
+        runs = {"before": run_dirs(before), "after": run_dirs(after)}
+        tip = main_tip(f"cut {name}", runs["before"] + runs["after"])
         sides = {}
-        for side, path in (("before", before), ("after", after)):
+        for side in ("before", "after"):
             times, job_times = [], []
-            for directory in run_dirs(path):
+            for directory in runs[side]:
                 run = Run(str(directory), repo, None)
                 job = next((job for job in run.jobs if job.name == job_name), None)
                 if job is None:
@@ -2768,7 +2815,7 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
             sides[side] = (times, job_times)
         before_s, after_s = max(sides["before"][0]), max(sides["after"][0])
         verdict = "saves nothing" if after_s >= before_s else f"kept: saves {before_s - after_s:.2f} s"
-        out.append({"name": name, "package": package_dir, "job": job_name, "before": sides["before"][0],
+        out.append({"name": name, "package": package_dir, "job": job_name, "tip": tip, "before": sides["before"][0],
                     "after": sides["after"][0], "before_s": before_s, "after_s": after_s,
                     "job_before_s": max(sides["before"][1]), "job_after_s": max(sides["after"][1]),
                     "verdict": verdict})
@@ -2921,11 +2968,14 @@ def kept_command(args: argparse.Namespace) -> int:
     repo = Repo(args.repo)
     target = args.package.strip("/")
     package = target if "." in target.split("/", 1)[0] else repo.import_path(target)
+    runs = {"before": run_dirs(args.before), "after": run_dirs(args.after)}
+    tip = main_tip(f"{args.package} in {args.job}", runs["before"] + runs["after"])
+    print(f"kept: every run of both sides merged its head into main tip {tip}")
     sides = []
     for side, path in (("before", args.before), ("after", args.after)):
         results: dict[str, set[str]] = defaultdict(set)
         found = False
-        for directory in run_dirs(path):
+        for directory in runs[side]:
             run = Run(str(directory), repo, None)
             for ex in run.executions:
                 if ex.package != package or ex.case is not None or args.job not in (ex.job.name, ex.job.suite):
@@ -3026,6 +3076,8 @@ def collect_command(args: argparse.Namespace) -> int:
             raise Failure(f"gh api {endpoint} gave no jobs, with {len(jobs)} of the attempt's {total} read")
         page += 1
     record: dict = {"run": args.run, "attempt": args.attempt, "jobs": {}}
+    if not any(str(raw.get("name")) == CHANGES_JOB for raw in jobs):
+        record["changes"] = f"none: the attempt has no job named {CHANGES_JOB}"
     for raw in jobs:
         job_id, name = raw.get("id"), str(raw.get("name"))
         entry: dict = {}
@@ -3037,7 +3089,7 @@ def collect_command(args: argparse.Namespace) -> int:
         entry["events"] = download(args.run, f"go-test-events-{job_id}", into / f"go-test-events-{job_id}")
         if plan.suite == PI_LEGION_SUITE:
             entry["bun"] = download(args.run, f"bun-test-reports-{job_id}", into / f"bun-test-reports-{job_id}")
-        if any(SKIP_HARNESS in str(step.get("run") or "") for step in plan.steps()):
+        if name == CHANGES_JOB or any(SKIP_HARNESS in str(step.get("run") or "") for step in plan.steps()):
             log, why = read_log_waiting(job_id)
             if log is None:
                 entry["log"] = f"none: {why}"

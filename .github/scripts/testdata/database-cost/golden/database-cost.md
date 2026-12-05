@@ -27,7 +27,7 @@ This document is written by `.github/scripts/database_cost.py report`, and `data
 | --- | --- | --- |
 | envoy-go / envoy-go (skip counter) | not read: the log shows no checkout | not read: the checkout is no merge commit |
 
-A job whose log the run does not hold is not listed: collect reads only the skip counter's log.
+A job whose log the run does not hold is not listed: collect reads only the logs of the changes job and the skip counter's.
 
 ### The jobs read
 
@@ -444,13 +444,13 @@ And 2 more such tests under 1 s each, 0.03 s in all.
 
 ## Cuts
 
-Each side's time is the slower of its runs; a cut whose after time is not lower saves nothing.
+Each side's time is the slower of its runs; a cut whose after time is not lower saves nothing. Its main tip is the first parent of the merge commit each of its runs checked out: every run, before and after, merged its head into that commit of main.
 
 ### Cuts
 
-| cut | package | job | before run 1 s | before run 2 s | after run 1 s | after run 2 s | before s | after s | job before s | job after s | verdict |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| none |  |  |  |  |  |  |  |  |  |  |  |
+| cut | package | job | main tip | before run 1 s | before run 2 s | after run 1 s | after run 2 s | before s | after s | job before s | job after s | verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| none |  |  |  |  |  |  |  |  |  |  |  |  |
 
 ## Carried costs
 
