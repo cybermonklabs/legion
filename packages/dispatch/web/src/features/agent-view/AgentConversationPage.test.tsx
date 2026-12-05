@@ -276,7 +276,7 @@ function renderLiveView({
   /** What the agent list answers in place of SESSION alone: another list, or a failure. */
   agents?: Agent[] | Error;
   capabilities?: string[];
-  messages: MessageRead[];
+  messages: MessageRead[] | Promise<MessageRead[]>;
   other?: { replay?: AgentStreamFrame[] };
   putAgentState: Mock<typeof api.putAgentState>;
   replay?: AgentStreamFrame[];
@@ -661,6 +661,109 @@ test("a shell command's report takes over the person's own message rather than d
   expect(within(thread).queryAllByTestId("agent-message-assistant")).toHaveLength(0);
 });
 
+test("a shell report replayed before the first stored read keeps its frame's row and position", async () => {
+  const command = "!cat missing.txt";
+  const output = "cat: missing.txt: No such file or directory";
+  const at = Date.parse("2026-09-27T21:16:18Z");
+  const frame = userFrame(2, at, SHELL_REPORT, "command");
+  const firstRead = Promise.withResolvers<MessageRead[]>();
+  renderLiveView({
+    agentState: {},
+    messages: firstRead.promise,
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      userFrame(1, at - 1_000, "Earlier streamed turn"),
+      frame,
+      userFrame(3, at + 1_000, "Later streamed turn"),
+    ],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText(output);
+  const [earlier, row, later] = thread.getAllByTestId("agent-message-user");
+  expect(row).toHaveAttribute("data-message-id", frame.message.id);
+  const printed = within(row).getByText(output);
+  const followUp = "Try again from the project directory.";
+  // This reply is earlier than the frame, but later than Dispatch's copy of the command.
+  await act(async () => {
+    firstRead.resolve([
+      {
+        message: message("command", command),
+        replies: [
+          {
+            ...sessionReply("command", followUp),
+            created_at: "2026-09-27T21:16:17.500Z",
+          },
+          { ...sessionReply("command", SHELL_REPORT), id: "shell-report" },
+        ],
+      },
+    ]);
+  });
+
+  const reply = await thread.findByTestId("agent-dispatch-reply");
+  expect(reply).toHaveTextContent(followUp);
+  expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+  expect(earlier.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const users = thread.getAllByTestId("agent-message-user");
+  expect(users).toHaveLength(3);
+  expect(users[0]).toBe(earlier);
+  expect(users[1]).toBe(row);
+  expect(users[2]).toBe(later);
+  expect(row).toHaveAttribute("data-message-id", "dispatch:command");
+  expect(within(row).getByText(output)).toBe(printed);
+});
+
+test("a stored shell command keeps its row through a live report and then the stored reply", async () => {
+  const command = "!cat missing.txt";
+  const output = "cat: missing.txt: No such file or directory";
+  const source = message("command", command);
+  const followUp = sessionReply(source.id, "Try again from the project directory.");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: source, replies: [followUp] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const row = await thread.findByTestId("agent-message-user");
+  const line = within(row).getByText(command);
+  const reply = thread.getByTestId("agent-dispatch-reply");
+  expect(within(row).queryByText(output)).toBeNull();
+  expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  // The frame's later clock cannot move the already-drawn command below the ordinary reply.
+  const at = Date.parse("2026-09-27T21:18:00Z");
+  view.frame(userFrame(1, at, SHELL_REPORT, source.id));
+  const printed = await within(row).findByText(output);
+  expect(thread.getByTestId("agent-message-user")).toBe(row);
+  expect(within(row).getByText(command)).toBe(line);
+  expect(thread.getByTestId("agent-dispatch-reply")).toBe(reply);
+  expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  const next = {
+    ...sessionReply(source.id, "The project directory is ready."),
+    created_at: "2026-09-27T21:19:00Z",
+    id: "later-reply",
+  };
+
+  await view.storeThread([
+    {
+      message: source,
+      replies: [followUp, { ...sessionReply(source.id, SHELL_REPORT), id: "shell-report" }, next],
+    },
+  ]);
+  await thread.findByText(next.body);
+  expect(thread.getByTestId("agent-message-user")).toBe(row);
+  expect(row).toHaveAttribute("data-message-id", "dispatch:command");
+  expect(within(row).getByText(command)).toBe(line);
+  expect(within(row).getByText(output)).toBe(printed);
+  const replies = thread.getAllByTestId("agent-dispatch-reply");
+  expect(replies).toHaveLength(2);
+  expect(replies[0]).toBe(reply);
+  expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 test("a stored shell command report stays in its command row when replay arrives", async () => {
   const command = "!cat missing.txt";
   const output = "cat: missing.txt: No such file or directory";
@@ -712,13 +815,17 @@ test("a stored shell command report stays in its command row when replay arrives
   answer(sockets.latest(), [
     userFrame(1, at, SHELL_REPORT, "command"),
     userFrame(2, at + 1, SHELL_REPORT, "command"),
-    userFrame(3, at + 2, `${command}\n\n${differentOutput}`, "command"),
+    userFrame(3, at + 2, `${command}\n\n\`\`\`\n${differentOutput}\n\`\`\``, "command"),
+    userFrame(4, at + 3, `${command}\n\nNot a report.`, "command"),
   ]);
   const other = await thread.findByText(differentOutput);
   const users = thread.getAllByTestId("agent-message-user");
-  expect(users).toHaveLength(2);
+  expect(users).toHaveLength(3);
   expect(users[0]).toBe(row);
   expect(other.closest('[data-testid="agent-message-user"]')).toBe(users[1]);
+  expect(users[1]).toHaveAttribute("data-message-id", `u${at + 2}`);
+  expect(users[2]).toHaveTextContent("Not a report.");
+  expect(users[2]).toHaveAttribute("data-message-id", `u${at + 3}`);
   expect(within(row).getByText(command)).toBe(commandLine);
   expect(within(row).getByText(ending)).toBe(exitLine);
   expect(thread.getByText(output).closest("pre")).toBe(fence);
@@ -726,10 +833,93 @@ test("a stored shell command report stays in its command row when replay arrives
   expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+test.each([
+  [
+    "completed without a status",
+    "!cat note.md",
+    "````\na ``` fenced note\n````",
+    ["a ``` fenced note"],
+  ],
+  ["empty", "!true", "The command printed nothing.", ["The command printed nothing."]],
+  [
+    "could not start",
+    "!pwd",
+    "The command printed nothing.\n\nThe command could not start: shell not found.",
+    ["The command printed nothing.", "The command could not start: shell not found."],
+  ],
+  [
+    "cut and timed out",
+    "!print-lines",
+    "```\nSome output\n```\n\nThe output was cut at 8000 characters.\n\nThe command was stopped after 120000 ms.",
+    [
+      "Some output",
+      "The output was cut at 8000 characters.",
+      "The command was stopped after 120000 ms.",
+    ],
+  ],
+  [
+    "stopped",
+    "!wait",
+    "The command printed nothing.\n\nThe command was stopped.",
+    ["The command was stopped."],
+  ],
+  [
+    "killed",
+    "!wait",
+    "The command printed nothing.\n\nThe command was killed by SIGTERM.",
+    ["The command was killed by SIGTERM."],
+  ],
+] as const)(
+  "a %s shell report shows in the command row without replay",
+  async (_, command, report, lines) => {
+    const source = message("command", command);
+    const reply = sessionReply(source.id, `${command}\n\n${report}`);
+    renderLiveView({
+      agentState: {},
+      messages: [{ message: source, replies: [reply] }],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: false,
+    });
+
+    const thread = within(await screen.findByTestId("agent-thread"));
+    const row = within(await thread.findByTestId("agent-message-user"));
+    expect(row.getByText(command)).toBeInTheDocument();
+    for (const line of lines) expect(row.getByText(line)).toBeInTheDocument();
+    expect(thread.queryByTestId("agent-dispatch-reply")).toBeNull();
+  }
+);
+
+test("a withheld shell report is in the person's row on the first paint without replay", async () => {
+  const command = "!printf hi";
+  const withheld =
+    "The agent was not handed this output: this session is no longer the one open here.";
+  const source = message("command", command);
+  renderLiveView({
+    agentState: {},
+    messages: [
+      {
+        message: source,
+        replies: [sessionReply(source.id, `${command}\n\n\`\`\`\nhi\n\`\`\`\n\n${withheld}`)],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: false,
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const row = within(await thread.findByTestId("agent-message-user"));
+  expect(row.getByText(command)).toBeInTheDocument();
+  expect(row.getByText("hi").closest("pre")).not.toBeNull();
+  expect(row.getByText(withheld)).toBeInTheDocument();
+  expect(thread.queryByTestId("agent-dispatch-reply")).toBeNull();
+});
+
 test("a shell command replay without a matching stored report leaves other replies alone", async () => {
   const command = "!cat missing.txt";
   const nestedResult = "Output linked to the follow-up, not the command.";
   const differentCommand = "The spaced command printed nothing.";
+  const refusal = "The command was not run: this session is shutting down.";
+  const comment = "I can check the project directory.";
   const reply = {
     author: { id: SESSION, kind: "session" },
     created_at: "2026-09-27T21:16:17Z",
@@ -741,16 +931,17 @@ test("a shell command replay without a matching stored report leaves other repli
       {
         message: message("command", command),
         replies: [
-          message("follow-up", "I can check the project directory.", reply),
-          message("nested", `${command}\n\n${nestedResult}`, {
+          message("follow-up", `${command}\n\n${comment}`, reply),
+          message("nested", `${command}\n\n\`\`\`\n${nestedResult}\n\`\`\``, {
             ...reply,
             in_reply_to: "follow-up",
           }),
-          message("other-line", `! cat missing.txt\n\n${differentCommand}`, reply),
+          message("other-line", `! cat missing.txt\n\n\`\`\`\n${differentCommand}\n\`\`\``, reply),
           message("other-author", SHELL_REPORT, {
             ...reply,
             author: { id: OTHER, kind: "session" },
           }),
+          message("refusal", `${command}\n\n${refusal}`, reply),
         ],
       },
     ],
@@ -762,9 +953,10 @@ test("a shell command replay without a matching stored report leaves other repli
   const own = within(await thread.findByTestId("agent-message-user"));
   await own.findByText("The command ended with exit status 1.");
   expect(thread.getAllByTestId("agent-dispatch-reply").map((row) => row.textContent)).toEqual([
-    expect.stringContaining("I can check the project directory."),
+    expect.stringContaining(comment),
     expect.stringContaining(nestedResult),
     expect.stringContaining(differentCommand),
+    expect.stringContaining(refusal),
   ]);
   expect(thread.getByTestId("agent-message-other")).toHaveTextContent(
     "The command ended with exit status 1."
@@ -2542,7 +2734,7 @@ function spyOnSwitchSends() {
   return createAgentMessage;
 }
 
-/** The session's reply to the stored switch `id`. */
+/** The session's reply to stored message `id`. */
 function sessionReply(id: string, body: string): Message {
   return message(`reply-${id}`, body, {
     author: { id: SESSION, kind: "session" },

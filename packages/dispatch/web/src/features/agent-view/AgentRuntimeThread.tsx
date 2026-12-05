@@ -9,7 +9,10 @@ import type {
   AgentStreamCommand,
   MessageDeliveryMode,
 } from "@legion/contracts";
-import { shellCommandReportOutput } from "@legion/contracts/agent-stream";
+import {
+  SHELL_COMMAND_REPORT_SEPARATOR,
+  shellCommandReportOutput,
+} from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message } from "../../api/types";
@@ -22,10 +25,10 @@ import {
   type AgentConversation,
   type DispatchTurn,
   dispatchTurns,
-  matchTurnBody,
   type StreamMessage,
   type StreamPosition,
   toThreadMessages,
+  turnSaysBody,
 } from "./conversation";
 import {
   type DispatchAuthor,
@@ -104,6 +107,77 @@ interface StoredShellReports {
   readonly replies: ReadonlySet<string>;
 }
 
+const NOTHING_PRINTED = "The command printed nothing.";
+const CUT = `${SHELL_COMMAND_REPORT_SEPARATOR}The output was cut at 8000 characters.`;
+const WITHHELD = `${SHELL_COMMAND_REPORT_SEPARATOR}The agent was not handed this output: this session is no longer the one open here.`;
+const FENCE = /^(`{3,})\n/u;
+const EXIT_STATUS =
+  /^\n\nThe command (?:ended with exit status -?[1-9]\d*|was stopped|was killed by SIG[A-Z0-9]+(?:[+-]\d+)?)\.$/u;
+const TIMEOUT =
+  /^\n\nThe command was stopped after -?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity) ms\.$/u;
+const SPAWN_FAILURE = /^\n\nThe command could not start: [\s\S]*\.$/u;
+
+function isShellCommand(body: string): boolean {
+  return body.startsWith("!") && body.slice(1).trim() !== "";
+}
+
+/** The shared helper checks the exact prefix. The live view also checks what follows it:
+ *  `shellCommandReport` fences even output that looks like a trailer, and refusals have
+ *  neither a fence nor the sentence for empty output. */
+function completedShellOutput(text: string, body: string): string | undefined {
+  const output = shellCommandReportOutput(text, body);
+  if (output === undefined || !isShellCommand(body)) return undefined;
+  const fence = FENCE.exec(output)?.[1];
+  let end: number;
+  if (fence === undefined) {
+    if (!output.startsWith(NOTHING_PRINTED)) return undefined;
+    end = NOTHING_PRINTED.length;
+  } else {
+    // The writer chooses a fence longer than any backtick run in the output. Its first
+    // reappearance must therefore close the block on its own line after nonempty output.
+    const close = output.indexOf(fence, fence.length + 1);
+    if (close <= fence.length + 2 || output[close - 1] !== "\n") return undefined;
+    end = close + fence.length;
+  }
+  let tail = output.slice(end);
+  if (tail.endsWith(WITHHELD)) tail = tail.slice(0, -WITHHELD.length);
+  if (fence === undefined && SPAWN_FAILURE.test(tail)) return output;
+  if (tail.startsWith(CUT)) tail = tail.slice(CUT.length);
+  return tail === "" || EXIT_STATUS.test(tail) || TIMEOUT.test(tail) ? output : undefined;
+}
+
+/** Reuse the parts that are already drawn, including a replay's single full report part. */
+function shellContent(
+  body: string,
+  outputs: Iterable<string>,
+  previous: KeyedMessage["content"] | undefined
+): KeyedMessage["content"] {
+  const content = [{ text: body, type: "text" as const }];
+  for (const text of outputs) content.push({ text, type: "text" });
+  if (previous === undefined || typeof previous === "string") return content;
+  if (
+    previous.length === 1 &&
+    previous[0]?.type === "text" &&
+    content.length === 2 &&
+    previous[0].text === `${body}${SHELL_COMMAND_REPORT_SEPARATOR}${content[1]?.text}`
+  ) {
+    return previous;
+  }
+  let unchanged = previous.length === content.length;
+  for (const [index, part] of content.entries()) {
+    const before = previous[index];
+    if (before?.type === "text" && before.text === part.text) content[index] = before;
+    else unchanged = false;
+  }
+  return unchanged ? previous : content;
+}
+
+interface ShellEcho {
+  readonly frame: StreamMessage;
+  readonly drawn: TranscriptMessage | undefined;
+  readonly output: string | undefined;
+}
+
 /** Only a reply from this session to the exact stored command can supply its output. A reply's
  *  parent is the Dispatch id it names, not necessarily the root read that contains it. */
 function collectStoredShellReports(
@@ -123,7 +197,7 @@ function collectStoredShellReports(
     }
     const command = storedById.get(reply.in_reply_to);
     if (command?.author.kind !== "user") continue;
-    const output = shellCommandReportOutput(reply.body, command.body);
+    const output = completedShellOutput(reply.body, command.body);
     if (output === undefined) continue;
     const outputs = byCommand.get(command.id);
     if (outputs === undefined) byCommand.set(command.id, new Set([output]));
@@ -139,6 +213,7 @@ function mergeTranscript(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
   stored: readonly AgentConversationMessage[],
+  previous: readonly TranscriptMessage[] | undefined,
   shellReports: StoredShellReports,
   rows: ReconciledRows,
   sessionId: string,
@@ -148,6 +223,29 @@ function mergeTranscript(
   const timeline: TranscriptMessage[] = [];
   const local = new Map<string, TranscriptSend>();
   const deferredPlaces = new Map<string, StreamPosition | null>();
+  const shellEchoes = new Map<string, ShellEcho>();
+  let drawn: Map<string, TranscriptMessage> | undefined;
+  function drawnRow(id: string): TranscriptMessage | undefined {
+    if (drawn === undefined) {
+      drawn = new Map();
+      for (const row of previous ?? []) {
+        if (row.role !== "user") continue;
+        drawn.set(row.id, row);
+        drawn.set(messageKey(row), row);
+      }
+    }
+    return drawn.get(id);
+  }
+
+  let streamIds: Set<string> | undefined;
+  function hasStreamRow(id: string): boolean {
+    if (streamIds === undefined) {
+      streamIds = new Set();
+      for (const frame of stream) streamIds.add(frame.id);
+    }
+    return streamIds.has(id);
+  }
+
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
     const slot = byMessage.get(source.id);
     if (slot === undefined) {
@@ -167,8 +265,7 @@ function mergeTranscript(
   }
 
   function addStored(message: Message, stream?: StreamPosition): void {
-    const content = [{ text: message.body, type: "text" as const }];
-    const createdAt = new Date(message.created_at);
+    const storedAt = message.created_at;
     const id = dispatchId(message.id);
     const corrected: DispatchMarks = {
       deleted: postDeletion(message) ?? undefined,
@@ -176,23 +273,60 @@ function mergeTranscript(
     };
     if (message.author.kind === "session" && message.author.id === sessionId) {
       timeline.push({
-        content,
-        createdAt,
+        content: [{ text: message.body, type: "text" }],
+        createdAt: new Date(storedAt),
         id,
         metadata: dispatchMetadata({ ...corrected, dispatch: true }),
         role: "assistant",
         status: { reason: "stop", type: "complete" },
-        storedAt: message.created_at,
+        storedAt,
       });
       return;
     }
     const outputs = shellReports.byCommand.get(message.id);
-    if (outputs !== undefined) {
-      for (const output of outputs) content.push({ text: output, type: "text" });
+    const echo = shellEchoes.get(message.id);
+    let first: TranscriptMessage | undefined;
+    if (
+      message.author.kind === "user" &&
+      !byMessage.has(message.id) &&
+      isShellCommand(message.body)
+    ) {
+      // `turn` is written only after matching stored text. A raw frame counts as the first
+      // row only if it passed the match in this merge. Do not reuse an id now drawn separately.
+      const known = drawnRow(id);
+      if (
+        known !== undefined &&
+        (known.id === id || known.id === echo?.drawn?.id || !hasStreamRow(known.id))
+      ) {
+        first = known;
+      } else {
+        first = echo?.drawn;
+      }
+      // With no earlier paint, use the stored position for a stored report, as without replay.
+      if (outputs === undefined) first ??= echo?.frame;
     }
+    const content =
+      outputs === undefined && echo === undefined
+        ? [{ text: message.body, type: "text" as const }]
+        : shellContent(
+            message.body,
+            outputs ?? (echo?.output === undefined ? [] : [echo.output]),
+            first?.content
+          );
     addUser(
-      { content, createdAt, id, role: "user", storedAt: message.created_at, stream },
-      { ...corrected, author: otherAuthor(message, viewer) },
+      {
+        content,
+        createdAt: first?.createdAt ?? new Date(storedAt),
+        id: first?.id ?? id,
+        role: "user",
+        storedAt: first === undefined ? storedAt : first.storedAt,
+        stream: first?.stream ?? stream,
+      },
+      {
+        ...corrected,
+        author: otherAuthor(message, viewer),
+        turn: first === undefined || first.id === id ? undefined : id,
+      },
       message
     );
   }
@@ -202,7 +336,11 @@ function mergeTranscript(
     const waiting = deferred.get(message.id);
     const turn = turns.get(message.id);
     if (waiting !== undefined) {
-      if (turn !== undefined && matchTurnBody(turn, sendSlotBody(waiting)) !== undefined) {
+      const body = sendSlotBody(waiting);
+      if (
+        turn !== undefined &&
+        (completedShellOutput(turn.text, body) !== undefined || turnSaysBody(turn, body))
+      ) {
         // The current holder and a single matching tag can suggest a position, not an identity.
         deferredPlaces.set(
           waiting.rowKey,
@@ -223,17 +361,38 @@ function mergeTranscript(
       timeline.push(message);
       continue;
     }
-    const match = matchTurnBody(turn, source.body);
-    if (match === undefined) {
+    const report = completedShellOutput(turn.text, source.body);
+    if (report === undefined && !turnSaysBody(turn, source.body)) {
       timeline.push(message);
       continue;
     }
-    const report = match.kind === "shell-report" ? match.output : undefined;
     const outputs = shellReports.byCommand.get(source.id);
+    if (slot === undefined && isShellCommand(source.body)) {
+      const echo = shellEchoes.get(source.id);
+      const differs =
+        report !== undefined &&
+        (outputs !== undefined
+          ? !outputs.has(report)
+          : echo?.output !== undefined && echo.output !== report);
+      if (differs) {
+        timeline.push(message);
+        continue;
+      }
+      const before = drawnRow(message.id);
+      const canonical = dispatchId(source.id);
+      const key = before === undefined ? undefined : messageKey(before);
+      // Prefer the canonical row if it already took over this command from a raw frame.
+      const first =
+        key === canonical ? before : (echo?.drawn ?? (key === message.id ? before : undefined));
+      shellEchoes.set(source.id, {
+        frame: echo?.frame ?? message,
+        drawn: first,
+        output: echo?.output ?? report,
+      });
+      continue;
+    }
     if (outputs !== undefined) {
-      // Keep the stored row's actual id, time and text parts. A body echo or a copy of a report
-      // adds nothing; a different report is still its own turn. For a local Send, keep the
-      // matching echo's stream position as placement evidence for other rows.
+      // A matching local echo is placement evidence; report text comes from the stored read.
       if (report !== undefined && !outputs.has(report)) {
         timeline.push(message);
       } else if (slot !== undefined && !taken.has(source.id)) {
@@ -359,7 +518,17 @@ export function AgentRuntimeThread({
     [rows.storedById, sessionId, storedRows]
   );
   const merged = useMemo(
-    () => mergeTranscript(stream, turns, storedRows, shellReports, rows, sessionId, viewer),
+    () =>
+      mergeTranscript(
+        stream,
+        turns,
+        storedRows,
+        previous.current?.transcript.messages,
+        shellReports,
+        rows,
+        sessionId,
+        viewer
+      ),
     [rows, sessionId, shellReports, storedRows, stream, turns, viewer]
   );
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
