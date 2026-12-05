@@ -110,7 +110,7 @@ func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Iss
 // readWalks is the walk of each task of issue's run as store holds it in tx (walksOf, over
 // record.Store.Plan at the issue's generation), with the plan they were read from: nil, with
 // today's walk alone, for a run with no plan rows. WriteIssue reads it; a scope reads the walk of
-// its own task (walkOfTask). Its error is the store's read of the plan.
+// its own task (walkOfTask).
 func readWalks(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, []Walk, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -137,7 +137,7 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 // walkOfTask is the walk of task, a task of stored, the plan of the issue keyed key, whose task
 // that merges is merging (record.StoredPlan.MergingTask), "" for none. Each step runs as the phase
 // of its role (plan.RunsAs), so two steps of roles the deployment defines both run as step, at two
-// places of the line, and the walk of each task of a plan this release stores is its line.
+// places of the line.
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
 	steps, merges := stored.Steps[task.Task], task.Task == merging
 	return Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: steps, Needs: task.Needs,
@@ -637,9 +637,11 @@ func (w Walk) lostAt(place record.TaskPlace, d plan.Deployment) (record.TaskPlac
 
 // lostStep is the first step w's task still has to run whose role d lost (lostAt): the step it
 // stands at and each after it, or every step of a task at no act; none for a task at its retro or
-// its merge, done, left or stopped.
+// its merge, done, left or stopped. A held task (record.TaskHeld) still has the step it stands at
+// to run: a failed claim or its escalation holds it there, and a retry or a person's todo starts
+// that step again (retryPhase).
 func (w Walk) lostStep(d plan.Deployment) (record.TaskPlace, bool) {
-	if !w.Stored || w.State != record.TaskRunning && w.State != record.TaskWaiting {
+	if !w.Stored || !w.State.RunningOrHeld() && w.State != record.TaskWaiting {
 		return record.TaskPlace{}, false
 	}
 	first := 1

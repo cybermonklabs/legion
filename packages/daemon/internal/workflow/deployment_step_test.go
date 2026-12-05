@@ -568,6 +568,50 @@ func TestABootStopsATaskWhoseRoleTheDeploymentLost(t *testing.T) {
 	}
 }
 
+// A boot under a deployment that no longer defines the role of a step stops a task that a failed
+// claim holds at that step (record.TaskHeld), as it stops a running one: a held task still has
+// its step to run (Walk.lostStep). LEGION-208 stands at step 2 of `implementer checker`, and the
+// checker's claim fails under a deployment that defines it, which holds task a at step 2. After
+// the boot under a deployment that does not define the checker, task a is stopped naming step 2
+// and the checker, with no hold reason left, the issue is held from step for the stopped task, and
+// the owner is told once. A person's todo then starts no checker, and the task stays stopped.
+//
+// The fault it catches is a boot that passes over a held task at a lost step, so the todo's retry
+// starts the lost role (its control: lostStep answering false for a held task, under which task a
+// is still held after the boot).
+func TestABootStopsATaskAFailedClaimHoldsAtAStepWhoseRoleTheDeploymentLost(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	root := checkerAtStep2(t, pool)
+	mustTake(t, "the failure of the checker's claim", applyFacts(t, pool, deploymentEngine())("checker-failed", failedClaim(root.Key, deploymentChecker)))
+	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
+
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+	const why = "step 2 names the role checker, which the deployment no longer defines"
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.HoldReason != "" || task.Place != stepPlace(2) {
+		t.Fatalf("task a after the boot = %s (%q, hold reason %q) at %+v, want stopped at step 2 with %q and no hold reason",
+			task.State, task.StoppedReason, task.HoldReason, task.Place, why)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) || issue.Hold.From != phase.Step {
+		t.Fatalf("%s after the boot stands in %s with hold %+v, want held from step for its stopped task", root.Key, issue.Phase, issue.Hold)
+	}
+	if roles := rolesOf(noticesOf(t, pool, root.Key, "task-stopped")); len(roles) != 1 || roles[0] != deploymentChecker {
+		t.Fatalf("the task-stopped notices name %v, want the checker once", roles)
+	}
+
+	if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
+		t.Fatalf("the todo was refused: %+v", result.Refusal)
+	}
+	if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != 0 {
+		t.Fatalf("the todo started the checker %+v, want none: the deployment no longer defines it", starts)
+	}
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
+		t.Fatalf("task a after the todo = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
+	}
+}
+
 // A boot passes over a parent that waits on its open children while its task still has a step of
 // a role the deployment no longer defines to run: no hold is from awaiting_children, so the stop
 // cannot stand there (stopRefusal), and the boot applies. LEGION-208 waits holding the start of
@@ -654,6 +698,78 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostWritesTheStatusOfStep(t *test
 	want := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
 	if issue := issueOf(t, pool, engine, cwParent); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) || issue.Status != PhaseStatus(phase.Step) {
 		t.Fatalf("%s after the return stands in %s with hold %+v and status %q, want held %+v with %q", cwParent, issue.Phase, issue.Hold, issue.Status, want, PhaseStatus(phase.Step))
+	}
+}
+
+// A return out of awaiting_children of a parent whose two tasks each hold a start of their own
+// writes the issue once, after both tasks are back, and only then stops the task whose return
+// lands on a step whose role the deployment no longer defines. LEGION-208 shows todo and waits in
+// awaiting_children. Task a, `implementer checker reviewer`, holds the start of reviewing at step
+// 3; task b, `implementer reviewer`, holds the start of implementing at step 1; c needs both. a's
+// return on an open pull request lands on step 2, the checker's, which the deployment no longer
+// defines; b's return goes back to implementing. The return applies: nobody starts the checker,
+// a stops at step 2 naming the checker, and its owner is told once; b's implementer starts once,
+// at implementing; no task holds a start; and LEGION-208 stands in implementing, where b runs,
+// with no wait. Dispatch is written in_progress over todo once.
+//
+// The fault it catches is a stop in the middle of the return (its control: goBack stopping a at
+// once, under which the stop writes LEGION-208 in awaiting_children with no wait, since b still
+// holds its start, and the issues table refuses that row, issues_children_wait_shape).
+func TestAReturnOfTwoTasksOntoALostStepWritesTheIssueOnceAndStopsTheTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
+	if _, err := pool.Exec(t.Context(), "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", cwParent); err != nil {
+		t.Fatalf("record %s showing todo: %v", cwParent, err)
+	}
+	seedTasks(t, pool, cwParent, waiting.Generation,
+		planTask{id: "a", steps: []string{"implementer:a", string(deploymentChecker), "reviewer"}, agents: []claim.Agent{"impl-a", "checker", "reviewer"},
+			state: record.TaskRunning, place: stepPlace(3)},
+		planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and role = $2", cwParent, string(deploymentChecker)); err != nil {
+		t.Fatalf("store the type of the checker: %v", err)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.SetHeldStart(t.Context(), tx, cwParent, waiting.Generation, "a",
+			record.HeldStart{Start: phase.Reviewing, Task: waiting.ChildrenWait.Task, Reason: waiting.ChildrenWait.Reason}); err != nil {
+			return err
+		}
+		return records.SetHeldStart(t.Context(), tx, cwParent, waiting.Generation, "b", record.HeldStart{Start: phase.Implementing, Task: "Do b.",
+			Reason: "the first step of b came due while these Dispatch children of " + cwParent + " were open: " + cwChild + " (todo)"})
+	})
+
+	returnsFromChildren(t, pool, engine, cwParent)
+
+	if starts := roleStartsOf(t, pool, cwParent, deploymentChecker); len(starts) != 0 {
+		t.Fatalf("the return started the checker %+v, want none: the deployment no longer defines it", starts)
+	}
+	const why = "step 2 names the role checker, which the deployment no longer defines"
+	tasks := tasksOf(t, pool, engine, cwParent)
+	if a := tasks["a"]; a.State != record.TaskStopped || a.StoppedReason != why || a.Place != stepPlace(2) {
+		t.Fatalf("task a after the return = %s (%q) at %+v, want stopped at step 2 with %q", a.State, a.StoppedReason, a.Place, why)
+	}
+	assertRuns(t, tasks, "b", stepPlace(1))
+	for _, id := range []string{"a", "b"} {
+		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
+			t.Fatalf("task %s after the return holds the start %+v, want none: the return clears each start it sends", id, held)
+		}
+	}
+	if starts := startsOfTask(t, pool, cwParent, claim.RoleImplementer, "b"); len(starts) != 1 || starts[0].Phase != phase.Implementing {
+		t.Fatalf("the implementer's starts of task b after the return = %+v, want one, of implementing", starts)
+	}
+	stopped := noticesOf(t, pool, cwParent, "task-stopped")
+	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Phase != phase.Step || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
+		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's at step, with the reason", stopped)
+	}
+	if back := issueOf(t, pool, engine, cwParent); back.Phase != phase.Implementing || back.Hold != nil || back.ChildrenWait != nil || back.Status != PhaseStatus(phase.Implementing) {
+		t.Fatalf("%s after the return stands in %s with hold %+v and status %q, holding %+v, want implementing with %q, where b runs, holding no start",
+			cwParent, back.Phase, back.Hold, back.Status, back.ChildrenWait, PhaseStatus(phase.Implementing))
+	}
+	if got, want := statusWrites(t, pool, cwParent), []record.StatusWrite{record.OrdinaryStatusWrite(PhaseStatus(phase.Step), "todo", "")}; !slices.Equal(got, want) {
+		t.Fatalf("the return's status writes = %+v, want %+v: the status of step over the todo the record shows, once", got, want)
 	}
 }
 

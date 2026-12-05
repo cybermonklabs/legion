@@ -650,8 +650,8 @@ func standsHeld(issue record.Issue) bool {
 
 // scopeAgain is s read again from the record in tx: the issue as it stands now and the scope of s's
 // task on it (scopeOf), for a writer that acts on several tasks of one issue in one transaction
-// (releaseHeldRoot, stopLostRoles), whose write for one task moved the issue the copy of the next
-// was read from.
+// (releaseHeldRoot, stopLostRoles, ReturnFromChildren), whose write for one task moved the issue
+// the copy of the next was read from.
 func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskScope, error) {
 	issue, err := e.store.Issue(ctx, tx, s.issue.Key)
 	if err != nil {

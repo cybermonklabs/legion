@@ -4159,16 +4159,17 @@ func lostStop(issue record.Issue, w Walk, lost record.TaskPlace) (string, record
 
 // stopLostRoles stops, at the daemon's boot, each task of each issue of the project in the workflow
 // that still has a step to run of a role the engine's deployment no longer defines
-// (Walk.lostStep), running or waiting, each on its own scope (scopes), read again from the record
-// once a stop of another task of its issue wrote the issue (scopeAgain): an engine's deployment is
-// set when it is built (New), so a boot is where a role leaves the deployment while the store still
-// names it. A task whose copy its plan already holds (planHold) has nothing to stop: a todo on its
-// root keeps it stopped while one of its steps names a lost role (keepLostStop). A task whose stop
-// cannot stand where its copy stands now, since no hold is from that phase, is passed over with one
-// log line: the pass reads the stop's refusal first (stopRefusal), as stopTask does, for a root that
-// waits on a person before its first step in awaiting_person and for a parent that waits in
-// awaiting_children. Each stops later, on the move onto its lost step (transition), which for the
-// parent may be its return out of awaiting_children (ReturnFromChildren).
+// (Walk.lostStep), running, held or waiting, each on its own scope (scopes), read again from the
+// record once a stop of another task of its issue wrote the issue (scopeAgain): an engine's
+// deployment is set when it is built (New), so a boot is where a role leaves the deployment while
+// the store still names it. A task whose copy its plan already holds (planHold) has nothing to
+// stop: a todo on its root keeps it stopped while one of its steps names a lost role
+// (keepLostStop). A task whose stop cannot stand where its copy stands now, since no hold is from
+// that phase, is passed over with one log line: the pass reads the stop's refusal first
+// (stopRefusal), as stopTask does, for a root that waits on a person before its first step in
+// awaiting_person and for a parent that waits in awaiting_children. Each stops later, on the move
+// onto its lost step (transition), which for the parent may be its return out of
+// awaiting_children (ReturnFromChildren).
 func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
