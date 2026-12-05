@@ -259,6 +259,18 @@ func MigrationText(version int) (string, error) {
 	return string(text), nil
 }
 
+// MigrationCount is how many forward migrations the embedded set holds, read as Migrate reads them
+// (pgmigrate.LoadBuilt): the count a cold migration of an empty database applies. The command that
+// times that migration (cmd/coldmigration) prints it beside the time from here rather than from a
+// second copy of the set.
+func MigrationCount() (int, error) {
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		return 0, fmt.Errorf("migrations refused: %w", err)
+	}
+	return len(migrations), nil
+}
+
 // versionTable is the table this runner records each applied migration in.
 const versionTable = "schema_migrations"
 
@@ -479,7 +491,11 @@ func closeBounded(ctx context.Context, conn *pgx.Conn) {
 // It then judges every row before the runner applies anything (pgmigrate.ReconcileRecorded, whose
 // rule pgmigrate.Reconcile states): a refusal writes nothing and applies nothing. The fills commit
 // with the table, and each is logged once they have (pgmigrate.LogFixes). It answers the versions
-// that judgment read as recorded, which the runner applies nothing for (migrateThrough).
+// that judgment read as recorded, which the runner applies nothing for (migrateThrough). That
+// judgment, and each recheck before a migration (applyMigrationOnce), read the rows with the
+// identity columns named, which this transaction has ensured, so a boot reads the table's columns
+// from information_schema.columns here alone (pgmigrate.EnsureIdentityColumns), not again before
+// each migration.
 //
 // The callback pins its transaction first (pgmigrate.Pin), as applyMigrationOnce's does, so every
 // statement the runner sends on its version table runs under one set of values:
@@ -571,7 +587,8 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 		// The key was released after prepareVersionTable judged the table, so another process may
 		// have recorded any version since. RecheckRecorded judges this version's row where there is
 		// one, and, before this migration applies, every row against the whole set again, so no
-		// migration is applied while the table records a version the set refuses.
+		// migration is applied while the table records a version the set refuses. It reads the rows
+		// with the identity columns named, which prepareVersionTable ensured, and reads no catalog.
 		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)

@@ -261,9 +261,10 @@ const versionTable = "broker_schema_migrations"
 // table waits it out rather than fail on its first wait.
 //
 // The second creates the table with those columns where there is none, judges every row before it
-// applies anything (pgmigrate.ReconcileRecorded, whose rule pgmigrate.Reconcile states: a refusal
-// rolls the whole transaction back, nothing applied), and applies the pending migrations
-// (Locking.Exec). It adds the columns again where they are missing, for one case alone: on a fresh
+// applies anything, reading the identity columns by name once they are ensured
+// (pgmigrate.ReconcileRecorded, whose rule pgmigrate.Reconcile states: a refusal rolls the whole
+// transaction back, nothing applied), and applies the pending migrations (Locking.Exec). It adds
+// the columns again where they are missing, for one case alone: on a fresh
 // database, a pod of the release before can create the table without them between the two
 // transactions, and the ALTER then holds ACCESS EXCLUSIVE until this transaction commits, after
 // the pending migrations. That pod serves at once, so its request's read of the table

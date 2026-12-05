@@ -649,14 +649,12 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 		timeout = l.indexBuildTimeout()
 	}
 	return l.watchExec(ctx, conn, LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: timeout}, signIn, func(ctx context.Context) error {
-		var err error
-		if migration.NonTransactional {
-			// The extended protocol independently refuses a second statement, even if the server's
-			// parser ever differs from the loader's reading.
-			_, err = conn.Exec(ctx, migration.SQL, pgx.QueryExecModeExec)
-		} else {
-			_, err = conn.Exec(ctx, migration.SQL)
-		}
+		// pgx sends an Exec with no arguments as one simple query, a marked migration's as a
+		// transactional one's. A second statement of a marked migration does not reach Postgres:
+		// ExecNonTransactional reads the migration with scanConcurrentIndex before it touches the
+		// session, and that refuses every token after the statement's semicolon. Postgres refuses
+		// CREATE INDEX CONCURRENTLY in a query string of several statements too (SQLSTATE 25001).
+		_, err := conn.Exec(ctx, migration.SQL)
 		return err
 	})
 }
