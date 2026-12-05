@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { runCensus } from "../../../scripts/data-census/kinds";
-import { isTestOrFixturePath } from "../../../scripts/data-census/program";
+import { buildCensusTree, isTestOrFixturePath } from "../../../scripts/data-census/program";
 import { createVirtualTree } from "./virtual-tree";
 
 describe("data census reachability and file boundaries", () => {
@@ -126,5 +130,78 @@ describe("data census reachability and file boundaries", () => {
 
     expect(tree.unknownReasons.length).toBeGreaterThan(0);
     expect(tree.unknownReasons.join("\n")).toContain("./does-not-exist");
+  });
+
+  describe("a tsconfig.json that is a solution of programs", () => {
+    const packageRoots = temporaryDirectories("data-census-solution-");
+
+    /** A package of the four-program layout on disk, under a root that also holds the two OpenAPI
+     *  documents the census reads, with `e2eOptions` added to the browser tests' program. */
+    function writeSolution(e2eOptions: Record<string, unknown>): string {
+      const root = packageRoots();
+      const packageDir = join(root, "dispatch");
+      const files: Record<string, string> = {
+        "contracts/schemas/dispatch-openapi.json": "{}",
+        "contracts/schemas/dispatch-openapi-v2.json": "{}",
+        "dispatch/tsconfig.base.json": JSON.stringify({
+          compilerOptions: {
+            module: "ESNext",
+            moduleResolution: "Bundler",
+            strict: true,
+            target: "ES2022",
+            types: [],
+          },
+        }),
+        "dispatch/tsconfig.json": JSON.stringify({
+          extends: "./tsconfig.base.json",
+          files: [],
+          references: [{ path: "web/tsconfig.app.json" }, { path: "e2e/tsconfig.json" }],
+        }),
+        "dispatch/web/tsconfig.app.json": JSON.stringify({
+          extends: "../tsconfig.base.json",
+          compilerOptions: { composite: true, outDir: "../.tsbuild/app", rootDir: "." },
+          include: ["src/**/*.ts", "src/**/*.tsx"],
+        }),
+        "dispatch/e2e/tsconfig.json": JSON.stringify({
+          extends: "../tsconfig.base.json",
+          compilerOptions: {
+            composite: true,
+            outDir: "../.tsbuild/e2e",
+            rootDir: ".",
+            ...e2eOptions,
+          },
+          include: ["**/*.ts"],
+          references: [{ path: "../web/tsconfig.app.json" }],
+        }),
+        "dispatch/web/src/main.tsx": `import { a } from "./a";\nexport const v = a;\n`,
+        "dispatch/web/src/a.ts": "export const a = 1;\n",
+        "dispatch/web/src/unreached.ts": "export const u = 1;\n",
+        "dispatch/e2e/api.ts": "export const api = 1;\n",
+        "dispatch/e2e/inbox.e2e.ts": `import { api } from "./api";\nexport const row = api;\n`,
+      };
+      for (const [path, content] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), content);
+      }
+      return packageDir;
+    }
+
+    test("main.tsx is read under the app program and the e2e roots under e2e/tsconfig.json", () => {
+      const tree = buildCensusTree(writeSolution({}));
+
+      expect(tree.unknownReasons).toEqual([]);
+      expect(tree.productionFiles.map((f) => f.rel)).toEqual([
+        "e2e/api.ts",
+        "web/src/a.ts",
+        "web/src/main.tsx",
+      ]);
+    });
+
+    test("the census is UNKNOWN where the app and e2e programs check under different options", () => {
+      const tree = buildCensusTree(writeSolution({ strict: false }));
+
+      expect(tree.unknownReasons).toHaveLength(1);
+      expect(tree.unknownReasons[0]).toContain("check under different options (strict)");
+    });
   });
 });

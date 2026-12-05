@@ -34,8 +34,8 @@ export interface CensusTree {
   readonly checker: ts.TypeChecker;
   readonly productionFiles: readonly CensusSourceFile[];
   /** Every `.ts` and `.tsx` file under `packageDir`, excluding `.d.ts`, outside `node_modules`,
-   *  dot-directories and `SKIPPED_DIRS` (the build outputs `web/dist` and `web/dist-b`, and
-   *  Playwright's `e2e/test-results`, `e2e/__recordings__` and `e2e/__screenshots__`). Read by
+   *  dot-directories and `SKIPPED_DIRS` (the build output `web/dist`, and Playwright's
+   *  `e2e/test-results`, `e2e/__recordings__` and `e2e/__screenshots__`). Read by
    *  `fetch-to-dispatch`. */
   readonly allPackageFiles: readonly string[];
   readonly unknownReasons: readonly string[];
@@ -49,10 +49,9 @@ export interface CensusTree {
 }
 
 /** Directories of `packages/dispatch` whose files the census never reads, besides `node_modules`
- *  and dot-directories: the web app's build outputs and what Playwright writes under `e2e/`. */
+ *  and dot-directories: the web app's build output and what Playwright writes under `e2e/`. */
 const SKIPPED_DIRS = [
   "web/dist",
-  "web/dist-b",
   "e2e/test-results",
   "e2e/__recordings__",
   "e2e/__screenshots__",
@@ -184,6 +183,9 @@ export interface BuildFromFilesOptions {
   readonly fileExists: (abs: string) => boolean;
   readonly readFile: (abs: string) => string | undefined;
   readonly extraRootFiles?: readonly string[];
+  /** The files of the browser tests' program (`e2e/tsconfig.json`), whose non-test files under
+   *  `e2e/` are roots; absent, the roots are the non-test files of `allPackageFiles` under `e2e/`. */
+  readonly e2eProgramFiles?: readonly string[];
   /** Reasons the census cannot complete that were found before the program is built, such as an
    *  OpenAPI document that cannot be read. */
   readonly unknownReasons?: readonly string[];
@@ -215,7 +217,7 @@ export function buildCensusTreeFromFiles(params: BuildFromFilesOptions): CensusT
   const rootSet = new Set<string>();
   if (packageSet.has(mainAbs)) rootSet.add(mainAbs);
   if (packageSet.has(apiTypesAbs)) rootSet.add(apiTypesAbs);
-  for (const abs of params.allPackageFiles) {
+  for (const abs of params.e2eProgramFiles ?? params.allPackageFiles) {
     const rel = relPath(abs);
     if (rel.startsWith("e2e/") && !isTestOrFixturePath(rel)) {
       rootSet.add(resolve(abs));
@@ -367,6 +369,26 @@ function readOpenApiDocs(packageDir: string): {
   return { docs, unknownReasons };
 }
 
+/** Options that say only whether and where `tsc -b` writes a program's outputs, and which file
+ *  the options came from. The census writes nothing, so two programs that differ only in these
+ *  check alike, and it builds its program without them. */
+const BUILD_OUTPUT_OPTIONS: Readonly<Record<string, true>> = {
+  composite: true,
+  configFilePath: true,
+  declaration: true,
+  declarationMap: true,
+  emitDeclarationOnly: true,
+  incremental: true,
+  noEmit: true,
+  outDir: true,
+  rootDir: true,
+  tsBuildInfoFile: true,
+};
+
+function isBuildOutputOption(name: string): boolean {
+  return Object.hasOwn(BUILD_OUTPUT_OPTIONS, name);
+}
+
 /** The compiler options and host every census program is built with: no emit, no library checks,
  *  and no JSDoc parsing, since no kind reads JSDoc. */
 function censusCompiler(options: ts.CompilerOptions): {
@@ -374,7 +396,9 @@ function censusCompiler(options: ts.CompilerOptions): {
   readonly host: ts.CompilerHost;
 } {
   const compilerOptions: ts.CompilerOptions = {
-    ...options,
+    ...Object.fromEntries(
+      Object.entries(options).filter(([name]) => !isBuildOutputOption(name))
+    ),
     declaration: false,
     noEmit: true,
     skipDefaultLibCheck: true,
@@ -383,6 +407,95 @@ function censusCompiler(options: ts.CompilerOptions): {
   const host = ts.createCompilerHost(compilerOptions);
   host.jsDocParsingMode = ts.JSDocParsingMode.ParseNone;
   return { compilerOptions, host };
+}
+
+/** TypeScript's parse of the project file `configPath`, every `extends` read. A file it cannot
+ *  read or parse throws, naming it. */
+function parseProject(configPath: string): ts.ParsedCommandLine {
+  const read = ts.readConfigFile(configPath, ts.sys.readFile);
+  if (read.error !== undefined) {
+    throw new Error(
+      `cannot read ${configPath}: ${ts.flattenDiagnosticMessageText(read.error.messageText, " ")}`
+    );
+  }
+  const parsed = ts.parseJsonConfigFileContent(
+    read.config,
+    ts.sys,
+    dirname(configPath),
+    undefined,
+    configPath
+  );
+  if (parsed.errors.length > 0) {
+    throw new Error(
+      `cannot parse ${configPath}: ${ts.flattenDiagnosticMessageText(parsed.errors[0].messageText, " ")}`
+    );
+  }
+  return parsed;
+}
+
+/** The names of the options that differ between `a` and `b`, besides `BUILD_OUTPUT_OPTIONS`. */
+function differingOptions(a: ts.CompilerOptions, b: ts.CompilerOptions): string[] {
+  const names = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...names]
+    .filter((name) => !isBuildOutputOption(name))
+    .filter((name) => JSON.stringify(a[name]) !== JSON.stringify(b[name]))
+    .sort();
+}
+
+/** What the census reads of the package's project files: the options of its one program, the
+ *  files those project files list, the files of the browser tests' program where there is one,
+ *  and each reason the census cannot complete. */
+interface CensusProjects {
+  readonly options: ts.CompilerOptions;
+  readonly fileNames: readonly string[];
+  readonly e2eProgramFiles?: readonly string[];
+  readonly unknownReasons: readonly string[];
+}
+
+/** Reads `tsconfig.json` of `absDir`. A file with no references is the one program the census
+ *  builds from. A solution of programs (`tsc -b`) holds the census's roots in two of them: the app
+ *  program, the one that lists `web/src/main.tsx`, and the browser tests' program,
+ *  `e2e/tsconfig.json`. The census reads both under one checker, so it takes the app program's
+ *  options and is UNKNOWN where the two programs check under different ones, or where either
+ *  program is missing. */
+function readCensusProjects(absDir: string, configPath: string): CensusProjects {
+  const root = parseProject(configPath);
+  const references = root.projectReferences ?? [];
+  if (references.length === 0) {
+    return { options: root.options, fileNames: root.fileNames, unknownReasons: [] };
+  }
+  const programs = references.map((reference) => {
+    const path = resolve(ts.resolveProjectReferencePath(reference));
+    return { path, parsed: parseProject(path) };
+  });
+  const mainAbs = join(absDir, "web/src/main.tsx");
+  const e2eConfig = join(absDir, "e2e/tsconfig.json");
+  const app = programs.find(({ parsed }) =>
+    parsed.fileNames.some((fileName) => resolve(fileName) === mainAbs)
+  );
+  const e2e = programs.find(({ path }) => path === e2eConfig);
+  const fileNames = programs.flatMap(({ parsed }) => parsed.fileNames);
+  const unknownReasons: string[] = [];
+  if (app === undefined) {
+    unknownReasons.push(`no program that ${configPath} references lists ${mainAbs}`);
+  }
+  if (e2e === undefined) {
+    unknownReasons.push(`${configPath} references no ${e2eConfig}`);
+  }
+  if (app !== undefined && e2e !== undefined) {
+    const differing = differingOptions(app.parsed.options, e2e.parsed.options);
+    if (differing.length > 0) {
+      unknownReasons.push(
+        `${app.path} and ${e2e.path} check under different options (${differing.join(", ")}), and the census reads both under one checker`
+      );
+    }
+  }
+  return {
+    options: (app ?? e2e)?.parsed.options ?? root.options,
+    fileNames,
+    e2eProgramFiles: e2e?.parsed.fileNames ?? [],
+    unknownReasons,
+  };
 }
 
 export const DEFAULT_PACKAGE_DIR = resolve(import.meta.dir, "../../..");
@@ -402,40 +515,29 @@ export function buildCensusTree(packageDir = DEFAULT_PACKAGE_DIR): CensusTree {
     });
   }
 
-  const read = ts.readConfigFile(configPath, ts.sys.readFile);
-  if (read.error !== undefined) {
-    throw new Error(
-      `cannot read ${configPath}: ${ts.flattenDiagnosticMessageText(read.error.messageText, " ")}`
-    );
-  }
-  const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, dirname(configPath));
-  if (parsed.errors.length > 0) {
-    throw new Error(
-      `cannot parse ${configPath}: ${ts.flattenDiagnosticMessageText(parsed.errors[0].messageText, " ")}`
-    );
-  }
-
+  const projects = readCensusProjects(absDir, configPath);
+  const isPackageSource = (abs: string): boolean =>
+    abs.startsWith(`${absDir}/`) &&
+    !isSkippedPackagePath(absDir, abs) &&
+    /\.tsx?$/.test(abs) &&
+    !abs.endsWith(".d.ts");
   const allSet = new Set<string>(listPackageTypeScriptFiles(absDir));
-  for (const fileName of parsed.fileNames) {
+  for (const fileName of projects.fileNames) {
     const abs = resolve(fileName);
-    if (
-      abs.startsWith(`${absDir}/`) &&
-      !isSkippedPackagePath(absDir, abs) &&
-      /\.tsx?$/.test(abs) &&
-      !abs.endsWith(".d.ts")
-    ) {
-      allSet.add(abs);
-    }
+    if (isPackageSource(abs)) allSet.add(abs);
   }
 
   const openapi = readOpenApiDocs(absDir);
   return buildCensusTreeFromFiles({
-    ...censusCompiler(parsed.options),
+    ...censusCompiler(projects.options),
     allPackageFiles: [...allSet].sort(),
+    e2eProgramFiles: projects.e2eProgramFiles
+      ?.map((fileName) => resolve(fileName))
+      .filter(isPackageSource),
     fileExists: existsSync,
     openapiDocs: openapi.docs,
     packageDir: absDir,
     readFile: readTextFile,
-    unknownReasons: openapi.unknownReasons,
+    unknownReasons: [...openapi.unknownReasons, ...projects.unknownReasons],
   });
 }
