@@ -3662,10 +3662,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A start whose claim's slot or step's role the issue's live pod was built before waits on
 		// this row, before it creates, retrees or hands anything to a claim: a launch into that pod
 		// would replace it with the issue's disk, and only the pod's update round or its release may.
-		// The slot the claim runs in is read by the record's one rule (record.StartSlot): the slot
+		// The slot the claim runs in is read by the record's one rule (pods.StartSlot): the slot
 		// of the claim's agent (claim.Token.Slot), which need not be its step's role, since the
 		// slot of a second agent of one role (`implementer-2`) is a name no role has.
-		slot, err := record.StartSlot(payload.Role, payload.Claim)
+		slot, err := pods.StartSlot(payload.Role, payload.Claim)
 		if err != nil {
 			return err
 		}

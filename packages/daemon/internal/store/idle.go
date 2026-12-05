@@ -1056,7 +1056,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
 	// Each start's slot is the one its claim runs in (claim.Token.Slot), and its role's own where
-	// its row names no claim, as the record resolves a start's slot (record.StartSlot).
+	// its row names no claim, by the one rule of a start's slot (pods.StartSlot).
 	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', '') from outbox
 		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
@@ -1067,15 +1067,11 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		if err := row.Scan(&role, &claimed); err != nil {
 			return pods.PodWaitingStart{}, err
 		}
-		start := pods.PodWaitingStart{Role: claim.Role(role), Slot: claim.Agent(role)}
-		if claimed != "" {
-			slot, ok := claim.Token(claimed).Slot()
-			if !ok {
-				return pods.PodWaitingStart{}, fmt.Errorf("the claim %q a start names has no slot", claimed)
-			}
-			start.Slot = slot
+		slot, err := pods.StartSlot(claim.Role(role), claim.Token(claimed))
+		if err != nil {
+			return pods.PodWaitingStart{}, err
 		}
-		return start, nil
+		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot}, nil
 	})
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
