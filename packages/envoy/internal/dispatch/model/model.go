@@ -1950,7 +1950,9 @@ type BasisLearnedAt struct {
 // PassStandsReasonReadFailed where it is unknown because a read Dispatch makes did not answer:
 // the check runs of a check CI proves that has no subject, or the time a pull request in scope
 // merged, so Dispatch cannot tell which merged last. Reason is not_yet_due where the check names
-// no branch and a pull request on a branch another check names is open. It is
+// no branch and a pull request on a branch another check names is open. A check that names a
+// repository in `ci_repo` is a check of that repository alone: its scope holds only that
+// repository's heads, and it is not yet due only while such a pull request is open there. It is
 // no_pull_request_on_branches where no open or merged pull request matches the check's branches.
 //
 // At a named commit (`?at=`), a `before_merge` check has no subjects and ignores branch scope

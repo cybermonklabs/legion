@@ -33,7 +33,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"Dispatch holds no merge of, in its own repository or through a linked pull request), " +
 			"no_pull_request_on_branches (no pull request matches a before_merge check's branches) or " +
 			"not_yet_due (a before_merge check without branches while a pull request matching another check's branches " +
-			"is open; its pass_stands answers no with that reason). A branch name in branches matches in every repository " +
+			"is open, where a check that carries ci_repo is a check of that repository alone, compared with its heads " +
+			"alone, and waits only on such a pull request there; its pass_stands answers no with that reason). A branch name in branches matches in every repository " +
 			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository, under its current name when Dispatch records a rename. Repository names ignore case. " +
 			"Branch names match exactly. Each check carries " +
 			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +
@@ -59,8 +60,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
 			"there the final head of the one that merged last there; those heads alone are what it is compared " +
-			"with and its subjects, and Dispatch reads no check run of another repository for it; without " +
-			"branches it is not yet due only while a part is open in that repository. ci is the read " +
+			"with and its subjects, and Dispatch reads no check run of another repository for it, so a part open " +
+			"in another repository does not hold it back. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
 			"the head it was read at. A check that names branches takes these reads only at the heads on its " +

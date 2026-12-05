@@ -170,9 +170,11 @@ test("the compiled manifest creates plan and check attributes and stages new blo
     types: compiledBlockSchema.types.filter(({ name }) => name !== "plan_role"),
   };
   const withoutBranchesOrCIRepo = withoutCIRepo(withoutBranches);
-  const withoutBranchesCIRepoOrPlanRole = withoutAttributes(withoutCIRepo(withoutPlanRole), "check", [
-    "branches",
-  ]);
+  const withoutBranchesCIRepoOrPlanRole = withoutAttributes(
+    withoutCIRepo(withoutPlanRole),
+    "check",
+    ["branches"]
+  );
   const withoutStaged = withoutTheNewBlocks(withoutBranchesOrCIRepo);
   expect(schemaCreatable(compiledBlockSchema)).toBe(schemaCreatable(withoutStaged));
   expect(schemaCreatable(compiledBlockSchema)).toBeLessThan(version);

@@ -25,9 +25,9 @@ var _ = declareRoute(routeDecl{
 		"A merged basis contains the final head. learned_at uses the later of checked_at (read_at) and the update time from the latest pull request webhook (updated_at). " +
 		"A pull request linked in another repository also names that repository as repo (owner/name), to distinguish pull requests with the same number. " +
 		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository, under its current name when Dispatch records a rename. Repository names ignore case. Branch names match exactly. " +
-		"If none match, compared_nothing and pass_stands.reason are no_pull_request_on_branches. A part is a pull request that matches any check's branches in the Verification document. A before_merge check without branches compares with nothing while any part is open. " +
+		"If none match, compared_nothing and pass_stands.reason are no_pull_request_on_branches. A part is a pull request that matches any check's branches in the Verification document. A before_merge check without branches compares with nothing while any part is open; one that carries ci_repo is a check of that repository alone, and compares with nothing only while a part of that repository is open. " +
 		"It returns compared_nothing and pass_stands.reason of not_yet_due, pass_stands.answer of no, no subjects, and no derived CI result. " +
-		"When no part is open, a before_merge check without branches uses all the issue's heads. " +
+		"Once it is due, a before_merge check without branches uses all the issue's heads, or that repository's heads alone where it carries ci_repo. " +
 		"An after_merge check compares with the merge's base branch and the repository's default branch ({kind: branch, branch}), or the default branch alone if Dispatch holds no merge. " +
 		"A default_branch check compares with the default branch alone. " +
 		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), read_failed and not_merged. " +
@@ -51,7 +51,7 @@ var _ = declareRoute(routeDecl{
 		"Without ?at=, Dispatch reads that run at each subject in the pull request's own repository. A not-yet-due check on that read has no CI or pull-request line. " +
 		"A check that carries ci_repo is read at the heads of the issue's pull requests in that repository alone, compared without case: the head of each open one there, or with none open there the final head of the one that merged last there. " +
 		"Those heads alone are what it is compared with and its subjects, and Dispatch reads no check run of another repository for it. " +
-		"Without branches, it is not yet due only while a part is open in that repository. " +
+		"So a part open in another repository does not hold it back. " +
 		"The check's ci {run, state, case, detail, line, commit, repo, result} then describes the highest-numbered open subject or the sole merged subject. " +
 		"Each subject carries its own CI read. state is pass, fail, no_result or unread. " +
 		"case is a GitHub conclusion (including success, failure, timed_out, action_required, startup_failure, stale, neutral, skipped and cancelled) or not_completed, absent, no_head, not_derived_at, read_failed or github_unreadable. " +

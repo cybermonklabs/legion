@@ -145,16 +145,16 @@ type comparisonReader struct {
 	// same caller, and it cannot change within one read.
 	readOnly bool
 	// at is the one commit the reader named, and noCommitNamed where it named none.
-	at             string
-	repos          map[string]repositoryAnswer
-	defaults       map[string]defaultBranchAnswer
-	bases          map[comparisonKey]comparison
-	issueHeads     map[string][]delivery.AttributedHead
-	partBranches   map[string]model.CheckBranchSet
+	at           string
+	repos        map[string]repositoryAnswer
+	defaults     map[string]defaultBranchAnswer
+	bases        map[comparisonKey]comparison
+	issueHeads   map[string][]delivery.AttributedHead
+	partBranches map[string]model.CheckBranchSet
 	// ciScopes is the scope of the repository each check CI proves names in `ci_repo`
 	// (ciRepoScopeOf), by block id, which deriveCIResults records before it compares any check
 	// (ciRepoScope); a check it does not hold is compared with every repository's heads.
-	ciScopes map[string]string
+	ciScopes       map[string]string
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
 	linkedMerges   map[string]linkedMergesAnswer

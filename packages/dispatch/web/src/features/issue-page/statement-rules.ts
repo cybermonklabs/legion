@@ -179,7 +179,10 @@ export interface CheckStanding {
  * it was recorded.
  *
  * - **Not yet due:** A `before_merge` check with no named branch waits while a pull request
- *   on a branch another check names is open. No result decides its state.
+ *   on a branch another check names is open. A check that names a repository in `ci_repo` is a
+ *   check of that repository alone: it waits only while such a pull request is open in that
+ *   repository, and the server compares it only with that repository's heads. No result decides
+ *   its state.
  *
  * **For a check that is due, the latest evidence at the basis decides.** A check with no
  * result reads No result, and one whose payload carries no `pass_stands` reads Could not read.
