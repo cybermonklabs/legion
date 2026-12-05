@@ -309,7 +309,7 @@ for (const [label, spec, expected] of [
     [
       ["First item", null],
       ["Lift me", null],
-      ["Stay nested", "Lift me", 7],
+      ["Stay nested", "Lift me", 1],
       ["Last item", null],
     ],
   ],

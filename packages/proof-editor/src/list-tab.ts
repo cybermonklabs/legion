@@ -118,9 +118,27 @@ function moveSelectedItems(
     const group = EditorState.create({ doc: tr.doc, selection: new TextSelection($first, $last) });
     if (!outdent) return command(group, appendSteps);
     const itemDepth = depth - 1;
+    const list = $last.node(depth);
+    const appendLift = (lifted: Transaction) => {
+      // Native lift copies the old list's start; a newly formed sublist starts at 1.
+      // An existing sublist that receives the later items keeps its own numbering.
+      if (
+        list.type.name === "ordered_list" &&
+        list.attrs.order !== 1 &&
+        $last.indexAfter(depth) < list.childCount &&
+        $last.node(depth + 1).lastChild?.type !== list.type
+      ) {
+        const $to = lifted.selection.$to;
+        const adopted = $to.node(itemDepth).lastChild;
+        if (adopted) {
+          lifted.setNodeAttribute($to.end(itemDepth) - adopted.nodeSize, "order", 1);
+        }
+      }
+      appendSteps(lifted);
+    };
     const start = $first.after(depth);
     const end = $first.end(itemDepth);
-    if (start === end) return command(group, appendSteps);
+    if (start === end) return command(group, appendLift);
 
     // Native lift would leave following blocks in a new item, or refuse if they cannot
     // start an item. Lift with the list as the last child, then reattach the original blocks.
@@ -134,7 +152,7 @@ function moveSelectedItems(
       }
       const removed = tr.steps.length;
       appendSteps(trim);
-      appendSteps(lifted);
+      appendLift(lifted);
       const at = lifted.selection.$to.end(itemDepth);
       tr.step(new ReplaceStep(at, at, following));
       // Pair the deletion and insertion so anchors inside those blocks keep their offsets.
@@ -159,12 +177,9 @@ function moveSelectedItems(
       left,
       right,
       (item, pos, _parent, index) => {
-        if (touchesParagraph(item, pos, from, to)) inList = true;
-        if (
-          (outdent || index > 0) &&
-          touchesParagraph(item, pos, from, to) &&
-          (outdent || subtreeFits(item, indent))
-        ) {
+        const touched = touchesParagraph(item, pos, from, to);
+        if (touched) inList = true;
+        if ((outdent || index > 0) && touched && (outdent || subtreeFits(item, indent))) {
           if (first === -1) first = pos;
           last = pos;
           end = pos + item.nodeSize;
