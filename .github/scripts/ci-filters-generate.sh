@@ -200,7 +200,8 @@ else
     exit 0
   fi
   # The base tree's listing needs its own node_modules, which a frozen install fills from the cache
-  # this tree's install just warmed.
+  # this tree's install warmed, or from the registry where the changes job restored this tree's
+  # node_modules in place of installing (.github/ci-notes/ci-caches.md#the-three-entries-the-changes-job-restores).
   if [ -f "$scratch/base/package.json" ] && command -v bun >/dev/null; then
     (cd "$scratch/base" && timeout -k 5 120 bun install --frozen-lockfile >/dev/null 2>&1)
   fi

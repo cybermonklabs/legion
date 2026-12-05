@@ -75,7 +75,7 @@ jobs:
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-routers-job-notes
-    timeout-minutes: 40
+    timeout-minutes: 44
     outputs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
       # and .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
@@ -164,7 +164,7 @@ jobs:
         id: ref
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
+      # why: .github/ci-notes/ci-caches.md#the-three-entries-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
         with:
@@ -195,10 +195,37 @@ jobs:
         continue-on-error: true
         timeout-minutes: 3
         uses: ./.github/actions/setup-bun
+      # why: .github/ci-notes/ci-caches.md#the-three-entries-the-changes-job-restores
+      - id: node-modules
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 3
+        with:
+          path: |
+            node_modules
+            packages/cipher-client/node_modules
+            packages/contracts/node_modules
+            packages/envoy-client/node_modules
+            packages/pi-envoy/node_modules
+            packages/pi-legion/node_modules
+            packages/pi-shared/node_modules
+            packages/claude-envoy/node_modules
+            packages/proof-editor/node_modules
+            packages/dispatch/node_modules
+            packages/test-fixtures/node_modules
+            packages/envoy/internal/dispatch/pmdoc/gen/node_modules
+            docs/site/node_modules
+          key: changes-node-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bun-version', 'bun.lock', 'patches/**', 'package.json', 'packages/cipher-client/package.json', 'packages/contracts/package.json', 'packages/envoy-client/package.json', 'packages/pi-envoy/package.json', 'packages/pi-legion/package.json', 'packages/pi-shared/package.json', 'packages/claude-envoy/package.json', 'packages/proof-editor/package.json', 'packages/dispatch/package.json', 'packages/test-fixtures/package.json', 'packages/envoy/internal/dispatch/pmdoc/gen/package.json', 'docs/site/package.json') }}
       - name: Install dependencies
+        if: steps.node-modules.outputs.cache-hit != 'true'
         continue-on-error: true
         timeout-minutes: 3
         run: bun install --frozen-lockfile
+      - name: Render the Dispatch API types, the install's postinstall
+        if: steps.node-modules.outputs.cache-hit == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: bun run postinstall
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
@@ -209,7 +236,7 @@ jobs:
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
+      # why: .github/ci-notes/ci-caches.md#the-three-entries-the-changes-job-restores
       - if: github.event.merge_group.base_sha || steps.base.outputs.sha
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3

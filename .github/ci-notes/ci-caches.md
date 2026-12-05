@@ -573,9 +573,9 @@ refused spec tree on main cannot stop the note check.
 Three entries ci-caches.yaml fills are no Go family: the elan home the airlock-lean job restores,
 whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
 earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
-the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
+the script that builds it, which the dispatch-builds job fills. The changes job's three entries are
 ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
-(.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores). Two more went with the
+(.github/ci-notes/ci-caches.md#the-three-entries-the-changes-job-restores). Two more went with the
 jobs that read them.
 
 ## The two entries that went with the jobs that read them
@@ -754,10 +754,10 @@ model moves to another Lean and at no other time. install-elan puts elan under $
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
 The elan job runs on ubuntu-24.04-arm, the runner airlock-lean runs on.
 
-## The two entries the changes job restores
+## The three entries the changes job restores
 
 .github/workflows/ci-caches-changes.yaml fills, on every push to main and on ubuntu-24.04-arm, the
-runner of ci.yaml's changes job, the two entries that job restores. Rule 11 of check-ci-filters.sh
+runner of ci.yaml's changes job, the three entries that job restores. Rule 11 of check-ci-filters.sh
 reads its saves as it reads ci-caches.yaml's (CACHE_WORKFLOWS in ci_filter_coverage.py), and holds
 each save's key and path to ci.yaml's restore.
 
@@ -805,9 +805,51 @@ the changes job's restore key word for word, its `steps.base.outputs.sha` this c
 fill's step of that id names, so rule 11 holds the two to one text. An entry is about 20 KB, and
 GitHub drops each after seven days unread, so they are not deleted.
 
+changes-node-modules-<os>-<arch>-<hash> is every node_modules `bun install --frozen-lockfile`
+leaves in the pushed commit's tree: the root's, which holds the store of Bun's isolated linker
+(node_modules/.bun) and the root's own links into it, and that of each workspace the root
+package.json lists, which holds only links into that store. The install makes no
+other node_modules, and every link it makes is relative, so the entry restores into any checkout
+of the repository. The key hashes what the install reads to decide them: .bun-version, the Bun
+.github/actions/setup-bun installs, which .github/ci-tools.yaml's bun rows move with; bun.lock;
+the root package.json and each workspace's; and patches/, which the install applies to the
+packages the root package.json names a patch for. bun.lock records a patch's path and
+not its text, so a patch edited in place changes no other file the key hashes. The runner's OS and
+architecture are in the key, since the install keeps only the native packages of the runner's
+platform, tsgo's and Biome's among them. A workspace added to `workspaces` needs its node_modules
+in the path lists of both workflows and its package.json in both keys: an entry without them
+leaves that workspace's imports unresolved, and the lint job's check-ts-filters.sh, which lists
+every program again after an install of its own, then fails naming the files the two listings
+disagree on.
+
+The changes job restores the entry by its exact key, with no restore-keys, and skips the install
+only on `cache-hit == 'true'`, so an entry of another lockfile never stands in for this tree's
+install; a miss, or a restore that fails, leaves the install to run as before. On a hit the job
+runs the root package.json's postinstall itself (`bun run postinstall`), as the install would
+have: it renders packages/contracts/src/dispatch-api.generated.ts and dispatch-api-v2.generated.ts
+from the two OpenAPI documents, and the generation reads them. tsgo lists each in the programs
+that import it, and ci_ts_listing.py's RENDERED puts the files it is rendered from on those
+programs' filters in its place; with neither file there, tsgo still exits 0 and lists neither, so
+those filters would lose the documents and gen-api.ts. The two files are rendered rather than
+kept in the entry: kept, the key would have to hash what they are rendered from as well, and of
+main's last 2,283 commits 168 changed a file the key hashes and 289 a file the key or the render
+reads, so each change to a route would miss the entry and pay the whole install, where the render
+takes about 2 s. Over one tree, the generation writes the same bytes from a restored entry with
+the postinstall run after it as from a fresh install: the filters, the computed filters, their
+inputs and the package map.
+
+An entry is about 325 MB compressed as the cache saves it (1.5 GB as a tar), measured on x64. The
+fill saves a new one for each push that changes a file the key hashes, and deletes none: GitHub
+drops each after seven days unread. On a hit, Bun's own install cache is empty, so a run whose
+generation installs the base tree itself (ci-filters-generate.sh, when no entry holds the base's
+filters) downloads every package that tree needs rather than reading the ones this tree's install
+fetched: that run pays the one install from nothing that every run paid before.
+
 The changes job's first restore: Main's objects, one commit deep, as a push to main left them: the checkout then fetches only what this run's commit adds to them.
 
-The changes job's second restore: The base's filters as the push of that commit to main computed them, which the generation reads rather than generating the base tree again.
+The changes job's second restore: The node_modules a push to main installed from the same lockfile, manifests, patches and Bun, in place of this run's own install.
+
+The changes job's third restore: The base's filters as the push of that commit to main computed them, which the generation reads rather than generating the base tree again.
 
 ## Which changes-git entry stays
 
