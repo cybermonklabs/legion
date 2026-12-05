@@ -129,11 +129,18 @@ bun_test(
 )
 
 # Job dispatch-ui (its job dispatch-ui-harness): "Typecheck dispatch dashboard" (`bun run
-# typecheck`: contracts' gen-api.ts, then tsc over web/ and e2e/).
+# typecheck`: contracts' gen-api.ts, then tsc over web/ and e2e/). tsconfig.json's include takes
+# the test files of web/src and e2e too, so the copy holds them and the contracts fixtures they
+# import (reads_dispatch_web: the live frames, the decision blocks, the stop stream).
 bun_script_test(
     name = "typecheck",
-    data = _LANE_DATA + [
+    data = _LANE_DATA + glob([
+        "e2e/**/*.test.ts",
+        "web/**/*.test.ts",
+        "web/**/*.test.tsx",
+    ]) + [
         "//packages/contracts:api_documents",
+        "//packages/contracts:reads_dispatch_web",
     ],
 )
 

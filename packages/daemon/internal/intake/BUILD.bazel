@@ -102,6 +102,7 @@ go_test(
         "wake_project_test.go",
         "wake_retry_test.go",
         "wake_test.go",
+        "withdrawn_decode_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep

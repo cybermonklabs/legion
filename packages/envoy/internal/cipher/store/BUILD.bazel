@@ -72,6 +72,8 @@ go_library(
         "migrations/0053_dispatch_signin_scopes.up.sql",
         "migrations/0054_audit_append_only.up.sql",
         "migrations/0055_person_signin_approve.up.sql",
+        "migrations/0056_grants_live_expiry.up.sql",
+        "migrations/0057_grants_request_and_live_expiry.up.sql",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/store",
     visibility = ["//packages/envoy:__subpackages__"],

@@ -18,13 +18,17 @@ go_library(
 go_test(
     name = "agentstream_test",
     srcs = ["agentstream_test.go"],
+    data = [
+        "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
+    ],
     deps = [
         ":agentstream",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

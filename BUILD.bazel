@@ -820,6 +820,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/accesslog:all_files",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest:all_files",
         "//packages/envoy/internal/dispatch/agentstream:all_files",
+        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest:all_files",
         "//packages/envoy/internal/dispatch/answerswindow:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
         "//packages/envoy/internal/dispatch/api/apicode:all_files",
