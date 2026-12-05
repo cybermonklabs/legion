@@ -6,8 +6,8 @@ Where it says to ask a person, a child's own architect sends the question to the
 ## Retro's result
 
 Retro's output is in `skill://legion-retro`, steps 3 to 5.
-When it reports it cannot compute, read or write the pull request body, it is still in its phase:
-answer it on its role topic from the deployment instructions, or open a `dispatch ask` naming the missing instruction.
+If retro cannot compute, read or write the pull request body, it stays in its phase.
+Answer on its deployment-specified role topic, or open a `dispatch ask` for the missing instruction.
 
 ## Accepting
 
@@ -57,10 +57,13 @@ The last round merges the base only on a trigger every pull request has: GitHub 
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
-If the pull request merged before its last round, move nothing back. Once the children close:
+If the pull request merged before its last round, move nothing back.
+Once the children close:
 
 1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for a subagent's report.
+
 2. Read each `ci_check` result in `dispatch results`.
+
 3. Post the results in the acceptance comment, then `sign_off`.
 
 ## After your sign-off

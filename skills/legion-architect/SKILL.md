@@ -25,7 +25,8 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 - Ask a person only for what needs that person: their authority, their taste or risk appetite, or something only they can give.
 
-- Fix a fault's cause where the cause is, and add no new gate, check or job for it.
+- Fix the cause.
+  Add no gate, check or job.
 
 ## 1. Decompose or adopt
 
