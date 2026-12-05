@@ -3773,8 +3773,10 @@ GO_CALLER = re.compile(r"runtime\.Caller\(0\)")
 # A name, or a package's name and one of its names.
 GO_WORD = re.compile(r"(?<![\w.])([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?")
 # A stat of a filepath.Join: the `(` the Join's arguments open with. A climb tests with one
-# whether a directory holds a marker.
+# whether a directory holds a marker, or with a stat of a name (GO_STAT_NAME), the `(` its argument
+# opens with and the name, that it binds to such a Join first.
 GO_STAT_JOIN = re.compile(r"(?<![\w.])os\.L?[Ss]tat[ \t]*\([ \t]*filepath\.Join[ \t]*(\()")
+GO_STAT_NAME = re.compile(r"(?<![\w.])os\.L?[Ss]tat[ \t]*(\()[ \t]*([A-Za-z_]\w*)[ \t]*\)")
 # The markers of a checkout's root, which no listing of its files names.
 GO_CHECKOUT_MARKERS = {".git", ".jj"}
 # An import of a Go file: one `import [name] "path"`, or a group, each of whose lines
@@ -4188,16 +4190,26 @@ class GoRepository:
 
     def rooted(self, directory: str) -> set:
         """The functions of a package whose own body holds what a path out of a directory is built
-        from: one of GO_UP_CALLS, or a `..` path string (`".."`, `"../a"`) the code does not compare
-        a value with (GoFile.compared), rather than any string that opens with `..`. A test that
-        calls one reads through it."""
+        from - one of GO_UP_CALLS, or a `..` path string (`".."`, `"../a"`) the code does not compare
+        a value with (GoFile.compared), rather than any string that opens with `..` -, and each
+        whose body names one of them, through any number of such names: an exported function that
+        calls an unexported one that climbs from os.Getwd. A test that calls one reads through it."""
         if directory not in self.holding:
-            self.holding[directory] = {
-                name for path, text in self.library(directory)[1].items() if go_up_in(text, 0, len(text), GO_ROOTED)
+            library = self.library(directory)[1]
+            rooted = {
+                name for path, text in library.items() if go_up_in(text, 0, len(text), GO_ROOTED)
                 for f in [self.file(path)] for name, _, (start, end) in f.functions
                 if name and (any(0 <= f.code.find(call, start, end) for call in GO_UP_CALLS) or
                              any(start <= offset < end and (value == ".." or value.startswith("../")) and
                                  not f.compared(offset, value) for offset, value in f.strings))}
+            naming = go_naming(rooted)
+            while naming:
+                grown = {name for path, text in library.items() if naming.search(text)
+                         for f in [self.file(path)] for name, _, (start, end) in f.functions
+                         if name and name not in rooted and naming.search(f.masked, start, end)}
+                rooted |= grown
+                naming = go_naming(rooted) if grown else None
+            self.holding[directory] = rooted
         return self.holding[directory]
 
     def rooted_calls(self, path: str) -> list:
@@ -4248,8 +4260,11 @@ class GoPackage:
         self.rootings: dict = {}
         self.opened: dict = {}
         self.naming = None
-        # A package another one calls is read for that call alone: no file of it is read whole.
+        # A package another one calls is read for that call alone: no file of it is read whole. A
+        # call of a function it roots from another of its functions is followed (calls) as that
+        # package's call of one is.
         self.up, self.up_names = self.reaching() if rooted is None else (set(), rooted)
+        self.rooted = set() if rooted is None else rooted
         self.helpers: dict | None = None
 
     def declaring(self, name: str) -> list:
@@ -4457,13 +4472,30 @@ class GoPackage:
         the function at `place` of f climbs `name` - its steps assign it filepath.Dir of itself,
         directly or through another name - and `at` is in the block a stat of filepath.Join(name,
         marker...) opens on its line: `if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil
-        { return dir }`. None otherwise."""
+        { return dir }`. Where the stat is of a name the function binds to that Join last before
+        it, and the block keeps that name or `name` - returns it, or assigns it to another -, `at`
+        is in the block or in that Join, whose value is then the marker's path at the directory the
+        climb finds: `candidate := filepath.Join(dir, ".github", "ci-tools.yaml")`, then `if _, err
+        := os.Stat(candidate); err == nil { path = candidate; break }`. None otherwise."""
         if (f.path, place, name) not in self.climbs:
             start, end = f.functions[place][2]
             assignments = f.scope(place)[1]
 
             def value_of(assignment):
                 return f.masked[slice(*f.trimmed(assignment[3], assignment[4]))]
+
+            def block_after(closed: int):
+                """The span of the block that opens on the line of the stat's `)` at `closed`, or None."""
+                line_end = f.masked.find("\n", closed)
+                block = f.masked.find(" {", closed, len(f.masked) if line_end < 0 else line_end) + 1
+                return (block, f.pairs[block]) if block and block in f.pairs else None
+
+            def keeps(block: tuple, kept: set) -> bool:
+                """Whether the block returns one of `kept` as its first value, or assigns one."""
+                return any(block[0] < a[0] < block[1] and value_of(a) in kept
+                           for entries in assignments.values() for a in entries) or \
+                    any(f.masked[slice(*f.trimmed(*f.split(r.end(), f.value_end(r.end(), ";"), ",")[0]))] in kept
+                        for r in GO_RETURN.finditer(f.masked, *block))
 
             parent = (f"filepath.Dir({name})", f"path.Dir({name})")
             steps = {a[0] for a in assignments.get(name, ()) if value_of(a) in parent or
@@ -4474,10 +4506,22 @@ class GoPackage:
                 args = f.split(opened + 1, f.pairs[opened], ",") if opened in f.pairs else []
                 if len(args) < 2 or f.masked[slice(*f.trimmed(*args[0]))] != name:
                     continue
-                line_end = f.masked.find("\n", f.pairs[opened])
-                block = f.masked.find(" {", f.pairs[opened], len(f.masked) if line_end < 0 else line_end) + 1
-                if block and block in f.pairs:
-                    tests.append((block, f.pairs[block], args[1:]))
+                block = block_after(f.pairs[opened])
+                if block:
+                    tests.append((*block, args[1:]))
+            for match in GO_STAT_NAME.finditer(f.masked, start, end) if steps else ():
+                joined = match.group(2)
+                before = [a for a in assignments.get(joined, ()) if a[4] <= match.start()]
+                value = f.trimmed(before[-1][3], before[-1][4]) if before and len(before[-1][1]) == 1 else None
+                join = GO_JOIN_CALL.match(f.masked, *value) if value else None
+                if not join or f.pairs.get(join.start(1)) != value[1] - 1 or match.start(1) not in f.pairs:
+                    continue
+                args = f.split(join.start(1) + 1, value[1] - 1, ",")
+                if len(args) < 2 or f.masked[slice(*f.trimmed(*args[0]))] != name:
+                    continue
+                block = block_after(f.pairs[match.start(1)])
+                if block and keeps(block, {name, joined}):
+                    tests += [(*block, args[1:]), (*value, args[1:])]
             self.climbs[f.path, place, name] = tests, steps
         tests, steps = self.climbs[f.path, place, name]
         return next(((markers, steps) for start, end, markers in tests if start < at < end), None)
@@ -4569,11 +4613,12 @@ class GoPackage:
     def calls(self, f: GoFile, start: int, end: int, given, depth: int) -> list:
         """The calls in [start, end) of f whose function this reading reads with its arguments
         (followed), the parameters of f's function standing for `given`: a call of a function that
-        a package of the repository f imports roots (GoRepository.rooted), or one an argument of
-        which is a path out of the directory (go_rooted). Only a function that may build such a
-        path is searched (open_to), and an argument is read only where its text may stand for one
-        (reaches_out). Each as (the match, the package, the file, the place, the function's name,
-        what its parameters stand for)."""
+        a package of the repository f imports roots (GoRepository.rooted), or, in a package another
+        one calls, of one of its own it roots (rooted), or one an argument of which is a path out of
+        the directory (go_rooted). Only a function that may build such a path is searched
+        (open_to), and an argument is read only where its text may stand for one (reaches_out).
+        Each as (the match, the package, the file, the place, the function's name, what its
+        parameters stand for)."""
         regions, last = [], start
         for place, (_, _, (begins, ends)) in enumerate(f.functions):
             if begins < end and ends > start:
@@ -4592,7 +4637,7 @@ class GoPackage:
                 if alias and alias not in imported or not alias and not self.declaring(name) or \
                         opened not in f.pairs or call.start() in declarations:
                     continue
-                rooting = bool(alias) and function in self.repository.rooted(imported[alias])
+                rooting = function in (self.repository.rooted(imported[alias]) if alias else self.rooted)
                 args = f.split(call.end(2), f.pairs[opened], ",")
                 if not rooting and not any(self.reaches_out(f, *arg, self.rooting(f, at, given)) for arg in args):
                     continue
