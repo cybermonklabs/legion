@@ -1635,6 +1635,30 @@ fails_naming "with the takes counted as creates, check names both figures" \
   "row packages/daemon/internal/testpg/testdb / daemon-go: clones from template is '$((inline + takes))' in the document and '$inline'" \
   "row packages/daemon/internal/testpg/testdb / daemon-go: checkpoints requested is '$((requested + 2 * takes))' in the document and '$requested'"
 
+echo "M5al: a clone made ahead before its test started explains none of that test's elapsed: the test stays listed with its take's seconds alone"
+# TestSlow starts at 10 s, after the producer's 8 s create of its clone ended at 9 s, takes that
+# clone in 0.25 s, then does 10 s of work of its own; the clone's background drop comes after it.
+cat >"$work/m5al-slow.json" <<'EOF'
+{"run": 9000000021, "jobs": [
+ {"id": 64, "name": "envoy-go / envoy-go (leg 5)", "start": "2026-12-04T10:00:00Z", "seconds": 912,
+  "binaries": [{"package": "packages/envoy/internal/dispatch/store", "at": 5, "wall": 30,
+    "tests": [{"name": "TestSlow", "at": 10, "elapsed": 10.5}],
+    "spans": [{"kind": "create", "key": "testdb.Template", "at": 1, "seconds": 8,
+               "attrs": {"database": "test", "from": "template", "db": "ahead1", "background": true}},
+              {"kind": "take", "key": "testdb.Template", "test": "TestSlow", "at": 10.1, "seconds": 0.25,
+               "attrs": {"database": "test", "db": "ahead1"}},
+              {"kind": "drop", "key": "testdb.Template", "at": 21, "seconds": 0.5,
+               "attrs": {"database": "test", "db": "ahead1", "background": true}}]}]}]}
+EOF
+tools synth "$work/m5al-slow" "$work/m5al-slow.json" "$repo"
+REPORT_RUN=9000000021 report_of "$work/m5al-slow" "$work/users-synth.txt" "$work/m5al-slow.md"
+slow_listing="Tests on envoy-go whose spans explain less than half their elapsed"
+check "TestSlow is listed, its 10.50 s explained by its take's 0.25 s alone, not by the 8 s create made ahead or the drop after it" \
+  "$(is "$(tools col "$work/m5al-slow.md" "$slow_listing" "elapsed s" test TestSlow) $(tools col "$work/m5al-slow.md" "$slow_listing" "span s" test TestSlow)" "10.50 0.25")"
+slow_cell() { tools cell "$work/m5al-slow.md" "Database cost by package and job" "$1" packages/envoy/internal/dispatch/store envoy-go; }
+check "... while the row still counts the create made ahead, its seconds, the take's, the background drop and the database's three checkpoint requests" \
+  "$(is "$(slow_cell "background clones") $(slow_cell "background clone s") $(slow_cell "clone s") $(slow_cell "background drops") $(slow_cell "background drop s") $(slow_cell "checkpoints requested")" "1 8.00 0.25 1 0.50 3")"
+
 # ----------------------------------------------------------------------------------- the cuts
 
 echo "M5k: a cut whose after time equals its before time saves nothing; each cut has its own before and after"

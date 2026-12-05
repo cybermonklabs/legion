@@ -302,7 +302,7 @@ envoy-go / envoy-go (leg 3): other work holds it over the bar: its run took 716.
 | job | package | binary | test | elapsed s | span s |
 | --- | --- | --- | --- | --- | --- |
 | envoy-go / envoy-go (leg 4) | packages/envoy/internal/dispatch/store/storetest | 1796436113121065964-33253 | TestATestsAdminStatementPastTheConnectEndStillRuns | 31.13 | 0.00 |
-| envoy-go / envoy-go (leg 5) | packages/envoy/internal/dispatch/legionfacts | 1796436870636299498-36956 | TestReadClosedInReadsTheClosedFactsIndex | 10.32 | 0.95 |
+| envoy-go / envoy-go (leg 5) | packages/envoy/internal/dispatch/legionfacts | 1796436870636299498-36956 | TestReadClosedInReadsTheClosedFactsIndex | 10.32 | 0.92 |
 | envoy-go / envoy-go (skip counter) | packages/envoy/cmd/cipher | 1796436200983162124-33748 | TestTheChainSkipsAbsenceAndStopsOnABrokenSource | 5.37 | 0.00 |
 | envoy-go / envoy-go (skip counter) | packages/envoy/cmd/cipher | 1796436200983162124-33748 | TestUseCommandOutsideASessionReachesTheMachineSource | 4.10 | 0.00 |
 | envoy-go / envoy-go (leg 3) | packages/envoy/internal/cipher/store/storetest | 1796436220199430205-34410 | TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames | 2.11 | 0.50 |
@@ -357,9 +357,9 @@ envoy-go-race-api / envoy-go-race-api (leg 1): other work holds it over the bar:
 
 | job | package | binary | test | elapsed s | span s |
 | --- | --- | --- | --- | --- | --- |
-| envoy-go-race-api / envoy-go-race-api (leg 1) | packages/envoy/internal/dispatch/api | 1796436174607971812-33543 | TestTheDeliveryHistoryAnswersTheDeliveryRoutes | 13.55 | 6.45 |
-| envoy-go-race-api / envoy-go-race-api (leg 3) | packages/envoy/internal/dispatch/api | 1796436102785627927-33169 | TestIssueDetailOpenAsksCarryLastReply | 7.49 | 0.10 |
-| envoy-go-race-api / envoy-go-race-api (leg 3) | packages/envoy/internal/dispatch/api | 1796436102785627927-33169 | TestIssueDetailCarriesOpenAsks | 7.34 | 0.14 |
+| envoy-go-race-api / envoy-go-race-api (leg 1) | packages/envoy/internal/dispatch/api | 1796436174607971812-33543 | TestTheDeliveryHistoryAnswersTheDeliveryRoutes | 13.55 | 6.43 |
+| envoy-go-race-api / envoy-go-race-api (leg 3) | packages/envoy/internal/dispatch/api | 1796436102785627927-33169 | TestIssueDetailOpenAsksCarryLastReply | 7.49 | 0.09 |
+| envoy-go-race-api / envoy-go-race-api (leg 3) | packages/envoy/internal/dispatch/api | 1796436102785627927-33169 | TestIssueDetailCarriesOpenAsks | 7.34 | 0.09 |
 
 And 0 more such tests under 1 s each, 0.00 s in all.
 
@@ -433,14 +433,14 @@ pi-legion / pi-legion: other work holds it over the bar: its run took 498.00 s h
 
 | job | package | binary | test | elapsed s | span s |
 | --- | --- | --- | --- | --- | --- |
-| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435328833109652-29681 | TestRigWorld | 2.18 | 0.21 |
-| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435351640624820-30277 | TestRigWorld | 2.02 | 0.31 |
-| pi-legion / pi-legion | packages/daemon/internal/api | 1796435332719805079-29794 | TestRigPlanCheck | 1.79 | 0.12 |
-| pi-legion / pi-legion | packages/daemon/internal/api | 1796435355459238047-30391 | TestRigPlanCheck | 1.67 | 0.20 |
-| pi-legion / pi-legion | packages/daemon/internal/api | 1796435346338244057-30153 | TestRigPlanCheck | 1.65 | 0.15 |
-| pi-legion / pi-legion | packages/daemon/internal/api | 1796435369082261755-30755 | TestRigPlanCheck | 1.59 | 0.05 |
-| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435360698225741-30516 | TestRigWorld | 1.56 | 0.05 |
-| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435338093290011-29916 | TestRigWorld | 1.51 | 0.05 |
+| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435328833109652-29681 | TestRigWorld | 2.18 | 0.17 |
+| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435351640624820-30277 | TestRigWorld | 2.02 | 0.17 |
+| pi-legion / pi-legion | packages/daemon/internal/api | 1796435332719805079-29794 | TestRigPlanCheck | 1.79 | 0.10 |
+| pi-legion / pi-legion | packages/daemon/internal/api | 1796435355459238047-30391 | TestRigPlanCheck | 1.67 | 0.09 |
+| pi-legion / pi-legion | packages/daemon/internal/api | 1796435346338244057-30153 | TestRigPlanCheck | 1.65 | 0.04 |
+| pi-legion / pi-legion | packages/daemon/internal/api | 1796435369082261755-30755 | TestRigPlanCheck | 1.59 | 0.04 |
+| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435360698225741-30516 | TestRigWorld | 1.56 | 0.04 |
+| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435338093290011-29916 | TestRigWorld | 1.51 | 0.04 |
 
 And 2 more such tests under 1 s each, 0.03 s in all.
 

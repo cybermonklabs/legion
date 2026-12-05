@@ -168,8 +168,9 @@ The figures S6 reads are those the document shows, to two decimals. The note und
 names the next cost to take and, while the job still passes 480 s with each cost it takes
 taken, what that rest is: carried, the tests' subject, below the line, not needed, and not
 database work. Then, for every job of such a suite, the tests whose clone, seed, migration and
-drop spans explain less than half their elapsed, longest first (each of 1 s or more, the rest
-counted).
+drop spans on their own path explain less than half their elapsed, longest first (each of 1 s or
+more, the rest counted): a clone made ahead or a background drop explains no test's elapsed,
+though its database is the test's that took or made it.
 
 A cut is `--cut <name> <package dir> <job> --before <dir> --after <dir>`, the i-th cut taking
 the i-th --before and --after; each such <dir> is one collected run, or a directory of one or
@@ -1537,14 +1538,16 @@ def span_figures(execution: Execution) -> None:
         return creator.get((span.get("attrs") or {}).get("db") or "", "")
 
     def add(kind: str, column: str, span: dict, seconds: float, on_path: bool = True) -> None:
+        # Work off every test's path (a clone made ahead, a background drop) counts in its column
+        # alone: no test waited for it, so it explains no test's elapsed, though its database's
+        # owner is a test.
         nonlocal binary_db
         figures[column] += seconds
+        if not on_path:
+            return
         test = owner(span)
         if test:
             test_spans[test] += seconds
-        if not on_path:
-            return
-        if test:
             test_db[test] += seconds
         else:
             binary_db += seconds
