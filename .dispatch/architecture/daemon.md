@@ -25,7 +25,7 @@ Stopping a turn from the live view does not change an issue's phase or retire a 
 Dispatch does not send withdrawal receipts to the daemon's intake.
 
 When `dispatch_token_broker` is on, a controller registration, replacement capability mint, or daemon boot queues a project controller publication.
-The board lane reads the current controller record and sends the session or `null` to `PUT /api/v1/projects/{key}/controller`.
+The board lane reads the current controller record and sends the session, or `null` where there is none or `controller_p0` is off, to `PUT /api/v1/projects/{key}/controller`.
 It sends the revision from the same controller record.
 Registration and revocation increment that revision in the transaction that queues the publication.
 At broker-enabled boot, `Store.AdvanceControllerPublication` increments an existing row's revision in the transaction that queues its publication.

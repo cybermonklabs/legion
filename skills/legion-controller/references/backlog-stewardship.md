@@ -24,16 +24,7 @@ Run the pass at most once a turn, after the wake's work, as the last step before
 2. Rank the plan by the deployment's priorities (`dispatch priorities --project <KEY>`). An issue ranks at the highest priority its `Advances:` line names, its own or inherited, and below all when it advances none. A line that lists several issues ranks at its highest issue. Order the lines by rank, highest first, keeping the plan's order within a rank. Move a line that breaks this order, unless a person asked for another order of that work: then cite that request beside the line (a request to do the work is no request about its order). Name each move in your turn's summary.
 3. Match board order exactly to plan line order for this project's keys (`daemon.project` prefix). Use the plan alone for order.
    An issue with no own priority takes the nearest priority above it.
-   Make an issue P0 only on the project owner's own words cited on the issue, not from a plan line alone.
-   P0 work starts outside the regular admission cap.
-   Use your own broker credential for every write that makes work P0:
-   - Set priority 0.
-   - Move an issue under a P0 issue (`--parent`).
-   - Clear an issue's priority to inherit P0 (`--clear-priority`).
-   - File a child under a P0 issue with no priority of its own.
-
-   On `403 OAUTH_SCOPE_REQUIRED`, tell the owner to set P0 in the browser.
-   Give a new issue under a P0 issue a priority from 1 to 3 unless the owner's words make it P0.
+   Make an issue P0 only as [Making work P0](#making-work-p0) says, never from a plan line alone.
    Set any other priority a line states, and leave it where it states none.
    Change the P0 bound (`set_p0_bound`, `clear_p0_bound`) only on a person's word, cited in its reason.
 
@@ -41,6 +32,24 @@ Run the pass at most once a turn, after the wake's work, as the last step before
 5. Edit that line's owner in the artifact with `dispatch doc-edit`, guarded by the current `dispatch doc-read`'s token, replacing superseded text rather than logging changes.
 
 A directive is a direct Dispatch message to you: answer it, carry it out, and record the rule it sets in its weekly-plan row (or the directives section) with the message's link.
+
+## Making work P0
+
+P0 work starts at once, outside the regular admission cap. Make work P0 in these two cases only:
+
+- The project owner's own words ask for that issue to be P0. Cite them on the issue.
+- You measured a live production fault, such as an outage or a shared service over its targets, and no running tree's open pull request can carry the fix. Make its root P0: the open issue that tracks the fault, or the root you file for it as a clear defect (`skill://legion-controller/references/finding-asks.md#file-a-clear-defect`). Cite the measurement on the issue.
+
+Make each write that makes work P0 with your own Dispatch credential, the one the `dispatch` command uses:
+
+- Set priority 0 (`--priority 0`).
+- Move an issue under a P0 issue (`--parent`).
+- Clear an issue's priority to inherit P0 (`--clear-priority`).
+- File a child under a P0 issue with no priority of its own.
+
+Dispatch takes these writes from you when your deployment's `legion.yaml` sets `controller_p0: true` and your credential is a broker credential that proves your session.
+Otherwise it refuses them with `403 OAUTH_SCOPE_REQUIRED`. Then tell the owner to set P0 in the browser, and request no person's token.
+Give a new issue under a P0 issue a priority from 1 to 3, unless one of the two cases makes that issue P0.
 
 ## Answering controller deliveries
 
