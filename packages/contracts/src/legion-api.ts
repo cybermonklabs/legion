@@ -2438,9 +2438,14 @@ export type LegionControllerRegistration = z.output<typeof LegionControllerRegis
  * (`gates.design`), in the order it gates them, which `legion controller start` tells the
  * controller (contract 55), and the project's watched workflows, which it tells the controller in
  * the same prompt (contract entry 20261127193422). Each list is empty for a deployment that names
- * none and is never absent. The CLI reads it; the plugin never does. */
+ * none and is never absent. `repositoryRole` is the text of the controller's repository role file,
+ * `.legion/roles/controller.md` of the project's default repository, under `role_profile:
+ * rebuilt` (contract entry 20261205222410); it is absent where there is none and on an older
+ * daemon, and either reads as no file. The CLI reads it; the plugin never does. */
 export const LegionControllerSecretResponse = z.object({
   secret: nonEmptyString,
+  roleProfile: z.enum(["legacy", "rebuilt"]).optional(),
+  repositoryRole: z.string().optional(),
   designGateSteps: z.array(legionDesignStep),
   watchedWorkflows: z.array(legionWatchedWorkflow),
 });
@@ -2600,6 +2605,26 @@ export const LegionPodUpdateResponse = z.object({
   round: nonEmptyString.optional(),
   reasons: z.string().optional(),
   opened: z.boolean().optional(),
+});
+
+/** `api.ControllerNoticeRequest`, the controller reading back one of its daemon notices: its
+ * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>`). It
+ * takes a controller grant alone (`CONTROLLER_REQUIRED`); a key that is no outbox key is
+ * `INVALID_KEY`, and one under which the daemon published no notice to this project's controller,
+ * or no longer keeps one past its retention, is `NOTICE_NOT_FOUND` (404). */
+export const LegionControllerNoticeRequest = z.strictObject({
+  grantId: nonEmptyString,
+  key: nonEmptyString,
+});
+
+/** `api.ControllerNoticeResponse`, the notice the daemon published under the key, as it published
+ * it (`origin`, `class` and `key` beside the notice's own fields), and the issue it is of: a
+ * project key for a notice of no one issue. The controller's plugin shows the session this notice
+ * in place of the Envoy delivery that named the key (pi-envoy's `controllerInbound`), so it reads
+ * both fields (`LEGION_ANSWER_READS`). */
+export const LegionControllerNoticeResponse = z.object({
+  issue: nonEmptyString,
+  notice: z.record(z.string(), z.unknown()),
 });
 
 /** `api.OperatorClaim`, the body of the operator routes that act on one claim (`POST
@@ -3218,11 +3243,39 @@ export const LegionPhaseRetryRequest = z.strictObject({
   task: nonEmptyString.optional(),
 });
 
-/** `api.EscalateRequest`, the architect's report to the controller. */
+/** `api.EscalateRequest`, an architect's escalation to its project's controller (`POST
+ * /legion/v1/escalations`, entry 20261130065724, architect-escalation): its grant; `requestId`, the
+ * UUID the call names itself by and keeps across its retries; and `reason`, the architect's words
+ * and evidence for what it needs of the controller, an action on an agent or a move of a tree to
+ * the backlog. The daemon queues one `architect-escalation` notice on the architect's own issue
+ * for the controller, and a request under a `requestId` the same architect already sent queues
+ * nothing and is answered the same. It takes an architect's grant alone (`ARCHITECT_REQUIRED`)
+ * and a UUID `requestId` (`INVALID_REQUEST_ID`), and answers the empty object. */
 export const LegionEscalateRequest = z.strictObject({
   grantId: nonEmptyString,
-  issue: nonEmptyString,
+  requestId: z.uuid(),
   reason: nonEmptyString,
+});
+
+/** `api.StallStoppedRequest`, a root architect's report that its stall watch stopped short of the
+ * step that would free a stuck tool call (`POST /legion/v1/stall/stopped`, entry 20261130090804,
+ * stall-stopped): its grant; `toolCallId` and `tool`, the call; `stop`, which stop it was; and
+ * `exits`, for `exit-cap` alone, how many times the worker had ended itself. No field carries the
+ * architect's words: the daemon writes the alert's text from these, queues it as an alert, never a
+ * controller's notice, and a repeat of the same stop of the same call queues nothing. It takes an
+ * architect's grant alone (`ARCHITECT_REQUIRED`), a known stop (`INVALID_STALL_STOP`) and a call id
+ * and tool of `[A-Za-z0-9_.:-]`, 1 to 128 (`INVALID_STALL_CALL`). A call id can also contain `|`. */
+export const LegionStallStoppedRequest = z.strictObject({
+  grantId: nonEmptyString,
+  toolCallId: z.string().regex(/^[A-Za-z0-9_.:|-]{1,128}$/),
+  tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
+  stop: z.enum([
+    "evidence-unwritten",
+    "exit-count-unreadable",
+    "exit-count-unwritable",
+    "exit-cap",
+  ]),
+  exits: z.number().int().positive().optional(),
 });
 
 /** `api.SignOffRequest`, the owning architect's acceptance of an issue in `accepting`, which moves
@@ -3585,6 +3638,9 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "watchedWorkflows[].events",
   ],
   LegionGrantResponse: ["grantId"],
+  // `controller-notice-reader.ts` hands the notice it read back to pi-envoy, which shows the
+  // controller that notice under a summary naming its issue.
+  LegionControllerNoticeResponse: ["issue", "notice"],
   // `daemon-client.ts` reads both fields of a refusal: the code is the refusal's stable name, which
   // its message carries and the record read decides by, and the sentence is what the role is
   // shown. A body in this shape is the daemon's answer, which the restart retry never waits out.

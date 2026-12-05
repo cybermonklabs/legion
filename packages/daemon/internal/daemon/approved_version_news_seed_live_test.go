@@ -38,11 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// awaitStartTaken waits until the task c's start queued has reached c and its turn has taken it:
-// c was prompted, and its claim holds no task. Every start the seed writes carries a task: an
-// architect's carries a fresh tree's first act, and a worker's its phase's resume task. So no step
-// begins with a task of the boot still to arrive, and no window a step watches for silence holds
-// one.
+// awaitStartTaken waits for the initial task to arrive and settle.
 func (c *versionNewsClaimant) awaitStartTaken() {
 	c.r.t.Helper()
 	c.r.await("the task the start of "+string(c.token)+" queued, sent and taken", versionNewsWait, func() (bool, string) {

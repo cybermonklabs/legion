@@ -45,4 +45,4 @@ dispatch search --query 'reviewer threads OR review comments'
 | run your first `dispatch` command in this session | `skill://dispatch` |
 | write or change a spec, ask, comment or message a person reads | `skill://dispatch-writing-specs` |
 | plan work whose spec a person approved | superpowers' `writing-plans` (`skill://dispatch-writing-specs`, "The plan") |
-| write a Legion architect's own spec | `skill://legion-architect` too |
+| write a Legion architect's own spec | the spec workflow in the architect prompt |

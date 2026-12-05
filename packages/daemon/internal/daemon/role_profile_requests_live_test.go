@@ -1,0 +1,570 @@
+//go:build e2e
+
+// The model stand-in of the role-profile live proofs (role_profile_live_test.go) and every read
+// they make of a request it captured: which launch a request is, whether it is that launch's main
+// turn, and what it carries — the daemon's contribution to its system prompt, the skills, the task
+// agents and the tools it offers. Nothing here holds a word of a role prompt: each expected text is
+// the composer's own bytes (prompts.Composer, runtime.ComposePrompt), and each expected skill, agent
+// and marker is read from the file of the package that ships it.
+package daemon
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/legion/daemon/internal/notify"
+)
+
+// roleProfileModel is the model id every role's Oh My Pi is routed to, and roleProfileControlModel
+// the one the controls' sessions are (role_profile_live_test.go's controls): the stand-in tells a
+// control's request from a role's by it.
+const (
+	roleProfileModel        = "role-profile-model"
+	roleProfileControlModel = "role-profile-control"
+)
+
+// roleProfileAnswer is the text the stand-in ends every turn it does not script with.
+const roleProfileAnswer = "Role profile proof: the request is recorded."
+
+// roleProfileRequest is one model request the stand-in answered, as the proof reads it back.
+type roleProfileRequest struct {
+	seq  int
+	at   time.Time
+	path string
+	// kind is "turn" for a Messages request that is a turn, "side" for the plugin's side question,
+	// "summary" for a compaction's summary request, "count" for a token count and "unreadable"
+	// for a body that is no Messages request.
+	kind string
+	body []byte
+	req  roleProfileMessages
+	// claim is the launch the request's system prompt names, nil for none; control the control
+	// session it came from ("" for none).
+	claim   *roleProfileClaim
+	control string
+	// main is a turn of claim that offers tools: the request whose prompt, skills, agents and tools
+	// the proof reads. A host's side requests (a title, a summary) carry no tool.
+	main bool
+	// toolUse is the id of the tool call the stand-in answered this request with, "" for none.
+	toolUse string
+	file    string
+}
+
+// roleProfileMessages is the part of an Anthropic Messages request the proof reads.
+type roleProfileMessages struct {
+	Model    string            `json:"model"`
+	System   json.RawMessage   `json:"system"`
+	Messages []json.RawMessage `json:"messages"`
+	Tools    []json.RawMessage `json:"tools"`
+}
+
+// roleProfileTool is one tool a request offers, with its whole JSON.
+type roleProfileTool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"input_schema"`
+	raw         string
+}
+
+// systemBlocks is the request's system prompt as its blocks' texts: one block for a system given
+// as a string.
+func (m roleProfileMessages) systemBlocks() []string {
+	var text string
+	if json.Unmarshal(m.System, &text) == nil {
+		return []string{text}
+	}
+	var blocks []struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(m.System, &blocks) != nil {
+		return nil
+	}
+	texts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		texts = append(texts, block.Text)
+	}
+	return texts
+}
+
+// systemText is every system block, one after another with a newline between two.
+func (m roleProfileMessages) systemText() string {
+	return strings.Join(m.systemBlocks(), "\n")
+}
+
+// tools is every tool the request offers, each decoded with its whole JSON kept.
+func (m roleProfileMessages) tools() []roleProfileTool {
+	tools := make([]roleProfileTool, 0, len(m.Tools))
+	for _, raw := range m.Tools {
+		var tool roleProfileTool
+		_ = json.Unmarshal(raw, &tool)
+		tool.raw = string(raw)
+		tools = append(tools, tool)
+	}
+	return tools
+}
+
+// toolNames is the name of each tool the request offers, sorted.
+func (m roleProfileMessages) toolNames() []string {
+	var names []string
+	for _, tool := range m.tools() {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// tool is the offered tool named name, and false where the request offers none.
+func (m roleProfileMessages) tool(name string) (roleProfileTool, bool) {
+	for _, tool := range m.tools() {
+		if tool.Name == name {
+			return tool, true
+		}
+	}
+	return roleProfileTool{}, false
+}
+
+// toolResult is the text of the tool result for the call id that the request's messages carry,
+// whether the host marked it an error, and whether it carries one at all.
+func (m roleProfileMessages) toolResult(id string) (string, bool, bool) {
+	for _, raw := range m.Messages {
+		var message struct {
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &message) != nil {
+			continue
+		}
+		var blocks []struct {
+			Type      string          `json:"type"`
+			ToolUseID string          `json:"tool_use_id"`
+			IsError   bool            `json:"is_error"`
+			Content   json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(message.Content, &blocks) != nil {
+			continue
+		}
+		for _, block := range blocks {
+			if block.Type != "tool_result" || block.ToolUseID != id {
+				continue
+			}
+			var text string
+			if json.Unmarshal(block.Content, &text) == nil {
+				return text, block.IsError, true
+			}
+			var parts []struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(block.Content, &parts)
+			var joined strings.Builder
+			for _, part := range parts {
+				joined.WriteString(part.Text)
+				joined.WriteString("\n")
+			}
+			return joined.String(), block.IsError, true
+		}
+	}
+	return "", false, false
+}
+
+// ---- the stand-in -------------------------------------------------------------------------------
+
+// roleProfileStandin is the one model endpoint every launch of a run reaches: every role's Oh My Pi
+// through its profile's models.yml (or, in a pod, the route's ConfigMap), every Claude Code role
+// through ANTHROPIC_BASE_URL, and the controls' sessions. It records the whole body of every POST
+// it is sent, writes it to the evidence the moment it arrives, so a run cut short keeps what it
+// captured, and attributes each Messages request to the launch whose system prompt names it
+// (roleProfileRun.attribute). It answers each turn it does not script with one text block that
+// ends the turn, a side question and a summary as the plugins' own harness does, and a token
+// count with a count.
+type roleProfileStandin struct {
+	run *roleProfileRun
+	url string
+
+	mu       sync.Mutex
+	seq      int
+	requests []*roleProfileRequest
+}
+
+// serveRoleProfileStandin starts the stand-in on bind, a port the kernel picks, and names it at
+// host, the address every launch of the run reaches the run's services at.
+func serveRoleProfileStandin(t *testing.T, run *roleProfileRun, bind, host string) *roleProfileStandin {
+	t.Helper()
+	s := &roleProfileStandin{run: run}
+	s.url = serveRoleProfileHTTP(t, bind, host, s)
+	return s
+}
+
+// serveRoleProfileHTTP serves handler on bind, at a port the kernel picks, until t ends, and
+// answers its URL at host.
+func serveRoleProfileHTTP(t *testing.T, bind, host string, handler http.Handler) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", net.JoinHostPort(bind, "0"))
+	if err != nil {
+		t.Fatalf("listen on %s: %v", bind, err)
+	}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 30 * time.Second}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+}
+
+func (s *roleProfileStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		// Oh My Pi lists a provider's models with a GET.
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[]}`)
+		return
+	}
+	body, _ := io.ReadAll(req.Body)
+	s.mu.Lock()
+	s.seq++
+	r := &roleProfileRequest{seq: s.seq, at: time.Now(), path: req.URL.Path, body: body}
+	s.requests = append(s.requests, r)
+	s.mu.Unlock()
+	switch {
+	case !strings.HasSuffix(req.URL.Path, "/v1/messages"):
+		r.kind = "count"
+	case json.Unmarshal(body, &r.req) != nil:
+		r.kind = "unreadable"
+	case strings.Contains(string(body), compactHandoffMarker) || strings.Contains(string(body), compactSummaryMarker):
+		r.kind = "summary"
+	case isSideQuestion(string(body)):
+		r.kind = "side"
+	default:
+		r.kind = "turn"
+	}
+	answer := s.run.attribute(r)
+	s.run.writeRequest(r)
+	model := r.req.Model
+	if model == "" {
+		model = roleProfileModel
+	}
+	switch {
+	case r.kind == "count":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
+	case r.kind == "summary":
+		streamAnthropicBlocks(w, model, "end_turn", anthropicText("The session so far: the task, what was done and what is still open."))
+	case r.kind == "side":
+		streamAnthropicBlocks(w, model, "end_turn", anthropicText("PROCEEDING"))
+	case answer != nil:
+		streamAnthropicBlocks(w, model, "tool_use", *answer)
+	default:
+		streamAnthropicBlocks(w, model, "end_turn", anthropicText(roleProfileAnswer))
+	}
+}
+
+// requestsSince is every request the stand-in recorded after the one numbered seq.
+func (s *roleProfileStandin) requestsSince(seq int) []*roleProfileRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var since []*roleProfileRequest
+	for _, r := range s.requests {
+		if r.seq > seq {
+			since = append(since, r)
+		}
+	}
+	return since
+}
+
+// last is the number of the newest request recorded so far.
+func (s *roleProfileStandin) last() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seq
+}
+
+// ---- attribution ---------------------------------------------------------------------------------
+
+// ownTopic is the first role topic the system prompt names, in backquotes, that is a claim of the
+// registered set: the daemon's addressing names the launch's own topic first and its owner's after
+// it (addressingFragment), and no role prompt names a claim of the run's own random project.
+func ownTopic(system string, registered func(string) bool) string {
+	opening := "`" + notify.RoleTopicPrefix
+	for rest := system; ; {
+		at := strings.Index(rest, opening)
+		if at < 0 {
+			return ""
+		}
+		rest = rest[at+len(opening):]
+		end := strings.IndexByte(rest, '`')
+		if end < 0 {
+			return ""
+		}
+		if token := rest[:end]; registered(token) {
+			return token
+		}
+	}
+}
+
+// ---- the daemon's contribution to a system prompt -------------------------------------------------
+
+// roleProfileContribution is where the daemon's text stands in a request's system prompt: the
+// block, its first byte there, the repository's role file section between the role's text and the
+// addressing ("" where none stands there), the addressing it holds, and the harness's own bytes
+// before and after it in that block, which no check compares.
+type roleProfileContribution struct {
+	block, at     int
+	text          string
+	repository    string
+	addressing    string
+	before, after int
+}
+
+// locateContribution finds, in one of blocks, the role's composed text rolePart, then a blank line,
+// what stands before the addressing (the repository's role file, where the composition put one),
+// and the launch's addressing, which opens with addressingPrefix and holds no blank line, then a
+// blank line and the deployment's instructions deployment: runtime.ComposePrompt's order, with the
+// repository's section where a-repo-roles puts it. It answers why not where no block holds that,
+// naming how far rolePart's bytes reach in the block that holds the most of them.
+func locateContribution(blocks []string, rolePart, deployment, addressingPrefix string) (roleProfileContribution, error) {
+	for i, block := range blocks {
+		at := strings.Index(block, rolePart)
+		if at < 0 {
+			continue
+		}
+		rest := block[at+len(rolePart):]
+		if !strings.HasPrefix(rest, "\n\n") {
+			return roleProfileContribution{}, fmt.Errorf("system block %d holds the role's composed text at byte %d, followed by %s rather than a blank line and the addressing",
+				i, at, promptShown(rest))
+		}
+		rest = rest[2:]
+		var repository string
+		if !strings.HasPrefix(rest, addressingPrefix) {
+			opens := strings.Index(rest, "\n\n"+addressingPrefix)
+			if opens < 0 {
+				return roleProfileContribution{}, fmt.Errorf("system block %d holds the role's composed text at byte %d, and no blank line and this launch's addressing %s after it: %s",
+					i, at, promptShown(addressingPrefix), promptShown(rest))
+			}
+			repository, rest = rest[:opens], rest[opens+2:]
+		}
+		end := strings.Index(rest, "\n\n"+deployment)
+		if end < 0 {
+			return roleProfileContribution{}, fmt.Errorf("system block %d holds the role's composed text at byte %d and no blank line and the deployment's instructions after it: %s",
+				i, at, promptShown(rest))
+		}
+		addressing := rest[:end]
+		if strings.Contains(addressing, "\n\n") {
+			return roleProfileContribution{}, fmt.Errorf("system block %d holds the role's composed text at byte %d, and what stands where its addressing goes, %s, is no one paragraph opening with this launch's addressing %s",
+				i, at, promptShown(addressing), promptShown(addressingPrefix))
+		}
+		length := len(rolePart) + 2 + len(addressing) + 2 + len(deployment)
+		if repository != "" {
+			length += len(repository) + 2
+		}
+		return roleProfileContribution{
+			block: i, at: at, text: block[at : at+length], repository: repository, addressing: addressing,
+			before: at, after: len(block) - at - length,
+		}, nil
+	}
+	best, where := 0, -1
+	for i, block := range blocks {
+		if reach := commonReach(block, rolePart); reach > best {
+			best, where = reach, i
+		}
+	}
+	if where < 0 {
+		return roleProfileContribution{}, fmt.Errorf("none of the %d system blocks holds even the first byte of the role's %d-byte composed text", len(blocks), len(rolePart))
+	}
+	return roleProfileContribution{}, fmt.Errorf("no system block holds the role's %d-byte composed text whole: system block %d holds its first %d bytes and stops before %s",
+		len(rolePart), where, best, promptShown(rolePart[best:]))
+}
+
+// commonReach is the length of the longest prefix of want that text holds somewhere.
+func commonReach(text, want string) int {
+	low, high := 0, len(want)
+	for low < high {
+		mid := (low + high + 1) / 2
+		if strings.Contains(text, want[:mid]) {
+			low = mid
+		} else {
+			high = mid - 1
+		}
+	}
+	return low
+}
+
+// ---- skills, agents and markers ------------------------------------------------------------------
+
+// skillsBlock matches the `<skills>` block of Oh My Pi's system prompt, and skillLine one `- <name>:`
+// line of it (pi-legion's legion-role-skills-omp.test.ts reads it the same way).
+var (
+	skillsBlock = regexp.MustCompile(`<skills>\n([\s\S]*?)\n</skills>`)
+	skillLine   = regexp.MustCompile(`^- ([^:\s]+):`)
+)
+
+// ompListedSkills is every skill the system prompt lists, sorted, and false where it holds no
+// `<skills>` block at all.
+func ompListedSkills(system string) ([]string, bool) {
+	block := skillsBlock.FindStringSubmatch(system)
+	if block == nil {
+		return nil, false
+	}
+	var names []string
+	for line := range strings.SplitSeq(block[1], "\n") {
+		if match := skillLine.FindStringSubmatch(line); match != nil {
+			names = append(names, match[1])
+		}
+	}
+	slices.Sort(names)
+	return names, true
+}
+
+// namesIn is every name of names that text holds as a whole word: no letter, digit, `-`, `_`,
+// `.` or `:` on either side of it.
+func namesIn(text string, names []string) []string {
+	var found []string
+	for _, name := range names {
+		for rest, offset := text, 0; ; {
+			at := strings.Index(rest, name)
+			if at < 0 {
+				break
+			}
+			start, end := offset+at, offset+at+len(name)
+			if !nameRune(text, start-1) && !nameRune(text, end) {
+				found = append(found, name)
+				break
+			}
+			rest, offset = rest[at+1:], offset+at+1
+		}
+	}
+	slices.Sort(found)
+	return slices.Compact(found)
+}
+
+// nameRune is whether text's byte at i is one a skill or agent name is spelled with.
+func nameRune(text string, i int) bool {
+	if i < 0 || i >= len(text) {
+		return false
+	}
+	c := text[i]
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == ':'
+}
+
+// frontmatter is a Markdown file's YAML front matter, decoded, and its body after it.
+func frontmatter(path string) (map[string]any, string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	text := string(raw)
+	if !strings.HasPrefix(text, "---\n") {
+		return map[string]any{}, text, nil
+	}
+	end := strings.Index(text[4:], "\n---\n")
+	if end < 0 {
+		return nil, "", fmt.Errorf("%s opens front matter it never closes", path)
+	}
+	fields := map[string]any{}
+	if err := yaml.Unmarshal([]byte(text[4:4+end]), &fields); err != nil {
+		return nil, "", fmt.Errorf("the front matter of %s: %w", path, err)
+	}
+	return fields, text[4+end+5:], nil
+}
+
+// skillHidden is whether the SKILL.md at path tells Oh My Pi and Claude Code to leave the skill out
+// of the list a model is shown (`disable-model-invocation: true`).
+func skillHidden(path string) (bool, error) {
+	fields, _, err := frontmatter(path)
+	if err != nil {
+		return false, err
+	}
+	hidden, _ := fields["disable-model-invocation"].(bool)
+	return hidden, nil
+}
+
+// roleProfileAgent is one task agent definition: its name and description from its front matter,
+// and the file it is in.
+type roleProfileAgent struct {
+	name, description, path string
+}
+
+// readAgents is every task agent definition in dir, by name.
+func readAgents(dir string) (map[string]roleProfileAgent, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	if err != nil {
+		return nil, err
+	}
+	agents := map[string]roleProfileAgent{}
+	for _, file := range files {
+		fields, _, err := frontmatter(file)
+		if err != nil {
+			return nil, err
+		}
+		name, _ := fields["name"].(string)
+		description, _ := fields["description"].(string)
+		if name == "" {
+			name = strings.TrimSuffix(filepath.Base(file), ".md")
+		}
+		agents[name] = roleProfileAgent{name: name, description: description, path: file}
+	}
+	return agents, nil
+}
+
+// describes is the opening of an agent's description as a request carries it, whitespace folded:
+// a host may wrap or cut a description, so a definition is known by its first words.
+func (a roleProfileAgent) describes() string {
+	folded := foldSpace(a.description)
+	if len(folded) > 80 {
+		folded = folded[:80]
+	}
+	return folded
+}
+
+// foldSpace is text with every run of white space one space, and none at either end.
+func foldSpace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// constString is the value of the string constant name that the TypeScript source at path
+// declares (`const NAME = "…"` or `export const NAME = "…"`), so the proof reads a package's own
+// marker rather than copy its words.
+func constString(path, name string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	match := regexp.MustCompile(`const ` + regexp.QuoteMeta(name) + `(?:\s*:\s*\w+)?\s*=\s*"([^"]+)"`).FindSubmatch(raw)
+	if match == nil {
+		return "", fmt.Errorf("%s declares no string constant %s", path, name)
+	}
+	return string(match[1]), nil
+}
+
+// constStrings is the members of the string array constant name that the TypeScript source at
+// path declares (`const NAME = ["a", "b"] as const`).
+func constStrings(path, name string) ([]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	match := regexp.MustCompile(`const ` + regexp.QuoteMeta(name) + `\s*=\s*\[([^\]]*)\]`).FindSubmatch(raw)
+	if match == nil {
+		return nil, fmt.Errorf("%s declares no array constant %s", path, name)
+	}
+	var members []string
+	for _, quoted := range regexp.MustCompile(`"([^"]+)"`).FindAllSubmatch(match[1], -1) {
+		members = append(members, string(quoted[1]))
+	}
+	return members, nil
+}
+
+// textDigest is the hex SHA-256 of text, which a report names a text by.
+func textDigest(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}

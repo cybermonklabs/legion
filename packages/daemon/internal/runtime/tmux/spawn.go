@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -674,7 +675,16 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		path = spec.Env["PATH"]
 	}
 	path = workerbin.Path(path, r.stateDir)
-	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion}, promptFile)
+	host := Host{StateDir: r.stateDir, Legion: r.legion}
+	if backend == runtime.BackendOmp {
+		env := maps.Clone(r.paneEnv)
+		maps.Copy(env, r.operatorEnv)
+		host.AgentCatalog, err = omplaunch.InstalledAgentCatalog(env, workDir, spec.Env["LEGION_ROLE_PROFILE"])
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("select the pane's agent catalog: %w", err)
+		}
+	}
+	inner, backendPairs, err := launcher.Launch(spec, host, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err
 	}

@@ -261,6 +261,12 @@ func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testi
 		if !strings.Contains(recorder.Body.String(), `"successors":[]`) || answer.Principal != "" {
 			t.Errorf("the successors of %s = %s; want the empty list and no principal", replaced, recorder.Body.String())
 		}
+		var status struct {
+			ReadPending bool `json:"read_pending"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &status); err != nil || !status.ReadPending {
+			t.Errorf("a read through the unopened store must be marked pending: %s", recorder.Body.String())
+		}
 	})
 	t.Run("control: the store whose bucket is open names the successor", func(t *testing.T) {
 		answer, recorder := readSuccessors(t, open, replaced)

@@ -1,13 +1,13 @@
 ---
 name: dispatch-writing-specs
-description: "Use when you write or change a spec, ask, comment or message a person reads, in a session with Dispatch. It replaces superpowers' brainstorming there."
+description: "Use when you write or change a spec, ask, comment or message a person reads in Dispatch."
 ---
 
 # Writing specs
 
 ## The conversation
 
-Reach shared understanding at the least cost of the person's time. A spec is a conversation, not a document you write and then ask about. A Legion phase worker writes none (`skill://legion-worker`).
+Reach shared understanding at the least cost of the person's time. A spec is a conversation, not a document you write and then ask about. A Legion phase worker sends scope questions to its architect.
 
 1. Read the issue, the code and what the person wrote.
 2. Send what you found and the questions it leaves open, a few at a time, before the spec states a design.

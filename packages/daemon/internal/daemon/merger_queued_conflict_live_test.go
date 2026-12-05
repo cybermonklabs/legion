@@ -40,10 +40,9 @@
 // evidence and is judged by the words of c-queued-live (merger_queued_conflict_verdicts_live_test.go).
 //
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
-// the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt files,
-// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, written over that snapshot before the pane starts. The run
-// reads the launched prompt back and holds it to its arm (sessionsRun.checkArm): the head's holds
-// queuedMark and the base's does not.
+// the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
+// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
+// checks that the running merger received its arm's prompt (sessionsRun.checkArm).
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM
@@ -137,10 +136,8 @@ const queuedWakeWait = 2 * time.Minute
 // a gateway that keeps refusing costs the proof.
 const queuedAttempts = 3
 
-// queuedMark is the opening of the comment step 5's rule asks for before each dequeuePullRequest it
-// makes (prompts/roles/merger.md): the verdicts look for it at the start of the merger's comment
-// (queuedCommented), and the run reads it back from the merger's launched prompt (checkArm) as the
-// head prompt's sentence, which the base commit's prompt, with no such rule, does not carry.
+// queuedMark identifies the audit comment the merger must post before dequeuing.
+// The verdict reads the actual comment, not the text of the role prompt.
 const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedTaskID is the id of the one task of the merger's issue, which its task and every step
@@ -318,7 +315,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	r.beforePanes = func(stateDir string) error { return g.install(workerbin.LauncherDir(stateDir)) }
 	r.workflowTokens = queuedTokens{&workflowTokenRecorder{}}
 	r.boot()
-	r.checkArm(member, claim.RoleMerger, queuedMark)
+	r.checkArm(member, claim.RoleMerger)
 	r.note("the gh stand-in %s answers every gh the merger runs, from %s", filepath.Join(workerbin.LauncherDir(r.cfg.StateDir), "gh"), g.server.URL)
 	track := func() {
 		if held := r.claim(merger); held.SessionFile != "" {

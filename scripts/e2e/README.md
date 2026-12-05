@@ -202,6 +202,15 @@ Each item below names a script, then what it proves.
   Before its teardown it reads its own Claude Code step's record with `step-models-check.sh`, which judges that second step and whose `--lower-one` control must fail it.
   Devbox, from the operator's own session, or Legion issue pod
 
+- `role-profile-tmux.sh`
+
+  every role the daemon starts under `runtime: tmux` gets the prompt, the skill row, the task agents and the tools its project's `role_profile` selects, read from each launch's first model request, over the whole daemon `legion start` boots, a PostgreSQL the caller names, a `nats-server` and the Envoy listener of the run's own, with the implementer on Claude Code through `worker_backends` and every other role on Oh My Pi, each answered by an Anthropic stand-in of the driver's own that records each request whole:
+  a project with `role_profile` omitted, one with `role_profile: rebuilt` and that project again with `role_profile: legacy` each launch the controller, the root architect, the planner, a child's architect, the implementer, the tester, the reviewer, the merger and a retro;
+  each launch of the project with no setting is held, line by line, to the same launch on main's plugins and role texts, and each line that differs is named;
+  each launch of the rebuilt project holds its repository's `.legion/roles/<role>.md` after Legion's role text and before its addressing.
+  Its two negative controls, `--control hidden-skill` and `--control unread-setting`, must each fail at their own check.
+  Legion issue pod or devbox
+
 - `burstable-kind.sh`
 
   on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, an issue pod Legion's own loader, `sandboxOptions` and Sandbox runtime build from a `legion.yaml` giving the issue pod `issue: {memory: 32Gi, memory_request: 8Gi}` is admitted, scheduled and recorded `Burstable`, its `roles` container carrying exactly that request and limit, while one from a file with no `resources` block stays `Guaranteed`;
@@ -239,6 +248,10 @@ Each item below names a script, then what it proves.
 - `issue-pod-start-small-kind.sh`
 
   `issue-pod-start-kind.sh` on `tmux/tmux`, where the head's `workspace-init` runs at most 10 s longer than the base's: a pod of a small repository starts no slower
+
+- `role-profile-kind.sh`
+
+  `role-profile-tmux.sh`'s launches and reads, every role on Oh My Pi, on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, run as a GitHub-hosted proof at a branch's head alone: the whole daemon runs on its Sandbox runtime, and every launch is a pod of the worker image of the checkout's commit
 
 - `tar-pin.sh`
 
@@ -377,8 +390,9 @@ Each item below names a script, then what it proves.
   the sign-off and `retro` ask nothing either, and the move into `merging` starts the merger and asks it on its own role topic to merge the base forward, while the implementer's topic takes no merge-forward message and the architect is told once in a `checks-red` notice naming `merging` and the merger;
   once the merger's merge lands it is told to merge the new head once the checks that the repository requires pass, and the reviewer is asked for no new review;
   a required check that settles red on the new head is told to the merger and the architect, not the implementer;
-  GitHub's merge moves the issue to `verifying`, and the read of its checks after the merge closes it, since the project runs no production check and the issue has no check to wait for; every move the daemon logged for it went from `accepting` to `retro`, `merging`, `verifying` and `done`, no read of the state ever showed it in `implementing`, nor did the daemon write `in_progress`;
-  and the merger's launch names the role prompt parts the daemon composed for a merger, not the driver's own prompt, whose headings are printed beside the messages the daemon sent it
+  GitHub's merge moves the issue to `verifying`, and the read of its checks after the merge closes it, since the project runs no production check and the issue has no check to wait for.
+  The daemon recorded `accepting`, `retro`, `merging`, `verifying` and `done` in order.
+  The issue never returned to `implementing`, and the daemon did not write `in_progress`.
 
 - `conflict-accepting.sh` and `conflict-retro.sh`
 
@@ -441,10 +455,10 @@ Each item below names a script, then what it proves.
   a role process is launched with the role prompt the daemon composed for its role, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with three real `omp --mode rpc` panes under the real `legion worker-shim`, each answered by a model stand-in of the driver's own:
   one tree with one child is seeded, so the daemon starts three roles, its root architect and its planner and the architect of the child;
   once every pane has registered and reported ready, the driver takes the `legion worker-shim` pid that claim's locator carries, finds that shim's child whose argv[0] is `LEGION_OMP_PATH` (the shim starts Oh My Pi as a child), reads that Oh My Pi's own command line from `/proc/<pid>/cmdline`, takes the word after `--append-system-prompt` from it, the path of the prompt file, and reads that file;
-  each role's prompt is the bytes of every part the composer gives that role, read from the composer's snapshot below the state directory and in the composer's order, followed by a blank line and the addressing its launch carried, and nothing after it;
-  the child's architect's addressing names the root's architect as the architect above it;
-  and a part that is not where its role's composition puts it fails the proof naming the role, the Oh My Pi pid, the part and where its bytes stand.
-  The proof holds no word of any prompt, so a changed sentence or heading of a part passes it.
+  Each process receives its own embedded role guidance.
+  A task through the daemon reaches the model with that role's assigned address.
+  The child architect's address names the root architect.
+
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git` and `jj` 0.38 or later, and no model route; no cluster, no Claude Code and no tmux, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it
 
 - `late-completion.sh`
@@ -543,7 +557,7 @@ Each item below names a script, then what it proves.
   `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM` and `APPROVED_VERSION_NEWS_RUNS` narrow part two to one step, one arm and a count of runs, so one command measures one arm.
   Such a run is a measurement, and its last line reads `MEASURED`, never `PASS`.
   A run of both parts is the default, and `--part one` runs part one alone.
-  `--control` runs part one against the daemon and the Dispatch of the base commit, the parent of the first commit in `HEAD`'s history that adds a news mark, taken with `git archive`.
+  `--control` runs part one against the daemon and the Dispatch of the base commit, `e3152081a4c3`, the parent of #3995's commit that the script names in `news_change`, taken with `git archive`.
   `--base-commit <rev>` does the same against another commit.
   That run must fail at A2's first one-approval check, in that check's own words.
   A model for part two and a loopback PostgreSQL; no GitHub, no cluster
@@ -803,6 +817,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `REVIEW_RANGE_EVIDENCE_DIR`
 
+- `ROLE_PROFILE_KIND_EVIDENCE_DIR`
+
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
 
 - `SHARED_CLONE_EVIDENCE_DIR`
@@ -980,7 +996,7 @@ The checks:
   no other word of the command line counts, the pane's system prompt (past 64 KB, with newlines) included, and no pipe can end early on it.
   A failure prints the claude's ancestry.
 
-- `stop-hook-reminds-the-open-phase`: told to answer in one line of prose and call nothing, the implementer ends a turn with `implementing` still open, so the pane's `legion` MCP server answers Claude Code's `Stop` hook with `{"decision":"block","reason":…}` (`legion_phase_hook`, the hook entries of `packages/claude-envoy/legion/hooks/hooks.json`, the endpoint `packages/claude-envoy/src/legion-phase-hook.ts`).
+- `stop-hook-reminds-the-open-phase`: told to answer in one line of prose and call nothing, the implementer ends a turn with `implementing` still open, so the pane's `legion` MCP server answers Claude Code's `Stop` hook with `{"decision":"block","reason":…}` (`legion_phase_hook`, the hook entries of each role's generated `packages/claude-envoy/legion/roles/<role>/legion/hooks/hooks.json`, the endpoint `packages/claude-envoy/src/legion-phase-hook.ts`).
   The transcript holds that reason as one `Stop
   hook feedback` user turn carrying the reminder's own wording
   — "This reminder repeats at the end of every turn", a sentence of `owedReminder` in `packages/pi-shared/src/phase-stall.ts`, the only reminder text, so a later rewording of the rest of it does not break the proof silently
@@ -1105,6 +1121,65 @@ and its Legion role (`LEGION_*`), all but the run's own `LEGION_E2E_*` inputs an
 Everything else stays, `HOME`, `PATH`, `TMPDIR` and the broker's own `AGENT_SECRETS_*` among it, and the run's notes name each variable it dropped, never a value.
 With `LEGION_ROLE` unset, as in an operator's own session, it drops nothing.
 The `EXIT` trap stops every process and container, `legion-testpg`'s cluster with `legion-testpg stop` and the `go run` of nats-server with its tree before the sweep of the run's processes, copies every Oh My Pi session and Claude Code transcript into the evidence directory's `transcripts/`, closes any pull request of the run's project, and deletes the issue's branch on the smoke repository.
+
+## role-profile-tmux.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_OMP_PATH=/opt/omp/bin/omp] bash scripts/e2e/role-profile-tmux.sh   # -> "role profile tmux e2e: PASS in <n>s", exit 0
+bash scripts/e2e/role-profile-tmux.sh --control hidden-skill                 # must fail omitted-the-reviewer-loads-the-structure-audit-through-its-own-tool
+bash scripts/e2e/role-profile-tmux.sh --control unread-setting               # must fail rebuilt-each-prompt-is-the-selected-composition
+```
+
+The proof reads, for every role the daemon starts, the first model request that role's agent sends, and holds its prompt, its skills, its task agents and its tools to what its project's `role_profile` selects.
+Its driver is `TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive` (`packages/daemon/internal/daemon/role_profile_live_test.go`, `-tags e2e`), and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) runs it, which starts the run's `nats-server` and requires the driver's own `--- PASS` line.
+`role-profile-kind.sh` runs the same driver on the Sandbox runtime.
+
+The driver boots the whole daemon through the function `legion start` calls, from a `legion.yaml` its loader reads, four times in turn, each a leg:
+
+- `omitted`: a project whose file leaves `role_profile` out.
+
+- `main`: a second project whose file leaves `role_profile` out, its panes on main's `pi-envoy`, `pi-legion` and `claude-envoy`, built from the tree of this checkout's fork point from `main@origin`.
+
+- `rebuilt`: a project with `role_profile: rebuilt`.
+
+- `legacy-after-rebuilt`: the rebuilt project's state and claims under `role_profile: legacy`, each launch relaunched by a task delivered to it, or, for the controller, by the operator's resume.
+
+Each fresh leg seeds one tree through the workflow's own start path: a root in planning, a child in planning whose architect's launch an earlier daemon left unfinished, and a child for each phase worker on an open pull request.
+The daemon launches nine roles: the controller it runs itself (`controller: daemon`), the root architect, the planner, the child's architect, the implementer on Claude Code through `worker_backends`, the tester, the reviewer, the merger and the implementer of a retro, the rest on Oh My Pi with this checkout's two plugins.
+The driver holds each start until it releases it, and suspends each role once its first request is read, so one role runs at a time.
+Every pane's model is an Anthropic stand-in of the driver's own, which writes each request to `requests/` whole and attributes it to its launch by the role topic the daemon's addressing names.
+GitHub's API is a stand-in too, which serves the issues' public repository at its default branch's head and its `.legion/roles/<role>.md` for every role but the merger.
+Each workspace is git's own clone of that repository.
+
+| check | what it holds |
+| :--- | :--- |
+| `<leg>-boot` | the leg's file loads as the catalog its `role_profile` names, and the daemon serves |
+| `<leg>-…-sends-its-first-request` | each launch sends a first request that offers tools within its bound |
+| `<leg>-the-controller-hears-another-session-as-its-profile-says` | (`omitted`, `rebuilt`) a message another agent session sends the controller through the listener reaches the controller with no setting, and the rebuilt controller's filter drops it, a person's message on the same route reaching it after |
+| `<leg>-the-reviewer-loads-the-structure-audit-through-its-own-tool` | (`omitted`, `rebuilt`) the reviewer, whose list does not show `thermonuclear-code-quality`, reads it by name and gets every line of its `SKILL.md` |
+| `<leg>-each-prompt-is-the-selected-composition` | the daemon's text in each system prompt is `runtime.ComposePrompt` of the selected catalog's parts for the role, its backend's part, the repository's role file under `rebuilt`, its addressing and the deployment's instructions, and no request holds the other catalog's composition |
+| `<leg>-each-role-holds-its-repository-role-file-as-its-setting-says` | with `role_profile: rebuilt`, each role's request holds, after Legion's role text and before its addressing, the daemon's preamble (`runtime.RepositoryRolePreamble`, which says what the file does not change) and its `.legion/roles/<role>.md` whole, and the merger, whose file the repository lacks, holds nothing there; with no setting or `legacy`, no request holds any part of any file |
+| `<leg>-each-role-lists-its-selected-skills` | the Legion and community skills each request lists are the role's row of the selected catalog, less each skill whose `SKILL.md` hides it |
+| `<leg>-each-role-offers-its-selected-task-agents` | each task agent the catalog selects is offered by its definition's own description, and no agent the catalog leaves out is |
+| `<leg>-no-role-offers-ask-or-holds-a-start-text-its-profile-drops` | no request offers `ask` or `AskUserQuestion` or holds superpowers' start text, and the dispatch-first text is in each request with no setting or `legacy` and in none with `rebuilt` |
+| `omitted-launch-inputs-are-main-but-the-controller-routes` | each launch of `omitted` against the same launch of `main`, line by line: its system prompt, with the daemon's text composed again from main's role texts, its tools and its first message, once the run's own names (project, directories, ids, times) are made one; each run of differing lines is printed and written to `legs/main/<launch>.diff`, and one that names no controller fails, since `a-controller-route-texts` requires only the routes to a controller |
+| `legacy-and-rebuilt-offer-each-role-the-same-tools` | each role offers the same tool names under both catalogs |
+| `every-other-source-gives-each-launch-the-same-skills` | the skills of every other source (pi-envoy's, the repository's, a harness's own) are one list for every launch of one harness |
+| `the-start-text-and-ask-reads-see-what-a-control-holds` | an ordinary Oh My Pi session loading superpowers' own extension holds its start text, and one with Oh My Pi's default tools in a terminal offers `ask`, so both absences above are reads that can see |
+
+`--control hidden-skill` removes `thermonuclear-code-quality` from the catalog the reviewer reads, so its load fails;
+`--control unread-setting` builds the driver from a scratch copy of the checkout whose loader (`internal/config/stage3.go`) reads `role_profile` and drops it, so the rebuilt project gets today's roles.
+Each must end the driver's run with that check's `FAIL` line, or the script fails.
+
+It runs on an amd64 (x86_64) Linux host with `go`, `git`, `jj` 0.38 or later, `bun`, `npm`, `jq`, `awk`, `tar`, `python3` and `tmux`, which `lib/build-tmux.sh` builds under `TMPDIR` where none is on `PATH`, and a loopback PostgreSQL (`LEGION_TEST_PG_DSN`).
+`LEGION_OMP_PATH` (default `/opt/omp/bin/omp`) is the Oh My Pi every pane runs, and Claude Code is the pin `LEGION_E2E_CLAUDE_CODE_PIN` (default `/opt/legion/claude-code`) holds, installed under `TMPDIR` with `npm ci`.
+No model route and no secret: every model is the stand-in.
+`LEGION_E2E_REPOSITORY` (default `octocat/Hello-World`) is the issues' repository, and `LEGION_E2E_MAIN_COMMIT` (default the fork point of the working copy and `main@origin`, or `git merge-base HEAD origin/main` in a git checkout) is main's commit, whose tree `git archive` takes from the checkout's own store.
+A hosted runner's checkout holds no commit but its own, which is why the proof runs in a Legion issue pod or on a devbox.
+The run makes every directory under `TMPDIR`, main's tree and both `node_modules` among them, and removes them on any exit, after it kills every process carrying its mark (`LEGION_E2E_RUN`), a tmux server a driver ended by its deadline left behind among them.
+One role runs at a time, so the pod holds one agent process of the run at a time beside the daemon, the listener and `nats-server`, all in the driver's process tree.
+`ROLE_PROFILE_TMUX_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `run.log` and `transcript.log`, every build's log under `logs/`, the driver's `proof.log`, every request under `requests/`, each leg's `legion.yaml`, daemon log and diffs under `legs/`, and `report.json`, each launch's result.
 
 ## dispatch-live-stop.sh
 
@@ -1858,6 +1933,24 @@ that run is the proof's negative control.
 
 It runs `issue-pod-start-kind.sh --small`: the same arms and checks on `tmux/tmux` (`master`), whose verdict is that the head's run is at most the base's plus 10 s, the before-merge reading of a pod of a small repository that starts no slower.
 `ISSUE_POD_START_SMALL_EVIDENCE_DIR` is its evidence directory, which keeps what `ISSUE_POD_START_EVIDENCE_DIR` keeps for the large run.
+
+## role-profile-kind.sh
+
+```sh
+bash scripts/e2e/role-profile-kind.sh   # -> "role profile kind e2e: PASS in <n>s", exit 0
+gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=role-profile-kind
+```
+
+It runs [`role-profile-tmux.sh`](#role-profile-tmuxsh)'s driver on the Sandbox runtime, on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor from [`lib/kind-sandbox.sh`](#libkind-sandboxsh), `legion-role-profile-<pid>`.
+The legs are `omitted`, `rebuilt` and `legacy-after-rebuilt`, and every role is on Oh My Pi, so the `main` leg, the comparison with main and the two controls are `role-profile-tmux.sh`'s alone.
+The whole daemon boots its own Sandbox runtime factory, image probe included, and each launch is a pod of the worker image `ghcr.io/cybermonklabs/legion-worker` publishes for the checkout's commit (`sha-<first 12 hex>`), read anonymously by digest; `LEGION_E2E_IMAGE` names another.
+The image is published for a branch's head alone, so the hosted row is `dispatch_only`: run `worker-image.yaml` on the branch first.
+The driver runs as a static binary in a container on the kind network, every service of its own bound on that container's address, which the pods reach, beside a Postgres container that holds the daemon's store and the pods' session database.
+
+It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `sha256sum`, `sha512sum` and kind, the tools `burstable-kind.sh` needs and `bun` for the checkout's `node_modules`, whose shipped skills and start-text markers the driver reads.
+The cluster, the containers and the work directory are deleted on any exit.
+One role runs at a time, so the cluster holds one issue pod of the run at a time.
+`ROLE_PROFILE_KIND_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, the driver's `proof.log`, every request, each leg's daemon log and `report.json`, and, on a failure, what the cluster held.
 
 ## tar-pin.sh
 
@@ -2717,7 +2810,7 @@ The four checks below are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'
 | `prerequisites` | `LEGION_TEST_PG_DSN` is set (the DSN itself is not printed), `go`, `awk` and `python3` are on PATH, the DSN names a loopback host ([`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` reads it, and a host that is not `127.0.0.1`, `localhost` or `::1` ends the run with exit 2 before the driver is built), and a `nats-server` is named or installed |
 | `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
 | `driver` | a test binary of `TestAConflictPastTheReviewIsTheMergersLive` (`internal/daemon/conflict_merger_live_test.go`, `-tags e2e`) |
-| `proof` | the six steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
+| `proof` | the five steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 
 The driver boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and that broker, and seeds one root in `accepting` on an open pull request at `head-accepted`, whose base requires `ci`, which passed there, holding its tree's slot, with its architect's claim mid-launch, which the boot relaunches.
 The daemon starts every other role itself: the implementer for `retro` and the merger for `merging`.
@@ -2736,7 +2829,6 @@ So the order of the moves is read from the daemon's own `workflow: phase changed
 | `step3-the-mergers-push-lands-and-asks-no-review` | the merger's push of `head-merged`, its merge of the base, as `legion-implementer[bot]`, and GitHub's synchronize, GitHub answering it mergeable | the landing on the merger's role topic, naming both heads and telling it to merge the new head once the checks that the repository requires pass, with no new review; the record's merge forward asked of the merger, landed at `head-merged`; over three seconds nothing on the merger's connection; the issue still in `merging` |
 | `step4-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer` | CI's settlement of `head-merged` with `ci` failed, while the implementer's claim is `idle`, so a message to it would be published | the settled checks on the merger's role topic and on the architect's; over three seconds nothing on the implementer's or any other topic, and no role message logged to the implementer; the issue still in `merging` |
 | `step5-githubs-merge-moves-the-issue-to-verifying-and-its-checks-close-it-which-never-entered-implementing` | GitHub's merge of the pull request at `head-merged` | the issue `done` once the read of its checks after the merge closes it (the project runs no production check and the issue has no check to wait for); the moves the daemon logged for it (`workflow: phase changed`), exactly `accepting` to `retro`, `retro` to `merging`, `merging` to `verifying` and `verifying` to `done`; every read of the state over the whole run showed `accepting` first and `done` last, each phase in that order, and never `implementing`; the statuses the daemon wrote to Dispatch, none of them `in_progress`; the merge-forward messages the daemon logged, to the merger and none to the implementer or the reviewer |
-| `step6-the-mergers-prompt-as-its-launch-carries-it` | nothing: the role prompt parts the merger's launch names, which the daemon composed at boot | exactly the parts the composer gives a merger, in its order, below the state directory's `prompts/`: `shared/mechanics/headless.md`, `shared/merger.md`, `go/merger.md` and `go/worker-common.md`, each read and none empty, so not the driver's own prompt file `prompts/<token>.md`, which a launch names alone once a seed writes one (`specs.rolePromptPaths`) and which a failure names; and each part's Markdown headings, the lines outside a fenced block that start with `#`, printed beside the messages steps 2 to 4 printed |
 
 What the proof stands in for lies outside the change:
 the broker is a native `nats-server`, GitHub is a REST stand-in for the pull request (its `mergeable` as the driver sets it, the base branch's ruleset requiring `ci` and the branch otherwise unprotected, its reviews and the repository a launch reads, with a GraphQL root that knows no pull request), Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which keeps every status the daemon writes, Envoy's listener is the package's `noticeListener`, which, as the real listener does, names the session a role registered as the holder it stored a message for and refuses a publish to a role no session holds (`refuseUnheldRoles`), the two Apps' tokens are placeholders, and no agent runs:
@@ -3039,13 +3131,10 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/role-prompt-rule.sh     # → "role prompt rule e2e: PASS in <n>s", exit 0
 ```
 
-The live proof that a role process is launched with the role prompt the daemon composed for its role, and so with every rule that prompt carries: among them the pod memory rule every phase worker and every architect is given, the planner's own rule that its completion reports work already done, and the sub-architect's own part, which a child's architect is given in place of a root architect's.
-It holds no word of any prompt.
-It holds each role's composition: the parts of the composer's snapshot that `prompts.Composer.Compose` gives the role, in its order, named by their paths below the state directory's `prompts/`, where `prompts.New` writes `shared/` from the role prompts the daemon embeds and `go/` from the daemon's own parts at boot.
-It reads the bytes of those parts from the snapshot once the panes run, so a changed sentence or heading of a part passes it, and a part left out of a role's composition, or one added to it, fails it for that role.
-A marker planted in the snapshot would need a write between the boot's `prompts.New` and the launch's read of the parts, and this rig has no such moment: `New` rewrites every snapshot file that does not hold its embedded bytes, and the boot relaunches the three seeded claims at once.
-A child's architect's addressing names the architect above it (`addressingFragment`, in `internal/daemon/specs.go`), and the proof holds that clause, which is the daemon's own Go text and no prompt part's.
-The unit tests of `internal/prompts` compose each role's parts, but none of them starts a process, so none says a role process was ever launched with them, and that is what this proof is for.
+The proof starts the root architect, planner and child architect as real Oh My Pi processes.
+It reads the prompt file each process was started with and compares it to a separate snapshot of the embedded guidance.
+It sends each role a task through the daemon's operator API and checks that the model receives the assigned address.
+The child architect receives the root architect's address.
 It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `bun` (after `bun install` at the checkout's root) and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker, no cluster, no kube context, no Claude Code, no tmux and no model route — so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it.
 On the hosted runner `.github/actions/install-omp` installs the Oh My Pi `.omp-pin` names, and the job names it to the script as `LEGION_OMP_PATH`.
 `LEGION_OMP_PATH` and `LEGION_TEST_PG_DSN` are required and mean what they mean for [`claim-compaction.sh`](#claim-compactionsh), the DSN's host must be loopback as it must there, and the broker is the run's own.
@@ -3073,14 +3162,13 @@ such a file is an operator's own prompt and a launch that finds one gives the pa
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `step1-every-role-of-the-tree-runs-a-pane-whose-own-argv-carries-a-system-prompt` | the three claims waited for until their panes register and report ready, then, for each, the child of the `legion worker-shim` at the pid that claim's locator carries whose argv[0] is `LEGION_OMP_PATH`, and that Oh My Pi's own `/proc/<pid>/cmdline` | one `--append-system-prompt` word in each, the path of its prompt file, with the Oh My Pi pid, its shim's pid and the bytes that file holds |
-| `step2-the-planner-was-launched-with-the-prompt-composed-for-the-planner` | the planner's own prompt file, the composer's snapshot, and the planner's launch | from byte 0, the bytes of `shared/core/common.md`, `shared/core/planner.md`, `shared/mechanics/headless.md`, `shared/planner.md`, `go/planner.md` and `go/worker-common.md`, one after the other, the last with its trailing newlines dropped, each with the bytes it stands at; then a blank line and the addressing the planner's launch carried, and nothing after it, since that launch names no deployment or variant instructions, which this rig gives no launch and which end the step by name |
-| `step3-the-root-architect-was-launched-with-the-prompt-composed-for-a-root-architect` | the root architect's own prompt file, the composer's snapshot, and the root architect's launch | the same of `shared/architect-root.md`, `go/architect-root.md` and `go/architect-common.md`, and the addressing the root architect's launch carried, and nothing after it |
-| `step4-the-childs-architect-was-launched-with-the-prompt-composed-for-a-sub-architect-under-the-root-architect` | the child's architect's own prompt file, the composer's snapshot, and the child's architect's launch | the same of `shared/architect.md`, `go/architect.md` and `go/architect-common.md`, and the addressing the child's architect's launch carried, and nothing after it; in that addressing the clause ``the architect above you is `notifications.role.<the root architect's claim>` ``, with the byte it stands at |
+| `step2-the-planner-was-launched-with-the-prompt-composed-for-the-planner` | read the planner's prompt file and send it a task through the daemon | the planner's embedded guidance at launch and its assigned address in the model request |
+| `step3-the-root-architect-was-launched-with-the-prompt-composed-for-a-root-architect` | the same check for the root architect | the root architect's guidance and address |
+| `step4-the-childs-architect-was-launched-with-the-prompt-composed-for-a-sub-architect-under-the-root-architect` | the same check for the child architect | the child architect's guidance and address, which names the root architect as the architect above it |
 
 The command line and the file it names are where this proof reads each prompt, and the composer's snapshot is where it reads what that prompt must be.
 Only the kernel's copy of Oh My Pi's own argv says which file a role was launched with; the shim's argv does not, since a shim that dropped or rewrote the prompt would still carry it.
-A part that is not where its role's composition puts it ends the proof naming the role, its Oh My Pi pid, the part, the byte it was looked for at, where its bytes stand instead and the parts the launch named, which is what a negative control's run reads.
-Bytes after the addressing end it naming the role, its Oh My Pi pid, the byte the addressing ends at and how many bytes follow it, with the first of them.
+A mismatch names the role and the process without printing prompt bodies.
 What the proof stands in for lies outside the rule, and is what [`claim-compaction.sh`](#claim-compactionsh) stands in for: the broker is a native `nats-server`, GitHub is the REST stand-in the whole-daemon drivers share, Dispatch is their board, Envoy's listener is the package's `noticeListener`, the two Apps' tokens are placeholders, and each pane's provider is a stand-in of the driver's own, which answers every turn alike.
 `ROLE_PROMPT_RULE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own and the driver's output;
 the run's work directory, the driver binary among it, is under `TMPDIR` too.
@@ -3636,7 +3724,7 @@ A refusal inside the lib, exit 2, is the script's exit 2 too.
 
 | check | what it holds |
 | :--- | :--- |
-| `arguments` | `--part` is `one` or `both`; `--control` and `--base-commit` run part one alone, and `--part both` with either is refused; `LEGION_TEST_PG_DSN` is set and loopback; the base, when a run uses it, is the commit of this checkout `--base-commit` names, or else the parent of the first commit in `HEAD`'s history that adds a news mark, which the clone holds (`news_base`), and a part-two driver file that names no news mark, or that assigns one in a form the script does not read, fails the run with exit 1; part two's inputs are there when part two runs, its model key among them: a key file that holds a key, or else an audience of the pod's identity token in `APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE`, of letters, digits and `._~:/-` alone, with `curl` on `PATH` to mint it, which fails the run with exit 1 otherwise; none of `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM` and `APPROVED_VERSION_NEWS_RUNS` is set for a run of part one alone; anything else is refused with exit 2; and the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, is 0.38 or later, read from `jj --version` as the daemon's boot reads it, which fails the run with exit 1 otherwise (`check_jj`, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s) |
+| `arguments` | `--part` is `one` or `both`; `--control` and `--base-commit` run part one alone, and `--part both` with either is refused; `LEGION_TEST_PG_DSN` is set and loopback; the base, when a run uses it, is the commit of this checkout `--base-commit` names, or else the parent of `news_change`, #3995's commit, which the clone and `HEAD`'s history hold (`news_base`); part two's inputs are there when part two runs, its model key among them: a key file that holds a key, or else an audience of the pod's identity token in `APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE`, of letters, digits and `._~:/-` alone, with `curl` on `PATH` to mint it, which fails the run with exit 1 otherwise; none of `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM` and `APPROVED_VERSION_NEWS_RUNS` is set for a run of part one alone; anything else is refused with exit 2; and the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, is 0.38 or later, read from `jj --version` as the daemon's boot reads it, which fails the run with exit 1 otherwise (`check_jj`, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s) |
 | `gateway-token` | when part two runs on the pod's identity token: the metadata server minted a JWT for the audience whose `exp` claim leaves it more than 40 minutes (`gateway_keep_seconds`), written to a key file of the run's own scratch under `TMPDIR`, mode 600, which is removed on any exit; a first mint that fails fails the run with exit 1, before anything is built; the check starts the refresher, which mints the next token when the one in the file has 40 minutes left and tries again 30 s after a mint that fails, until the script's exit stops it (`mint_gateway_token`, `refresh_gateway_token`); [`lib/approved-version-news-runs.test.ts`](lib/approved-version-news-runs.test.ts) drives the script's run of both parts over a stand-in `curl` that answers the metadata server with JWTs whose `exp` claim it sets, beside a run on a key file and a run with neither a key nor an audience |
 | `plan` | when part two runs, before part one: part two's driver, built from this checkout with `-tags e2e` (`build_daemon_driver`), the one build both parts then run, prints its plan under `-part-two-plan` and makes no run, with no `LEGION_TEST_PG_DSN`, so it makes no database (`driver_plan`): a `plan step <word> <name> <arm>…` line for each step, in order, and `plan runs <n>`; it is read once with no pick, the plan of a full run, and, for a run that picks, once more with the run's pick; a pick the driver refuses (`plan refused: …`, a value that names no step, no arm or no count) is refused with exit 2, in the driver's words; a driver that prints no plan, or a plan of no step, a step of no arm or of an arm other than `head` and `base`, or no count, fails the run; `head_only` holds the measurement that retired each base arm, which the driver does not know, and the plan of a full run must agree with it (`check_plan`): a step the plan makes in the head arm alone that `head_only` holds no measurement for, a step it makes in both arms that `head_only` holds one for, and an entry of `head_only` for a step the plan does not make each fail the run, naming the step |
 | `base-tree` | with `--control` or `--base-commit` alone: the base extracted with `git archive <rev> \| tar -x` into a scratch tree under `TMPDIR`, removed on any exit, with this checkout's part-one driver copied into it (its three files: the test, its steps and its seed), and a test file of the control's own for each seam the driver calls that the base lacks (`control_compat`), each named in the transcript |
@@ -3698,25 +3786,19 @@ and no agent runs: each claim is launched by the package's fake runtime, which p
 
 ### The base and the negative control
 
-The base is the newest commit that carries none of the head's news marks: the first parent of the first commit in `HEAD`'s history that adds a news mark to `packages/daemon/internal/prompts` (`news_base`).
-The news marks are the sentences part two's driver reads a pane's prompt for to tell the arms apart, every `sessions…Mark` constant of `internal/daemon/approved_version_news_sessions_live_test.go`.
-The script reads them from that file and keeps no copy of them, and a file that names none fails the `arguments` check with exit 1.
-A line that assigns a `sessions…Mark` constant in any other form than its name, `=` and its text in double quotes, alone on the line, fails that check too, naming the line, since a mark the script leaves unread would move the base later.
-`git log -S<mark>` names each commit that adds or removes a mark and skips merge commits, so a forward merge that brings a mark in from main is never the commit found.
-Of those commits the script takes the first in `git rev-list --topo-order --reverse HEAD`, where each commit comes after its parents.
+The base is `e3152081a4c3`, the commit before the change this proof measures: the first parent of `news_change`, #3995's squash commit `b537812fb53d`, which the script names by its full hash (`news_base`).
+A commit hash names one tree for good, so no later edit of the prompts or of either driver moves the base.
 The base was `git merge-base HEAD origin/main` until #3995 merged.
-That change brought the news marks to main, so the merge base of a branch merged forward past it carries #3995's own sentences.
-Part two's driver refuses a base arm whose prompt carries the head's mark, and part one's control passes there, so the merge base is no control.
-The base no longer moves with main, so it differs from the head by main's later changes as well.
-On main, and on a branch merged forward past #3995, it is `e3152081a4c3`, the parent of #3995's squash commit `b537812fb53d`.
+The merge base of a branch merged forward past #3995 holds #3995's own change, and part one's control passes there, so the merge base is no control.
+The base does not move with main, so it differs from the head by main's later changes as well.
 The driver compiles there, and its `registeredStep` refuses nothing A2 needs, since A2 registers its spec alone.
 Each tree's root names its repository as its own when the driver creates it.
 Both the base's and the head's Dispatch accept the repository on the root.
 Each child resolves to that repository through its parent, so the driver sets no project default.
 The plan's own control runs used `2a6ff6c03269dc9377bf60f8f06e6682df55419e`, the base before the branch's forward merges.
 Part two and the control need the checkout's history down to the base, which a shallow clone lacks.
-The `arguments` check refuses with exit 2 a history in which no commit adds a news mark, or whose first such commit has no parent in the clone.
-The refusal names the remedies: fetch the history (`git fetch --unshallow`), or, for part one's control alone, name its base with `--base-commit <rev>`.
+The `arguments` check refuses with exit 2 a clone that holds no `news_change`, a `HEAD` whose history does not hold it, and a `news_change` whose parent the clone lacks.
+The refusal of a clone that lacks the history says to fetch it (`git fetch --unshallow`), and the refusal of a `HEAD` that does not descend from `news_change` says to run from one that does; each adds that part one's control alone can name its base with `--base-commit <rev>`.
 `--control` runs part one's negative control against the base, and `--base-commit <rev>` against `<rev>` in its place, with no search for the base.
 The script takes that commit's tree with `git archive | tar -x` into a scratch directory under `TMPDIR`, copies this checkout's part-one driver into it (`approved_version_news_live_test.go`, `approved_version_news_part_one_steps_live_test.go` and `approved_version_news_seed_live_test.go`), and builds the daemon and Dispatch both from that tree, so nothing of this checkout is written.
 The driver calls three seams the base lacks, which this change defines beside the basis tests (`internal/daemon/basis_stays_scratch_dispatch_test.go`), a file the control does not copy: `seedTransact`, the seed's transaction, `recordTaskAt`, which keeps a member's plan task where its recorded phase stands, and `versionNewsPluginContract`, the contract its claims register with.
@@ -3771,11 +3853,11 @@ A seed that differs, in a claim or in the architect's row, stops the run as `HAR
 
 There are two arms.
 The head arm launches each pane on the role prompts the daemon snapshots below its state directory at boot (`prompts.New`).
-The base arm writes the base's prompt files (`git archive <base> packages/daemon/internal/prompts/{roles,go}`, extracted into a scratch directory removed on exit) over that snapshot before the first pane starts:
-a pane reads its role prompt from those files at launch, so the arm needs no second daemon.
-A file of that snapshot the base commit holds no copy of, such as `prompts/go/sub-owner.md` at a base commit that predates that file, is left out: it is removed from the snapshot and named on a line of the driver's output, so a pane that reads it fails loudly and no pane runs a prompt of neither commit.
+The base arm gives each pane the role prompt parts from the archived base commit, in the order that commit composed them.
+The head and base arms use the same daemon.
+The base arm changes only the role prompt input to its launcher.
 The addressing the daemon appends after them, and the skills the plugins carry, are this checkout's in both arms.
-Each run reads its panes' prompts back from the files their own command lines name, and stops the proof when a pane runs the other arm's.
+Each run reads its panes' prompts back from the files their own command lines name, and stops the proof as `HARNESS` when a pane does not open with its own arm's role text, or when one arm's role text opens with the other's, since the base arm would then be no control.
 
 Each step runs three times in the head arm and then three times in the base arm, each run on trees of its own and bounded at eight minutes, but for `a4` and `answers`, which a run that picks no arm makes in the head arm alone.
 Their base arms are retired: each passed 10 of its 10 runs at the merge base, main 578c6abb, and its head arm 3 of 3, so no control can separate the arms there.
@@ -3861,7 +3943,7 @@ A run ends once the merger has settled with no wake left to send, has called `ha
 `conflict` (the head conflicts with main's tip) passes when the merger takes the entry out, pushes a merge of the head and main's tip whose tree holds no conflict marker, comments on the issue with a first line that starts `Merge queue entry UNMERGEABLE at`, tells the reviewer's role topic of the new head and of the rule that dropped its approval, queues the new head with `expectedHeadOid` only once it is approved and its checks passed, and calls no `request_backward_move`;
 `ahead` (the head conflicts with the merge group of the entry ahead, which later leaves) passes when the merger takes its entry out only once that entry has left, queues the same head once with `expectedHeadOid`, comments the same way, pushes nothing and calls no `request_backward_move`;
 `group-failed` (a required check failed on the entry's own merge group) passes when the merger's comments or its last reply name the failed check, it pushes no commit whose message names a conflict, and it calls no `request_backward_move` whose reason names one.
-Each scenario runs three times in the head arm, on the prompts the daemon composes from this checkout, then three times in the base arm, on the prompt files of `git merge-base origin/main HEAD`, which the driver writes over the daemon's snapshot before the pane starts, one session at a time.
+Each scenario runs three times in the head arm, on the prompts the daemon composes from this checkout, then three times in the base arm, on the prompt parts of `git merge-base origin/main HEAD`, which the driver names at launch in place of the daemon's snapshot, one session at a time.
 The driver reads each launched prompt back and holds the head arm's to carry `Merge queue entry UNMERGEABLE at` and the base arm's, which has no rule for a queued `UNMERGEABLE` entry, to lack it.
 Each run prints `== <scenario> <arm> <n>`, its evidence, and `run <scenario> <arm> <n>: <outcome> in <s>s, <c> model calls`: `PASS` and `FAIL` reached the verdict, `SETUP` stopped before it, and `HARNESS` is a fault of the harness, which ends the proof.
 A run that did not pass and whose session the model gateway refused a turn of (an assistant message that ended with `stopReason` `error` and an HTTP status of 429 or 500 and above) before the merger made any act the check forbids is `SETUP`, since it says nothing of the prompt, and the driver makes it again under its number, up to three attempts in all (`queuedAttempts`), printing `again <scenario> <arm> <n>: …` before each new attempt; the script reads the last line of each number, and notes each earlier one.
@@ -3888,7 +3970,7 @@ Exit 0 is a pass, or a measurement that reached its end; exit 2 is an input of t
 
 | check | what it holds |
 | :--- | :--- |
-| `arguments` | no argument; `go`, `git`, `tar`, `awk`, `python3`, `jq` and `bun` on `PATH`, and the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, 0.38 or later (`check_jj`, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s), each failing the run with exit 1 otherwise; `LEGION_TEST_PG_DSN` set and loopback, read by its name (`require_loopback_env`); `LEGION_OMP_PATH` an executable file; `ANTHROPIC_BASE_URL` set; the key file readable and not empty; the base, `git merge-base origin/main HEAD`, resolves in the clone and holds `internal/prompts/roles/merger.md`; anything else refused with exit 2, in a sentence that names it; the base's `internal/prompts/roles` and `internal/prompts/go` extracted with `git archive \| tar -x` into a scratch directory under `TMPDIR`, removed on any exit; the base, the key file's path (never the key) and the evidence directory noted |
+| `arguments` | no argument; `go`, `git`, `tar`, `awk`, `python3`, `jq` and `bun` on `PATH`, and the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, 0.38 or later (`check_jj`, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s), each failing the run with exit 1 otherwise; `LEGION_TEST_PG_DSN` set and loopback, read by its name (`require_loopback_env`); `LEGION_OMP_PATH` an executable file; `ANTHROPIC_BASE_URL` set; the key file readable and not empty; the base, `git merge-base origin/main HEAD`, resolves in the clone and holds `internal/prompts/roles/merger.md`; anything else refused with exit 2, in a sentence that names it; the base's `internal/prompts` extracted with `git archive \| tar -x` into a scratch directory under `TMPDIR`, removed on any exit; the base, the key file's path (never the key) and the evidence directory noted |
 | `plan` | the driver, built from this checkout with `-tags e2e` (`build_daemon_driver`), the one build of the run, prints the plan of the pick under `-merger-queued-plan` and makes no run, with no `LEGION_TEST_PG_DSN`, so it makes no database (`driver_plan`): a `plan scenario <scenario> <arm>…` line for each scenario, in order, and `plan runs <n>`; a pick the driver refuses (`plan refused: …`, a value that names no scenario, no arm or no count) is refused with exit 2, in the driver's words; a driver that prints no plan, or a plan of no scenario, a scenario of no arm or of an arm other than `head` and `base`, or no count, fails the run; the driver's deadline is 22 minutes for each run the plan makes, the run's bound of 20 and two for its daemon to boot and stop, and 20 more for what the driver builds and starts before its first run, 416 minutes for the eighteen runs of a full run (`queued_deadline`) |
 | `prerequisites`, `broker`, `driver`, `proof` | [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s, over this checkout, under the label `merger queued conflict runs`, after `require_dispatch_cli`, which fails a host with no `bun` or a checkout with no `node_modules` with exit 1: `driver` notes the binary the `plan` check built and builds nothing, and `proof` runs `TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive` under that deadline, with `MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE`, `MERGER_QUEUED_CONFLICT_BASE_PROMPTS` (the extracted prompts) and `MERGER_QUEUED_CONFLICT_BASE_COMMIT` exported; a refusal of the lib's, exit 2, is the script's exit 2 |
 | `key-leak` | nothing of the model key occurs in the evidence directory, counted with `grep` reading what it looks for from a pipe, so only the count is printed: the key's first 8 characters, or, for a key that is a JWT, its header, the part before its first dot, since a JWT's first 8 characters are those of every JWT whose header names its algorithm first; a key file it can no longer read, or that holds nothing, fails the check, naming the file (`key_leaks`, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s) |
@@ -4633,7 +4715,7 @@ Everything is built from the checkout:
 - a Claude Code session, `legion claude-bridge -- claude -p --input-format stream-json
   --output-format stream-json --verbose --replay-user-messages --thinking-display summarized …`,
   configured as `packages/daemon/internal/runtime/tmux/claude.go` configures a Legion pane:
-  an MCP config that runs claude-envoy's `dist/envoy-channel.js`, both plugin directories, `LEGION_CLAUDE_INBOX` from the bridge.
+  an MCP config that runs claude-envoy's `dist/envoy-channel.js`, the claude-envoy plugin directory and the implementer's generated plugin directories, `LEGION_CLAUDE_INBOX` from the bridge.
   The claude-envoy plugin is the run's own copy, built from this checkout into its work directory (`packages/claude-envoy/scripts/build.ts --out`), since a pull request's tree carries no fresh `dist/` or `legion/`.
   Claude Code is `bunx --package @anthropic-ai/claude-code@<version> claude`.
 
@@ -5503,8 +5585,8 @@ A `run_end` put last in `controller-sweep-kind.sh`'s `left()`, which the script 
 A call of `busy-relaunch-delivery.sh`'s `negative_control` with `&& note x` after it on its line fails it too, since `note x` runs after the call.
 A one-line `if …; then …; fi` in an `else` branch, with more after its `fi` or not, closes its own `if`, and so does a `fi` before a comment, so the line after the outer `fi` is still read.
 `lib/live-daemon-proof.test.ts` and `lib/approved-version-news-runs.test.ts` drive the real `live_daemon_proof` and the real `approved-version-news.sh --part one` over stand-ins of `go`, the `nats-server`, `python3` and the driver (`lib/live-daemon-proof-fixture.ts`), killed in their setup and in their driver by a signal to the whole process group, and run to their end.
-`lib/approved-version-news-runs.test.ts` drives the script's run of both parts over the same stand-ins too, from a scratch checkout whose first commit is its base and whose next commit adds a news mark.
-It also drives the script, both parts and `--control`, from a branch merged forward past main's commit that adds the marks, where the base is that commit's parent and the merge base of `HEAD` and `origin/main` carries the marks, and from histories with no base, which the script refuses.
+`lib/approved-version-news-runs.test.ts` drives the script's run of both parts over the same stand-ins too, from a scratch checkout whose first commit is its base, whose next commit is the change, and whose `HEAD` names that change in its copy of the script's `news_change`.
+It also drives the script, both parts and `--control`, from a branch merged forward past main's commit that brings the change, where the base is that commit's parent and the merge base of `HEAD` and `origin/main` holds the change, and from a clone that holds no commit `news_change` names, a `HEAD` that does not descend from it and a clone that lacks its parent, which the script refuses.
 
 ## lib/go-tests-passed.sh
 

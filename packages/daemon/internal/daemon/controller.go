@@ -16,15 +16,26 @@ import (
 )
 
 // ControllerStartMessage is the controller's first prompt at every start, so every start and
-// restart runs the skill's start procedure with nothing typed, where the plugin alone would leave
-// the session idle until a wake. `legion controller start` carries it to the operator's Oh My Pi
-// as LEGION_CONTROLLER_START_MESSAGE, and pi-legion's ControllerStartCommand claims the controller
-// and sends it as the session's first turn, ahead of any Envoy card or Legion notice (LEGION-392:
-// that command, which runs after Oh My Pi's startup, sends it once the controller is registered,
-// right before the controller role's Envoy claim and the live Envoy subscription a wake could
-// arrive on). The daemon delivers it to its own controller (`controller: daemon`) as an RPC prompt
-// each time that controller reports ready, after its claims.
+// restart runs the start step of the controller's role text with nothing typed, where the plugin
+// alone would leave the session idle until a wake. `legion controller start` carries it to the
+// operator's Oh My Pi as LEGION_CONTROLLER_START_MESSAGE, and pi-legion's ControllerStartCommand
+// claims the controller and sends it as the session's first turn, ahead of any Envoy card or
+// Legion notice (LEGION-392: that command, which runs after Oh My Pi's startup, sends it once the
+// controller is registered, right before the controller role's Envoy claim and the live Envoy
+// subscription a wake could arrive on). The daemon delivers it to its own controller
+// (`controller: daemon`) as an RPC prompt each time that controller reports ready, after its
+// claims.
 const ControllerStartMessage = "Legion controller start: follow skill://legion-controller's start procedure now (\"What happened before you started\"), then end the turn."
+
+const rebuiltControllerStartMessage = "Legion controller start: read your request list and the live state, as step 1 of your role's Workflow says. Then end the turn."
+
+// ControllerStartForProfile starts the procedure of the selected controller prompt catalog.
+func ControllerStartForProfile(profile config.RoleProfile) string {
+	if profile == config.RoleProfileRebuilt {
+		return rebuiltControllerStartMessage
+	}
+	return ControllerStartMessage
+}
 
 // ControllerStartCommand is the positional word `legion controller start` passes to the operator's
 // Oh My Pi, which runs command-line words as prompts once its startup is over and its TUI listens.
@@ -61,7 +72,8 @@ const (
 type controllerKeeper struct {
 	supervisor *supervisor
 	// project is the project token the claim is filed under.
-	project string
+	project     string
+	roleProfile config.RoleProfile
 	// ctx bounds each decision the keeper hands a machine: supervision's lifetime, as a machine's
 	// own work is bounded. It carries no hold mark: the keeper is reached from its own loop (keep)
 	// and from the ready route (ready), so each call that reaches the pool takes a fresh one.
@@ -271,7 +283,7 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 	}
 	// The ready route calls this on its own goroutine, beside the keeper's loop, so the decision
 	// takes a fresh hold mark at the call.
-	err := m.Handle(store.ForConcurrentWorker(k.ctx), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
+	err := m.Handle(store.ForConcurrentWorker(k.ctx), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartForProfile(k.roleProfile), ResumesNothing: true})
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:

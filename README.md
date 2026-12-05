@@ -167,20 +167,17 @@ go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/mai
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
-In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
-every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role
-added or changed, run by name, such as
+In a Legion issue pod, the issue's roles share one memory limit.
+Run the tests and files you added or changed by name, such as
 `go -C packages/daemon test ./internal/api -run '^TestName$'`,
-`(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
-also lets a role compile what it touched there, as one package's `bun run typecheck` and
-`go -C packages/daemon vet -tags e2e ./...` do. It sends a whole module's test run, such as
+`(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`.
+You can compile the packages you changed, for example with one package's `bun run typecheck`, and
+run `go -C packages/daemon vet -tags e2e ./...`. Run whole Go module suites, such as
 `go -C packages/daemon test ./...` and `go -C packages/envoy test ./...`, and a whole
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
-set, to CI. It names no other whole-package
-`(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
-suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
-place of those heavy runs to the project's deployment instructions. These whole runs leave the
-pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
+set, through CI. Use the deployment's heavy-work route for whole-package Bun test runs and
+whole-tree checks such as `.github/scripts/check-biome-tree.sh` when CI does not run them at your commit.
+CI runs whole suites on the pull request or, for a slow suite the pull request holds
 back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
 jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
 touches what they cover runs them by name, as the comment above the step "Test dispatch harness"

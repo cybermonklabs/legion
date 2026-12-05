@@ -20,16 +20,10 @@ GATE = gate("plugin_pack", PLUGIN_PACK_JOB, exact=[
     ("packages/envoy-client/scripts/build-dispatch-cli.sh",
      "`scripts/pi-plugin-prepack.sh#$root/packages/envoy-client/scripts/build-dispatch-cli.sh`, run by the pack "
      "in `packages/daemon/internal/daemon/promptreferences_omp_test.go#packedPlugin`"),
-    # The prompts this checkout ships, laid out for the agent-model probe as the release lays
-    # them out: these were a RULES row of agentmodels_omp_test.go while the daemon-go race
-    # step ran that test, which put skills/ on that job's filter and ran 1,083 s of Go tests
-    # that could not see a skill (dispatch://INFRA-1413).
-    ("packages/pi-legion/agents/**", f"{at(PLUGIN_PACK_JOB, PLUGIN_PACK_STEP)}: "
-                                     "`packages/daemon/internal/daemon/agentmodels_omp_test.go#shippedPromptPlugin` copies it with copyDir"),
-    ("scripts/pi-plugin-prepack.sh", f"{at(PLUGIN_PACK_JOB, PLUGIN_PACK_STEP)}: "
-                                     "`packages/daemon/internal/daemon/agentmodels_omp_test.go#stageSkills` runs it with --stage-skills"),
-    ("skills/**", f"{at(PLUGIN_PACK_JOB, PLUGIN_PACK_STEP)}: `packages/daemon/internal/daemon/agentmodels_omp_test.go#stageSkills`, "
-                  "whose prepack stages skills/<name>"),
+    ("scripts/e2e/lib/pack-plugin.sh",
+     "`packages/daemon/internal/daemon/promptreferences_omp_test.go#packRelease` runs it to pack the two plugins in scratch space"),
+    ("scripts/daemon-contract.sh",
+     "`scripts/e2e/lib/pack-plugin.sh#$root/scripts/daemon-contract.sh` writes the daemon API contract into the packed pi-legion manifest"),
 ) + install_omp(PLUGIN_PACK_JOB)
   + setup_go(PLUGIN_PACK_JOB, f"{DAEMON}/go.mod") + bun_job(PLUGIN_PACK_JOB)
   + install_gotestsum(PLUGIN_PACK_JOB) + go_test_events(PLUGIN_PACK_JOB))

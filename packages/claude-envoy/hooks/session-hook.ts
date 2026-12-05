@@ -111,11 +111,13 @@ import {
   sessionDispatchSettings,
   sessionDispatchUrl,
 } from "@legion/envoy-client/session-settings"
+import { daemonLaunchedRole } from "@legion/pi-shared/daemon-launched"
 import {
   exportJjSessionAttribution,
   paneAttributionOptions,
   userConfigChain,
 } from "@legion/pi-shared/jj-attribution"
+import { rebuiltRoles } from "@legion/pi-shared/role-profile"
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue } from "../src/claude-session"
@@ -400,6 +402,7 @@ async function openAsks(raw: unknown): Promise<void> {
 }
 
 async function dispatchFirst(raw: unknown): Promise<void> {
+  if (rebuiltRoles() && daemonLaunchedRole(process.env)) return
   const input = DispatchFirstInput.parse(raw)
   const directory = claudeProjectDirectory(
     { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },

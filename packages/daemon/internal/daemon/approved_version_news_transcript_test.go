@@ -616,8 +616,7 @@ func sessionsNamesChange(text string, change ...string) bool {
 // sessionsContractRefusal is the refusal the plugin's daemon client throws when the daemon answers
 // a route with a body the daemon API contract does not describe (LegionDaemonContractError,
 // packages/pi-shared/src/daemon-client.ts), to the end of its line: the route, the status and the
-// field that is wrong. A prompt quotes the clause without a route and a status
-// (prompts/go/worker-common.md), so a session that read its prompt back holds no such line.
+// field that is wrong.
 var sessionsContractRefusal = regexp.MustCompile(`[A-Z]+ /\S* answered \d+ with a body the daemon API contract does not describe: [^\n]*`)
 
 // refusedByContract is the first refusal of a daemon answer (sessionsContractRefusal) that a tool

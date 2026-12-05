@@ -4,15 +4,15 @@ import {
   type SessionAnswersRead,
   sessionAnswersChanged,
 } from "@legion/envoy-client/session-answers";
-import { leadingText, userTextMessage } from "./context-message";
-import { customEntries } from "./custom-entries";
-
-/** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
- *  message `AgentSession.runEphemeralTurn` puts after the conversation, before the side prompt. */
-const SIDE_TURN_NOTICE = "Ephemeral side-channel turn; reuses current conversation context.";
-
-/** How Oh My Pi's handoff prompt (`handoff-document.md`) begins. */
-const HANDOFF_PROMPT = "<critical>\nWrite a handoff document for another instance of yourself.";
+import {
+  branchPosition,
+  isHandoffPrompt,
+  isSideTurn,
+  leadingText,
+  messageKey,
+  userTextMessage,
+} from "@legion/pi-shared/context-request";
+import { customEntries } from "@legion/pi-shared/custom-entry";
 
 /** The requests a copy of this extension already decided the list for: the messages array the
  *  host hands each `context` handler of one request in turn, which a handler that returns nothing
@@ -23,16 +23,6 @@ const DECIDED_KEY: unique symbol = Symbol.for("legion.pi-envoy.session-answers-r
 const processGlobal = globalThis as typeof globalThis & { [DECIDED_KEY]?: WeakSet<object> };
 const decided = processGlobal[DECIDED_KEY] ?? new WeakSet<object>();
 processGlobal[DECIDED_KEY] = decided;
-
-/** The text of `message` when the host wrote it (`attribution: "agent"`) with `role`. */
-function hostText(message: unknown, role: string): string | undefined {
-  return typeof message === "object" &&
-    message !== null &&
-    "attribution" in message &&
-    message.attribution === "agent"
-    ? leadingText(message, role)
-    : undefined;
-}
 
 /**
  * Whether the request's last message is the list of people's answers as an older copy of this
@@ -45,151 +35,6 @@ function hostText(message: unknown, role: string): string | undefined {
 function endsWithSessionAnswers(messages: readonly unknown[]): boolean {
   const text = leadingText(messages.at(-1), "user");
   return text !== undefined && isSessionAnswersText(text);
-}
-
-/** A context message as matching reads it: its role and timestamp, and a tool result's call id,
- *  since the tool results of one round can share a timestamp. */
-function messageKey(message: unknown): string {
-  if (typeof message !== "object" || message === null) return "";
-  const role = "role" in message ? String(message.role) : "";
-  const timestamp = "timestamp" in message ? String(message.timestamp) : "";
-  const call = "toolCallId" in message ? `#${String(message.toolCallId)}` : "";
-  return `${role}@${timestamp}${call}`;
-}
-
-/**
- * Whether the request is a side turn: Oh My Pi's `runEphemeralTurn` (a Dispatch BTW, the stop-time
- * self-check, `/btw`, the idle recap) converts `[...conversation, notice, ...history, prompt]`,
- * where the notice is a host `developer` message, the history `/btw`'s earlier questions and
- * answers, and the prompt a host user message.
- */
-function isSideTurn(messages: readonly unknown[]): boolean {
-  if (hostText(messages.at(-1), "user") === undefined) return false;
-  for (let index = messages.length - 2; index >= 0; index -= 1) {
-    const message = messages[index];
-    const role =
-      typeof message === "object" && message !== null && "role" in message
-        ? message.role
-        : undefined;
-    if (role !== "user" && role !== "assistant") {
-      return hostText(message, "developer")?.includes(SIDE_TURN_NOTICE) === true;
-    }
-  }
-  return false;
-}
-
-/**
- * The context message a branch entry becomes, as far as matching reads it, or undefined for an
- * entry that becomes none. Oh My Pi builds a compaction's messages from the branch with
- * `getMessageFromEntry` (`packages/agent/src/compaction/messages.ts:311-329` at the pinned tag;
- * 18.12.2's bundle named it `MI`, and the two constructors `yu` and `hm`):
- *   if (entry.type === "message") return entry.message;
- *   if (entry.type === "custom_message") return createCustomMessage(entry.customType, entry.content,
- *     entry.display, entry.details, entry.timestamp, entry.attribution);
- *   if (entry.type === "branch_summary") return createBranchSummaryMessage(entry.summary,
- *     entry.fromId, entry.timestamp);
- * where `createCustomMessage` returns `{role: "custom", ..., timestamp: new Date(timestamp).getTime()}`
- * and `createBranchSummaryMessage` `{role: "branchSummary", ..., timestamp: new Date(timestamp).getTime()}`.
- * A `compaction` entry becomes no message there: the earlier summary heads the conversion, so no cut
- * ends on it.
- */
-function entryMessage(entry: unknown):
-  | {
-      readonly role?: unknown;
-      readonly timestamp?: unknown;
-      readonly stopReason?: unknown;
-      readonly content?: unknown;
-      readonly toolCallId?: unknown;
-    }
-  | undefined {
-  if (typeof entry !== "object" || entry === null || !("type" in entry)) return undefined;
-  if (entry.type === "message") {
-    return "message" in entry && typeof entry.message === "object" && entry.message !== null
-      ? entry.message
-      : undefined;
-  }
-  const role =
-    entry.type === "custom_message"
-      ? "custom"
-      : entry.type === "branch_summary"
-        ? "branchSummary"
-        : undefined;
-  if (role === undefined) return undefined;
-  const timestamp =
-    "timestamp" in entry && typeof entry.timestamp === "string"
-      ? new Date(entry.timestamp).getTime()
-      : undefined;
-  return { role, timestamp };
-}
-
-/** Where a request ends on the session's branch: at a message with a later one after it, at the
- *  branch's last message (`tip`, the id of the branch's last entry that becomes a message), or at
- *  a message the branch does not hold. */
-type BranchPosition =
-  | { readonly at: "before" }
-  | { readonly at: "last"; readonly tip: string }
-  | { readonly at: "absent" };
-
-/** The tool call ids of `message` when it is an assistant reply that failed or was aborted. */
-function failedCalls(message: {
-  readonly role?: unknown;
-  readonly stopReason?: unknown;
-  readonly content?: unknown;
-}): string[] {
-  if (
-    message.role !== "assistant" ||
-    (message.stopReason !== "error" && message.stopReason !== "aborted")
-  ) {
-    return [];
-  }
-  return (Array.isArray(message.content) ? message.content : []).flatMap((block: unknown) =>
-    typeof block === "object" &&
-    block !== null &&
-    "type" in block &&
-    block.type === "toolCall" &&
-    "id" in block
-      ? [String(block.id)]
-      : []
-  );
-}
-
-/**
- * Where the request's last message sits on the session's branch, matched by role and timestamp.
- * Oh My Pi's Anthropic remote compaction (`buildLiveProviderContext`) converts the conversation up
- * to its cut alone, counts the result, and keeps that many messages of the whole conversation's
- * conversion: a list on the first would make it keep one message past the cut. A main-loop request
- * ends at a message not yet written, or at the branch's last. A failed or aborted reply, and the
- * results the host wrote for its tool calls, which a retry drops from the context but not from the
- * branch (`turn-recovery`), do not count as later.
- */
-function branchPosition(messages: readonly unknown[], entries: readonly unknown[]): BranchPosition {
-  const last = messages.at(-1);
-  if (typeof last !== "object" || last === null || !("timestamp" in last) || !("role" in last)) {
-    return { at: "absent" };
-  }
-  const dropped = new Set(
-    entries.flatMap((entry) => {
-      const message = entryMessage(entry);
-      return message === undefined ? [] : failedCalls(message);
-    })
-  );
-  let later = false;
-  let tip: string | undefined;
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    const message = entryMessage(entry);
-    if (message === undefined) continue;
-    tip ??= typeof entry === "object" && entry !== null && "id" in entry ? String(entry.id) : "";
-    if (message.role === last.role && message.timestamp === last.timestamp) {
-      return later ? { at: "before" } : { at: "last", tip };
-    }
-    const failed =
-      (message.role === "assistant" &&
-        (message.stopReason === "error" || message.stopReason === "aborted")) ||
-      (message.role === "toolResult" && dropped.has(String(message.toolCallId)));
-    if (!failed) later = true;
-  }
-  return { at: "absent" };
 }
 
 /** A session's last decided conversion: a remote compaction's cut (`"cut"`), or a request with its
@@ -712,10 +557,7 @@ export async function withSessionAnswers(
   if (decided.has(messages)) return undefined;
   decided.add(messages);
   if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request);
-  if (
-    isSideTurn(messages) ||
-    hostText(messages.at(-1), "user")?.startsWith(HANDOFF_PROMPT) === true
-  ) {
+  if (isSideTurn(messages) || isHandoffPrompt(messages)) {
     return undefined;
   }
   const entries = request.branch() ?? [];

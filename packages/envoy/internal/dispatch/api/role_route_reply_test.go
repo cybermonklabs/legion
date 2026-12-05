@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,7 +35,10 @@ type roleRouteListener struct {
 	// silent answers every role lookup and every successor read 503, as a listener whose bus does
 	// not answer does.
 	silent bool
-	server *httptest.Server
+	// pending answers every successor read 200 with no successor and read_pending, as a listener
+	// whose known-session store cannot answer yet does.
+	pending bool
+	server  *httptest.Server
 }
 
 func newRoleRouteListener(t *testing.T) *roleRouteListener {
@@ -75,6 +79,20 @@ func (l *roleRouteListener) silence() {
 	l.silent = true
 }
 
+// hold makes the listener answer every successor read as still pending.
+func (l *roleRouteListener) hold() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pending = true
+}
+
+// release makes the listener answer successor reads from its records again.
+func (l *roleRouteListener) release() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pending = false
+}
+
 func (l *roleRouteListener) serve(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -91,6 +109,8 @@ func (l *roleRouteListener) serve(w http.ResponseWriter, r *http.Request) {
 	case (readsSuccessors || r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/")) && l.silent:
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":"envoy: the message bus did not answer: timeout"}`))
+	case readsSuccessors && l.pending:
+		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": successorsOf, "successors": []string{}, "read_pending": true})
 	case readsSuccessors:
 		successors := append([]string{}, l.successors[successorsOf]...)
 		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": successorsOf, "principal": l.principals[successorsOf], "successors": successors})
@@ -530,6 +550,34 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 			t.Fatalf("the attempt's own session's reply with the read unanswered: status=%d body=%s, want 201", answered.Code, answered.Body.String())
 		}
 	})
+
+	t.Run("(d) a successor read the listener answers as pending is asked again", func(t *testing.T) {
+		rig := newRoleRouteReplies(t)
+		message := rig.direct(t, replaced, "Is the index rebuilt?")
+		rig.listener.replace(replaced, successor)
+		rig.listener.hold()
+
+		read := func() *httptest.ResponseRecorder {
+			return bearerRequest(t, rig.handler, http.MethodGet, "/api/v1/messages/"+message.ID+"?session="+successor, nil)
+		}
+		for what, response := range map[string]*httptest.ResponseRecorder{
+			"the successor's reply to the direct message": rig.replyMessage(t, message, successor, map[string]any{"body": "Rebuilt."}, false),
+			"the successor's read of the direct thread":   read(),
+		} {
+			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
+				t.Fatalf("%s with the successor read pending: status=%d body=%s, want 503 ENVOY_UNAVAILABLE, never a refusal", what, response.Code, response.Body.String())
+			}
+		}
+		if _, state, replyID := rig.messageAttempt(t, message); state != "sent" || replyID != nil {
+			t.Fatalf("the attempt while the read is pending = %s with reply %v, want sent and unanswered", state, replyID)
+		}
+
+		// The control: once the listener answers, the same read names the replaced recipient.
+		rig.listener.release()
+		if response := read(); response.Code != http.StatusOK {
+			t.Fatalf("the successor's read of the direct thread once the listener answers: status=%d body=%s, want 200", response.Code, response.Body.String())
+		}
+	})
 }
 
 // A successor answers the replaced session's delivery only on a credential that acts for the
@@ -612,6 +660,66 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 				t.Fatalf("the answered attempt = session %s reply %v, want A's attempt with B's reply", session, replyID)
 			}
 		})
+	}
+}
+
+func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *testing.T) {
+	t.Parallel()
+	listener := newRoleRouteListener(t)
+	brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.server.URL})
+	fixture := seedProject(t, brokered, brokerTestProject, "Controller request list")
+	rig := &roleRouteReplies{listener: listener, handler: brokered.handler, database: brokered.database, issue: fixture.issue}
+	const role, original, current = "legion-brk-controller", "ses_role_original", "ses_role_replacement"
+	listener.claim(role, original, true)
+	comment := rig.mention(t, role, original, "Please check the board.")
+	listener.claim(role, current, true)
+
+	caller := newBrokerCaller(t)
+	const token = "controller-replacement-token"
+	answer := liveNamedToken(caller.jkt)
+	answer.Session = current
+	brokered.broker.Says(token, answer)
+	path := "/api/v1/comments/" + comment.ID + "?" + (url.Values{
+		"delivery_session": {current}, "delivery_target": {"role:" + role}, "delivery_attempt": {"1"},
+	}).Encode()
+
+	// The listener can deliver the message before the sending transaction settles the attempt.
+	setState := func(state string) {
+		t.Helper()
+		if _, err := brokered.database.Pool.Exec(context.Background(), `
+			update comment_deliveries set state = $1 where comment_id = $2 and attempt = 1`, state, comment.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setState("pending")
+	pending := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+	if pending.Code != http.StatusServiceUnavailable {
+		t.Errorf("the controller's read during settlement returned %d, want a retryable 503", pending.Code)
+	}
+
+	setState("sent")
+	// The kept role lane can reach this holder before the listener records its handover.
+	notRecorded := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+	if notRecorded.Code != http.StatusServiceUnavailable {
+		t.Errorf("the controller's read before the handover record returned %d, want a retryable 503", notRecorded.Code)
+	}
+
+	// A claim can move again after the listener selects the session for this frame.
+	listener.claim(role, "ses_role_later", true)
+	moved := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+	if moved.Code != http.StatusServiceUnavailable {
+		t.Errorf("the controller's read during a second claim returned %d, want a retryable 503", moved.Code)
+	}
+	listener.claim(role, current, true)
+	listener.replaceAs(original, current, "named:"+brokerTestProject+":"+brokerTestPerson)
+	ready := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+	if ready.Code != http.StatusOK {
+		t.Fatalf("the controller's read after settlement returned %d: %s", ready.Code, ready.Body)
+	}
+	read := decodeBody[commentRead](t, ready)
+	if read.ReplacedSession != original || len(read.Comment.Deliveries) != 1 ||
+		read.Comment.Deliveries[0].SessionID == nil || *read.Comment.Deliveries[0].SessionID != original {
+		t.Fatalf("read named predecessor %q and deliveries %+v, want the original recipient %s", read.ReplacedSession, read.Comment.Deliveries, original)
 	}
 }
 

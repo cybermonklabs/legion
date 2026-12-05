@@ -1062,7 +1062,7 @@ cd packages/envoy
 go test -timeout 20m ./internal/dispatch/api
 ```
 
-A Legion issue pod does not run that whole package: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+In a Legion issue pod, run changed tests by name. Send a whole-package run to CI.
 
 CI runs that package under `-race` in `envoy-go-race-api`, the job that runs it by itself, which
 gives it 70 minutes (`.github/workflows/ci-job-envoy-go-race-api.yaml`, which holds that job's
@@ -1122,7 +1122,7 @@ cd packages/envoy
 go test -timeout 20m ./internal/dispatch/legion/
 ```
 
-A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+In a Legion issue pod, run changed tests by name. Send a whole-package run to CI.
 
 Every package of `packages/daemon` and of `packages/envoy` runs in CI in exactly one leg that
 `.github/go-legs.yaml` names for it, or, as `internal/daemon` and `cmd/listener` do, in a group of
@@ -1169,7 +1169,7 @@ cd packages/daemon
 go test -race -timeout 30m ./internal/daemon/
 ```
 
-A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+In a Legion issue pod, run changed tests by name. Send a whole-package run to CI.
 
 ## A cleanup's closure or argument holds nothing that reaches its object
 

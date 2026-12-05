@@ -161,11 +161,11 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	}
 }
 
-// The reviewer creates no commit and pushes nothing (its role part), so the ask a pod round sends
-// it tells it to push nothing, and asks it to commit nothing a subagent made. A role that commits
-// is still told to push its commits and what its subagents made: the implementer, and the merger,
-// which makes and pushes the merge of the base forward in merging (roles/merger.md), whose
-// unpushed merge commit the pod's replacement would lose.
+// The reviewer pushes only what its role text lets it push, so the ask a pod round sends it does
+// not tell it to push every commit, and asks it to commit nothing a subagent made. A role that
+// commits is still told to push its commits and what its subagents made: the implementer, and the
+// merger, which makes and pushes the merge of the base forward in merging, whose unpushed merge
+// commit the pod's replacement would lose.
 func TestPodUpdateTellsOnlyARoleThatCommitsToCommitAndPush(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleMerger}
@@ -190,9 +190,6 @@ func TestPodUpdateTellsOnlyARoleThatCommitsToCommitAndPush(t *testing.T) {
 			if strings.Contains(text, says) != commits {
 				t.Errorf("the ask to the %s holds %q: %t, want %t", role, says, !commits, commits)
 			}
-		}
-		if says := "1. You create no commit, so you push nothing."; strings.Contains(text, says) == commits {
-			t.Errorf("the ask to the %s holds %q: %t, want %t", role, says, commits, !commits)
 		}
 	}
 }

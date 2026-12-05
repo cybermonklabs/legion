@@ -482,7 +482,6 @@
   - TestReviewBodyLeavesAnotherAuthorsReviewUnchanged  # 0.1 s
   - TestReviewBodyRestoresATruncatedReviewAppReview  # 0.1 s
   - TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish  # 4.3 s
-  - TestRunLaunchesTheComposedGoRolePromptWhenSpawnHasNoPromptFile  # 0.7 s
   - TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot  # 1.1 s
   - TestRunLogsThePrivateNameRulesLineAtBoot  # 1.6 s
   - TestRunPrunesTheSecretFilesOfClaimsWithNoProcess  # 1.4 s

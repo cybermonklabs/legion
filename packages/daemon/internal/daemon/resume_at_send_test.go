@@ -302,7 +302,7 @@ func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *tes
 	t.Parallel()
 	const sentence = "A person approved version 7 of the primary document"
 	asks := func(version int) string {
-		return fmt.Sprintf("is now at version %d. Request approval of version %d,", version, version)
+		return fmt.Sprintf("version %d", version)
 	}
 	for _, moved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("version 9 written since %t", moved), func(t *testing.T) {
@@ -404,7 +404,7 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 	t.Parallel()
 	const sentence = "A person approved version 7 of the primary document"
 	asks := func(version int) string {
-		return fmt.Sprintf("is now at version %d. Request approval of version %d,", version, version)
+		return fmt.Sprintf("version %d", version)
 	}
 	pair := record.KeptApproval{Step: record.DesignStepSpec, Artifact: resumeDocument, Approved: 7, Latest: 8}
 	for _, decided := range []bool{true, false} {

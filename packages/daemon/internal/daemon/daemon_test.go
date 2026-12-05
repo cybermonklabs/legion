@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -146,27 +145,6 @@ func testConfig(t *testing.T) config.Config {
 		OperatorTokenFile:                       tokenFile,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		ControllerLaunch:                        config.ControllerLaunchOperator,
-	}
-}
-
-// copyDir copies the tree under source to destination.
-func copyDir(t *testing.T, source, destination string) {
-	t.Helper()
-	if err := fs.WalkDir(os.DirFS(source), ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(destination, path)
-		if entry.IsDir() {
-			return os.MkdirAll(target, 0o700)
-		}
-		body, err := os.ReadFile(filepath.Join(source, path))
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, body, 0o600)
-	}); err != nil {
-		t.Fatalf("copy %s: %v", source, err)
 	}
 }
 
