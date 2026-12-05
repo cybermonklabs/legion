@@ -20,7 +20,9 @@ At retro it answers the threads it finds; a run still going may open more, so re
 
   When GitHub refuses, send the thread and GitHub's message to the architect with `envoy_publish`; never skip it.
 
-- The implementer records each thread in the PR body's `Threads` section, stamped with the head it just pushed, or at retro with the head retro found.
+- The implementer records the threads in the PR body's `Threads` section once, at its handoff, stamped with the head it hands off, or at retro with the head retro found.
+  Each reply above goes out at once.
+  Only this census waits for the handoff.
 
 - The reviewer lists the threads, replies, and names the threads it accepted to the implementer by node id (on the implementer's role topic, or in its review body):
 

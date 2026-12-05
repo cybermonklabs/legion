@@ -136,7 +136,7 @@ run-signin-issuer.sh's DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_
 It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
 already decided the call. ci.yaml's three callers hold the `dispatch_browser`,
 `dispatch_browser_pr` and `dispatch_references` outputs and the merge-group attempt term, and the
-nightly calls this file unconditionally, so a condition here could only hold back a run its
+nightly calls this file on main alone, so a condition here could only hold back a run its
 caller had asked for.
 
 ## The binaries job's budget
