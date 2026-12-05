@@ -18,10 +18,11 @@ import type { AgentStreamResponder } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
+import { type BackgroundAdmission, backgroundAdmission } from "./background-admission";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
 import { askSignInAgain } from "./query-client";
@@ -910,13 +911,32 @@ export function useLiveSocketState(): LiveSocketState {
 /** What the shell's connection pill shows. */
 export type LiveSocketPill = "none" | "reconnecting" | "stuck";
 
-/** The connection pill's one value of the socket's state. The shell reads it rather than the
- *  whole state, so a change time that moves with every delivery delta re-renders nothing there. */
-export function useLiveSocketPill(): LiveSocketPill {
+/** What the connection pill reads of the browser's budget of background starts
+ *  (`background-admission.ts`): whether its storage refused, and word when it does. */
+type BudgetStorage = Pick<BackgroundAdmission, "onStorageRefused" | "storageRefused">;
+
+/**
+ * The connection pill's one value of the socket's state, and of the browser's budget of
+ * background starts: `admission`, the page's own (`backgroundAdmission`) unless a test gives one.
+ * The shell reads it rather than the whole state, so a change time that moves with every delivery
+ * delta re-renders nothing there.
+ *
+ * Storage that refuses the budget holds every background read of the page for the rest of its
+ * life - the refreshes events ask for among them - so the page no longer updates on its own,
+ * whatever its socket does: the pill reads `stuck` from then on, live updates not reaching the
+ * page, and its Reload loads a page that opens the storage anew. A person's reads and writes never
+ * wait for the budget, and go on meanwhile.
+ */
+export function useLiveSocketPill(admission: BudgetStorage = backgroundAdmission): LiveSocketPill {
   const live = liveSocketFor(useQueryClient());
-  return useSyncExternalStore(live.onState, () => {
+  const budgetRefused = useSyncExternalStore(
+    useCallback((changed: () => void) => admission.onStorageRefused(changed), [admission]),
+    () => admission.storageRefused
+  );
+  const socket = useSyncExternalStore(live.onState, () => {
     const { stuck, state } = live.state();
     if (stuck) return "stuck";
     return state === "reconnecting" ? "reconnecting" : "none";
   });
+  return budgetRefused ? "stuck" : socket;
 }

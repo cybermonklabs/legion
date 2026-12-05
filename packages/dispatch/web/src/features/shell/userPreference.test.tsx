@@ -451,6 +451,14 @@ describe("a preference reaches every reader", () => {
         </QueryClientProvider>
       );
       try {
+        // A mount outside any read scope reads in the background and waits for admission.
+        // This mount retries the failed identity, so let that read fail before the failed-case
+        // click. The pending case keeps its unanswered read and clicks while still pending.
+        if (state === "failed") {
+          await waitFor(() => expect(client.getQueryState(["whoami"])?.status).toBe("error"));
+        } else {
+          expect(client.getQueryState(["whoami"])?.status).toBe("pending");
+        }
         await user.click(screen.getByRole("button", { name: "Writer" }));
         // The readers of this tab hold the value written, and the browser keeps nothing of it.
         expect([shown("Writer"), shown("Other")], state).toEqual(["board", "board"]);

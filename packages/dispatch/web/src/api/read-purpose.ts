@@ -68,8 +68,12 @@
  * A person's read that meets a background fetch of the same query still waiting to send - a
  * prefetch, a refetch or an invalidation that joins the fetch already out rather than starting
  * another - promotes it (`ReadOwner.promoted`): a wait for the budget ends at once, and its
- * attempts name `interactive` from then on (`attemptReadKind`). A fetch whose query leaves the
- * cache is released (`ReadOwner.released`), so a wait to send it ends without sending.
+ * attempts name `interactive` from then on (`attemptReadKind`). So does a mount while a scope is
+ * open - the thread a click opens, the page a navigation draws, a read of the page's first load -
+ * that finds such a fetch out: TanStack's observer joins that fetch rather than starting another,
+ * so the read the person waits on would otherwise wait behind the budget, which no read of a
+ * person's does. A fetch whose query leaves the cache is released (`ReadOwner.released`), so a
+ * wait to send it ends without sending.
  *
  * Each fetch's query function is handed a client bound to the fetch's read, which it reads through
  * `readerOf`: the wrapper adds it to the very context object TanStack made for the call, with
@@ -263,10 +267,19 @@ export class ReadPurposes {
     this.#api = api;
     readPurposes.set(client, this);
     // One subscription for the client: a fetch that begins inside a declaring call is noted for
-    // it, and a query that leaves the cache releases its fetch's read.
+    // it, a query that leaves the cache releases its fetch's read, and a mount while a scope is
+    // open - TanStack adds the observer to its query before it fetches, and joins a fetch already
+    // out - promotes that fetch, as a person's imperative read does (the module's comment says
+    // why).
     client.getQueryCache().subscribe((event) => {
       if (event.type === "removed") {
         this.#reads.get(event.query)?.release();
+        return;
+      }
+      if (event.type === "observerAdded") {
+        if (this.#pageLoad?.open === true || this.#interactive?.open === true) {
+          this.promote(event.query);
+        }
         return;
       }
       if (event.type === "updated" && event.action.type === "fetch") {
@@ -311,10 +324,15 @@ export class ReadPurposes {
   }
 
   /** Promotes the fetch of `query` out now, where it is a background read: a person's read met
-   *  it. */
+   *  it. A fetch that has settled is no longer out, and is left as it was. */
   promote(query: Query): void {
     const read = this.#reads.get(query);
-    if (read !== undefined && read.fetch !== undefined && read.fetch === query.promise) {
+    if (
+      read !== undefined &&
+      read.fetch !== undefined &&
+      read.fetch === query.promise &&
+      query.state.fetchStatus !== "idle"
+    ) {
       read.promote();
     }
   }

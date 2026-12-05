@@ -986,10 +986,13 @@ test("the page's admission holds its requests while TanStack's focusManager says
     setPageHidden(true);
     try {
       let startedAt: number | undefined;
-      void backgroundAdmission.admit({ origin: "targeted" }).then((admission) => {
-        startedAt = Date.now();
-        admission.started();
-      });
+      // Unlike ordinary UI rows, exercise the page's real admission, not the preload's grant.
+      void BackgroundAdmission.prototype.admit
+        .call(backgroundAdmission, { origin: "targeted" })
+        .then((admission) => {
+          startedAt = Date.now();
+          admission.started();
+        });
       for (let n = 0; n < 20; n += 1) await turn();
       jest.advanceTimersByTime(10_000);
       for (let n = 0; n < 20; n += 1) await turn();

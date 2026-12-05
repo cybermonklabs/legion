@@ -1066,8 +1066,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             lies over nothing else fixed or stuck at the foot of the screen, and never lower than
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
             takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            nothing the socket does makes the pill terminal: once reconnecting has gone on for two
+            minutes it offers a reload, and the page keeps trying underneath. Storage that refuses
+            the browser's budget of background starts holds the page's own reads for the rest of
+            its life, so the pill offers the same reload from then on (`useLiveSocketPill`). */}
         <div
           className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}

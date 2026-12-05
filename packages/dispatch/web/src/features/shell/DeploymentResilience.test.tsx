@@ -1,14 +1,25 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
 import { api } from "../../__tests__/shared-api";
+import {
+  ADMISSION_CAPACITY,
+  ADMISSION_DATABASE,
+  ADMISSION_KEY,
+  ADMISSION_REFILL_MS,
+  ADMISSION_STORE,
+  type AdmissionRecord,
+  BackgroundAdmission,
+  backgroundAdmission,
+} from "../../api/background-admission";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -1050,5 +1061,99 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
     dateNow.mockRestore();
     currentScript.remove();
     view.unmount();
+  }
+});
+
+/** Writes the browser's shared budget of background starts (`background-admission.ts`) - the
+ *  page's own, in the IndexedDB the suite's preload installs - as holding `tokens` as of now, as
+ *  a tab that had just taken the rest would leave it. */
+async function pageBudgetOf(tokens: number): Promise<void> {
+  const opening = indexedDB.open(ADMISSION_DATABASE, 1);
+  const opened = Promise.withResolvers<IDBDatabase>();
+  opening.onupgradeneeded = () => {
+    opening.result.createObjectStore(ADMISSION_STORE);
+  };
+  opening.onsuccess = () => opened.resolve(opening.result);
+  opening.onerror = () => opened.reject(opening.error);
+  const database = await opened.promise;
+  try {
+    const transaction = database.transaction(ADMISSION_STORE, "readwrite");
+    const record: AdmissionRecord = { tokens, updatedAt: Date.now() };
+    transaction.objectStore(ADMISSION_STORE).put(record, ADMISSION_KEY);
+    const committed = Promise.withResolvers<void>();
+    transaction.oncomplete = () => committed.resolve();
+    transaction.onabort = () => committed.reject(transaction.error);
+    await committed.promise;
+  } finally {
+    database.close();
+  }
+}
+
+/** Lets the real event loop turn `rounds` times, each inside `act`, with no clock moving: the
+ *  page's budget answers on real turns (`fake-indexeddb`), so what a claim does without a timer
+ *  is done by then. */
+async function realTurns(rounds: number): Promise<void> {
+  for (let round = 0; round < rounds; round += 1) await act(turn);
+}
+
+// The builds check is one of the page's own background reads - no one asked for it at that
+// moment - so it waits for the browser's shared budget of their starts (`background-admission.ts`)
+// as every other one does: while the budget holds no token it sends nothing, and it sends its one
+// request once a token comes, 570 ms after the budget was emptied. The request's deadline starts
+// then, not as the check began to wait.
+test("the builds check sends no fetch while the background budget holds no token, and sends one once a token comes", async () => {
+  jest.useFakeTimers();
+  // This budget row uses the real page coordinator rather than the unit preload's grant.
+  const admit = spyOn(backgroundAdmission, "admit").mockImplementation((request) =>
+    BackgroundAdmission.prototype.admit.call(backgroundAdmission, request)
+  );
+  const currentScript = runningPage("/assets/index-current.js");
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    serverAnswering(
+      {
+        status: 200,
+        body: { serving: "/assets/index-current.js", live: ["/assets/index-current.js"] },
+      },
+      "/assets/index-current.js"
+    )
+  );
+  const deadlines: number[] = [];
+  const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() => {
+    deadlines.push(Date.now());
+    return new AbortController().signal;
+  });
+  const view = render(<DeploymentResilience />);
+  try {
+    await pageBudgetOf(0);
+    const emptiedAt = Date.now();
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await realTurns(50);
+    expect(fetch).not.toHaveBeenCalled();
+    act(() => jest.advanceTimersByTime(ADMISSION_REFILL_MS - 1));
+    await realTurns(50);
+    expect(fetch).not.toHaveBeenCalled();
+
+    act(() => jest.advanceTimersByTime(1));
+    await onRealTurns(() => fetch.mock.calls.length > 0, "the builds check sent once a token came");
+    expect(Date.now() - emptiedAt).toBe(ADMISSION_REFILL_MS);
+    expect(deadlines).toEqual([emptiedAt + ADMISSION_REFILL_MS]);
+    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+      cache: "no-store",
+      headers: expect.any(Headers),
+      signal: expect.any(AbortSignal),
+    });
+    namedByTheCheck(fetch.mock.calls[0]?.[1], "/assets/index-current.js");
+    await settleCheck();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    // The budget full again for the rows after this one, which share the page's record.
+    await pageBudgetOf(ADMISSION_CAPACITY);
+    realClock();
+    timeout.mockRestore();
+    fetch.mockRestore();
+    currentScript.remove();
+    view.unmount();
+    admit.mockRestore();
   }
 });

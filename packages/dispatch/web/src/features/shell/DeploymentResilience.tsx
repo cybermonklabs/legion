@@ -1,6 +1,7 @@
 import { DASHBOARD_ENTRY_CHUNK_PATTERN } from "@legion/contracts/dispatch-api-limits";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { backgroundAdmission } from "../../api/background-admission";
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeReload } from "../../api/event-compatibility";
@@ -66,15 +67,27 @@ declare global {
 // and no one asked for it. It is exported for the row of `api/client.test.ts` that holds what
 // every request names.
 //
-// The request is held to the read deadline, its body included, so a check Dispatch never answers
-// gives up rather than holding one of the browser's few connections to it for good (INFRA-258).
-export async function deploymentChanged(): Promise<boolean> {
+// Being a background read, it waits as every other one does for the browser's shared budget of
+// background starts to hand it its start (`background-admission.ts`) before it is sent, and says
+// so once it has handed the request to `fetch`, which lets the next tab's claim go on. Its
+// request is held to the read deadline, its body included, from then on: a check Dispatch never
+// answers gives up rather than holding one of the browser's few connections to it for good
+// (INFRA-258), and the wait for its start, which is the page's own, counts for nothing there.
+// `signal` calls the check off while it waits for its start, and it then sends nothing.
+export async function deploymentChanged(signal?: AbortSignal): Promise<boolean> {
   const running = runningBuild();
-  const response = await fetch(DASHBOARD_BUILDS_PATH, {
-    cache: "no-store",
-    headers: webRequestHeaders("background"),
-    signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
-  });
+  const start = await backgroundAdmission.admit({ origin: "targeted", signal });
+  let answering: Promise<Response>;
+  try {
+    answering = fetch(DASHBOARD_BUILDS_PATH, {
+      cache: "no-store",
+      headers: webRequestHeaders("background"),
+      signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
+    });
+  } finally {
+    start.started();
+  }
+  const response = await answering;
   if (response.status !== 200) {
     return false;
   }
@@ -367,23 +380,36 @@ export function DeploymentResilience(): ReactNode {
   );
 
   useEffect(() => {
+    // A check still out - waiting for its start, or for its answer - starts no other: the budget of
+    // background starts can hold it for long (a busy browser, a page hidden again, storage that
+    // refuses the budget), and checks piled up behind it would each go out in turn once it lets
+    // them. The shell going calls off a check still waiting for its start.
+    const shellGone = new AbortController();
+    let checking = false;
     const checkForUpdate = () => {
       const now = Date.now();
-      if (now - lastVersionCheckAt.current < VERSION_CHECK_INTERVAL_MS) {
+      if (checking || now - lastVersionCheckAt.current < VERSION_CHECK_INTERVAL_MS) {
         return;
       }
       lastVersionCheckAt.current = now;
-      void deploymentChanged()
+      checking = true;
+      void deploymentChanged(shellGone.signal)
         .then((changed) => {
           if (changed && !dismissed.current) {
             setUpdateAvailable(true);
           }
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          checking = false;
+        });
     };
 
     window.addEventListener("focus", checkForUpdate);
-    return () => window.removeEventListener("focus", checkForUpdate);
+    return () => {
+      window.removeEventListener("focus", checkForUpdate);
+      shellGone.abort();
+    };
   }, []);
 
   if (!updateAvailable) {

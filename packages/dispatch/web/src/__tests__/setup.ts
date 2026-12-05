@@ -1,13 +1,14 @@
 // The DOM this file's imports read is registered by `register-dom.ts`, the preload before this
 // one: Bun's preload list is the one order that holds, and an import written first inside a file
 // is not (`register-dom.ts` and package.json's `test:web` script say why).
-import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, jest, spyOn } from "bun:test";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
 // happy-dom has no IndexedDB; the store of a document's unsent edits (`pending-edits.ts`) runs on
 // this in-memory one, which keeps IndexedDB's transaction ordering.
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
+import { backgroundAdmission } from "../api/background-admission";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
@@ -226,6 +227,28 @@ afterEach(resetReplyDrafts);
 afterEach(resetAnswerDrafts);
 afterEach(resetDraftStorage);
 afterEach(resetFormRefusals);
+
+// Unit rows drive their own clocks and usually model one component, not a whole browser's shared
+// request budget. A mount outside a read scope is still a background read, but making every such
+// row wait on fake-indexeddb would require real event-loop turns as well as its fake clock: a
+// waitFor that advances timers and microtasks cannot finish that transaction. Give the shared
+// page admission an immediate start here without changing any read's purpose. Budget rows use
+// their own injected coordinators, and the rows about the page's own admission explicitly call
+// its real prototype method. Those rows still exercise IndexedDB and the token waits.
+const unitStart = { started: () => undefined };
+let restoreAdmission: (() => void) | undefined;
+beforeEach(() => {
+  restoreAdmission?.();
+  const starts = spyOn(backgroundAdmission, "admit").mockImplementation(async ({ signal }) => {
+    signal?.throwIfAborted();
+    return unitStart;
+  });
+  restoreAdmission = () => starts.mockRestore();
+});
+afterEach(() => {
+  restoreAdmission?.();
+  restoreAdmission = undefined;
+});
 
 // A write a test leaves out keeps writing what it keeps, and the next test's signed-in app would
 // take it up again (`Writes.resume`): each test's are let go, their trying stopped first, since a

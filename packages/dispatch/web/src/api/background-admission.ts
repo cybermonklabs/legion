@@ -277,6 +277,13 @@ export class BackgroundAdmission {
     };
   }
 
+  /** Whether storage refused, and with it every background request is held for the rest of the
+   *  page's life: what a notice drawn from it reads as it renders, `onStorageRefused` telling it
+   *  when that changes. */
+  get storageRefused(): boolean {
+    return this.#refused;
+  }
+
   /** Listens to the page's visibility while requests wait: hidden, the claim out is called off;
    *  shown, the tab claims again. */
   #watch(): void {

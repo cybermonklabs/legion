@@ -1,5 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_TTL_MS, sleep } from "@legion/contracts";
 import {
   focusManager,
   InfiniteQueryObserver,
@@ -11,7 +11,8 @@ import {
 } from "@tanstack/react-query";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { ApiError, createApiClient, isRetryableQueryError } from "./client";
+import type { Admission } from "./background-admission";
+import { ApiError, createApiClient, isRetryableQueryError, type ReadAdmission } from "./client";
 import {
   askSignInAgain,
   DispatchQueryClient,
@@ -23,7 +24,7 @@ import {
   queryRetryDelay,
   replaceQueryData,
 } from "./query-client";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "./query-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries, trackQueryFetches } from "./query-refresh";
 import {
   openPageLoadScope,
   READ_SCOPE_QUIET_MS,
@@ -1917,6 +1918,291 @@ test("a read the network paused at its start names the purpose of the call that 
   } finally {
     onlineManager.setOnline(true);
     queryClient.unmount();
+    queryClient.clear();
+  }
+});
+
+/** An admission a row lets requests through by hand (`grant`, the oldest first): what the page's
+ *  client asks before each attempt of a background read, seen from outside, with no token in it
+ *  until the row grants one. A request whose signal aborts leaves it and rejects with the signal's
+ *  reason, as the page's does (`background-admission.ts`). `starts` counts the starts the client
+ *  said it handed to transport (`Admission.started`), once each. */
+function heldAdmission() {
+  const waiting: { readonly admit: (admission: Admission) => void }[] = [];
+  let starts = 0;
+  const admission: ReadAdmission = {
+    admit({ signal }) {
+      if (signal?.aborted === true) return Promise.reject(signal.reason);
+      const { promise, resolve, reject } = Promise.withResolvers<Admission>();
+      const entry = { admit: resolve };
+      waiting.push(entry);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          const at = waiting.indexOf(entry);
+          if (at === -1) return;
+          waiting.splice(at, 1);
+          reject(signal.reason);
+        },
+        { once: true }
+      );
+      return promise;
+    },
+  };
+  return {
+    admission,
+    grant: () => {
+      let handed = false;
+      waiting.shift()?.admit({
+        started: () => {
+          if (!handed) starts += 1;
+          handed = true;
+        },
+      });
+    },
+    starts: () => starts,
+    waiting: () => waiting.length,
+  };
+}
+
+/**
+ * A Dispatch behind the browser's budget of background starts, as the page's client reaches it:
+ * every background attempt of the client waits for `held` (`heldAdmission`) to let it start, and
+ * the server answers each request `latencyMs` after it was sent - at once for none - with the
+ * sign-in check's body, its `login` naming how many requests it had been sent by then, or `503`
+ * for the next `refuse(n)`. `sent` keeps when each request went and the read it named.
+ */
+function admittedServer(latencyMs = 0) {
+  const held = heldAdmission();
+  const sent: { readonly at: number; readonly read: string | null }[] = [];
+  let refusing = 0;
+  const api = createApiClient(
+    async (_path, init) => {
+      sent.push({ at: Date.now(), read: new Headers(init?.headers).get("Dispatch-Web-Read") });
+      const request = sent.length;
+      const refused = refusing > 0;
+      if (refused) refusing -= 1;
+      if (latencyMs > 0) await sleep(latencyMs);
+      return refused
+        ? Response.json({ error: "service unavailable" }, { status: 503 })
+        : Response.json({ event_head: "0", kind: "user", login: `alice-${request}` });
+    },
+    undefined,
+    sleep,
+    "initial",
+    held.admission
+  );
+  return {
+    api,
+    held,
+    refuse: (count: number) => {
+      refusing = count;
+    },
+    sent,
+  };
+}
+
+/** Moves the fake clock `ms` on in 10 ms steps, letting the promises each step releases run. */
+async function advance(ms: number): Promise<void> {
+  for (let moved = 0; moved < ms; moved += 10) {
+    jest.advanceTimersByTime(Math.min(10, ms - moved));
+    await settle();
+  }
+}
+
+// An event that reaches a query while its read waits for its start, and one that reaches it while
+// its request is out, are each owed by the refresh scheduler (`query-refresh.ts`), which the wait
+// changes nothing of: the read in hand goes out as it was asked, and the read each event asked for
+// follows it - once the read in hand has settled and the second since it began has passed - and
+// waits for its own start in turn. No event is lost, and no read is left owed.
+test("an event while a background read waits for its start, and one while its request is out, are each read after them", async () => {
+  jest.useFakeTimers();
+  const server = admittedServer(200);
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  trackQueryFetches(queryClient);
+  const target = [{ exact: true, queryKey: ["issue", "CORE-1"] }];
+  const mountedAt = Date.now();
+  const unsubscribe = mounted(queryClient, ["issue", "CORE-1"]);
+  try {
+    await settle();
+    expect(server.held.waiting()).toBe(1);
+    jest.advanceTimersByTime(100);
+    refreshQueries(queryClient, target);
+    const whileWaiting = Date.now();
+    jest.advanceTimersByTime(100);
+    server.held.grant();
+    await settle();
+    expect(server.sent.map(({ at }) => at - mountedAt)).toEqual([200]);
+
+    // Answered at 400 ms; the event's read begins at 1 000 ms and waits for its start.
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    expect(server.held.waiting()).toBe(1);
+    server.held.grant();
+    await settle();
+    jest.advanceTimersByTime(100);
+    refreshQueries(queryClient, target);
+    const whileOut = Date.now();
+    await advance(2 * MIN_REFETCH_INTERVAL_MS);
+    expect(server.held.waiting()).toBe(1);
+    server.held.grant();
+    await advance(300);
+
+    const [, afterWaiting, afterOut] = server.sent.map(({ at }) => at);
+    expect(server.sent).toHaveLength(3);
+    expect(afterWaiting).toBeGreaterThan(whileWaiting);
+    expect(afterOut).toBeGreaterThan(whileOut);
+    expect(server.sent.map(({ read }) => read)).toEqual(["background", "background", "background"]);
+    expect(queryClient.getQueryData(["issue", "CORE-1"])).toMatchObject({ login: "alice-3" });
+    expect({ starts: server.held.starts(), waiting: server.held.waiting() }).toEqual({
+      starts: 3,
+      waiting: 0,
+    });
+  } finally {
+    jest.useRealTimers();
+    unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A background read waiting for its start whose query leaves the cache - removed, or every query
+// but the sign-in check's removed at a sign-out (`AuthGate`) - withdraws its request for a start
+// (`ReadOwner.released`) and sends nothing, then or once a token comes.
+test("a background read waiting for its start is called off without sending once its query is removed, or removed at a sign-out", async () => {
+  const server = admittedServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const observers = ["CORE-1", "CORE-2", "CORE-3"].map((key) =>
+    mounted(queryClient, ["issue", key])
+  );
+  try {
+    await settle();
+    expect(server.held.waiting()).toBe(3);
+    queryClient.removeQueries({ exact: true, queryKey: ["issue", "CORE-1"] });
+    await settle();
+    expect(server.held.waiting()).toBe(2);
+    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+    await settle();
+    expect(server.held.waiting()).toBe(0);
+    for (let token = 0; token < 3; token += 1) server.held.grant();
+    await settle();
+    expect({ sent: server.sent, starts: server.held.starts() }).toEqual({ sent: [], starts: 0 });
+  } finally {
+    for (const unsubscribe of observers) unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A person's read that meets a background read of the same query still waiting for its start - a
+// prefetch joining it rather than starting another - promotes it (`ReadOwner.promoted`): its wait
+// ends at once, it takes no start of the budget's, and it names `interactive`.
+test("a person's read that meets a background read waiting for its start ends the wait at once, and the attempt names interactive", async () => {
+  const server = admittedServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const unsubscribe = mounted(queryClient, ["issue", "CORE-1"]);
+  try {
+    await settle();
+    expect(server.held.waiting()).toBe(1);
+    await queryClient.prefetchQuery({ queryFn: readsWhoAmI, queryKey: ["issue", "CORE-1"] });
+    expect({
+      sent: server.sent.map(({ read }) => read),
+      starts: server.held.starts(),
+      waiting: server.held.waiting(),
+    }).toEqual({ sent: ["interactive"], starts: 0, waiting: 0 });
+  } finally {
+    unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A press or a navigation that mounts a read whose query has a background read out still waiting
+// for its start reuses that read rather than starting another, so the person would wait behind the
+// budget: the mount promotes it, as a person's imperative read does, and its wait ends at once, its
+// attempt naming `interactive`. So does a mount while the page's first load lasts. The same mount
+// outside every scope - the page's own - leaves it waiting.
+test("a mount inside a person's scope ends the wait of the background read it meets and names interactive, and the same mount outside any scope leaves it waiting", async () => {
+  jest.useFakeTimers();
+  const server = admittedServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const stop = watchReadGestures(queryClient, window);
+  const observers = [mounted(queryClient, ["thread", "CORE-1"])];
+  try {
+    await settle();
+    observers.push(mounted(queryClient, ["thread", "CORE-1"]));
+    await settle();
+    expect({ sent: server.sent, waiting: server.held.waiting() }).toEqual({
+      sent: [],
+      waiting: 1,
+    });
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    observers.push(mounted(queryClient, ["thread", "CORE-1"]));
+    await settle();
+    expect({ sent: server.sent.map(({ read }) => read), waiting: server.held.waiting() }).toEqual({
+      sent: ["interactive"],
+      waiting: 0,
+    });
+
+    jest.advanceTimersByTime(READ_SCOPE_QUIET_MS);
+    void readInBackground(queryClient, () =>
+      queryClient.prefetchQuery({ queryFn: readsWhoAmI, queryKey: ["issue", "CORE-2"] })
+    );
+    await settle();
+    expect(server.held.waiting()).toBe(1);
+    openPageLoadScope(queryClient);
+    observers.push(mounted(queryClient, ["issue", "CORE-2"]));
+    await settle();
+    expect({ sent: server.sent.map(({ read }) => read), waiting: server.held.waiting() }).toEqual({
+      sent: ["interactive", "interactive"],
+      waiting: 0,
+    });
+    expect(server.held.starts()).toBe(0);
+  } finally {
+    jest.useRealTimers();
+    stop();
+    for (const unsubscribe of observers) unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// Each attempt of a background read is a start of its own: the retry TanStack makes within the
+// fetch, after an attempt Dispatch refused, waits for the budget again.
+test("a background read's retry waits for the budget again", async () => {
+  jest.useFakeTimers();
+  const server = admittedServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: 1, retryDelay: QUERY_RETRY_DELAY_MS } },
+  });
+  server.refuse(1);
+  const unsubscribe = mounted(queryClient, ["issue", "CORE-1"]);
+  try {
+    await settle();
+    server.held.grant();
+    await settle();
+    jest.advanceTimersByTime(QUERY_RETRY_DELAY_MS);
+    await settle();
+    expect({ sent: server.sent.length, waiting: server.held.waiting() }).toEqual({
+      sent: 1,
+      waiting: 1,
+    });
+    server.held.grant();
+    await settle();
+    expect(server.sent.map(({ read }) => read)).toEqual(["background", "background"]);
+    expect(queryClient.getQueryData(["issue", "CORE-1"])).toMatchObject({ login: "alice-2" });
+    expect(server.held.starts()).toBe(2);
+  } finally {
+    jest.useRealTimers();
+    unsubscribe();
     queryClient.clear();
   }
 });

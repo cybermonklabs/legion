@@ -4728,7 +4728,9 @@ test("a send waits for a pasted picture still uploading, by Send and by Ctrl+Ent
     await user.paste("Look");
     const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
     // user-event's paste carries text, never files.
-    fireEvent.paste(field, { clipboardData: { files: [file] } });
+    await act(async () => {
+      fireEvent.paste(field, { clipboardData: { files: [file] } });
+    });
 
     const send = await screen.findByRole("button", { name: "Uploading file…" });
     expect(send).toHaveAttribute("aria-disabled", "true");

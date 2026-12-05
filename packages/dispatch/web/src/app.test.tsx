@@ -1,9 +1,11 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { sleep } from "@legion/contracts/dispatch-api-constants";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError } from "./__tests__/act-warnings";
 import { realClock, tick } from "./__tests__/fake-clock";
 import { graphNode } from "./__tests__/graph-fixture";
 import { keptWrites } from "./__tests__/kept-sends-harness";
@@ -12,7 +14,9 @@ import { answerIssuePatches } from "./__tests__/send-answers";
 import { api } from "./__tests__/shared-api";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
+import { BackgroundAdmission } from "./api/background-admission";
 import { ApiError, NetworkError } from "./api/client";
+import * as liveConnection from "./api/live-socket";
 import { liveSocketFor } from "./api/live-socket";
 import { DispatchQueryClient } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
@@ -1100,6 +1104,48 @@ test("the connection pill follows the live socket: none while it connects, Recon
     realClock();
     random.mockRestore();
     teardown();
+    sockets.restore();
+  }
+});
+
+test("a refused background budget shows the live-updates notice with Reload even while the socket is open", async () => {
+  const refusing = new BackgroundAdmission({
+    indexedDB: undefined,
+    locks: undefined,
+    now: () => Date.now(),
+    visibility: { isFocused: () => true, subscribe: () => () => {} },
+    wait: sleep,
+  });
+  // Give the real pill hook a fresh coordinator so this row's refusal stays in this row.
+  const usePill = liveConnection.useLiveSocketPill;
+  const pillHook = spyOn(liveConnection, "useLiveSocketPill").mockImplementation(() =>
+    usePill(refusing)
+  );
+  const sockets = installFakeLiveSockets();
+  const logged = quietConsoleError();
+  const controller = new AbortController();
+  const teardown = await renderSignedIn(async () => ({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  }));
+  try {
+    await waitFor(() => expect(sockets.sockets).toHaveLength(1));
+    act(() => sockets.latest().open());
+    expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
+    await act(async () => {
+      void refusing.admit({ origin: "targeted", signal: controller.signal }).catch(() => undefined);
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+    });
+    const notice = screen.getByTestId("connection-pill");
+    expect(notice).toHaveTextContent("Live updates are not reaching this page");
+    expect(within(notice).getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(logged).toHaveBeenCalledTimes(1);
+  } finally {
+    controller.abort();
+    teardown();
+    logged.mockRestore();
+    pillHook.mockRestore();
     sockets.restore();
   }
 });
