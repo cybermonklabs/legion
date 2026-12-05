@@ -4,6 +4,7 @@ body: |-
     The answer of register_plan names each task's `needs` and the tasks the version `added` over the plan in force (contract entry 20261204223640, several-tasks), and the plan node in Dispatch holds every task of the plan with its steps and its needs.
     The migration 20261204223521_plan_added adds `issue_plans.added`. A rollback below it runs the way back in its header first, as docs/rollbacks/20261204223521_plan_added.md says.
     The first step of a task with needs is told which tasks its work starts from (`This task starts from the joined work of tasks a, c, which are done.`), and the `Steps:` line of a task names Legion's retro and merge only for the task that no task needs, the one that merges. The owner's and the workers' prompts describe plans of several tasks: the form of `needs`, `sign_off`, `request_backward_move` and `retry_or_escalate` with `task`, a stop that holds one task while the others go on, and each task's own branch and working copy.
+    In a plan of several tasks, a second agent with no key of one role, such as the implementer of each task, takes the role's name with a number (`implementer-2`, `implementer-3`) and runs each of its steps in that name's claim. A key keeps its hold of a name, and a version in which an agent would take a name a key holds, or an agent of a key a name another agent holds, is still refused, with a reason that says when a second agent takes a numbered name.
 time: 2026-12-04T22:54:55.218363001Z
 custom:
     Issue: pr6145
