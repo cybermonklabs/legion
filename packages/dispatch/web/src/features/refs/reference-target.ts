@@ -1518,7 +1518,8 @@ function observePictureState<TData, TKey extends QueryKey>(
  *  (the editors' picture node view): it observes through `queryClient` the summary and the names
  *  read that a body's picture and a link to it read, so every picture of one issue shares one
  *  summary read with the links and cards on the page, and a picture pinned to a version reads its
- *  names read alone, as a body's does (`usePinnedPicture`). It draws by the one rule for a picture
+ *  names read alone, as a body's does (`usePinnedPicture`), for an issue's or a project's artifact,
+ *  and nothing for a conversation's (`observePictureState`). It draws by the one rule for a picture
  *  (`pictureState`), and follows events as they arrive - a new version uploaded, a delete, a
  *  failed read recovered. Calls `onPicture` at once and on every change; the returned function
  *  stops. */

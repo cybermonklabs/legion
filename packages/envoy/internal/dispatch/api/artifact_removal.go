@@ -70,10 +70,12 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 // deleted is answered 204 there too, with nothing written and no event appended: the first
 // delete's mark and event stand.
 //
-// Every lock the delete waits for after the owner's lock waits at most
+// Every lock a document's delete waits for after the owner's lock waits at most
 // artifactRemovalLockTimeout: the room's, and each lock its reads and its writes take. A wait past
 // it ends the statement, the transaction rolls back with nothing written, and the route answers as
-// it answers any statement that failed.
+// it answers any statement that failed. The delete of a file or an image leaves for deleteFileAs
+// before that bound is set, so the locks its tombstones and its owed removals take wait with no
+// such bound.
 //
 // Under both locks, and before the mark, the delete withdraws the document's asks: each open block
 // ask and each open approval request of it is resolved document_deleted with an ask.resolved, and

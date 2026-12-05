@@ -1216,15 +1216,16 @@ function referenceTargetReads(traffic: ApiRequests): string[][] {
 
 /** The address of the picture the block ask's body pins to its first version (`seedAskToday` in
  *  `dashboard-seed.ts`). A picture pinned to a version reads the names of this address before it
- *  draws, so a deleted version is never drawn (D10 of dispatch://INFRA-4892). */
+ *  draws, so a deleted version is never drawn. */
 function pictureAddress(data: AskTodaySeed): string {
   return `dispatch://${data.key}/artifact/${data.pictureSlug}@v1`;
 }
 
 /** The statements each GET /api/v1/reference-targets named (`referenceTargetReads`): the
  *  picture's address (`pictureAddress`) is left out of each, and a request that named it alone is
- *  left out whole, since the picture's read is D10's, which `pictureReads` counts, and R21's
- *  batch is of the statements. A request that named both still counts once here. */
+ *  left out whole, since the picture's read, which `pictureReads` counts, is the read a picture
+ *  pinned to a version makes of whether its version stands before it draws, and R21's batch is of
+ *  the statements. A request that named both still counts once here. */
 function statementReads(traffic: ApiRequests, data: AskTodaySeed): string[][] {
   const picture = pictureAddress(data);
   return referenceTargetReads(traffic)
@@ -1325,8 +1326,9 @@ test("today's Decisions tab and Spec margin read every statement's first line in
         }
       }
       await expectLoadSettled(traffic);
-      // The Spec tab also draws the picture the block ask pins, whose names read is D10's, not
-      // R21's (`statementReads`); `expectReads` holds that read on the same loads.
+      // The Spec tab also draws the picture the block ask pins, whose names read `statementReads`
+      // leaves out, so this row does not bound that read: the row "each surface sends main's reads
+      // and no other" bounds it, on its own loads of these tabs.
       expect(
         statementReads(traffic, data),
         `today's ${where} tab read its statements' lines other than in one batch of them all`
@@ -1338,10 +1340,10 @@ test("today's Decisions tab and Spec margin read every statement's first line in
 });
 
 /** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, the one read R21 adds, and the one read D10 of dispatch://INFRA-4892 adds where
- *  the block ask's picture is drawn (`pictureAddress`). In particular a document read here must be
- *  for the document actually drawn, never decisions.md on a surface that shows only a decision
- *  card. */
+ *  already use, the one read R21 adds, and, where the block ask's picture is drawn, the one read of
+ *  the names of its address (`pictureAddress`) that a picture pinned to a version makes before it
+ *  draws, to learn whether its version stands. In particular a document read here must be for the
+ *  document actually drawn, never decisions.md on a surface that shows only a decision card. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
@@ -1399,8 +1401,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const decisionsTab = surface === "decisions";
   // The surfaces that may draw the block ask's picture, whose bytes main reads there too.
   const drawsPicture = specSurface || conversationTab || surface === "Inbox drawer";
-  // D10's read: the names of the picture's address, alone, which a picture pinned to a version
-  // reads before it draws.
+  // The read of the names of the picture's address, alone, which a picture pinned to a version
+  // makes before it draws, to learn whether its version stands.
   const pictureNames = (sent: URL) =>
     sent.pathname === `${api}/reference-targets` &&
     sent.searchParams.getAll("ref").join(" ") === pictureAddress(data);
@@ -1478,9 +1480,10 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   for (const batch of batches) {
     expect(batch, `${surface} read some statements' lines apart from the rest`).toEqual(statements);
   }
-  // D10: a surface that draws the block ask's picture reads the names of its address once on its
-  // load, before it reads the picture's bytes, and a surface that draws no picture reads none.
-  // Every request counts, the same one sent twice as two.
+  // A picture pinned to a version reads whether its version stands before it draws: a surface that
+  // draws the block ask's picture reads the names of its address once on its load, before it reads
+  // the picture's bytes, and a surface that draws no picture reads none. Every request counts, the
+  // same one sent twice as two.
   expect(
     pictureReads(traffic, data),
     `${surface} read the picture's names more often than once for the one picture it draws`
