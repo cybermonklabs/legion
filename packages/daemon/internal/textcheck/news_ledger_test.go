@@ -55,7 +55,8 @@ var newsLedgerReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/engine.go", fn: "Engine.queueMovedNews"}: {calls: 1, tests: []string{
 		"TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 3, tests: []string{
-		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent", "TestAnOpeningGoesAsNewsToAnOwedReviewerAndAsTheMessageWithTheClauseToAnUnowedChild"}},
+		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent", "TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim",
+		"TestAnOpeningGoesAsNewsToAnOwedReviewerAndAsTheMessageWithTheClauseToAnUnowedChild"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.settleChildArchitectOpenings"}: {calls: 1, tests: []string{
 		"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.putGateTold"}: {calls: 1, tests: []string{

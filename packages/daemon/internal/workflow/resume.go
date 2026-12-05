@@ -174,7 +174,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
-		steps := OpenRoleSteps(issue)
+		steps := OpenStepsOf(issue)
 		if len(steps) == 0 || record.OutOfWorkflow(issue.Status) {
 			continue
 		}
@@ -198,12 +198,13 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			continue
 		}
 		// Each running step's worker is an owner of its own, read at the phase its step runs as
-		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps). The
-		// worker is the claim that works the step (taskStepWorker, over one read of the issue's
-		// phases rows and one of the plan of its run): for a plan of several tasks the agent the plan
-		// names for the step of its task, else the claim the record gives the role's step
-		// (record.WorkerClaim), so a suspended agent on a step of another role is found under its own
-		// claim, and one claim that works the steps of two roles is answered once, for the first.
+		// (IssueAtStep), two steps of one role among them: two tasks at steps of one role run under
+		// two agents where the plan names two. The worker is the claim that works the step
+		// (taskStepWorker, over one read of the issue's phases rows and one of the plan of its run):
+		// for a plan of several tasks the agent the plan names for the step of its task, else the
+		// claim the record gives the role's step (record.WorkerClaim), so a suspended agent on a step
+		// of another role is found under its own claim, and one claim that works two steps, of one
+		// role or of two, is answered once, for the first.
 		workers, err := e.workersOf(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err

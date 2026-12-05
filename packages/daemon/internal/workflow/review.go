@@ -683,15 +683,19 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // no one task on that branch, as before tasks held branches of their own. One message goes to each
 // role told - the worker of each running step of that task where its copy stands (ownSteps) and, for
 // a copy held for its stopped task, the worker of the step the stop ended, which is no running step
-// (record.Store.StoppedStep of record.StandsAt), the implementer, whose code the checks ran on, and
-// the architect that owns the issue (owningArchitect) - each on its own role topic
-// (record.RoleMessage), the way the daemon reaches a role holder with a message. In merging the
-// implementer is not told: the merge and what breaks it are the merger's to decide, and the merger
-// asks the implementer when it needs it. A role named twice, the implementer holding the step, is
-// told once, and a task where no step works names no worker of a step (addressRoles). told is what
-// the settlement standing for the head said before this one (settledView), so a second settlement
-// of the same head that leaves the same conclusions tells nobody again, and so does a settlement
-// that stands for no head. Linger holds a member of a closed tree where it stood
+// (record.Store.StoppedStep of record.StandsAt), the implementer of that task, whose code the checks
+// ran on, and the architect that owns the issue (owningArchitect) - each on its own role topic
+// (record.RoleMessage), the way the daemon reaches a role holder with a message. Each worker is the
+// claim of its own task's step (taskWorker: on a plan of several tasks the agent the plan names for
+// that step, as the settlement's wake reads it, wakeOnSettlement's taskStepWorker), and the claim
+// the role's phases row names only where claims do not go by task, so the agent of another task's
+// step of the same role, which that row can name, is told nothing of this pull request. In merging
+// the implementer is not told: the merge and what breaks it are the merger's to decide, and the
+// merger asks the implementer when it needs it. A claim named twice, the implementer holding the
+// step, is told once, and a task where no step works names no worker of a step (addressRoles).
+// told is what the settlement standing for the head said before this one (settledView), so a
+// second settlement of the same head that leaves the same conclusions tells nobody again, and so
+// does a settlement that stands for no head. Linger holds a member of a closed tree where it stood
 // (record.TreeLingers): every role of the tree is suspended there, so
 // the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
@@ -768,26 +772,48 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
+	// Each worker is addressed at the claim of its own task's step (taskWorker, on the copy read for
+	// that task), the claim the settlement's wake names (wakeOnSettlement's taskStepWorker), so the
+	// claims left out below are the ones this settlement woke; addressRoles reads the role's phases
+	// row, which can name another task's agent, only where claims do not go by task. The
+	// implementer is the settled task's, and the role's row's where the settlement reaches no one
+	// task.
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	tell := func(task string, role claim.Role) error {
+		if role == claim.RoleArchitect {
+			return nil
+		}
+		of := issue
+		of.ViewTask = task
+		worker, _, err := taskWorker(of, stored, role)
+		if err != nil {
+			return err
+		}
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key, claim: worker})
+		return nil
+	}
 	at := record.StandsAt(issue)
-	var roles []claim.Role
 	for _, step := range ownSteps(issue.RunningAt(at), task) {
-		roles = append(roles, step.Role)
+		if err := tell(step.Task, step.Role); err != nil {
+			return err
+		}
 	}
 	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	if ok {
-		roles = append(roles, stopped.Role)
+		if err := tell(stopped.Task, stopped.Role); err != nil {
+			return err
+		}
 	}
 	if !record.StandsIn(issue, phase.Merging) {
-		roles = append(roles, claim.RoleImplementer)
-	}
-	for _, role := range roles {
-		if role == claim.RoleArchitect {
-			continue
+		if err := tell(task, claim.RoleImplementer); err != nil {
+			return err
 		}
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key})
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {

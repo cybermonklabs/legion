@@ -56,8 +56,11 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 		how:  "the fallback of the agents the plan names for its tasks' steps of role, for a plan of one task, a run with no plan rows and a role no task has a step of: the merger at a task's merge",
 		test: "TestAMergersReadyAsksTheOwedMergeAgainWhateverThePlansTasks"},
 	{file: "internal/workflow/role_messages.go", fn: "Engine.addressRoles"}: {calls: 2,
-		how:  "the claim of a recipient whose sender read none: a role-level message, the architect's and the gate's; a sender of one task's step reads its agent and carries it (roleRecipient.claim)",
-		test: "TestTheAskOfATasksMergeForwardReachesItsOwnAgent"},
+		how:  "the claim of a recipient whose sender read none: the architect's, a role-level message, or the fallback of a task's step whose claims do not go by task; gate and CI senders carry each task agent's claim (roleRecipient.claim)",
+		test: "TestASettlementTellsItsOwnTasksAgentsOfTheSameRole"},
+	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 1,
+		how:  "each running step's agent (record.StepAgentClaim), with addressRoles reading the role's row only where claims do not go by task, and deduplicating by claim rather than role",
+		test: "TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim"},
 	// Readers of a role no task has a step of, or of a step whose own row is the task's.
 	{file: "internal/workflow/merge_forward.go", fn: "Engine.askMergerAtEntry"}: {calls: 1,
 		how: "the merger, which works the merge of the task that merges, a place no plan step names", test: "TestTheMoveIntoMergingTellsEachLaunchOfTheMergerOnce"},

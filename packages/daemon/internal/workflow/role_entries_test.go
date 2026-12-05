@@ -16,6 +16,7 @@ import (
 // start of the tester's entry 4 holds back no start of the reviewer's entry 1, while one of the
 // reviewer's own entry still does.
 func TestOwedEntryWeighsARoleAgainstItsOwnEntries(t *testing.T) {
+	t.Parallel()
 	root := record.Issue{Key: "LEGION-801", Tree: "LEGION-801", Generation: 7}
 	tester := &record.RoleClaim{Role: claim.RoleTester, State: supervise.StateIdle, GivenEntry: 4}
 	if !OwedEntry(record.RoleRun{Claim: tester}, root, claim.RoleReviewer, 1) {
@@ -47,6 +48,7 @@ func TestOwedEntryWeighsARoleAgainstItsOwnEntries(t *testing.T) {
 // the sweep's start of the architect's entry 2 is held back behind it, as the claim's machine holds
 // that start's task (supervise's Machine.supersedes).
 func TestArchitectStartPendingSupersedesNoTaskOfAnotherRole(t *testing.T) {
+	t.Parallel()
 	root := record.Issue{Key: "LEGION-802", Tree: "LEGION-802", Generation: 7}
 	retro := &supervise.Delivery{ID: "outbox:5", Task: "the retro", Generation: 7, Entry: 1, Phase: phase.Retro,
 		Role: claim.RoleImplementer, QueuedAt: time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)}
