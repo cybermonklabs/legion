@@ -381,9 +381,9 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-smoke-working-set"
 
-      # envoy-smoke's three go commands, each in its own directory and workspace: the two test
-      # binaries started as that job's go test starts them, running no test, and the plugin's
-      # packages, built without the job's `-ldflags`.
+      # What envoy-smoke compiles, each in its own directory and workspace: the two test binaries
+      # started as that job's go test starts them, running no test, and the plugin's packages,
+      # built without the job's `-ldflags`.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
       - name: Build and start the smoke and live test binaries, running no test, and build the plugin
         run: |
