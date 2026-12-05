@@ -546,8 +546,9 @@ export interface PhaseOpRuntime {
    * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
    * that left phase has none or the implementer's left record names no head. Throws naming the remedy when the phase the role works has no
    * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed, or its
-   * record's head is not that pushed commit. */
+   * implementer's record names no head, the commit its workspace stands on is not pushed (save at
+   * the merged head of a branch GitHub deleted, `HandoffReporter`), or its record's head is not
+   * that commit. */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
@@ -1046,8 +1047,7 @@ async function completeHandoff(
       ...rating,
     });
   }
-  // The record and the commit are found before the grant is minted. The phase and the pull request
-  // are the issue record's, the role the claim's.
+  // The record and the commit are found before the grant is minted.
   const report = await runtime.handoffReport(record.phase, claim.role, record.pullRequest);
   return daemon.handoffComplete({
     grantId: await mintClaimGrant(daemon, claim),

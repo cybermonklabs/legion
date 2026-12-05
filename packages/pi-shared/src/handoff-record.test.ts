@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { lstat, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { lstat, realpath, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { LEGION_ROLES, type LegionRole } from "@legion/contracts";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
@@ -10,6 +9,7 @@ import { fakeLatestHandoff } from "@legion/envoy-client/test/fake-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   versionControlEnvironment,
   versionControlIdentity,
@@ -90,10 +90,7 @@ test("the implementer's round reports the newest implement record and the pushed
   // The commit reported is the head the record names, which is the commit the workspace stands
   // on, behind the tip the branch stands at. jj is asked what the workspace stands on and whether
   // the branch carries it, and never about the record's head.
-  expect(calls).toEqual([
-    ["log", "-r", "@-", "--no-graph", "-T", "commit_id"],
-    ["log", "-r", `${REMOTE} & ${STANDING}::`, "--no-graph", "-T", "commit_id"],
-  ]);
+  expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
 });
 
 test("every file-backed role reports the head its phase's record names", async () => {
@@ -164,7 +161,7 @@ test("every other completion reports the commit the workspace stands on, and rea
     await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
       commit: STANDING,
     });
-    expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
+    expect(calls).toEqual([READ_STANDING]);
     expect(reads).toEqual([]);
   }
 });
@@ -689,7 +686,7 @@ test("a phase the role left with no record reports @- and no record, for the dae
       commit: STANDING,
     });
     expect(reads).toEqual([`LEGION-208 ${word}`]);
-    expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
+    expect(calls).toEqual([READ_STANDING]);
   }
 });
 
@@ -753,8 +750,8 @@ const MERGED: NonNullable<LegionIssue["pullRequest"]> = {
 
 // GitHub deletes `legion/<issue>` once the issue's pull request merged, so the branch is not on
 // origin at all and carries no commit, the merged head among them. The daemon applies an
-// implementing completion with no open pull request exactly when its record holds that pull
-// request merged, so the pane does not refuse a round at that head for the push.
+// implementing completion with no open pull request when its record holds that pull request
+// merged, so the pane does not refuse a round at that head for the push.
 test("an implementer standing on the merged head of the branch GitHub deleted reports it as its record names it", async () => {
   const { jj, calls } = fakeJj(false, "");
   const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
@@ -789,7 +786,7 @@ test("an implementer standing on another commit than the merged head of its dele
       })
     ).rejects.toThrow(
       new Error(
-        `the pull request on legion/LEGION-208 merged at ${TIP}, as the daemon's record of LEGION-208 holds it, and legion/LEGION-208 is not on origin, so this round's commit is ${TIP}, not the commit this workspace stands on, ${STANDING}: stand on ${TIP} with no push of legion/LEGION-208, by fetching it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin ${TIP}:refs/tags/legion-merged/LEGION-208\` and then running \`jj -R "$LEGION_WORKSPACE" new ${TIP}\`; write the handoff again with \`head\` set to ${TIP} where it names another commit (\`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\`), then complete again; work beyond ${TIP} does not reach the default branch through this pull request, so put it in a new pull request from the default branch`
+        `the pull request on legion/LEGION-208 merged at ${TIP}, as the daemon's record of LEGION-208 holds it, and legion/LEGION-208 is not on origin, so this round's commit is ${TIP}, not the commit this workspace stands on, ${STANDING}. Work beyond ${TIP} does not reach the default branch through this pull request: where ${STANDING} holds work of yours that ${TIP} does not, keep it first on a bookmark of its own (\`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r ${STANDING}\`) and carry it in a new pull request from the default branch. Then stand on ${TIP} with no push of legion/LEGION-208: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${TIP}:refs/tags/legion-merged/LEGION-208\` and run \`jj -R "$LEGION_WORKSPACE" new ${TIP}\`; write the handoff again with \`head\` set to ${TIP} where it names another commit (\`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\`), then complete again`
       )
     );
     expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
@@ -797,14 +794,17 @@ test("an implementer standing on another commit than the merged head of its dele
 });
 
 test("an implementer whose branch is not on origin and whose pull request has no merged head is refused naming the push", async () => {
-  // No pull request, an open one and one closed without a merge, each at `@-`, and a merged one
-  // whose record holds no head: a branch not on origin is a push the round forgot, and the branch
-  // is not read again.
+  // No pull request, an open one and one closed without a merge, each at `@-`, and merged ones
+  // whose record holds no head or a head that is no commit's 40 lower-case hexadecimal
+  // characters: a branch not on origin is a push the round forgot, and the branch is not read
+  // again.
   const cases: readonly LegionIssue["pullRequest"][] = [
     undefined,
     { ...MERGED, state: "open" },
     { ...MERGED, state: "closed" },
     { repo: MERGED.repo, number: MERGED.number, state: "merged" },
+    { ...MERGED, head: STANDING.toUpperCase() },
+    { ...MERGED, head: "HEAD; true" },
   ];
   for (const pullRequest of cases) {
     const { jj, calls } = fakeJj(false, "");
@@ -823,28 +823,44 @@ test("an implementer whose branch is not on origin and whose pull request has no
   }
 });
 
-test("an implementer at the merged head is refused naming the push where its record names another head or the branch is still on origin without @-", async () => {
-  // A record naming another head than the one the round stands on has to change as on main, and a
-  // branch on origin was not deleted: at a commit that does not carry `@-` it is a push the round
-  // forgot, whatever the pull request's state.
-  for (const [named, branch] of [
-    [TIP, ""],
-    [STANDING, TIP],
-  ]) {
-    const { jj, calls } = fakeJj(false, branch);
-    const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(named) });
-    await expect(
-      findHandoffReport({
-        phase: "implementing",
-        role: "implementer",
-        env,
-        jj,
-        latestHandoff,
-        pullRequest: MERGED,
-      })
-    ).rejects.toThrow(pushRefusal(named));
-    expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
-  }
+// A push would make again the branch GitHub deleted, so a round at the merged head whose record
+// names another head is told to write the record again, and nothing of a push.
+test("an implementer at the merged head of its deleted branch whose record names another head is refused naming the rewrite, with no push", async () => {
+  const { jj, calls } = fakeJj(false, "");
+  const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(TIP) });
+  await expect(
+    findHandoffReport({
+      phase: "implementing",
+      role: "implementer",
+      env,
+      jj,
+      latestHandoff,
+      pullRequest: MERGED,
+    })
+  ).rejects.toThrow(
+    new Error(
+      `the newest implement handoff of LEGION-208 (version 3) names ${TIP} as its head, not the merged head this workspace stands on, ${STANDING}, at which the pull request on legion/LEGION-208 merged, as the daemon's record of LEGION-208 holds it: write the handoff again with \`head\` set to ${STANDING} (\`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\`), then complete again`
+    )
+  );
+  expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
+});
+
+test("an implementer at the merged head whose branch is still on origin without @- is refused naming the push", async () => {
+  // A branch on origin was not deleted: at a commit that does not carry `@-` it is a push the
+  // round forgot, whatever the pull request's state.
+  const { jj, calls } = fakeJj(false, TIP);
+  const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
+  await expect(
+    findHandoffReport({
+      phase: "implementing",
+      role: "implementer",
+      env,
+      jj,
+      latestHandoff,
+      pullRequest: MERGED,
+    })
+  ).rejects.toThrow(pushRefusal(STANDING));
+  expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
 });
 
 test("an implementer whose pull request merged and whose record names no readable head is refused naming what to write, before the workspace is read", async () => {
@@ -912,7 +928,7 @@ test("the branch head is the issue bookmark at origin, and empty when the remote
     return findPushedBranchHead({ env, jj });
   };
   await expect(answer(TIP)).resolves.toBe(TIP);
-  expect(calls).toEqual([["log", "-r", REMOTE, "--no-graph", "-T", "commit_id"]]);
+  expect(calls).toEqual([READ_BRANCH]);
   // A planner step that runs before the branch's first push: no branch at the remote, and no error.
   await expect(answer("")).resolves.toBe("");
 
@@ -929,15 +945,12 @@ test("the branch head is the issue bookmark at origin, and empty when the remote
   );
 });
 
-const scratch: string[] = [];
-afterEach(async () => {
-  for (const directory of scratch.splice(0)) await rm(directory, { recursive: true, force: true });
-});
+/** A directory of the row's own, removed after the row that made it. */
+const scratchDir = temporaryDirectories("legion-handoff");
 afterEach(forgetBrokerClients);
 
 test("the pane's Dispatch reads the phase's newest record as the session's config names it", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-record-"));
-  scratch.push(root);
+  const root = scratchDir("record");
   const file = { path: path.join(root, "envoy.json"), error: null } as const;
   const requests: Array<{ url: string; authorization: string | null; userAgent: string | null }> =
     [];
@@ -1018,8 +1031,7 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
 // bearer at all and trades its own identity at the secrets broker. There is one credential field,
 // so this pane presents the DPoP token the trade minted rather than an empty bearer.
 test("a pane whose Dispatch is the broker's reads the record under its own session's token", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-broker-"));
-  scratch.push(root);
+  const root = scratchDir("broker");
   const file = { path: path.join(root, "envoy.json"), error: null } as const;
   const trades: URLSearchParams[] = [];
   const brokerToken = fixtureSecret("broker");
@@ -1139,8 +1151,7 @@ function git(cwd: string, env: Record<string, string>, ...args: string[]): Promi
 test.skipIf(withoutJj)(
   "against a real jj workspace, the implementer's report refuses an @- the branch does not carry and a record naming another commit, and names @- once it is pushed and recorded",
   async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-record-"));
-    scratch.push(root);
+    const root = scratchDir("jj");
     const workspace = path.join(root, "workspace");
     const childEnv = isolatedHome(root);
     const paneEnv = { ...versionControlIdentity, LEGION_WORKSPACE: workspace, LEGION_ISSUE: ISSUE };
@@ -1262,8 +1273,7 @@ test.skipIf(withoutJj)(
 test.skipIf(withoutJj)(
   "against a real jj workspace that is a git worktree, the implementer's report answers a commit made with git commit and pushed with git push",
   async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-worktree-"));
-    scratch.push(root);
+    const root = scratchDir("worktree");
     const origin = path.join(root, "origin.git");
     const seed = path.join(root, "seed");
     const clone = path.join(root, "clone");
@@ -1353,14 +1363,11 @@ test.skipIf(withoutJj)(
 // false, that fetch abandons the pushed commit and moves the workspace off it, so the row stands on
 // the merged head again as the merged-head refusal tells a round to: it fetches the head into a
 // local tag with git, in a colocated workspace as the pod's workspace is a git worktree, and runs
-// `jj new` on it. A round standing on the merged head goes where the daemon's record holds the pull
-// request merged there, the same workspace is refused naming the push where the record holds none,
-// and a round standing on a later commit is refused naming the merged head.
+// `jj new` on it.
 test.skipIf(withoutJj)(
   "against a real jj workspace whose branch was deleted at origin, the implementer's report names the merged head it stands on, refuses the push without a merge, and names the merged head from a later commit",
   async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-merged-"));
-    scratch.push(root);
+    const root = scratchDir("merged");
     const origin = path.join(root, "origin.git");
     const workspace = path.join(root, "workspace");
     const childEnv = isolatedHome(root);
@@ -1371,6 +1378,11 @@ test.skipIf(withoutJj)(
     await git(root, childEnv, "init", "--bare", "--quiet", origin);
     await jj(root, childEnv, "git", "init", "--colocate", workspace);
     await jj(workspace, childEnv, "git", "remote", "add", "origin", origin);
+    await writeFile(path.join(workspace, "README.md"), "base\n");
+    await jj(workspace, childEnv, "describe", "-m", "the base");
+    await jj(workspace, childEnv, "new");
+    await jj(workspace, childEnv, "bookmark", "set", "main", "-r", "@-");
+    await jj(workspace, childEnv, "git", "push", "--bookmark", "main");
     await writeFile(path.join(workspace, "main.py"), 'print("hi")\n');
     await jj(workspace, childEnv, "describe", "-m", "implement: the change");
     await jj(workspace, childEnv, "new");
@@ -1386,17 +1398,16 @@ test.skipIf(withoutJj)(
     expect(
       await jj(workspace, childEnv, "log", "-r", REMOTE, "--no-graph", "-T", "commit_id")
     ).toBe("");
-    // The refusal's remedy: the merged head fetched into a local tag, and a new change on it.
-    await git(
-      root,
-      childEnv,
-      "-C",
-      workspace,
-      "fetch",
-      "--quiet",
-      "origin",
-      `${change}:refs/tags/legion-merged/${ISSUE}`
-    );
+    // The refusal's remedy: the merged head fetched into a local tag, and a new change on it. The
+    // clone holds that tag at an earlier commit, as at an earlier merged head, which an unforced
+    // fetch refuses to move and the forced refspec moves.
+    const tag = `refs/tags/legion-merged/${ISSUE}`;
+    await git(root, childEnv, "-C", workspace, "fetch", "--quiet", "origin", `main:${tag}`);
+    await expect(
+      git(root, childEnv, "-C", workspace, "fetch", "origin", `${change}:${tag}`)
+    ).rejects.toThrow("would clobber existing tag");
+    await git(root, childEnv, "-C", workspace, "fetch", "--quiet", "origin", `+${change}:${tag}`);
+    expect(await git(root, childEnv, "-C", workspace, "rev-parse", tag)).toBe(change);
     await jj(workspace, childEnv, "new", change);
     expect(await standing()).toBe(change);
 
@@ -1430,10 +1441,9 @@ test.skipIf(withoutJj)(
     const later = await standing();
     head = later;
     await expect(report(merged)).rejects.toThrow(
-      `the pull request on legion/${ISSUE} merged at ${change}, as the daemon's record of ${ISSUE} holds it, and legion/${ISSUE} is not on origin, so this round's commit is ${change}, not the commit this workspace stands on, ${later}: stand on ${change} with no push of legion/${ISSUE}, by fetching it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin ${change}:refs/tags/legion-merged/${ISSUE}\` and then running \`jj -R "$LEGION_WORKSPACE" new ${change}\``
+      `the pull request on legion/${ISSUE} merged at ${change}, as the daemon's record of ${ISSUE} holds it, and legion/${ISSUE} is not on origin, so this round's commit is ${change}, not the commit this workspace stands on, ${later}. Work beyond ${change} does not reach the default branch through this pull request: where ${later} holds work of yours that ${change} does not, keep it first on a bookmark of its own (\`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r ${later}\`) and carry it in a new pull request from the default branch. Then stand on ${change} with no push of legion/${ISSUE}: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${change}:refs/tags/legion-merged/${ISSUE}\` and run \`jj -R "$LEGION_WORKSPACE" new ${change}\``
     );
-  },
-  60_000
+  }
 );
 
 // A git lock an interrupted git or jj left in the workspace fails every jj that snapshots a change
@@ -1444,8 +1454,7 @@ test.skipIf(withoutJj)(
 test.skipIf(withoutJj)(
   "a jj that fails on a stale git lock names it, its age, and when it goes",
   async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-lock-"));
-    scratch.push(root);
+    const root = scratchDir("lock");
     const workspace = path.join(root, "workspace");
     const childEnv = isolatedHome(root);
     await jj(root, childEnv, "git", "init", "--colocate", workspace);

@@ -48,11 +48,15 @@ import { staleGitLockNote } from "./git-lock";
  * branch carries it or not. A branch GitHub deleted is the one exception: where the daemon's
  * record of the issue holds its pull request merged at a head (`pullRequest`) and `legion/<issue>`
  * is on origin at no commit at all, that head is the round's commit, since no push to a deleted
- * branch reaches the pull request. A workspace standing on it whose record names it reports it,
- * and a workspace standing on another commit is refused naming the merged head. The daemon applies
- * an implementing completion with no open pull request exactly when its record holds that pull
- * request merged (`packages/daemon/internal/api/handoff.go`, `implementationPullRequest`). These
- * checks hold in the phase the implementer works alone.
+ * branch reaches the pull request. A workspace standing on it whose record names it reports it; a
+ * workspace standing on another commit is refused naming the merged head, and one standing on it
+ * whose record names another head is told to write the record at that head, with no push, since a
+ * push would make the branch again. The daemon applies an implementing completion with no open
+ * pull request when its record holds that pull request merged, except one merged into another
+ * issue's branch (`record.LetsImplementationMove`, `MergedIntoIssueBase`), which the record serves
+ * as `merged` too: the pane lets that one through, and the daemon refuses it
+ * `HANDOFF_NO_PULL_REQUEST` (`packages/daemon/internal/api/handoff.go`,
+ * `implementationPullRequest`). These checks hold in the phase the implementer works alone.
  *
  * The left-phase rule, which every other comment of this module and its tests points at: a role
  * whose phase the issue has left never runs a workspace check, and where it holds a record of that
@@ -129,8 +133,8 @@ export interface HandoffReportInput {
  * its record holds `pullRequest` (`findHandoffReport`), as each harness's `legion` tool asks it.
  * `pullRequest` is the issue's pull request as the daemon's record holds it: where it is merged
  * at a head and `legion/<issue>` is not on origin at all, as once GitHub deleted it, a `@-` at
- * that head whose record names it is not refused as unpushed, and any other `@-` is refused
- * naming that head. */
+ * that head whose record names it is not refused as unpushed, one whose record names another head
+ * is refused naming the rewrite at that head, and any other `@-` is refused naming that head. */
 export type HandoffReporter = (
   phase: LegionPhase,
   role: LegionStepRole,
@@ -400,24 +404,39 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     workspace
   );
   if (tip === "") {
-    // The module doc's deleted-branch exception. A branch still on origin that does not carry
-    // `@-`, and a record naming another head than the merged one, are refused naming the push.
-    const merged = input.pullRequest?.state === "merged" ? input.pullRequest.head : undefined;
+    // The module doc's deleted-branch exception.
+    const merged =
+      input.pullRequest?.state === "merged" &&
+      input.pullRequest.head !== undefined &&
+      RECORD_HEAD.test(input.pullRequest.head)
+        ? input.pullRequest.head
+        : undefined;
     const mergedHead =
       merged !== undefined && (await readPushedBranch(jj, bookmark, workspace)) === ""
         ? merged
         : undefined;
-    if (mergedHead !== undefined && stands !== mergedHead) {
-      // The merged head is fetched into a local tag because a workspace built after GitHub deleted
-      // the branch does not hold it and jj imports no fetch to FETCH_HEAD alone, and because the
-      // daemon's release and update-round read of the workspace (`WorkRevset`,
-      // `packages/daemon/internal/workspace/work.go`) subtracts `::tags()`, so a pod standing on
-      // the tagged head holds no unpushed work.
-      throw new Error(
-        `the pull request on ${bookmark} merged at ${mergedHead}, as the daemon's record of ${issue} holds it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}: stand on ${mergedHead} with no push of ${bookmark}, by fetching it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin ${mergedHead}:refs/tags/legion-merged/${issue}\` and then running \`jj -R "$LEGION_WORKSPACE" new ${mergedHead}\`; write the handoff again with \`head\` set to ${mergedHead} where it names another commit (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again; work beyond ${mergedHead} does not reach the default branch through this pull request, so put it in a new pull request from the default branch`
-      );
+    if (mergedHead !== undefined) {
+      if (stands !== mergedHead) {
+        // The merged head is fetched into a local tag because a workspace built after GitHub
+        // deleted the branch does not hold it and jj imports no fetch to FETCH_HEAD alone, and
+        // because the daemon's release and update-round read of the workspace (`WorkRevset`,
+        // `packages/daemon/internal/workspace/work.go`) subtracts `::tags()`, so a pod standing on
+        // the tagged head holds no unpushed work. The refspec is forced because a clone can hold
+        // that tag at an earlier merged head. Work beyond the merged head goes on a bookmark first:
+        // once `jj new` moves the workspace, such a `@-` is reached by no working copy and no
+        // bookmark, and `WorkRevset` keeps no pod for a side head.
+        throw new Error(
+          `the pull request on ${bookmark} merged at ${mergedHead}, as the daemon's record of ${issue} holds it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: where ${stands} holds work of yours that ${mergedHead} does not, keep it first on a bookmark of its own (\`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r ${stands}\`) and carry it in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${mergedHead}:refs/tags/legion-merged/${issue}\` and run \`jj -R "$LEGION_WORKSPACE" new ${mergedHead}\`; write the handoff again with \`head\` set to ${mergedHead} where it names another commit (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
+        );
+      }
+      // No push: it would make again the branch GitHub deleted, so the record alone changes.
+      if (head !== mergedHead) {
+        throw new Error(
+          `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, as the daemon's record of ${issue} holds it: write the handoff again with \`head\` set to ${mergedHead} (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
+        );
+      }
+      return { commit: mergedHead, ...report };
     }
-    if (mergedHead !== undefined && head === mergedHead) return { commit: mergedHead, ...report };
     throw new Error(
       `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj bookmark set ${bookmark} -r @- && jj git push --bookmark ${bookmark}\`; the handoff's \`head\` must name that pushed commit, and the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names ${head}, so when that is another commit, write the handoff again with \`head\` set to ${stands} (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`); then complete again`
     );
