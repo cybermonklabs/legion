@@ -559,6 +559,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			d.handBackOwn(msg, headWriteRedeliverAfter)
 			return
 		}
+		// PLANTED FAULT FC: nak each message once after handling so NATS delivers it again and this tree handles it twice
+		if meta, err := msg.Metadata(); err == nil && meta.NumDelivered == 1 {
+			d.handBackOwn(msg, 0)
+			return
+		}
 		d.acknowledge(msg)
 	}()
 	ctx, cancel := context.WithTimeout(githubrate.WithCaller(handling, intakeCaller), in.tuning.messageTimeout)
