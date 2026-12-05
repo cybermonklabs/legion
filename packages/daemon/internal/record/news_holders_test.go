@@ -141,3 +141,72 @@ func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 		}
 	}
 }
+
+// owedHoldersStore is the Store ReadOwedHolders reads of one tree whose one issue is member: its
+// issues (TreeIssues), its phases rows (Phases) and no queued start or claim of any holder
+// (RoleRuns).
+type owedHoldersStore struct {
+	Store
+	member Issue
+	rows   []PhaseRow
+}
+
+func (s owedHoldersStore) TreeIssues(context.Context, pgx.Tx, string) ([]Issue, error) {
+	return []Issue{s.member}, nil
+}
+
+func (s owedHoldersStore) Phases(context.Context, pgx.Tx, string) ([]PhaseRow, error) {
+	return s.rows, nil
+}
+
+func (owedHoldersStore) RoleRuns(context.Context, pgx.Tx, []RoleRunKey) (map[claim.Token]RoleRun, error) {
+	return map[claim.Token]RoleRun{}, nil
+}
+
+// On a plan of two tasks whose implementer steps both run, a's under the implementer's own claim
+// and b's under implementer-2, the second agent of the role, b's entry came last, so the
+// implementer's row now is b's. Each holder of an agent's news is read with its own step's row
+// (ReadOwedHolders): the implementer's entry 1 and plan task a, implementer-2's entry 2 and plan
+// task b. The plan task is the one the news-only start of that holder names, whose branch the start
+// carries (the daemon's design_changes, the workflow's nameStartBranch), and the entry is the one
+// the holder's claim is weighed against (RecordedClaimTakesNews, the daemon's holderTold).
+//
+// The fault it catches is a holder read off the role's row now (its control: ReadOwedHolders'
+// `row, task := holder.ownRow(rows)` read as `row := PhaseRowOf(rows, holder.Role); task :=
+// row.StepTask`, under which the implementer's holder reads entry 2 and plan task b, so a's agent's
+// news start names b's task and its branch).
+func TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-803"
+	own, err := claim.NewToken("legion", issue, claim.RoleImplementer)
+	must(t, err)
+	second, err := claim.AgentToken("legion", issue, "implementer-2")
+	must(t, err)
+	member := Issue{
+		Key: issue, Project: "LEGION", Tree: issue, Phase: phase.Implementing,
+		Running: []RunningStep{
+			{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", ClaimsByTask: true},
+			{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer-2", ClaimsByTask: true},
+		},
+	}
+	records := owedHoldersStore{member: member, rows: []PhaseRow{
+		{Issue: issue, Role: claim.RoleImplementer, Claim: own, StepTask: "a", StepPlace: 1, Entry: 1},
+		{Issue: issue, Role: claim.RoleImplementer, Claim: second, StepTask: "b", StepPlace: 1, Entry: 2},
+	}}
+	keys := []ToldKey{{Issue: issue, Audience: AudienceHolder, Agent: "implementer"}, {Issue: issue, Audience: AudienceHolder, Agent: "implementer-2"}}
+	holders, err := ReadOwedHolders(t.Context(), nil, records, NewNewsClaims(member, nil), keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []struct {
+		token claim.Token
+		entry int64
+		task  string
+	}{{own, 1, "a"}, {second, 2, "b"}} {
+		holder, held := holders[keys[i]]
+		if !held || holder.Token != want.token || holder.Entry != want.entry || holder.PlanTask != want.task {
+			t.Errorf("the holder of %s = claim %s on entry %d of plan task %q (held %t), want claim %s on entry %d of plan task %q, its own step's row",
+				keys[i].Agent, holder.Token, holder.Entry, holder.PlanTask, held, want.token, want.entry, want.task)
+		}
+	}
+}
