@@ -204,7 +204,9 @@ func goingToolNames(request *agenttest.Request) []string {
 // title run, and a field change the words did not ask for waits; and these wait: a review of a
 // document, an answer to an ask, a kept decision, a check result, a change of a setting of
 // Dispatch, a priority change on an issue routed to a session, the close of an issue whose claim
-// a session holds, a message to a session that holds no claim on the issue, and a broadcast.
+// a session holds, a message to a session that holds no claim on the issue, and a broadcast. A
+// stop of an agent session's running turn waits in both modes, of its own class (stop), which
+// Auto-review never runs.
 // Before the write of an approved plan a session takes a claim of its item, and that row waits
 // again. In Auto-review, "route the issue to S and raise its priority" waits whole: the route row
 // waits, judged by the route it sets, since its own event goes to S, and so does the priority row,
@@ -361,6 +363,26 @@ func TestWhatWaitsInEachMode(t *testing.T) {
 					t.Errorf("in %s the row of %s is a %s row of class %s, %s; want %s waiting, of class %s",
 						mode, tools[index], row.Tool, row.Class, row.State, tools[index], goingClassText)
 				}
+			}
+		})
+	}
+
+	// R5: a stop of an agent session's running turn interrupts that session's work, so it waits for
+	// the person in Ask and in Auto-review, whose review lets it through, never run unseen.
+	for _, mode := range []string{goingModeAsk, goingModeAutoReview} {
+		t.Run("a stop of an agent session's turn waits in "+mode, func(t *testing.T) {
+			words := "stop the agent's turn in " + mode
+			rig.loop.script.set(words, func(n int) agenttest.Reply {
+				if n == 1 {
+					return proposing(goingChange("dispatch_stop_agent_turn", map[string]any{
+						"session": "0190c7d2-1111-7222-8333-444444444444", "turn_id": "turn-1",
+					}))
+				}
+				return toolCall(toolReviewPlanName, map[string]any{"asked": everyRow(1)})
+			})
+			plan := rig.waiting(t, rig.begin(t, goingLoopRun{login: "alice", words: words, mode: mode}))
+			if len(plan.Rows) != 1 || plan.Rows[0].State != "waiting" || plan.Rows[0].Class != string(goingClassStop) {
+				t.Fatalf("in %s the plan's rows are %+v, want the stop's one row waiting, of class %s", mode, plan.Rows, goingClassStop)
 			}
 		})
 	}
