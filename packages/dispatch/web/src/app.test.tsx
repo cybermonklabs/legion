@@ -1045,20 +1045,24 @@ test("the margin folds while the conversation is at the side, and comes back as 
   try {
     await screen.findByRole("button", { name: "Hide margin" });
 
-    // At the side, the margin folds to its rail, so the page's column keeps a usable width beside
-    // the 420 px panel. The panel covers the rail, so the shell keeps no gutter for it, and the
-    // reader's own preference is not written.
+    // At the side, the margin folds, so the page's column keeps a usable width beside the 420 px
+    // panel. The panel covers the window's right edge, so the margin's rail is not drawn under it
+    // and no Tab reaches its Show margin, the shell keeps no gutter for it, and the reader's own
+    // preference is not written.
     act(() => setPlace("side"));
-    expect(await screen.findByRole("button", { name: "Show margin" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Hide margin" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Hide margin" })).toBeNull());
+    expect(screen.queryByTestId("margin-rail")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show margin" })).toBeNull();
     expect(screen.getByTestId("main-content")).not.toHaveClass("xl:pr-20");
     expect(window.localStorage.getItem(marginStorageKey)).toBeNull();
 
-    // The panel covers the rail, so the toggle key opens the margin beside the panel, and its own
-    // Hide control folds it again; neither is stored.
+    // With no rail drawn under the panel, the toggle key opens the margin beside the panel, and
+    // its own Hide control folds it again, to no rail; neither is stored.
     await user.keyboard("{Shift>}M{/Shift}");
     await user.click(await screen.findByRole("button", { name: "Hide margin" }));
-    expect(screen.getByRole("button", { name: "Show margin" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Hide margin" })).toBeNull();
+    expect(screen.queryByTestId("margin-rail")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show margin" })).toBeNull();
     expect(window.localStorage.getItem(marginStorageKey)).toBeNull();
 
     // The panel closes: the margin is back as the reader left it, open.
@@ -1067,14 +1071,15 @@ test("the margin folds while the conversation is at the side, and comes back as 
     expect(window.localStorage.getItem(marginStorageKey)).toBeNull();
 
     // The margin opened beside the panel is let go with the panel: once the panel is at the side
-    // again, the margin folds to its rail, as it did the first time.
+    // again, the margin folds, its rail not drawn, as it did the first time.
     act(() => setPlace("side"));
     await user.keyboard("{Shift>}M{/Shift}");
     expect(await screen.findByRole("button", { name: "Hide margin" })).toBeTruthy();
     act(() => setPlace("closed"));
     act(() => setPlace("side"));
-    expect(await screen.findByRole("button", { name: "Show margin" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Hide margin" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Hide margin" })).toBeNull());
+    expect(screen.queryByTestId("margin-rail")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show margin" })).toBeNull();
   } finally {
     view.unmount();
     for (const read of [...reads, ...issueReads]) read.mockRestore();

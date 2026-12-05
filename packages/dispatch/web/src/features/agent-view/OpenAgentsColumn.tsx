@@ -238,6 +238,7 @@ export function OpenAgentsColumn({
   onReorder,
   onSheetClose,
   onWidthChange,
+  railCovered = false,
   rowNodes,
   rowsShown,
   toggle,
@@ -253,6 +254,10 @@ export function OpenAgentsColumn({
   onReorder: (sessionId: string, to: number) => void;
   onSheetClose: () => void;
   onWidthChange: (width: number) => void;
+  /** Whether the command bar's side panel stands at the window's right edge, docked or widened,
+   *  over the collapsed rail: the rail is not drawn while it does, so Tab never reaches its button
+   *  under the panel, and it is drawn again once the panel leaves the side. */
+  railCovered?: boolean;
   rowNodes: Map<string, HTMLLIElement>;
   rowsShown: boolean;
   toggle: RefObject<HTMLButtonElement | null>;
@@ -460,7 +465,7 @@ export function OpenAgentsColumn({
   }).data;
   if (!shown) return null;
   let body: ReactNode = null;
-  if (!rowsShown && !compact) {
+  if (!rowsShown && !compact && !railCovered) {
     const expandBlocked = split && splitMax < MIN_COLUMN_WIDTH;
     body = (
       <aside

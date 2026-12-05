@@ -27,9 +27,10 @@ import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
  *   arrives.
  * - Everywhere else nothing, since there the margin takes no width from the page either: on a
  *   desktop route with no margin it draws nothing; collapsed, it is a fixed rail over
- *   the gutter the shell already keeps for it (`app.tsx`'s `marginRailShown`); on the new issue
- *   page it is Details, a drawer over the page; and below the compact layout it is a sheet fixed
- *   at the foot of the screen. The rail, Details and the sheet appear when the margin's code does.
+ *   the gutter the shell already keeps for it (`app.tsx`'s `marginRailShown`), and no rail while
+ *   the side panel covers that edge (`railCovered`); on the new issue page it is Details, a
+ *   drawer over the page; and below the compact layout it is a sheet fixed at the foot of the
+ *   screen. The rail, Details and the sheet appear when the margin's code does.
  */
 const Margin = lazy(() => import("./Margin").then((module) => ({ default: module.Margin })));
 

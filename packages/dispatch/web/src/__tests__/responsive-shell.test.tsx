@@ -534,11 +534,12 @@ test("the desktop collapse control paints a rail and reserves its own gutter", a
   expect(screen.getByTestId("main-content")).not.toHaveClass("xl:pr-20");
 });
 
-// The command bar's panel docked at the side covers the window's right edge, where the collapsed
-// open-agents rail sits, so while it is docked the shell keeps the panel's width free and no gutter
-// for the rail it covers, as it keeps none for the margin's rail (app.test.tsx). The gutter is read
-// before the panel docks and after it closes, so its going is the panel's doing.
-test("the side panel covers the collapsed agents rail, so the shell keeps no gutter for it until the panel closes", async () => {
+// The command bar's panel at the side covers the window's right edge, where the collapsed
+// open-agents rail sits, so while it is there the rail is not drawn, and no Tab reaches its button
+// under the panel; the shell keeps the docked panel's width free and no gutter for the rail, as it
+// keeps none for the margin's rail (app.test.tsx). The rail and its gutter are read before the
+// panel docks and after it closes, so their going is the panel's doing.
+test("while the side panel covers the collapsed agents rail, the rail and its gutter are gone, and closing the panel brings both back", async () => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({});
   api.listAgentMessages = async () => [];
@@ -554,10 +555,13 @@ test("the side panel covers the collapsed agents rail, so the shell keeps no gut
 
   act(() => setPlace("side"));
   expect(screen.getByTestId("app-shell")).toHaveClass("sm:pr-[420px]");
-  expect(screen.getByTestId("open-agents-rail")).toBeInTheDocument();
+  expect(screen.queryByTestId("open-agents-rail")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Expand open agents" })).not.toBeInTheDocument();
   expect(screen.getByTestId("main-content")).not.toHaveClass("xl:pr-20");
 
   act(() => setPlace("closed"));
   expect(screen.getByTestId("app-shell")).not.toHaveClass("sm:pr-[420px]");
+  const rail = screen.getByTestId("open-agents-rail");
+  expect(within(rail).getByRole("button", { name: "Expand open agents" })).toBeInTheDocument();
   expect(screen.getByTestId("main-content")).toHaveClass("xl:pr-20");
 });

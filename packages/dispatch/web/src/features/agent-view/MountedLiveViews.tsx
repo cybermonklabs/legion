@@ -216,7 +216,7 @@ function availableFocus(node: HTMLElement | null): HTMLElement | null {
 
 type ColumnProps = Pick<
   ComponentProps<typeof OpenAgentsColumn>,
-  "compact" | "onCollapsedChange" | "onSheetClose" | "onWidthChange" | "width"
+  "compact" | "onCollapsedChange" | "onSheetClose" | "onWidthChange" | "railCovered" | "width"
 >;
 
 /** Every session keeps the same React parent and key when it changes panes. */
