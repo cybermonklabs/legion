@@ -2,6 +2,8 @@ package graphcensus_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -29,8 +31,10 @@ import (
 // its document; the anchor block backfill of a comment written with no block; a settlement of an
 // issue's room; R2's daemon-thread step over a paragraph a parent pointer placed in a thread the
 // Legion daemon's session began; R6's conversion of an issue a build before the issue room
-// created, holding an ask and a comment anchored on its spec; and R7's delete of a lens with a
-// finding a comment is anchored on, which orphans that comment's node anchor (R31).
+// created, holding an ask and a comment anchored on its spec; R7's delete of a lens with a
+// finding a comment is anchored on, which orphans that comment's node anchor (R31); and the
+// upload of the Verification document of an issue that holds it as a picture, which makes the
+// picture that document (R15 of dispatch://INFRA-4071).
 func externalDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	t.Helper()
 	ctx := context.Background()
@@ -41,9 +45,11 @@ func externalDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	// the refresh orphans, the comment the backfill pins, the issue whose room a settlement
 	// settles with its spec, the issue whose paragraph the daemon-thread step moves, and the issue
 	// the conversion converts with its spec and the ask it moves into the issue's room, and the
-	// lens the node DELETE takes, with the count its dry run answers and the lens's placement.
+	// lens the node DELETE takes, with the count its dry run answers and the lens's placement, and
+	// the issue that holds its Verification document as a picture, with that picture.
 	var run, ask, edited, target, filedFrom, lens, chained, result, orphaned, refreshed, pinned string
 	var roomIssue, roomSpec, daemonIssue, converting, convertingSpec, movedAsk, deleted, deletedPlacement string
+	var pictured, picture string
 	var deletedCount int
 	// The token of the version refreshed.md's second upload replaces, read before its drive.
 	var refreshedBase map[string]string
@@ -86,12 +92,12 @@ func externalDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		},
 		Counts: changedByRunCounted(graphstore.KindIssue),
 	}, {
-		// An edit of the words of an ask alice asked, made for her run (editAsk), which restates the
+		// An edit of the words of an ask alice asked, made for her run (rewordAsk), which restates the
 		// ask's node marked changed by the run: its changed_by_run. The decisions query prints the
 		// question's words, so the edit marks the issue's queries owed and the drain the route runs
 		// once it has committed appends a version of the decisions query (drainMark).
-		Name: "api/asks.go#editAsk, under a run", Database: r.database,
-		Sites: []string{"api/asks.go#editAsk", "docs/query_marks.go#drainMark", "docs/mutation.go#WriteVersionNode"},
+		Name: "api/asks.go#rewordAsk, under a run", Database: r.database,
+		Sites: []string{"api/asks.go#rewordAsk", "docs/query_marks.go#drainMark", "docs/mutation.go#WriteVersionNode"},
 		Ready: func(t *testing.T) {
 			ask = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks",
 				map[string]any{"question": "Which words does the run change?"}, "alice", http.StatusCreated)).ID
@@ -103,10 +109,10 @@ func externalDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		},
 		Counts: merged(changedByRunCounted(graphstore.KindAsk), versionCounted, queryVersionCounted),
 	}, {
-		// An edit of the words of a comment alice wrote, made for her run (editComment), which
+		// An edit of the words of a comment alice wrote, made for her run (editCommentAs), which
 		// restates the comment's node marked changed by the run: its changed_by_run.
-		Name: "api/comment_actions.go#editComment, under a run", Database: r.database,
-		Sites: []string{"api/comment_actions.go#editComment"},
+		Name: "api/comment_actions.go#editCommentAs, under a run", Database: r.database,
+		Sites: []string{"api/comment_actions.go#editCommentAs"},
 		Ready: func(t *testing.T) {
 			edited = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark the run rewords."}, "alice", http.StatusCreated)).ID
@@ -529,6 +535,49 @@ func externalDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			{refs.BlockNodeKind, graphstore.TuplePartOf}:      {"node_delete"},
 			{refs.BlockNodeKind, graphstore.TupleAuthoredBy}:  {"node_delete"},
 		}),
+	}, {
+		// A Markdown upload of the Verification document of an issue of its own, born converted,
+		// that holds verification.md as a picture a build before stored under that name, with the
+		// node this build gives a picture: its part_of the issue and the bytes of its version 1
+		// (storedPicture). The upload makes the picture the issue's Verification document
+		// (docs.QueueConvertedDocument, R15 of dispatch://INFRA-4071): the picture's row a
+		// document's, and its node the Verification query node, which states its part_of again,
+		// which the term document_part_of counts, and its query values, which query_node counts,
+		// and retracts the three values of the picture's bytes its node held, which version_bytes
+		// counts as it counts their statement. The document joins the issue's room, so the upload
+		// then writes its version 2, a query version, which version and query_version count, and
+		// its blocks in the room with their values and alice's authored_by, which block,
+		// block_values, block_text and block_author count.
+		Name: "docs/new_document.go#QueueConvertedDocument, an upload that makes a picture its issue's Verification document", Database: r.database,
+		Sites: []string{"docs/new_document.go#QueueConvertedDocument", "api/artifacts.go#storeArtifact", "refs/blocks.go#Queue",
+			"docs/mutation.go#WriteVersionNode"},
+		Ready: func(t *testing.T) {
+			pictured = decoded[model.Issue](t, r.request(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": "SIZE", "title": "What the picture becomes", "spec": "# Spec\n\nThe Verification document was drawn.\n", "force": true,
+			}, "alice", http.StatusCreated)).Key
+			r.awaitTrue(t, pictured+" born converted, holding its room", `
+				select exists (select 1 from issue_trees where issue_key = $1)
+			`, pictured)
+			picture = r.storedPicture(t, pictured)
+		},
+		Drive: func(t *testing.T) {
+			converted := decoded[struct {
+				Artifact model.Artifact `json:"artifact"`
+				Version  model.Version  `json:"version"`
+			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+pictured+"/artifacts", map[string]any{
+				"name": "verification.md", "content": "# Verification\n\nThe picture, written out.\n",
+			}, "alice", http.StatusCreated))
+			if converted.Artifact.ID != picture || converted.Artifact.Kind != "doc" || converted.Version.Number != 2 {
+				t.Fatalf("the upload under verification.md wrote version %d of %s, a %s; want version 2 of the picture %s, made a document",
+					converted.Version.Number, converted.Artifact.ID, converted.Artifact.Kind, picture)
+			}
+		},
+		Counts: merged(newBlockCounted, blockValuesCounted, roomBlockCounted, versionCounted, queryVersionCounted,
+			documentPartOfCounted, queryNodeCounted, map[graphcensus.StoredKind][]string{
+				{graphstore.KindArtifact, graphstore.AttributeMIME}:   {"version_bytes"},
+				{graphstore.KindArtifact, graphstore.AttributeSize}:   {"version_bytes"},
+				{graphstore.KindArtifact, graphstore.AttributeSHA256}: {"version_bytes"},
+			}),
 	}}
 }
 
@@ -688,4 +737,52 @@ func (r *writersRig) placeUnderMessage(t *testing.T, node, message string) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the placement of %s under the message %s: %v", node, message, err)
 	}
+}
+
+// storedPicture stores verification.md of issue as an upload of a picture under that name left
+// it before such an upload was refused (api's fileUnderRoleNameRefusal), and answers its id: by
+// SQL its row, an image playing no role, and its version 1; and through the store's writer the
+// node this build's upload gives a picture (docs.QueueNewArtifact), a document's in the rig's
+// project with its part_of the issue and the bytes of that version (graphstore.ArtifactBytes),
+// with its head rows (graphstore.Write), named on the row's artifact_nodes row.
+func (r *writersRig) storedPicture(t *testing.T, issue string) string {
+	t.Helper()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	drawn := append([]byte("\x89PNG\r\n\x1a\n"), "the Verification document, drawn"...)
+	sum := sha256.Sum256(drawn)
+	digest := hex.EncodeToString(sum[:])
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write of %s's picture: %v", issue, err)
+	}
+	defer tx.Rollback(ctx)
+	var id, refKey string
+	var createdAt time.Time
+	if err := tx.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ($1, 'SIZE', 'verification-md', 'verification.md', 'image', '{"kind":"user","id":"alice"}')
+		returning id::text, ref_key, created_at
+	`, issue).Scan(&id, &refKey, &createdAt); err != nil {
+		t.Fatalf("store verification.md of %s as a picture: %v", issue, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		values ($1::uuid, 1, $2, 'image/png', $3, $4, '[{"kind":"user","id":"alice"}]')
+	`, id, drawn, len(drawn), digest); err != nil {
+		t.Fatalf("store version 1 of %s's picture: %v", issue, err)
+	}
+	facts := graphstore.ArtifactBytes([]graphstore.Tuple{graphstore.ArtifactPartOf(refKey, issue, alice, createdAt)},
+		refKey, "image/png", int64(len(drawn)), digest, alice, createdAt)
+	if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.ArtifactNode(refKey, "SIZE", "", alice, createdAt)}, facts); err != nil {
+		t.Fatalf("write the node of %s's picture: %v", issue, err)
+	}
+	if _, err := tx.Exec(ctx, `insert into artifact_nodes (artifact_id, node_kind, node_address) values ($1::uuid, $2, $3)`,
+		id, graphstore.KindArtifact, refKey); err != nil {
+		t.Fatalf("name the node of %s's picture on its row: %v", issue, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the write of %s's picture: %v", issue, err)
+	}
+	return id
 }

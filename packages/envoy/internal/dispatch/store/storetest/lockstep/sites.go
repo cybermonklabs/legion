@@ -129,14 +129,15 @@ var storeWriteCallSites = map[string]string{
 	// steps.
 	"api/issue_relations.go#stateFiledFromNode":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/issue_relations.go#queueIssueRelations": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	// An edit of an ask's or a comment's words made for a run (api/asks.go, api/comment_actions.go),
+	// An edit of an ask's or a comment's words made for a run (api/asks.go's rewordAsk and
+	// api/comment_actions.go's editCommentAs, the write PATCH /api/v1 and PATCH /api/v2 each run),
 	// which names the ask or the comment changed: the owner lock of the ask or the comment, under
 	// which it reads the row, then, in its write phase, the row's update, then, on a context that
 	// carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its own event, and
 	// what the node states with its changed_by_run under that event (QueueCaused). api's
-	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps.
-	"api/asks.go#editAsk":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/comment_actions.go#editComment": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps, through PATCH /api/v1.
+	"api/asks.go#rewordAsk":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_actions.go#editCommentAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// A comment's anchor block (T17b of the issue-tree plan), the anchored_in that
 	// comments.anchor's block_id projects, kept by each write that moves the anchor's block or its
 	// orphan flag beside the comment's create (queueCommentCreated, above): an accept or a
@@ -160,16 +161,18 @@ var storeWriteCallSites = map[string]string{
 	// anchored_in and part_of, in the batch of the node DELETE under the owner locks it holds.
 	"docs/anchor_refresh.go#Queue": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// An edit or a delete of an issue message and a delete of a comment made for a run
-	// (api/message_corrections.go, api/comment_delete.go), which names the message or the comment
-	// changed, in the same steps: the owner lock of the message's issue, or of the comment - its
-	// issue, or the project document it is on (lockOwnerOfComment) - under which it reads the row,
-	// then, in its write phase, the row's update or its clear (clearDeletedPostBody), then, on a
-	// context that carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its
-	// own event, and what the node states with its changed_by_run under that event (QueueCaused).
-	// api's TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps.
-	"api/comment_delete.go#deleteComment":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_corrections.go#editMessage":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_corrections.go#deleteMessage": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	// (api/message_corrections.go's editMessageAs and deleteMessageAs, api/comment_delete.go's
+	// deleteCommentAs, the write the /api/v1 and the /api/v2 route each run), which names the
+	// message or the comment changed, in the same steps: the owner lock of the message's issue, or
+	// of the comment - its issue, or the project document it is on (lockOwnerOfComment) - under
+	// which it reads the row, then, in its write phase, the row's update or its clear
+	// (clearDeletedPostBody), then, on a context that carries a run alone, its node as
+	// PlanChangedForRun plans it (QueueNodes), its own event, and what the node states with its
+	// changed_by_run under that event (QueueCaused). api's
+	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps, through /api/v1.
+	"api/comment_delete.go#deleteCommentAs":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/message_corrections.go#editMessageAs":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/message_corrections.go#deleteMessageAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// A run of the command bar (api/going.go), which takes no owner lock: its record writes the
 	// interaction node, its author's node and their tuples in one Write before the going_requests
 	// row, and each frame, in a transaction of its own, takes the run's interaction node row
@@ -265,6 +268,19 @@ var storeWriteCallSites = map[string]string{
 	// steps around it, and api's TestEveryVersionRowIsTheProjectionOfAVersionNode holds its node to
 	// its row's transaction at each site.
 	"docs/mutation.go#WriteVersionNode": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	// The node of a document an upload makes its issue's document of a role
+	// (docs.QueueConvertedDocument, R15 of dispatch://INFRA-4071, R16 of dispatch://INFRA-1253): a
+	// file or an image at the role's slug converted into that document, or, on a converted issue, a
+	// document a release before this one left there with no role. storeArtifact runs it in its
+	// write phase, under the issue's owner lock it took first: the update of a file's row to a
+	// document, then, on a converted issue, the role's query node (QueueNodes), which holds for its
+	// cause its part_of the issue, its query values and the retraction of each value of a file's
+	// bytes the node held, then the artifact_nodes row that names the node; storeArtifact appends
+	// those facts under the artifact.version event it appends after them (its QueueCaused, above).
+	// No test drives its steps yet, and that QueueNodes is its one store write of its own, after the
+	// rows its path already holds: the node before the projection row that names it, and its tuples
+	// last, under the event, so the site names the test that proves that order of a node write.
+	"docs/new_document.go#QueueConvertedDocument": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// A document's retirement, in the same order under the document's owner row: its artifact
 	// node stated gone, then the artifact_retirements row that retires it, then document.retired
 	// and the node's facts under it.
