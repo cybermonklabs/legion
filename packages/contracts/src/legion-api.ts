@@ -528,21 +528,25 @@ const legionTaskView = z.object({
   holdReason: nonEmptyString.optional(),
   stoppedReason: nonEmptyString.optional(),
   wait: nonEmptyString.optional(),
-  waitsFor: z.object({
-    agent: nonEmptyString.optional(),
-    task: nonEmptyString.optional(),
-    position: z.number().int().positive().optional(),
-  }).optional(),
+  waitsFor: z
+    .object({
+      agent: nonEmptyString.optional(),
+      task: nonEmptyString.optional(),
+      position: z.number().int().positive().optional(),
+    })
+    .optional(),
   pullRequest: legionPullRequestView
     .extend({ state: nonEmptyString.optional(), mergeState: nonEmptyString.optional() })
     .optional(),
   mergeWait: legionMergeWaitView
     .extend({ mergeState: nonEmptyString.optional(), toldState: nonEmptyString.optional() })
     .optional(),
-  counts: z.object({
-    pass: z.number().int().nonnegative().optional(),
-    rounds: z.number().int().nonnegative().optional(),
-  }).optional(),
+  counts: z
+    .object({
+      pass: z.number().int().nonnegative().optional(),
+      rounds: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
 });
 
 /** `api.GateView` — the design gate; `approvedVersion` is null until a human approves one. With a

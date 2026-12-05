@@ -7,8 +7,8 @@ import { LEGION_ROLES, type LegionRole } from "@legion/contracts";
 import { forgetHeldSecrets } from "@legion/contracts/held-secrets";
 import {
   LEGION_PHASES,
-  type LegionPhase,
   LegionIssueRecordResponse,
+  type LegionPhase,
 } from "@legion/contracts/legion-api";
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
@@ -99,17 +99,22 @@ test("the step's working copy agrees with the daemon fixture", () => {
     cases: { name: string; workspace: string; branch: string; dir?: string; refused?: boolean }[];
   };
   for (const row of cases) {
-    const copy = () => stepCopy(
-      { LEGION_WORKSPACE: row.workspace, LEGION_ISSUE: "WIDGETS-42" },
-      {
-        phase: "implementing",
-        tasks: [{
-          agent: "worker", state: "running", phase: "implementing",
-          ...(row.branch === "" ? {} : { branch: row.branch }),
-        }],
-      },
-      "legion-widgets-widgets-42-worker"
-    );
+    const copy = () =>
+      stepCopy(
+        { LEGION_WORKSPACE: row.workspace, LEGION_ISSUE: "WIDGETS-42" },
+        {
+          phase: "implementing",
+          tasks: [
+            {
+              agent: "worker",
+              state: "running",
+              phase: "implementing",
+              ...(row.branch === "" ? {} : { branch: row.branch }),
+            },
+          ],
+        },
+        "legion-widgets-widgets-42-worker"
+      );
     if (row.refused) {
       expect(copy, row.name).toThrow();
     } else {
@@ -124,23 +129,41 @@ test("a resumed agent reads its delivered step and skips another task that waits
   const record = {
     phase: "implementing" as const,
     tasks: [
-      { agent: "k", state: "running", wait: "agent", phase: "implementing", branch: "legion/LEGION-208.c" },
+      {
+        agent: "k",
+        state: "running",
+        wait: "agent",
+        phase: "implementing",
+        branch: "legion/LEGION-208.c",
+      },
       { agent: "k", state: "running", phase: "reviewing", branch: "legion/LEGION-208.d" },
     ],
   };
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
   const resumedClaim = "legion-legion-legion-208-k";
   expect(stepCopy(pane, record, resumedClaim)).toEqual({
-    workspace: `${workspace}.d`, bookmark: "legion/LEGION-208.d", phase: "reviewing",
+    workspace: `${workspace}.d`,
+    bookmark: "legion/LEGION-208.d",
+    phase: "reviewing",
   });
   // An older plugin is served no tasks; this is also the fallback for a daemon with no plan rows.
   expect(stepCopy(pane, { phase: record.phase }, resumedClaim)).toEqual({
-    workspace, bookmark: "legion/LEGION-208", phase: "implementing",
-  });
-  expect(stepCopy(pane, {
+    workspace,
+    bookmark: "legion/LEGION-208",
     phase: "implementing",
-    tasks: [{ agent: "k", state: "running", phase: "implementing", branch: "legion/LEGION-208" }],
-  }, resumedClaim)).toEqual({ workspace, bookmark: "legion/LEGION-208", phase: "implementing" });
+  });
+  expect(
+    stepCopy(
+      pane,
+      {
+        phase: "implementing",
+        tasks: [
+          { agent: "k", state: "running", phase: "implementing", branch: "legion/LEGION-208" },
+        ],
+      },
+      resumedClaim
+    )
+  ).toEqual({ workspace, bookmark: "legion/LEGION-208", phase: "implementing" });
 });
 
 test("every file-backed role reports the head its phase's record names", async () => {
@@ -1196,7 +1219,13 @@ test.skipIf(withoutJj)(
     const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(taskHead) });
     const pushed = await findPushedBranchHead({ env: pane, step });
     const [report] = await Promise.allSettled([
-      findHandoffReport({ phase: record.phase, role: "implementer", env: pane, step, latestHandoff }),
+      findHandoffReport({
+        phase: record.phase,
+        role: "implementer",
+        env: pane,
+        step,
+        latestHandoff,
+      }),
     ]);
     expect({ pushed, report }).toEqual({
       pushed: taskHead,

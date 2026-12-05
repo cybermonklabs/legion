@@ -221,13 +221,15 @@ const schemas: Record<string, z.ZodType> = {
   "issue-record.json": LegionIssueRecordResponse,
   "issue-task-record.json": LegionIssueRecordResponse,
   "task-dirs.json": z.object({
-    cases: z.array(z.object({
-      name: z.string(),
-      workspace: z.string(),
-      branch: z.string(),
-      dir: z.string().optional(),
-      refused: z.boolean().optional(),
-    })),
+    cases: z.array(
+      z.object({
+        name: z.string(),
+        workspace: z.string(),
+        branch: z.string(),
+        dir: z.string().optional(),
+        refused: z.boolean().optional(),
+      })
+    ),
   }),
   // The typed health body (`api.Health`, `GET /healthz`): that the daemon is serving, and the
   // project it serves, which the controller's boot check reads.
@@ -2327,8 +2329,9 @@ test("a claim and an issue carry the fields the record decides they serve", () =
   // body: the operator routes are the only surface that serves it.
   expect(Object.keys(parsedWorking?.pendingTask ?? {}).sort()).toEqual(["phase", "queuedAt"]);
   // A served task's waitsFor.task is a plan task ID, not the text of a claim's pending task.
-  expect(JSON.stringify(parsed, (key, value: unknown) => (key === "tasks" ? undefined : value)))
-    .not.toContain('"task"');
+  expect(
+    JSON.stringify(parsed, (key, value: unknown) => (key === "tasks" ? undefined : value))
+  ).not.toContain('"task"');
 
   // A cause outside the seven words, a linger that is no instant and an empty key in the chain
   // are each refused rather than read.

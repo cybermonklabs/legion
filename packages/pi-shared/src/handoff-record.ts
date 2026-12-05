@@ -268,17 +268,22 @@ export function stepCopy(
   const workspace = env["LEGION_WORKSPACE"] ?? "";
   const project = token.split("-", 2)[1] ?? "";
   const claim = parseRoleToken(project, token);
-  const task = claim && "issue" in claim && claim.issue === own.issue
-    ? record.tasks?.find(
-        (task) => task.agent === claim.role &&
-          (task.state === "held" || (task.state === "running" && task.wait === undefined))
-      )
-    : undefined;
+  const task =
+    claim && "issue" in claim && claim.issue === own.issue
+      ? record.tasks?.find(
+          (task) =>
+            task.agent === claim.role &&
+            (task.state === "held" || (task.state === "running" && task.wait === undefined))
+        )
+      : undefined;
   if (task === undefined) return { workspace, bookmark: own.bookmark, phase: record.phase };
   const dir = requiredVariable(env, "LEGION_WORKSPACE", FOR_STEP);
-  const phase = task.state === "held" ? "held" : LEGION_PHASES.find((value) => value === task.phase);
+  const phase =
+    task.state === "held" ? "held" : LEGION_PHASES.find((value) => value === task.phase);
   if (phase === undefined) {
-    throw new Error(`the daemon serves a step at phase ${JSON.stringify(task.phase ?? "")}, which this plugin does not know`);
+    throw new Error(
+      `the daemon serves a step at phase ${JSON.stringify(task.phase ?? "")}, which this plugin does not know`
+    );
   }
   const bookmark = task.branch ?? own.bookmark;
   return { workspace: taskDir(dir, own, bookmark), bookmark, phase };
@@ -304,19 +309,31 @@ function taskDir(
     repository.endsWith(".git") ||
     path.join(stateDir, "workspaces", owner, repository, name) !== workspace
   ) {
-    throw new Error(`LEGION_WORKSPACE ${JSON.stringify(workspace)} is not the issue's working copy`);
+    throw new Error(
+      `LEGION_WORKSPACE ${JSON.stringify(workspace)} is not the issue's working copy`
+    );
   }
   if (bookmark === own.bookmark) return workspace;
   const prefix = `${own.bookmark}.`;
   const part = bookmark.slice(prefix.length);
   const match = /^([a-z0-9][a-z0-9-]{0,39})(?:\.([2-9]|[1-9][0-9]+))?$/.exec(part);
-  if (!bookmark.startsWith(prefix) || match === null || ["lock", "removing", "join"].includes(match[1] ?? "")) {
-    throw new Error(`the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`);
+  if (
+    !bookmark.startsWith(prefix) ||
+    match === null ||
+    ["lock", "removing", "join"].includes(match[1] ?? "")
+  ) {
+    throw new Error(
+      `the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`
+    );
   }
   return `${workspace}.${part}`;
 }
 
-function stepWorkspace(env: NodeJS.ProcessEnv, step: StepCopy | undefined, purpose: string): string {
+function stepWorkspace(
+  env: NodeJS.ProcessEnv,
+  step: StepCopy | undefined,
+  purpose: string
+): string {
   if (step?.workspace) return step.workspace;
   return requiredVariable(env, "LEGION_WORKSPACE", purpose);
 }
@@ -457,7 +474,8 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   // step's branch at origin must carry that commit, at the branch's tip or behind it, and the
   // record must name it. A record that names no readable head is refused before the workspace is
   // read, since the record is what has to change.
-  const copyArg = bookmark === own.bookmark ? "" : ` -R '${input.step?.workspace.replaceAll("'", "'\\''")}'`;
+  const copyArg =
+    bookmark === own.bookmark ? "" : ` -R '${input.step?.workspace.replaceAll("'", "'\\''")}'`;
   if (head === undefined) {
     throw new Error(
       `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names no head: write the handoff again with \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`

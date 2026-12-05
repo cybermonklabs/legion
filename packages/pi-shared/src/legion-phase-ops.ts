@@ -557,7 +557,11 @@ async function recordFrom(daemon: LegionDaemonClient, issue: string): Promise<Le
 }
 
 function claimStep(runtime: PhaseOpRuntime, record: LegionIssue): StepCopy {
-  return stepCopy(runtime.env ?? { LEGION_ISSUE: runtime.claim.issue }, record, runtime.claim.claimToken);
+  return stepCopy(
+    runtime.env ?? { LEGION_ISSUE: runtime.claim.issue },
+    record,
+    runtime.claim.claimToken
+  );
 }
 
 const ROOT_COMPLETION_REFUSAL =
