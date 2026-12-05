@@ -25,11 +25,12 @@ const liveRepo = "acme/widgets"
 // liveDispatch is workflowConfig's Dispatch stand-in — the calls every boot makes and an empty
 // issue list — grown into the board the daemon reads and writes: it holds each issue's status, parent and
 // labels, and the priorities of an issue a test gives them (prioritize), as Dispatch's own board does,
-// answers the issue reads the daemon makes (the outbox's
+// answers the read of one issue's row the daemon makes (dispatch.Client.IssueRow: the outbox's
 // before a status write, a release's walk up an issue's parent chain, an event's walk up its
-// Dispatch chain to the top, the read of the children for a close) with no child, and 404s an
-// issue it does not hold, records every status and message
-// the daemon posted, so a step can read back what the daemon told Dispatch and tell a write that
+// Dispatch chain to the top) and the read of its children for a close (dispatch.Client's
+// IssueChildren) with no child, and Dispatch's /api/v1 detail of an issue, and 404s an issue it
+// does not hold, records every status and message the daemon posted, so a step can read back what
+// the daemon told Dispatch and tell a write that
 // never came from one it cannot see, serves the handoff records a step seeds (handoff), which a
 // phase completion names and the daemon reads back, and takes the record of each step the daemon
 // writes (putStep), the rating a retro gave the plan (putRating), the experiment and the variant of
@@ -240,7 +241,15 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// answered with an issue body the caller would read as an empty field and carry on with. A
 	// broad arm answering a narrow route is worse than no arm at all, which at least fails here.
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key:
-		b.showIssue(key, req, w)
+		b.showIssue(key, "NOT_FOUND", req, w)
+	// The read of the issue's row alone, its path and its query exactly, for the reason above: any
+	// other read of /api/v2/issues/{key}, the issue's detail among them, is reported.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts":
+		b.showIssue(key, dispatch.IssueNotFound, req, w)
+	// The read of the issue's row with its children (dispatch.Client's IssueChildren), its path and
+	// its query exactly, for the same reason.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts&include=children":
+		b.showIssue(key, dispatch.IssueNotFound, req, w)
 	// The read of the token of an issue's close-wait.md before the close_wait_publish row writes it
 	// (dispatch.Client's ArtifactToken). This board keeps no document, so it answers as Dispatch
 	// answers for a document never written, and the row's write names no token.
@@ -265,6 +274,13 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		issue.status = write.Status
 		b.issues[key] = issue
 		b.mu.Unlock()
+		// Dispatch's keyed layer names a keyed request's Idempotency-Key back on its answer, and the
+		// daemon's client reads an answer that names no key back as no answer of that request
+		// (dispatch.HTTPClient's requestKeyed): sign_off and close_root send their status write
+		// under a key.
+		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
+			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
+		}
 		b.record(write, w)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/handoffs/"):
 		b.showHandoff(strings.TrimPrefix(path, "/api/v1/handoffs/"), req, w)
@@ -311,19 +327,20 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	}
 }
 
-// showIssue answers Dispatch's issue read of key from the board, and 404 for an issue it does not
-// hold.
-func (b *liveDispatch) showIssue(key string, req *http.Request, w http.ResponseWriter) {
+// showIssue answers Dispatch's issue read of key from the board, and 404 with the code notFound,
+// the code the read's route answers with, for an issue it does not hold.
+func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, ok := b.issues[key]; !ok {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"NOT_FOUND","error":"no such issue"}`)
+		_, _ = io.WriteString(w, `{"code":"`+notFound+`","error":"no such issue"}`)
 		return
 	}
 	body := b.issueBody(key)
-	// The issue read lists the issue's direct children (Dispatch's issue detail), which a listing
-	// does not carry. This board places no child under an issue for the close's read.
+	// The issue's detail lists the issue's direct children, as its read of the children does
+	// (include=children), which a listing does not carry. This board places no child under an
+	// issue for the close's read.
 	body["children"] = []any{}
 	if err := json.NewEncoder(w).Encode(body); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue %s: %v", key, err)
@@ -352,9 +369,9 @@ func (b *liveDispatch) takeCloseWait(key string, req *http.Request, w http.Respo
 	}
 }
 
-// issueBody is one issue as Dispatch answers it, the listing's row and the detail read alike, with
-// its three priority keys only where the test gave it priorities (prioritize). The caller holds the
-// lock.
+// issueBody is one issue as Dispatch answers it, the listing's row, the row read and the detail
+// read alike, with its three priority keys only where the test gave it priorities (prioritize).
+// The caller holds the lock.
 func (b *liveDispatch) issueBody(key string) map[string]any {
 	issue := b.issues[key]
 	var parent any
@@ -634,9 +651,12 @@ func (b *liveDispatch) wrote(issue, status string) bool {
 	return false
 }
 
-// issueOfDispatchPath is the issue key in /api/v1/issues/<key>[/...].
+// issueOfDispatchPath is the issue key in /api/v1/issues/<key>[/...] or /api/v2/issues/<key>[/...].
 func issueOfDispatchPath(path string) string {
-	rest := strings.TrimPrefix(path, "/api/v1/issues/")
+	rest, ok := strings.CutPrefix(path, "/api/v1/issues/")
+	if !ok {
+		rest = strings.TrimPrefix(path, "/api/v2/issues/")
+	}
 	key, _, _ := strings.Cut(rest, "/")
 	return key
 }

@@ -78,8 +78,19 @@ var heapRepos = [...]string{"service-alpha", "service-delta", "service-gamma"}
 // process of their own, so the parent's resident memory is the listener's code alone.
 const heapServerEnv = "CISTORE_HEAP_SERVER"
 
-// heapServerLine begins each line the child writes for the parent to read.
 const heapServerLine = "cistore-heap-server "
+
+// heapFillWindow is how many records the child publishes before it waits for every one of them to
+// be acknowledged, and the most async publishes its JetStream context lets be in flight
+// (PublishAsyncMaxPending). nats.go makes a publish past that limit wait 200 ms for an
+// acknowledgement and then fails it ("stalled with too many outstanding async published messages",
+// nats.go v1.55.0 js.go:1095-1100), which a server busy storing gigabytes can take that long to
+// send. Draining each window keeps the pending count at the limit or under it, so no publish of the
+// fill ever reaches that wait. heapFillWait bounds the whole fill, every window's drain included.
+const (
+	heapFillWindow = 256
+	heapFillWait   = 20 * time.Minute
+)
 
 // The listener's CI store holds its live heap and its resident memory under their lines at a
 // bucket of today's 53,232 records of today's shape and at twice that, and neither grows with the
@@ -113,17 +124,12 @@ func TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles(t *testing.T) {
 	}
 }
 
-// heapRead is what one count's reads found.
 type heapRead struct {
 	records, stored  int64
 	heap, resident   int64
 	collectionsAfter uint32
 }
 
-// measureHeapStore has the server fill its bucket to records, then opens the CI store over it as
-// the listener does, runs the summary loop until a pass has looked at every record, and reads the
-// live heap and the resident memory after two collections and debug.FreeOSMemory. It closes the
-// store before it returns.
 func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead {
 	t.Helper()
 	fill := server.fill(t, records)
@@ -209,8 +215,6 @@ func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead 
 	return read
 }
 
-// warmUpEntries is the count of records the store's first read of the bucket delivered, from its
-// completed warm-up line.
 func warmUpEntries(t *testing.T, logs *logtest.Buffer) int64 {
 	t.Helper()
 	lines := strings.Split(strings.TrimSpace(logs.Lines("cistore cache warm-up")), "\n")
@@ -236,7 +240,6 @@ func (p *countingPublisher) Publish(contracts.Envelope) error {
 	return nil
 }
 
-// gaugeValue reads the held gauge from the registry's exposition text.
 func gaugeValue(t *testing.T, registry *metrics.Registry) int64 {
 	t.Helper()
 	for _, line := range strings.Split(string(registry.Text(heapLegacyHeldGauge)), "\n") {
@@ -281,8 +284,6 @@ func residentRead(t *testing.T) (int64, uint32) {
 
 func mib(b int64) string { return fmt.Sprintf("%.1f MiB", float64(b)/(1<<20)) }
 
-// heapServer is the child process that runs the test's NATS server and fills its bucket. output is
-// the child's output that is not a reply, kept for a failure to print.
 type heapServer struct {
 	url     string
 	stdin   io.WriteCloser
@@ -348,14 +349,12 @@ func startHeapServer(t *testing.T) *heapServer {
 	return server
 }
 
-// heapFill is what the child reports after a fill.
 type heapFill struct {
 	values, bytes        int64
 	checks, suites       int
 	nameChars, linkChars float64
 }
 
-// fill has the child fill its bucket to records and returns what the bucket holds then.
 func (s *heapServer) fill(t *testing.T, records int64) heapFill {
 	t.Helper()
 	if _, err := fmt.Fprintf(s.stdin, "fill %d\n", records); err != nil {
@@ -381,9 +380,6 @@ func (s *heapServer) reply(t *testing.T, what string) string {
 	return line
 }
 
-// TestTheCIStoreHeapServer is the child of TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles:
-// it runs the NATS server in a process apart from the store it measures (serveHeapBucket). It runs
-// only when the parent runs this binary again.
 func TestTheCIStoreHeapServer(t *testing.T) {
 	if os.Getenv(heapServerEnv) == "" {
 		t.Skip(heapServerEnv + " is not set: this test is the child of TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles")
@@ -423,7 +419,7 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 		return fmt.Errorf("connect to the NATS server: %w", err)
 	}
 	defer conn.Close()
-	js, err := conn.JetStream(natsgo.PublishAsyncMaxPending(256), natsgo.PublishAsyncErrHandler(func(natsgo.JetStream, *natsgo.Msg, error) {
+	js, err := conn.JetStream(natsgo.PublishAsyncMaxPending(heapFillWindow), natsgo.PublishAsyncErrHandler(func(natsgo.JetStream, *natsgo.Msg, error) {
 		failed.Add(1)
 	}))
 	if err != nil {
@@ -448,17 +444,24 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 			continue
 		}
 		var shape heapShape
+		fill, cancelFill := context.WithTimeout(context.Background(), heapFillWait)
 		for i := filled; i < target; i++ {
 			key, value := heapRecord(i, i == filled, &shape)
 			if _, err := js.PublishAsync("$KV."+bus.CIStateBucket+"."+key, value); err != nil {
+				cancelFill()
 				return fmt.Errorf("publish record %d: %w", i, err)
 			}
+			if (i-filled+1)%heapFillWindow != 0 && i != target-1 {
+				continue
+			}
+			select {
+			case <-js.PublishAsyncComplete():
+			case <-fill.Done():
+				cancelFill()
+				return fmt.Errorf("the fill to %d records was not acknowledged in %s: %d of its publishes were still pending at record %d", target, heapFillWait, js.PublishAsyncPending(), i)
+			}
 		}
-		select {
-		case <-js.PublishAsyncComplete():
-		case <-time.After(20 * time.Minute):
-			return fmt.Errorf("the fill to %d records was not acknowledged in 20 minutes", target)
-		}
+		cancelFill()
 		if n := failed.Load(); n > 0 {
 			fmt.Fprintf(out, "%serror %d records of the fill were refused\n", heapServerLine, n)
 			continue
@@ -477,7 +480,6 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	return nil
 }
 
-// heapShape totals the shape of the records one fill wrote, for its reply.
 type heapShape struct {
 	records, checkRuns, nameBytes, linkBytes int64
 	fewestChecks, fewestSuites               int
@@ -526,7 +528,6 @@ func heapRecord(i int, legacy bool, shape *heapShape) (string, []byte) {
 	}
 	run := 45_500_000_000 + uint64(i)
 	for c := range heapChecks {
-		// 19 characters for an even c and 18 for an odd one: 18.5 on average.
 		stage, platform := "build", "linux64"
 		if c%2 == 1 {
 			stage, platform = "tests", "darwin"

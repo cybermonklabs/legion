@@ -17,22 +17,59 @@ import (
 // writes the daemon owns; callers preserve the order ListIssues returns when deciding admission.
 type Client interface {
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
+	// ListChildren is every issue whose Dispatch parent is parent, in any project, as summaries in
+	// Dispatch's order: a parent's children are not all of its own project, and the project
+	// listing names none of another. A summary carries no project; its key names it.
+	ListChildren(ctx context.Context, parent string) ([]IssueSummary, error)
 	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
-	GetIssue(ctx context.Context, key string) (Issue, error)
+	// IssueRow reads one issue's row alone, GET /api/v2/issues/{key}?exclude=artifacts: the issue's
+	// own fields, read with none of its documents, so the read's time does not grow with them. It is
+	// the daemon's one read of one issue. Where Dispatch refuses that read as one it does not serve
+	// (a 4xx other than a 404 IssueNotFound, a 408 and a 429: a Dispatch older than the row read
+	// answers 400 QUERY_KEY_UNKNOWN), it reads the issue's whole detail, GET /api/v2/issues/{key},
+	// and on the same refusal of that read GET /api/v1/issues/{key}, and returns the answer of the
+	// last read it makes as it is, so a missing issue is Missing on every Dispatch and no refusal of
+	// the row read is. Before each of those detail reads it logs one Warn line, "Dispatch does not
+	// serve the issue row read; reading the issue's whole detail", with the issue, the refusal
+	// (`refused`, its status and its code) and the read it makes next (`read`). A success, a 404
+	// IssueNotFound and every other failure (a 5xx, a 408, a 429, a transport failure, a deadline)
+	// are returned at once. It keeps no memory of a refusal, so the first read after Dispatch serves
+	// the row read is the row read.
+	IssueRow(ctx context.Context, key string) (Issue, error)
+	// IssueChildren reads one issue's direct children as Dispatch lists them, every status, icebox
+	// included, in Dispatch's order: GET /api/v2/issues/{key}?exclude=artifacts&include=children,
+	// the issue's row with its children and none of its documents. It is the close's read of the
+	// children beside its record (record.CheckReadAnswer.Children). Where Dispatch refuses that
+	// read as one it does not serve (IssueRow's rule), it reads GET
+	// /api/v2/issues/{key}?include=children, and on the same refusal of that read GET
+	// /api/v1/issues/{key}, which lists the children unasked, and returns the answer of the last
+	// read it makes as IssueRow does. Before each of those reads it logs one Warn line, "Dispatch
+	// does not serve the issue children read; reading the issue's whole detail", with the issue,
+	// the refusal (`refused`) and the read it makes next (`read`). An answer with no `children`
+	// member is an error naming the read, so a read that lists none is never taken for an issue
+	// with no child; `"children": []` is an issue with none, an empty slice.
+	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
 	// IssueResults is Dispatch's computed state of each check of the issue's Verification
 	// document (GET /api/v1/issues/{key}/results, with no query), and IssueResultsAt the same
 	// states with each check compared with commit alone (?at=<commit>).
 	IssueResults(ctx context.Context, key string) (IssueResults, error)
 	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
-	SetStatus(ctx context.Context, key, status string) (Issue, error)
-	// SetStatusAt is SetStatus on the issue's sequence as the caller read it, so a change Dispatch
-	// recorded since that read is refused rather than overwritten: the daemon's own queued writes
-	// (the outbox's status row) go through it, while a route that writes a status on a person's or
-	// an architect's command takes SetStatus, having read nothing to be overtaken.
+	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
+	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
+	// ISSUE_CHANGED rather than written over. It is the daemon's only status write: its own queued
+	// writes (the outbox's status row) and every route that writes a status for its caller
+	// (set_status, release_children, rerun_child) go through it.
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
+	// SetAcceptanceStatus is SetStatusAt for the daemon's own acceptance of an issue, retro or
+	// done, sent with refuse_open_foreign_children: Dispatch refuses it while a child of another
+	// project is open under the issue (409 ForeignChildOpen, an *Error naming each in its Issues),
+	// and when anything was recorded on the issue since the caller read it (409 ISSUE_CHANGED).
+	// sign_off and close_root write their status with it, before the daemon records the
+	// acceptance or the close.
+	SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error)
 	// ReleaseClaim clears the issue's Dispatch claim through DELETE
 	// /api/v1/issues/{key}/claim, as the daemon's own session. Dispatch answers 409
 	// ISSUE_CLAIMED when this caller may not release the holder, and 409 CLAIM_CONTENDED when
@@ -326,28 +363,24 @@ type Issue struct {
 	// Claim is the issue's claim Dispatch shows, nil for none; ClaimUnread is IssueSummary's.
 	Claim       *Claim
 	ClaimUnread bool
-	// Children is the issue's direct children as the issue read lists them (GET
-	// /api/v1/issues/{key}, its children), every status, icebox included, in Dispatch's order.
-	// It is empty for an issue with no child, and for an Issue made from a listing
-	// (IssueSummary.Issue), which carries none.
-	Children []IssueChild
-	// Links is the issue's external links as the issue read lists them (GET /api/v1/issues/{key},
-	// its external_links), in Dispatch's order. The merge read takes a link to a pull request as a
+	// Links is the issue's external links as the issue's row read lists them (IssueRow, its
+	// external_links), in Dispatch's order. The merge read takes a link to a pull request as a
 	// candidate of the issue's merge. It is empty for an issue with none, and for an Issue made from
 	// a listing (IssueSummary.Issue), which carries none.
 	Links []IssueLink
 }
 
-// IssueChild is one direct child of an issue as Dispatch's issue read lists it (its
-// model.IssueChild): its key and its status, which is all the read of the children for the close
-// keeps, since record.ChildOpen reads the status alone. The JSON names are Dispatch's, so the
-// close's stored read (record.CheckRead.Answer) keeps a child as Dispatch answered it.
+// IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its
+// model.IssueChild): its key and its status, the only fields of Dispatch's child it keeps, since
+// record.ChildOpen reads the status alone. The JSON names are Dispatch's own, which the read
+// decodes a child by, so the close's stored read (record.CheckRead.Answer) keeps a child as
+// Dispatch answered it.
 type IssueChild struct {
 	Key    string `json:"key"`
 	Status string `json:"status"`
 }
 
-// IssueLink is one external link of an issue as Dispatch's issue read lists it (its
+// IssueLink is one external link of an issue as Dispatch's issue row read lists it (its
 // model.ExternalLink): the URL, and the kind Dispatch names it by, "" for none.
 type IssueLink struct {
 	URL  string `json:"url"`
@@ -382,7 +415,8 @@ func (c *Claim) Holder() string {
 // model.CheckBlock, model.CheckBasis, model.CheckPassStands and model.PassStandsSubject), and the
 // close's stored read (record.CheckRead.Answer) keeps the answer in them, so a stored read decodes
 // as the read did. No mechanism shares a value between this module and Dispatch's, so the
-// spellings change together. A field the close does not read is not decoded.
+// spellings change together. A field of Dispatch's answer that these types do not name is not
+// decoded.
 type IssueResults struct {
 	Issue                  string       `json:"issue"`
 	VerificationArtifactID string       `json:"verification_artifact_id"`
@@ -408,10 +442,11 @@ type CheckBlock struct {
 	PassStands      PassStands   `json:"pass_stands"`
 }
 
-// CheckBasis is one commit or branch a check's results are compared with. Kind is BasisNamed (the
-// commit a read's ?at= names), BasisPullRequest (a pull request's head, Merged where that pull
-// request merged and the commit is its final head) or BasisBranch. Repo is the `owner/repo` of a
-// basis in a repository the issue links a pull request in, and "" for the issue's own repository.
+// CheckBasis is one commit or branch a check's results are compared with. Kind is CheckBasisNamed
+// (the commit a read's ?at= names), CheckBasisPullRequest (a pull request's head, Merged where that
+// pull request merged and the commit is its final head) or CheckBasisBranch. Repo is the
+// `owner/repo` of a basis in a repository the issue links a pull request in, and "" for the
+// issue's own repository.
 // MergeCommit is set on a branch basis where Dispatch holds the merge of the issue's work on that
 // branch: a result stands at the branch only at a commit whose history holds it. A branch basis
 // names none where no merge is asked of its commits, where no commit of it can count, and where
@@ -429,11 +464,12 @@ type CheckBasis struct {
 // PassStands is Dispatch's answer for one check: whether a pass of it stands (PassStandsYes,
 // PassStandsNo, PassStandsUnknown) and, for an answer that is not yes, why (the PassStandsReason
 // values). Results is the ids of the results that decide the answer, where the rule that answers
-// names them, newest first, and Commit is their commit, "" where Results is empty. A before_merge
-// check carries a subject for each head a pass must stand at: each open pull request's head, or,
-// where none is open, the newest merged one's final head. Deploy is the current deploy of the
-// program a live check reads (subject production or graph), nil for a check of code and for a live
-// check whose program Dispatch holds no deploy of.
+// names them, the pass before the fail for PassStandsReasonPassAndFail, and Commit is their
+// commit, "" where Results is empty. A before_merge check carries a subject for each head a pass
+// must stand at: each open pull request's head, or, where none is open, the newest merged one's
+// final head. Deploy is the current deploy of the program a live check reads (subject
+// production or graph), nil for a check of code and for a live check whose program Dispatch holds
+// no deploy of.
 type PassStands struct {
 	Answer   string              `json:"answer"`
 	Reason   string              `json:"reason,omitempty"`
@@ -487,11 +523,12 @@ const (
 	PassStandsReasonNoResultFromDeploy = "no_result_from_deploy"
 )
 
-// The kinds of CheckBasis, as Dispatch spells them.
+// The kinds of CheckBasis, as Dispatch names and spells them (its model.CheckBasisNamed,
+// model.CheckBasisPullRequest and model.CheckBasisBranch).
 const (
-	BasisNamed       = "named"
-	BasisPullRequest = "pull_request"
-	BasisBranch      = "branch"
+	CheckBasisNamed       = "named"
+	CheckBasisPullRequest = "pull_request"
+	CheckBasisBranch      = "branch"
 )
 
 // The values of a check's `when`, and of its `subject`, as Dispatch's block schema spells them
@@ -881,11 +918,60 @@ type Caller struct {
 }
 
 // Error is a non-success response from Dispatch. Code is empty only when the response did not
-// carry Dispatch's normal error body.
+// carry Dispatch's normal error body. Issues is the children a refusal of an acceptance write
+// names as holding it (ForeignChildrenOpen): each open child of another project of a
+// ForeignChildOpen refusal, and each child entry of a ParentStatusConflict refusal; empty for
+// every other refusal. Echoed and Replayed are set on the answer to a keyed write alone
+// (HTTPClient.SetAcceptanceStatus): whether it named the request's key back, and whether Dispatch
+// replayed it from the key's first request (KeyedVerdict).
 type Error struct {
-	Status  int
-	Code    string
-	Message string
+	Status   int
+	Code     string
+	Message  string
+	Issues   []ForeignChild
+	Echoed   bool
+	Replayed bool
+}
+
+// ForeignChild is one child that Dispatch names as holding an acceptance write: its key, its
+// project and the status it shows. A ForeignChildOpen refusal names its project; a
+// ParentStatusConflict refusal names none, and its key's project is taken.
+type ForeignChild struct {
+	Key     string `json:"key"`
+	Project string `json:"project"`
+	Status  string `json:"status"`
+}
+
+// ForeignChildOpen is Dispatch's own spelling of its refusal of an acceptance write
+// (HTTPClient.SetAcceptanceStatus) while a child of another project is open: any status but done
+// and icebox, as record.ChildOpen reads a child the daemon does not record
+// (packages/envoy/internal/dispatch/api/issue_parent.go, refuseOpenForeignChildren). No mechanism
+// shares a value between this module and Dispatch's, so the spellings change together.
+const ForeignChildOpen = "FOREIGN_CHILD_OPEN"
+
+// ParentStatusConflict is Dispatch's refusal of a status write that its parent status rule
+// (R24, DISPATCH_PARENT_STATUS_RULE) refuses, which it judges before the open-child check: a done
+// is refused while any child is not done, in any project, an iceboxed child of another project
+// included, which ForeignChildOpen lets through. Its issues name each issue that holds the rule,
+// with its relation to the issue written, "parent" or "child".
+const ParentStatusConflict = "PARENT_STATUS_CONFLICT"
+
+// ForeignChildrenOpen is the children that err, Dispatch's refusal of an acceptance write, names
+// as holding it, and whether err is such a refusal: a 409 ForeignChildOpen, or a 409
+// ParentStatusConflict that names at least one child (a parent entry holds no child, so one that
+// names only the parent is no such refusal).
+func ForeignChildrenOpen(err error) ([]ForeignChild, bool) {
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict {
+		return nil, false
+	}
+	switch refusal.Code {
+	case ForeignChildOpen:
+		return refusal.Issues, true
+	case ParentStatusConflict:
+		return refusal.Issues, len(refusal.Issues) > 0
+	}
+	return nil, false
 }
 
 // Missing says whether a Dispatch call failed because what it asked for is not there, as against

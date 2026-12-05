@@ -20,13 +20,13 @@ func TestStackedCheckWaitMigrationAndWayBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, merge_number, merged_at)
-		values ('ACME-1', 'ACME-1', 'ACME', 'root', 'done', 1, 'done', 'A', 1, 43, '2026-11-30T08:00:00Z')`)
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('ACME-1', 'ACME-1', 'ACME', 'root', 'done', 1, 'done', 'A', 1)`)
 	exec(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
 		failing, cancelled, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red,
 		review_seen, state, checked_head, required_workflows, required_workflows_head, mergeability, merge_state, base, base_moved)
 		values ('ACME-1', 'acme/widgets', 43, 'legion/ACME-1', 'head', now(), '[]', '[]', 0, 0, '[]',
-			1, '', '', false, 0, 'merged', '', '[]', '', 'MERGEABLE', '', 'legion/ACME-0', '')`)
+		 1, '', '', false, 0, 'merged', '', '[]', '', 'MERGEABLE', '', 'legion/ACME-0', '')`)
 	migrateAndRead := func() {
 		t.Helper()
 		if _, err := st.Migrate(ctx); err != nil {
@@ -38,7 +38,7 @@ func TestStackedCheckWaitMigrationAndWayBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !clean || !indexed {
-			t.Fatalf("historical pull request has no wait or merge time: %t, wait index installed: %t, want both true", clean, indexed)
+			t.Fatalf("historical merge has no wait or merge time: %t, wait index installed: %t, want both true", clean, indexed)
 		}
 	}
 	migrateAndRead()
@@ -60,10 +60,6 @@ func TestStackedCheckWaitMigrationAndWayBack(t *testing.T) {
 	want := []string{"notice pr-merged", "dispatch_message pr-merged-into-base"}
 	if got := rowsAsText(t, st, queued); !slices.Equal(got, want) {
 		t.Fatalf("outbox after the way back = %q, want %q: only pr-merged-into-base notices are deleted", got, want)
-	}
-	var snapshotKept bool
-	if err := st.Pool().QueryRow(ctx, `select merged_at = '2026-11-30T08:00:00Z' from issues where key = 'ACME-1'`).Scan(&snapshotKept); err != nil || !snapshotKept {
-		t.Fatalf("issue merge time kept after the way back = %t, %v; want true, nil", snapshotKept, err)
 	}
 	migrateAndRead()
 }

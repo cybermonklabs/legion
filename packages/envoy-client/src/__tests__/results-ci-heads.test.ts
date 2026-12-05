@@ -102,8 +102,7 @@ test("a pass at one head prints its own case, and the head with no pass is named
       `- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), that commit is the head of pull request #7. The unit tests pass.`,
       `  A pass stands: no, as this head has no pass: absent at ${newer} (${repo}#8).`,
       `  Pull request line: ${line}`,
-      "  Reading: conclusion: success",
-      `https://github.com/${repo}/actions/runs/1/job/9`,
+      `  Reading: conclusion: success\\nhttps://github.com/${repo}/actions/runs/1/job/9`,
     ].join("\n")
   );
 });
@@ -182,8 +181,60 @@ test("a pass and a fail at one head make one reason, named by that reason", () =
       `- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), that commit is the head of pull request #7. The unit tests pass.`,
       `  A pass stands: not known, as this head is not known: pass_and_fail at ${older} (${repo}#7).`,
       `  Pull request line: - Check gone (before_merge): pass at ${older}, from CI run ${run}.`,
-      "  Reading: conclusion: success",
-      `https://github.com/${repo}/actions/runs/1/job/9`,
+      `  Reading: conclusion: success\\nhttps://github.com/${repo}/actions/runs/1/job/9`,
     ].join("\n")
   );
+});
+
+// A read at a commit (`--at`): Dispatch's `ci` is the read at that commit, and the results hold
+// the result derived at each head. The check's line is the result the read at that commit
+// derived, or that read's reason for none, and never a result another head derived.
+
+/** The check's own line of a read at `at`. */
+function checkLineAt(at: string, changes: Partial<CheckBlock>): string | undefined {
+  return formatCheckResults(
+    {
+      issue: "DSP-1",
+      verification_artifact_id: "verification",
+      checks: [{ ...check, compared_with: [{ kind: "named", commit: at }], ...changes }],
+    },
+    { at }
+  ).split("\n")[2];
+}
+
+const derivedPassAtNewer: CheckResult = {
+  ...derivedPass,
+  id: "ci-run:10",
+  commit_sha: newer,
+  commit_stands: { answer: "other_commit" },
+  created_at: "2026-11-28T20:00:00Z",
+};
+
+test("a read at one head prints the result derived at that head, not the newer one of another head", () => {
+  expect(
+    checkLineAt(older, {
+      ci: passAtOlder,
+      pass_stands: { answer: "yes", roles: ["ci"], results: ["ci-run:9"] },
+      results: [derivedPassAtNewer, derivedPass],
+    })
+  ).toStartWith(`- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), `);
+});
+
+test("a read at a commit no head is at prints why it has no result there, not another head's result", () => {
+  const elsewhere = "dddddddddddddddddddddddddddddddddddddddd";
+  const notDerivedAt: CheckCI = {
+    run,
+    state: "no_result",
+    case: "not_derived_at",
+    detail: `Dispatch holds no result of this check at ${elsewhere}, since it derives the check only at ${newer}, the head of ${repo}#8 and at ${older}, the head of ${repo}#7.`,
+    line: `- Check gone (before_merge): CI run ${run} has no result (not_derived_at)`,
+    commit: elsewhere,
+  };
+  expect(
+    checkLineAt(elsewhere, {
+      ci: notDerivedAt,
+      pass_stands: { answer: "no" },
+      results: [{ ...derivedPass, commit_stands: { answer: "other_commit" } }],
+    })
+  ).toBe(`- gone (before_merge): no result: ${notDerivedAt.detail} The unit tests pass.`);
 });

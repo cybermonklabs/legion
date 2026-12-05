@@ -20,8 +20,13 @@ func TestAMergeCarriesWhenGitHubMergedIt(t *testing.T) {
 		{name: "none"},
 		{name: "one that does not parse", extra: map[string]any{"merged_at": "yesterday"}},
 	} {
+		fields := map[string]any{"kind": "pr", "action": "closed", "number": "42", "head_ref": "legion/LEGION-208", "head_repo": "sjawhar/legion",
+			"head_sha": "head-2", "base_ref": "main", "merged": "true", "merge_commit_sha": "merge-1"}
+		for key, value := range tc.extra {
+			fields[key] = value
+		}
 		decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories,
-			mergedEventEnvelope(t, "merged-"+tc.name, tc.extra))
+			githubEventEnvelope(t, "merged-"+tc.name, fields))
 		want := PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-1", HeadSHA: "head-2", Base: "main", MergedAt: tc.want}
 		if err != nil || !reflect.DeepEqual(decoded.Fact, want) {
 			t.Errorf("a merge with %s decoded to %#v (%v), want %#v", tc.name, decoded.Fact, err, want)
@@ -34,8 +39,9 @@ func TestDecodeMergedCarriesItsBase(t *testing.T) {
 	const base = "legion/ACME-0"
 	const mergedAt = "2026-11-30T10:00:00Z"
 	decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories,
-		mergedEventEnvelope(t, "stacked-merge", map[string]any{
-			"head_ref": "legion/ACME-1", "head_sha": "head-1", "base_ref": base,
+		githubEventEnvelope(t, "stacked-merge", map[string]any{
+			"kind": "pr", "action": "closed", "number": "42", "merged": "true",
+			"head_ref": "legion/ACME-1", "head_repo": "sjawhar/legion", "head_sha": "head-1", "base_ref": base, "merge_commit_sha": "merge-1",
 			"merged_at": mergedAt, "updated_at": "2026-11-30T10:05:00Z",
 		}))
 	if err != nil {
@@ -51,14 +57,4 @@ func TestDecodeMergedCarriesItsBase(t *testing.T) {
 	if got := merged.MergedAt.Format(time.RFC3339); got != mergedAt {
 		t.Fatalf("merged time = %q, want %q", got, mergedAt)
 	}
-}
-
-func mergedEventEnvelope(t *testing.T, event string, extra map[string]any) []byte {
-	t.Helper()
-	fields := map[string]any{"kind": "pr", "action": "closed", "number": "42", "head_ref": "legion/LEGION-208", "head_sha": "head-2",
-		"base_ref": "main", "merged": "true", "merge_commit_sha": "merge-1"}
-	for key, value := range extra {
-		fields[key] = value
-	}
-	return githubEventEnvelope(t, event, fields)
 }

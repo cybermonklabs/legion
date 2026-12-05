@@ -1,4 +1,5 @@
-import { parseBlockPointerValue, referenceSpans } from "@legion/contracts";
+import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
+import { referenceSpans } from "@legion/contracts/reference-spans";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import type { Actor, Ask, Decision, DisplayTree, IssueChild } from "../../api/types";
@@ -199,8 +200,8 @@ function orderConversation(drafts: Map<string, Draft>): void {
 /**
  * A chip that opens each document of the issue a node's own words cite (R3): a document is no
  * node of the outline, so a block that names one carries a chip of its own for it, which opens
- * the document at its own address in place of the outline (`NodeRow.tsx`'s `Chip`). The chip
- * draws the page's word for the document, as every chip naming a whole document does
+ * the document at its own address in place of the outline (`NodeRow.tsx`'s `NodeReference`). The
+ * chip draws the page's word for the document, as every chip naming a whole document does
  * (`documentReading`): the filter's name for the spec and for the plan, Verification and
  * decisions documents, and "document" for any other, never its file name (decision 39). It
  * addresses the document as `artifact/<slug>` - the spec too, whose `spec` reference is the Spec
@@ -217,8 +218,9 @@ function addDocumentChips(
   if (bySlug.size === 0) return;
   for (const draft of drafts.values()) {
     // The words a node is drawn by can leave a citation out - the coverage read drops every
-    // `://` word of a requirement (`api/results.go`'s `blockWords`) - so the node's own source,
-    // the excerpt the reference read names it by, is read as well.
+    // link's target of a requirement, a `dispatch://` reference written as one among them
+    // (`api/results.go`'s `blockWords`) - so the node's own source, the excerpt the reference
+    // read names it by, is read as well.
     const source = draft.reference === undefined ? "" : context.excerptOf(draft.reference);
     for (const span of [
       ...referenceSpans(draft.text, "dispatch://"),
@@ -768,7 +770,7 @@ function addRequirements(
     draft.reference = requirement.ref;
     draft.statement = true;
     draft.text = requirement.text;
-    // The server's reading of the statement's own words, with the references the coverage
+    // The server's reading of the statement's own words, with the link targets the coverage
     // read's plain words leave out: the read's own, else the one its block carried.
     const tree = requirement.text_tree ?? held?.tree;
     if (tree !== undefined) {

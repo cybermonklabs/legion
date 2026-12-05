@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/collaborators", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/issues/{key}/collaborators"),
 		Description: "Everyone who worked an issue, running or not, one row each: a person is the " +
 			"assignee or anyone who claimed it, posted a comment, message, ask or document version on it or its " +
 			"documents, or answered one of its asks, newest first; an agent session " +

@@ -1860,6 +1860,9 @@ const step = (parts: Partial<StepRecord> = {}): StepRecord => ({
   returned_to: null,
   set_model: "",
   variant: null,
+  end_commit: null,
+  fix_check: null,
+  start_commit: null,
   ...parts,
 });
 

@@ -335,7 +335,7 @@ func TestASecondControllerSecretRevokesTheFirst(t *testing.T) {
 	wantRefusal(t, h.register(first, "ses_first"), claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 	refused(t, h.controllerSessionGrant("ses_first", registration.Secret), http.StatusForbidden, "INVALID_SESSION_SECRET")
 	status := h.request(http.MethodPost, "/legion/v1/issues/status",
-		IssueStatusRequest{GrantID: earlier.GrantID, Issue: "LEGION-208", Status: "backlog"}, nil)
+		IssueStatusRequest{GrantID: earlier.GrantID, Issue: "LEGION-208", Status: "backlog", ExpectedSequence: 7}, nil)
 	refused(t, status, http.StatusForbidden, "GRANT_UNAVAILABLE")
 	if len(statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes = %+v, want none from a revoked controller grant", statuses.writes)
@@ -352,11 +352,11 @@ func TestASecondControllerSecretRevokesTheFirst(t *testing.T) {
 	var current GrantResponse
 	decodeInto(t, recorder, &current)
 	status = h.request(http.MethodPost, "/legion/v1/issues/status",
-		IssueStatusRequest{GrantID: current.GrantID, Issue: "LEGION-208", Status: "backlog"}, nil)
+		IssueStatusRequest{GrantID: current.GrantID, Issue: "LEGION-208", Status: "backlog", ExpectedSequence: 7}, nil)
 	if status.Code != http.StatusOK {
 		t.Fatalf("issue status with the second controller's grant = %d; body %s", status.Code, status.Body)
 	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-208", status: "backlog"}) {
+	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-208", status: "backlog", seq: 7}) {
 		t.Fatalf("Dispatch writes = %+v, want LEGION-208 backlog", statuses.writes)
 	}
 }
@@ -454,6 +454,7 @@ func TestCredentialAndWorkflowRoutesRefuseAMissingFieldWithACode(t *testing.T) {
 		{"/legion/v1/grants", `{"sessionId":"s"}`, "secret"},
 		{"/legion/v1/handoff/complete", `{"grantId":"g"}`, "summary"},
 		{"/legion/v1/issues/status", `{"grantId":"g","issue":"LEGION-208"}`, "status"},
+		{"/legion/v1/issues/status", `{"grantId":"g","issue":"LEGION-208","status":"todo"}`, "expectedSequence"},
 		{"/legion/v1/signoff", `{"grantId":"g"}`, "issue"},
 		{"/legion/v1/controller/github-credential", "{}", "secret"},
 		{"/legion/v1/children/rerun", `{"grantId":"g"}`, "issue"},

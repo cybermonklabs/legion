@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -188,6 +189,7 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 		"LEGION_GH_OWNERS_DIR": GHConfigDir, "LEGION_GH_PATH": opts.Tools.GH,
 		"AGENT_SECRETS_URL": opts.AgentSecrets.URL, "AGENT_SECRETS_KEY_DIR": AgentSecretsKeyDir,
 		"LEGION_SLACK_CHANNELS": "C00000000,G00000001", "OMP_SESSION_EXCLUSIVE": "1",
+		ghconfig.SessionRESTBudgetVariable: strconv.Itoa(ghconfig.DefaultSessionRESTBudget),
 	} {
 		if env[name] != want {
 			t.Errorf("%s = %q, want %q", name, env[name], want)
@@ -208,7 +210,7 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 		"GIT_CONFIG_VALUE_0", "GIT_CONFIG_VALUE_1", "GIT_CONFIG_VALUE_2", "GIT_CONFIG_VALUE_3", "GIT_CONFIG_VALUE_4",
 		"GIT_CONFIG_VALUE_5", "GIT_CONFIG_VALUE_6", "GIT_CONFIG_VALUE_7", "GIT_CONFIG_VALUE_8", "GIT_TERMINAL_PROMPT", "GOCACHE", "GOMODCACHE",
 		"LEGION_BOOT_TOKEN_FILE", "LEGION_CONTROLLER", "LEGION_DAEMON_URL",
-		"LEGION_GENERATION", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", "LEGION_LEAK_CHECKER_MANIFEST_SHA256", "LEGION_PROJECT", "LEGION_ROLE", "LEGION_SLACK_CHANNELS", "LEGION_STATE_DIR",
+		"LEGION_GENERATION", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", ghconfig.SessionRESTBudgetVariable, "LEGION_LEAK_CHECKER_MANIFEST_SHA256", "LEGION_PROJECT", "LEGION_ROLE", "LEGION_SLACK_CHANNELS", "LEGION_STATE_DIR",
 		"OMP_SESSION_EXCLUSIVE", "OMP_SESSION_SQL_DSN_FILE", "OMP_SESSION_STORAGE", "PATH", "PI_SHELL_PREFIX", "POD_UID", "PUBLIC_LEAK_CHECK", "TMPDIR",
 		"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
 	}; !slices.Equal(told, want) {
@@ -272,7 +274,7 @@ func TestAControllerLaunchMintsNoProvisioningToken(t *testing.T) {
 // A controller launch mints the review App's GitHub credential as a workflow role's does
 // (writeLauncherSecrets), from the controller's own function (Options.ControllerCredential): a
 // credential source that refuses every mint fails the launch naming the controller role, exactly
-// as a refusing GitHubCredential would an issue pod's role.
+// as a refusing bundle source (Options.GitHubBundles) would an issue pod's role.
 func TestAControllerLaunchFailsWhenItsCredentialMintRefuses(t *testing.T) {
 	t.Parallel()
 	credential := func(context.Context, string) (ghconfig.Bundle, error) {
@@ -333,8 +335,8 @@ func TestAControllerWithNoOwnerRunsWithAnEmptyGhDirectory(t *testing.T) {
 		t.Fatalf("the store holds Sandbox %v (%v)", s, err)
 	}
 	kept := launch{roles: []claim.Role{claim.RoleController}}
-	if bound, err := g.r.launcherBound(g.ctx, s, pod, &kept); err != nil || !bound || kept.gitHubDefault != "" {
-		t.Errorf("launcherBound = %t, %v, default %q; want the kept pod bound with no default", bound, err, kept.gitHubDefault)
+	if unbound, err := g.r.launcherBound(g.ctx, s, pod, &kept); err != nil || unbound != "" || kept.gitHubDefault != "" {
+		t.Errorf("launcherBound = %q, %v, default %q; want the kept pod bound with no default", unbound, err, kept.gitHubDefault)
 	}
 	g.clearActions()
 	before := len(logs.String())
@@ -647,7 +649,7 @@ func TestTheOrphanSweepKeepsTheSandboxOfAControllerLaunchedSinceItsClaimsWereRea
 	t.Parallel()
 	g := newRig(t, nil)
 	g.dyn.PrependReactor("delete", "sandboxes", fenceSandboxDeletes(g))
-	var known []runtime.Known // read before the controller's launch
+	var known []runtime.Known
 	g.store.admit(controllerToken)
 	name := g.spawn(controllerSpec(t)).Sandbox.Name
 	launched := g.sandbox(name)

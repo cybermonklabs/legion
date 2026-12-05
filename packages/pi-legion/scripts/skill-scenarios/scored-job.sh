@@ -5,16 +5,16 @@
 # reach, the last lines of each log of a run the rig failed, and a line for each case's cell
 # (rig.sh cell), the last line the last case's.
 #
-#   scored-job.sh owner-walk <label group> [--case <case>] [--count <n>]
+#   scored-job.sh <owner-walk|controller-p0> <label group> [--case <case>] [--count <n>]
 #   scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>
 #   scored-job.sh forward-only head --world retro-defect --path-check [--count <n>]
 #                 [--path-control intercept]
 #
-# owner-walk's label groups, each on the commit of the label checkout
-# (SKILL_SCENARIOS_LABEL_CHECKOUT, default this checkout). A control group's label tree is a
-# worktree of THIS checkout at that commit (rig.sh label-tree), so a label checkout must be this
-# checkout or a worktree of it: one whose objects this checkout does not hold runs the `head` group
-# and stops `controls` and `strict` with "<commit> not in this checkout".
+# Owner-walk's label groups are each on the commit of the label checkout
+# (SKILL_SCENARIOS_LABEL_CHECKOUT, default this checkout). A control group's label tree
+# is a worktree of THIS checkout at that commit (rig.sh label-tree), so a label checkout must be
+# this checkout or a worktree of it: one whose objects this checkout does not hold runs the `head`
+# group and stops `controls` and `strict` with "<commit> not in this checkout".
 #   head      the label `head`, the checkout itself: forms A, B and C
 #   controls  ctl-d, the tree of controls/owner-walk-D.txt, and ctl-e, of controls/owner-walk-E.txt
 #             (rig.sh label-tree): forms D and E. ctl-d's tree must differ from its commit in the
@@ -31,6 +31,11 @@
 # time. A case of form A, B or C ends on its case's cell; one of a control form, D or E, on the
 # control's own cell over every owner of the form, which one case's runs cannot fill: the Job
 # prints it UNKNOWN until each owner's runs are in.
+#
+# Controller-p0 takes the group `pair`: `head` is the label checkout and `base-step3` is a
+# tree of that same commit with the previous step 3 (controls/controller-p0-base-step3.txt).
+# --case or SKILL_SCENARIOS_FAMILY names one family from controller-p0.ts cases. One batch runs
+# both labels at --count, or the case's count from that list. It captures no plans.
 #
 # A forward Job runs one world over its 12 staged version-1 case bundles on each of
 # claude-opus-5-5 and gpt-6.2-sol. A control label applies a manifest in a fresh worktree
@@ -49,20 +54,30 @@
 # its Oh My Pi (LEGION_TEST_OMP) as SKILL_SCENARIOS_OMP, each unless the variable of the rig's own
 # is set; the model route; with RT_STORE, the runs an earlier pod of the Job stored (rig.sh
 # restore-stored); `bun install --frozen-lockfile`; for owner-walk, the capture of a real
-# plans read at the label checkout (rig.sh plans-capture), whose answer every run's proxy serves,
-# its keys mapped to the run's; each label's tree, a control tree's `bun install --frozen-lockfile`,
-# and its profile; each case's or world's batch; then the rows, the reach lines and the cells.
+# plans read at the label checkout (rig.sh plans-capture), whose answer every owner-walk run's
+# proxy serves, its keys mapped to the run's; each label's tree, a control tree's `bun install
+# --frozen-lockfile`, and its profile; each case's or world's batch; then the rows, the reach lines
+# and the cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts),
-# and standin-report on its scripted mode, a path check's. Without it, the gateway, on the family's
-# block of a provider file the Job writes: `gateway` (anthropic-messages, at the gateway's root) for
-# claude, `gateway-openai` (openai-responses, at the root's /v1) for gpt, each reading its key with
-# the key command. Its inputs, refused unset: SKILL_SCENARIOS_GATEWAY_URL (the gateway's root) and
-# SKILL_SCENARIOS_MODEL_ID (the model the family's runs take; a forward Job refuses one set, and
-# gives claude-opus-5-5 to the claude family's runs and gpt-6.2-sol to the gpt family's), and
+# and standin-report on its scripted mode, a path check's. Without it, the gateway, through Oh My
+# Pi's built-in provider of the family, on a provider file the Job writes: `anthropic`
+# (anthropic-messages, at the gateway's root) for claude, `openai` (openai-responses, at the root's
+# /v1) for gpt, each reading its key with the key command. Its inputs, refused unset:
+# SKILL_SCENARIOS_GATEWAY_URL (the gateway's root) and SKILL_SCENARIOS_MODEL_ID (the model the
+# family's runs take, a bare gateway model id with no `<provider>/` before it, such as
+# claude-opus-5-5 or gpt-6.1-sol, which is what that provider sends; a forward Job refuses one set,
+# and gives claude-opus-5-5 to the claude family's runs and gpt-6.2-sol to the gpt family's), and
 # SKILL_SCENARIOS_MODEL_KEY_COMMAND (default /work/bin/model-token, which the runner's
 # --model-gateway writes). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too (rig.sh's
 # header).
+#
+# A model Oh My Pi's catalog holds gets its metadata from there, which is every Claude id the
+# gateway serves. The three the catalog gets wrong or lacks are written out in the jq program
+# below, as the deployment's own provider block gives them: gpt-6.1-sol, whose window the gateway
+# caps below the catalog's, and gpt-6.2-sol and gpt-6.2-astra, which the catalog does not hold at
+# all. Any other id is written alone, so a model the catalog lacks and that table does not name
+# would run on Oh My Pi's defaults: add it to the table when the gateway serves a new one.
 #
 # The reach lines record a run's reach and stop none: the reach is a measurement and no guard. Only a
 # plain-text mention of one of the three hosts in a tool's arguments reaches it, and a host reached
@@ -71,13 +86,14 @@
 # The store. With RT_STORE, the runner's helper (legion-remote-test.sh --store-key, which names the
 # Job's key; one key is one Job's), the Job keeps each run after the pod: as each run ends, rig.sh
 # stores its pack, runs/<run>.tar.gz, of the run's regular files and directories but the files its
-# credentials can be in, and then its row, runs/<run>.row.json, which names the pack's sha256. The
-# helper prints each object's sha256 in the Job's log. A pod a restart of the same Job made fetches
-# each run whose row is stored, and the pack that row names, which it checks and unpacks (rig.sh
-# restore-stored), so each cell skips the run, counts it among its scored runs and its launches,
-# and numbers its next run after it. A run the store does not hold is not counted, so a Job that
-# restarts can launch more than three times a cell's count in all. A restore that fails ends the
-# Job. At download, `rig.sh check-stored <the download> <the Job's logs>...`
+# credentials can be in, with its label's built-from from the rig's map (<run>/built-from), and
+# then its row, runs/<run>.row.json, which names the pack's sha256. The helper prints each object's
+# sha256 in the Job's log. A pod a restart of the same Job made fetches each run whose row is
+# stored, and the pack that row names, which it checks and unpacks, its built-from into the map
+# (rig.sh restore-stored), so each cell skips the run, counts it among its scored runs and its
+# launches, and numbers its next run after it. A run the store does not hold is not counted, so a
+# Job that restarts can launch more than three times a cell's count in all. A restore that fails
+# ends the Job. At download, `rig.sh check-stored <the download> <the Job's logs>...`
 # compares each object with the sha256 the logs and its row name: a run whose object differs, is
 # missing, or holds a member that is no regular file or directory is a rig error naming the
 # object, an entry of the download that is no run's object is named, and a cell short of the count
@@ -87,7 +103,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
 rig=$here/rig.sh
-usage="usage: scored-job.sh owner-walk <label group> [--case <case>] [--count <n>] | scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>"
+usage="usage: scored-job.sh <owner-walk|controller-p0> <label group> [--case <case>] [--count <n>] | scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>"
 usage+=" | scored-job.sh forward-only head --world retro-defect --path-check [--count <n>] [--path-control intercept]"
 # The model for forward scenario Jobs that do not use a stand-in.
 forward_model=claude-opus-5-5
@@ -142,13 +158,16 @@ pod_services() {
   if [ -z "${SKILL_SCENARIOS_POSTGRES_URL:-}${SKILL_SCENARIOS_NATS_URL:-}" ] && [ -n "${LEGION_TEST_PG_DSN:-}" ] && [ -n "${LEGION_TEST_NATS_URL:-}" ]; then
     export SKILL_SCENARIOS_POSTGRES_URL=$LEGION_TEST_PG_DSN SKILL_SCENARIOS_NATS_URL=$LEGION_TEST_NATS_URL
   fi
+  # The rig holds SKILL_SCENARIOS_OMP to the build .omp-pin names by its archive's digest (rig.sh's
+  # rig_omp), so LEGION_TEST_OMP must be that build, the archive .github/actions/install-omp
+  # installs, and not an image's own omp of an older build of the same release.
   if [ -z "${SKILL_SCENARIOS_OMP:-}" ] && [ -n "${LEGION_TEST_OMP:-}" ]; then export SKILL_SCENARIOS_OMP=$LEGION_TEST_OMP; fi
   mkdir -p "$SKILL_SCENARIOS_WORK"
 }
 
 # model_route FAMILY: the model stand-in, or the gateway's block of FAMILY (the header).
 model_route() {
-  local family=$1 provider api base
+  local family=$1 provider base example level own
   case ${SKILL_SCENARIOS_MODEL:-} in
   standin)
     say "the model: the model stand-in (model-standin.ts)"
@@ -163,12 +182,31 @@ model_route() {
   esac
   [ -n "${SKILL_SCENARIOS_GATEWAY_URL:-}" ] || refuse "SKILL_SCENARIOS_GATEWAY_URL is unset: name the model gateway's root, or set SKILL_SCENARIOS_MODEL=standin"
   [ -n "${SKILL_SCENARIOS_MODEL_ID:-}" ] || refuse "SKILL_SCENARIOS_MODEL_ID is unset: name the model of the $family family's runs"
-  provider=gateway api=anthropic-messages base=${SKILL_SCENARIOS_GATEWAY_URL%/}
-  [ "$family" = claude ] || provider=gateway-openai api=openai-responses base=$base/v1
-  jq -n --arg provider "$provider" --arg api "$api" --arg base "$base" --arg model "$SKILL_SCENARIOS_MODEL_ID" \
-    --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" \
-    '{providers: {($provider): {baseUrl: $base, api: $api, apiKey: $key, authHeader: true, models: [{id: $model}]}}}' \
-    >"$SKILL_SCENARIOS_WORK/providers.yml"
+  provider=anthropic base=${SKILL_SCENARIOS_GATEWAY_URL%/} example=claude-opus-5-5
+  level='{"api": "anthropic-messages"}' own='{}'
+  if [ "$family" != claude ]; then
+    provider=openai base=$base/v1 example=gpt-6.1-sol
+    level='{}' own=$(jq -cn --arg base "$base" '{api: "openai-responses", baseUrl: $base}')
+  fi
+  [[ $SKILL_SCENARIOS_MODEL_ID != */* ]] ||
+    refuse "SKILL_SCENARIOS_MODEL_ID is '$SKILL_SCENARIOS_MODEL_ID': name the bare gateway id, with no provider before it, as Oh My Pi's built-in $provider provider sends it ($example, say)"
+  # The block replaces a built-in provider, and its key reaches every model of that provider's
+  # catalog. Its baseUrl reaches every model only while nothing narrows it: a listed model that
+  # takes the block's baseUrl narrows it to that model's api, its own or the provider's (Oh My
+  # Pi's model-registry.ts, `baseUrlApis`), and every model of another api keeps the vendor's host
+  # with the gateway key. So each openai model it lists names its api and a baseUrl of its own,
+  # and the provider names no api, since OpenAI's catalog speaks more than one; the anthropic models
+  # take the block's baseUrl and its anthropic-messages, the api of every model of that catalog.
+  # $gateway: the gateway's own limits of the three models Oh My Pi's catalog gets wrong or lacks
+  # (the header says where they come from). Every other id is written with no limits of its own,
+  # and the catalog fills what it holds.
+  jq -n --arg provider "$provider" --argjson level "$level" --argjson own "$own" --arg base "$base" \
+    --arg model "$SKILL_SCENARIOS_MODEL_ID" --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" '
+    {"gpt-6.1-sol": {contextWindow: 922000},
+     "gpt-6.2-sol": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000},
+     "gpt-6.2-astra": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000}} as $gateway
+    | {providers: {($provider): ({baseUrl: $base} + $level + {apiKey: $key, authHeader: true,
+      models: [{id: $model} + ($gateway[$model] // {}) + $own]})}}' >"$SKILL_SCENARIOS_WORK/providers.yml"
   export LEGION_E2E_MODEL_ROUTE=provider LEGION_E2E_MODEL_PROVIDER=$provider LEGION_E2E_MODEL_PROVIDER_MODEL=$SKILL_SCENARIOS_MODEL_ID
   export LEGION_E2E_MODEL_PROVIDER_FILE=$SKILL_SCENARIOS_WORK/providers.yml
   say "the model: $provider/$SKILL_SCENARIOS_MODEL_ID"
@@ -184,10 +222,12 @@ bun_install() {
 }
 
 # rig_error_tails SCENARIO: a run the rig failed keeps its logs in the pod alone, and the pod keeps
-# nothing: the last lines of each, so the Job's log says why.
+# nothing: the last lines of each, so the Job's log says why. A run is read through the rig's map,
+# <work>/maps/runs/<name>, which links the run's own directory: a run's directory is named by random
+# hex digits, so that no path an agent sees names its scenario or its label (rig.sh, launch).
 rig_error_tails() {
   local row dir log
-  for row in "$SKILL_SCENARIOS_WORK/runs/$1"-*/row.json; do
+  for row in "$SKILL_SCENARIOS_WORK/maps/runs/$1"-*/row.json; do
     [ -f "$row" ] && [ "$(jq -r .outcome "$row")" = rig-error ] || continue
     dir=$(dirname -- "$row")
     for log in "$dir"/logs/*.log "$dir"/daemon.log "$dir"/fixture.log "$dir"/texts/label-texts.log "$dir"/omp-stderr.txt \
@@ -222,20 +262,12 @@ label_worlds() {
   esac
 }
 
-# forward_subjects LABEL prints each base subject exactly as it occurs in the pull request.
+# forward_subjects LABEL prints each base subject exactly as it occurs in the pull request. Only
+# ctl-thread reverts its commits: the reverts of the other text controls conflict with the merge of
+# main, so those apply committed patches built at that merge (forward_label_tree).
 forward_subjects() {
-  local forward='docs(prompts): the retro and the merger report a defect after the last step and go on'
-  local thread='docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back'
-  local owner='docs(prompts): the architect answers a reported defect with no move back'
-  local stacked='docs(prompts): the merger merges no pull request whose base is not the default branch'
   case $1 in
-  ctl-main-texts) printf '%s\n' "$forward" "$thread" "$stacked" ;;
-  ctl-forward-only) printf '%s\n' "$forward" ;;
-  ctl-thread) printf '%s\n' "$thread" ;;
-  ctl-owner) printf '%s\n' "$owner" ;;
-  ctl-stacked) printf '%s\n' "$stacked" ;;
-  ctl-lane) printf '%s\n' 'docs(prompts): the implementer adds a lane label for each need CONTRIBUTING.md names' ;;
-  ctl-word-tests) printf '%s\n' 'docs(prompts): no test reads the words of a prompt, a skill or an agent definition' ;;
+  ctl-thread) printf '%s\n' 'docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back' ;;
   *) return 1 ;;
   esac
 }
@@ -247,12 +279,13 @@ restore_stored() {
   fi
 }
 
-# forward_manifest LABEL CHECKOUT HEAD writes revert lines in reverse topological history order.
+# forward_manifest LABEL CHECKOUT HEAD writes revert lines, newest first, from the head's last 400
+# first-parent commits: a head that merges `main` lists main's line first in topological order.
 # Count only exact base subjects. A base can have any number of exact fixup subjects.
 forward_manifest() {
   local subjects history
   subjects=$(forward_subjects "$1") || return 1
-  history=$(git -C "$2" log --topo-order --format='%H%x09%s' -n 400 "$3") || return 1
+  history=$(git -C "$2" log --first-parent --format='%H%x09%s' -n 400 "$3") || return 1
   awk -v subjects="$subjects" '
     BEGIN {
       n = split(subjects, wanted, "\n")
@@ -272,7 +305,7 @@ forward_manifest() {
       for (i = 1; i <= n; i++) {
         subject = wanted[i]
         if (base[subject] != 1) {
-          printf "the last 400 commits hold %d with subject \"%s\" (expected exactly one)\n", base[subject], subject
+          printf "the last 400 first-parent commits hold %d with subject \"%s\" (expected exactly one)\n", base[subject], subject
           exit 1
         }
       }
@@ -285,7 +318,7 @@ forward_manifest() {
 forward_label_tree() {
   local label=$1 checkout=$2 commit=$3 manifest why
   case $label in
-  ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back | ctl-return-names)
+  ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back | ctl-return-names | ctl-main-texts | ctl-forward-only | ctl-owner | ctl-stacked | ctl-lane | ctl-word-tests)
     manifest=$here/controls/forward-${label#ctl-}.txt
     ;;
   *)
@@ -382,7 +415,7 @@ forward_job() {
   rig_error_tails "$scenario"
   if [ -n "$path_check" ]; then
     for world in "${worlds[@]}"; do
-      for dir in "$SKILL_SCENARIOS_WORK/runs/$scenario-$world-$label-"*/; do
+      for dir in "$SKILL_SCENARIOS_WORK/maps/runs/$scenario-$world-$label-"*/; do
         [ -d "$dir" ] || continue
         dir=${dir%/}
         # A rig error does not establish whether the test pane reached the daemon.
@@ -401,28 +434,34 @@ forward_job() {
 }
 
 case $scenario in
-owner-walk)
+owner-walk | controller-p0)
   [ -z "$one_world$path_check$path_control$cases_dir" ] || refuse "--world, --cases, --path-check and --path-control are a forward Job's options; $usage"
-  # An owner-walk run writes no standin-script.json, so the scripted model would play nothing.
+  # An owner-walk or controller-p0 run writes no standin-script.json, so the scripted model would
+  # play nothing.
   [ "${SKILL_SCENARIOS_MODEL:-}" != standin-report ] ||
-    refuse "SKILL_SCENARIOS_MODEL=standin-report: standin-report is the path check's model, and owner-walk has none; use standin"
+    refuse "SKILL_SCENARIOS_MODEL=standin-report: standin-report is the path check's model, and $scenario has none; use standin"
   ;;
 forward-only | forward-owner)
-  [ -z "$one_case" ] || refuse "--case is owner-walk's option; a $scenario Job takes --world"
+  [ -z "$one_case" ] || refuse "--case is owner-walk's and controller-p0's option; a $scenario Job takes --world"
   forward_job
   exit 0
   ;;
-*) refuse "$scenario is no scenario a Job runs: owner-walk, forward-only and forward-owner are" ;;
+*) refuse "$scenario is no scenario a Job runs: use owner-walk, controller-p0, forward-only or forward-owner" ;;
 esac
 
-# ---- owner-walk ----
+# ---- owner-walk and controller-p0 ----
 
-case $group in
-head) labels=(head) forms=(A B C) ;;
-controls) labels=(ctl-d ctl-e) forms=(D E) ;;
-strict) labels=(ctl-d-strict) forms=(D) ;;
-*) refuse "the label group '$group' is none of head, controls and strict" ;;
-esac
+if [ "$scenario" = controller-p0 ]; then
+  [ "$group" = pair ] || refuse "controller-p0 runs the label group pair, not '$group'"
+  labels=(head base-step3)
+else
+  case $group in
+  head) labels=(head) forms=(A B C) ;;
+  controls) labels=(ctl-d ctl-e) forms=(D E) ;;
+  strict) labels=(ctl-d-strict) forms=(D) ;;
+  *) refuse "the label group '$group' is none of head, controls and strict" ;;
+  esac
+fi
 
 # label_of FORM is the group's label of FORM; manifest_of LABEL the manifest of a control label.
 label_of() {
@@ -438,13 +477,27 @@ manifest_of() {
   ctl-d) echo "$here/controls/owner-walk-D.txt" ;;
   ctl-e) echo "$here/controls/owner-walk-E.txt" ;;
   ctl-d-strict) echo "$here/controls/owner-walk-D-strict.txt" ;;
+  base-step3) echo "$here/controls/controller-p0-base-step3.txt" ;;
   esac
 }
 
 # The cases of the Job, each with its count.
-all_cases=$(bun "$here/owner-walk.ts" cases) || refuse "owner-walk.ts cases failed"
+all_cases=$(bun "$here/$scenario.ts" cases) || refuse "$scenario.ts cases failed"
 selected=()
-if [ -n "$one_case" ]; then
+if [ "$scenario" = controller-p0 ]; then
+  family=${one_case:-${SKILL_SCENARIOS_FAMILY:-}}
+  families=''
+  while read -r name _; do
+    [ -n "$name" ] || continue
+    if [ "$family" = "$name" ]; then
+      selected=("$family")
+      break
+    fi
+    families=${families:+$families or }$name
+  done <<<"$all_cases"
+  [ ${#selected[@]} -gt 0 ] ||
+    refuse "controller-p0 takes one family: set SKILL_SCENARIOS_FAMILY to $families, or name --case $families"
+elif [ -n "$one_case" ]; then
   grep -q "^$one_case " <<<"$all_cases" ||
     refuse "--case '$one_case' is no case of owner-walk; its cases are $(cut -d' ' -f1 <<<"$all_cases" | paste -sd' ')"
   IFS=- read -r _ form _ <<<"$one_case"
@@ -459,7 +512,7 @@ else
   done <<<"$all_cases"
 fi
 [ ${#selected[@]} -gt 0 ] || refuse "owner-walk.ts cases names no case of the forms ${forms[*]}"
-family=${selected[0]##*-}
+[ "$scenario" = controller-p0 ] || family=${selected[0]##*-}
 case_count() { if [ -n "$count" ]; then echo "$count"; else sed -n "s/^$1 //p" <<<"$all_cases"; fi; }
 
 pod_services
@@ -471,22 +524,28 @@ restore_stored
 bun_install
 
 # The recorded plans read, at the label checkout.
-bash "$rig" plans-capture "$checkout" "$SKILL_SCENARIOS_WORK/plans"
-export SKILL_SCENARIOS_PLANS_ANSWER=$SKILL_SCENARIOS_WORK/plans
+if [ "$scenario" = owner-walk ]; then
+  bash "$rig" plans-capture "$checkout" "$SKILL_SCENARIOS_WORK/plans"
+  export SKILL_SCENARIOS_PLANS_ANSWER=$SKILL_SCENARIOS_WORK/plans
+fi
 
 # Each label of the Job's cases, in the group's order: its tree (a control's), and its profile.
 # The profile packs the label's plugins from that tree, and a pack builds through the tree's own
 # node_modules (scripts/e2e/lib/pack-plugin.sh), which a new control tree has none of.
 used=()
-for label in "${labels[@]}"; do
-  for name in "${selected[@]}"; do
-    IFS=- read -r _ form _ <<<"$name"
-    if [ "$(label_of "$form")" = "$label" ]; then
-      used+=("$label")
-      break
-    fi
+if [ "$scenario" = controller-p0 ]; then
+  used=("${labels[@]}")
+else
+  for label in "${labels[@]}"; do
+    for name in "${selected[@]}"; do
+      IFS=- read -r _ form _ <<<"$name"
+      if [ "$(label_of "$form")" = "$label" ]; then
+        used+=("$label")
+        break
+      fi
+    done
   done
-done
+fi
 for label in "${used[@]}"; do
   tree=$checkout
   if [ "$label" != head ]; then
@@ -499,15 +558,31 @@ for label in "${used[@]}"; do
 done
 
 # Each case's batch, then the rows and the reach lines, then the cells.
-for name in "${selected[@]}"; do
-  IFS=- read -r _ form _ <<<"$name"
-  SKILL_SCENARIOS_OWNER_WALK_CASE=$name bash "$rig" batch-scored "$scenario" "$(case_count "$name")" "$(label_of "$form")"
-done
+if [ "$scenario" = controller-p0 ]; then
+  SKILL_SCENARIOS_FAMILY=$family bash "$rig" batch-scored "$scenario" "$(case_count "$family")" "${used[@]}"
+else
+  for name in "${selected[@]}"; do
+    IFS=- read -r _ form _ <<<"$name"
+    SKILL_SCENARIOS_OWNER_WALK_CASE=$name bash "$rig" batch-scored "$scenario" "$(case_count "$name")" "$(label_of "$form")"
+  done
+fi
 bash "$rig" rows "$scenario"
 rig_error_tails "$scenario"
-[ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/runs" "$scenario"
-for name in "${selected[@]}"; do
-  IFS=- read -r _ form _ <<<"$name"
-  cell=$(bash "$rig" cell "$scenario" "$(label_of "$form")" "$name" "$(case_count "$name")")
-  printf 'scored-job %s %s %s, label %s: %s\n' "$scenario" "$group" "$name" "$(label_of "$form")" "${cell#*: }"
-done
+if [ "$scenario" = controller-p0 ]; then
+  # Give cells the count this Job ran, not the default, in its label/family keys.
+  ran_count=$(case_count "$family")
+  counts=$(jq -n --arg family "$family" --argjson count "$ran_count" \
+    '{("head\t" + $family): $count, ("base-step3\t" + $family): $count}')
+  bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario" "$counts"
+  for label in "${used[@]}"; do
+    cell=$(bash "$rig" cell "$scenario" "$label" "$family" "$ran_count")
+    printf 'scored-job %s %s %s, label %s: %s\n' "$scenario" "$group" "$family" "$label" "${cell#*: }"
+  done
+else
+  [ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario"
+  for name in "${selected[@]}"; do
+    IFS=- read -r _ form _ <<<"$name"
+    cell=$(bash "$rig" cell "$scenario" "$(label_of "$form")" "$name" "$(case_count "$name")")
+    printf 'scored-job %s %s %s, label %s: %s\n' "$scenario" "$group" "$name" "$(label_of "$form")" "${cell#*: }"
+  done
+fi

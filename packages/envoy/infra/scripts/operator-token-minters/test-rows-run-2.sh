@@ -46,7 +46,6 @@
 #   (dg) each runs at most min(8, OPERATOR_MINTERS_TEST_SLOTS) of a row's items at once, so one at
 #        a time under one slot.
 
-# --- (ba) Two reads that saw nothing. ---
 saw_nothing_row() {
   base_world
   case "$1" in
@@ -74,7 +73,6 @@ if row ba; then
   passed "(ba) a get-ancestors answer of [], and a cluster listing no ServiceAccount outside its system namespaces, each read UNKNOWN"
 fi
 
-# --- (bc) A copy missing a part reads "UNKNOWN run" before any step runs. ---
 missing_part_row() {
   local script report="$temporary_dir/bc-$1.json"
   base_world
@@ -135,8 +133,6 @@ fi
 # after AIza that credential_prefix needs. ---
 pasted_canary="eyJhbGciOiJFZERTQSJ9.PASTED-CANARY-5c1e.sig"
 shaped_canary=PASTEDCANARY5C1E
-# shaped FLAG VALUE: a (cq) item of pasted_row, whose locals it sets: VALUE is of FLAG's form, so the
-# form alone would admit it, and shaped as a credential its issuer marks, so the run refuses it.
 shaped() {
   args=("$1" "$2") canary="$shaped_canary" what="the $item given as $1" want="operator-token-minters: $1 is "
   want_shape="; its value is shaped as a credential its issuer marks"
@@ -245,7 +241,6 @@ if row cr; then
   jq -n '[{namespace: "envoy-operator", name: "envoy-operator-token-legacy"}, {namespace: "secrets-broker", name: "secrets-broker-token-legacy"}]' \
     >"$world/clusters/operator-cluster/token-secrets.json"
   : >"$world/clusters/operator-cluster/token-secrets-no-table"
-  # The Secrets hold their data, so the server's answer carries it, as the comment above says.
   : >"$world/clusters/operator-cluster/token-secret-data"
   run
   for ns in envoy-operator secrets-broker; do
@@ -317,8 +312,6 @@ broken_rights_row() {
   esac
   run_script="$script" run
   want_rbac_unknown "$want" "a broken part of the rights ($1)"
-  # A broken binding-rights.jq breaks the code step's build of the renders' binding rights too,
-  # which must read UNKNOWN and not pass.
   case "$1" in
     binding-*)
       want_text "UNKNOWN code: RBAC: the rights of the namespaces the renders' RoleBindings are in could not be built" \
@@ -425,29 +418,15 @@ if row db; then
   passed "(db) a pick of the reviews to judge that stops part way reads UNKNOWN naming it, exits 2, and the RBAC step does not pass"
 fi
 
-# --- (df) want_recorded's reading, held to ten whole outputs of real check runs captured at
-# 98caff1b, in testdata/operator-token-minters-runs/ (its README names each run and the commands
-# that captured it). Each is read into output as run_only holds it. recorded_differ prints nothing
-# for each of the six that reach the exit block; the counts text for each of those with its first
-# FINDING or UNKNOWN line deleted, and for the clean one with a FINDING line added; and, for each of
-# the four that end elsewhere (the crash report, a copy missing a part, a --report that cannot be
-# written, a usage error), the text naming its last line. The row holds want_line_with and
-# want_own_principals to their controls too: each, in a subshell, fails a case it must refuse, and
-# passes the case beside it. The row runs no check. ---
 df_runs="$script_dir/testdata/operator-token-minters-runs"
-# df_differ FIXTURE EDIT TEXT WANT: recorded_differ on TEXT, which is FIXTURE as EDIT leaves it, must
-# print WANT; a wrong answer is added to df_wrong, one a line.
 df_differ() {
   local output="$3" gave
   gave="$(recorded_differ)"
   [ "$gave" = "$4" ] || df_wrong+=$'\n'"  $1 $2 gave '$gave'; it should give '$4'"
 }
-# df_without TEXT PREFIX: TEXT less its first line that starts with PREFIX.
 df_without() { awk -v prefix="$2" '!cut && index($0, prefix) == 1 { cut = 1; next } { print }' <<<"$1"; }
 if row df; then
   df_wrong=""
-  # Each output that reaches the exit block, with the FINDING and UNKNOWN lines it holds, as its
-  # README's table counts them.
   for df_run in "exit0-row-a.txt 0 0" "exit1-one-finding-row-u.txt 1 0" "exit1-53-findings-row-b.txt 53 0" \
     "exit1-findings-and-unknowns-row-fb.txt 6 2" "exit2-one-unknown-row-h.txt 0 1" "exit2-ten-unknowns-row-ba.txt 0 10"; do
     read -r df_file df_findings df_unknowns <<<"$df_run"
@@ -461,7 +440,6 @@ if row df; then
   df_text="$(<"$df_runs/exit0-row-a.txt")"
   df_differ exit0-row-a.txt "with a line 'FINDING x: y' added before its last line" "${df_text%$'\n'*}"$'\n'"FINDING x: y"$'\n'"${df_text##*$'\n'}" \
     "the last line counts 0 finding(s) and 0 unknown; the run printed 1 FINDING and 0 UNKNOWN lines"
-  # Each output that ends elsewhere, with its last line.
   for df_run in "stopped-before-end-row-al.txt=operator-token-minters: stopped before its end, 1 unknown: exit 2" \
     "no-step-ran-row-bc.txt=operator-token-minters: no step ran, 1 unknown: exit 2" \
     "report-unwritable-row-co.txt=operator-token-minters: --report cannot be written" \
@@ -469,8 +447,6 @@ if row df; then
     df_text="$(<"$df_runs/${df_run%%=*}")"
     df_differ "${df_run%%=*}" "as captured" "$df_text" "the run did not reach the exit block; its last line is '${df_run#*=}'"
   done
-  # want_line_with's control: one line starting with the prefix and another ending with the suffix
-  # fail it; a line holding both passes.
   df_prefix="FINDING serviceAccount:perm-1@$project.iam.gserviceaccount.com: "
   df_suffix=" on $gsa_res through roles/iam.serviceAccountUser, granted at $gsa_res"
   df_apart="${df_prefix}iam.serviceAccountKeys.create on $gsa_res through roles/iam.serviceAccountKeyAdmin, granted at $gsa_res"
@@ -483,7 +459,6 @@ if row df; then
   df_said="$(output="$df_apart"$'\n'"${df_prefix}iam.serviceAccounts.actAs$df_suffix" &&
     want_line_with "$df_prefix" "$df_suffix" "the control" 2>&1)" ||
     df_wrong+=$'\n'"  want_line_with failed a line holding both its prefix and its suffix, saying: $df_said"
-  # want_own_principals' control: two entries on one principal fail it; two on two pass.
   df_member="serviceAccount:perm-1@$project.iam.gserviceaccount.com"
   df_signjwt="iam.serviceAccounts.signJwt on $gsa_res through projects/$project/roles/only.iam.serviceAccounts.signJwt, granted at $gsa_res"
   df_signblob="iam.serviceAccounts.signBlob on $gsa_res through projects/$project/roles/only.iam.serviceAccounts.signBlob, granted at $gsa_res"

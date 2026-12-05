@@ -155,14 +155,14 @@ func TestACancelAfterTheLockWaitEndedIsNoLockTimeout(t *testing.T) {
 			}, nil)
 		})
 	}()
-	rig.watchReads(t, fake, locking.watchInterval(), rig.runnerWaits(t))
+	rig.watchReads(t, fake, watchInterval(locking.timeout()), rig.runnerWaits(t))
 	if err := rig.holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("end the holder: %v", err)
 	}
 	sleeping := rig.until(t, "the runner holds the lock and sleeps",
 		`select coalesce(bool_or(wait_event = 'PgSleep'), false), clock_timestamp() from pg_stat_activity where pid = $1`,
 		rig.runner.PgConn().PID())
-	rig.watchReads(t, fake, locking.watchInterval(), sleeping)
+	rig.watchReads(t, fake, watchInterval(locking.timeout()), sleeping)
 	cancel()
 	err := testwait.Receive(t, "Exec to return once its context is cancelled", rig.done)
 	var named *LockTimeoutError

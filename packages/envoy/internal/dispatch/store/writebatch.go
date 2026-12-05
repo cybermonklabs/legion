@@ -104,9 +104,6 @@ func (q Queued) Exec(fn func(pgconn.CommandTag) error) {
 	}
 }
 
-// QueryRow hands the statement's first row to scan once it has run, as tx.QueryRow would: Scan
-// answers pgx.ErrNoRows when it returned none, and the statement's own failure wrapped as what
-// failed. scan's error stops the batch's reading and is what Send returns, unchanged.
 func (q Queued) QueryRow(scan func(pgx.Row) error) {
 	q.Query(func(rows pgx.Rows) error {
 		return scan(batchRow{rows: rows, queued: q})
@@ -131,7 +128,6 @@ func (q Queued) Query(read func(pgx.Rows) error) {
 	}
 }
 
-// batchRow is a queued statement's first row, read as pgx's own row of tx.QueryRow reads it.
 type batchRow struct {
 	rows   pgx.Rows
 	queued Queued
@@ -260,7 +256,6 @@ func argumentBytes(argument any) int {
 // elementLengthBytes is the length the wire carries before each element of an array.
 const elementLengthBytes = 4
 
-// valueBytes is argumentBytes of a value of a kind knownArgumentBytes does not name.
 func valueBytes(value reflect.Value) int {
 	switch value.Kind() {
 	case reflect.Invalid:

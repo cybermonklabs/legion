@@ -239,7 +239,7 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 		route: route,
 		owner: owner,
 		etag:  etag,
-		gzip:  acceptsGzip(r.Header.Get("Accept-Encoding")),
+		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding),
 	}
 }
 

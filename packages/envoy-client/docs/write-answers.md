@@ -59,7 +59,10 @@ The GitHub Actions identity of the Go broker client follows no redirect of the r
 ## An answer of the secrets broker's airlock proxy
 
 A CI job's result write goes out through the secrets broker's airlock proxy, Cipher's proxy, with the proxy placeholder of its run's result grant as its credential (`airlockCredential`) and the proxy named by the job's `HTTPS_PROXY`.
-A person's review from a box goes through the same proxy, which the client names itself (`reviewArtifact`, `via`).
+The client sends a person's review straight to Dispatch when the box sign-in's token holds `approve`.
+For every other box sign-in, the client names Cipher's proxy itself (`reviewArtifact`, `via`) if the broker serves the approve capability.
+Otherwise the broker refuses the placeholder trade, and the client sends no review.
+The refusal names `agent-secrets login --approve` and confirmation in Dispatch.
 The proxy can refuse the write itself, and then the write reached no service and stored nothing.
 Every write reads the proxy's own answers by one rule (`proxyOwnAnswer`, `proxyEvent`), whichever names the proxy: before any byte of the write left the proxy, an outage (`outage`: a 408, a 429 or a 5xx) is asked again, and every other status ends the write at once.
 

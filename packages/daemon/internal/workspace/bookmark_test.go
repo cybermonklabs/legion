@@ -850,7 +850,7 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
-		described []bool // the commits the local move adds, oldest first: described or not
+		described []bool
 		setAside  bool
 		// mainDeleted deletes main in the shared clone as well, so main does not resolve: the
 		// provisioning is refused before anything is set aside or logged, and, once main is

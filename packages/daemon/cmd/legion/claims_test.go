@@ -25,11 +25,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -287,9 +289,13 @@ func newOperatorDaemon(t *testing.T) *operatorDaemon {
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
+	// The server reads a record of its own: the operator's spawn reads the claim of the agent on the
+	// role's step (api's workerToken) before it reaches a claim machine.
+	records := testpg.CloneStore(t, "legion_cmd_claims")
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: claims, Trees: claims, Releaser: rt, BootTokens: tokens, Project: claimsProject, OperatorToken: claimsOperatorToken, Log: quiet,
+		Pool: records.Pool(), Record: record.NewStore(),
 	}).Handler
 
 	d := &operatorDaemon{t: t, runtime: rt, conns: conns, claimSupervisor: claims, tokenFile: writeFile(t, "operator-token", claimsOperatorToken+"\n")}
@@ -369,13 +375,6 @@ func (d *operatorDaemon) wantNothingReached() {
 	}
 }
 
-// cmdTestClient is the client this package's tests send their own requests with. Its transport
-// is its own, not http.DefaultTransport: httptest.Server.Close closes the idle connections of
-// http.DefaultTransport (net/http/httptest's Server.Close), and this package runs its tests in
-// parallel beside many such servers, so a request a test sends on the shared transport can find
-// its connection closed under it (http: CloseIdleConnections called).
-var cmdTestClient = &http.Client{Transport: &http.Transport{}}
-
 // post sends body to one of the agent's claim routes, as the plugin would.
 func (d *operatorDaemon) post(path string, body any, into any) {
 	d.t.Helper()
@@ -383,7 +382,7 @@ func (d *operatorDaemon) post(path string, body any, into any) {
 	if err != nil {
 		d.t.Fatalf("encode %s: %v", path, err)
 	}
-	response, err := cmdTestClient.Post(d.url+path, "application/json", bytes.NewReader(encoded))
+	response, err := http.Post(d.url+path, "application/json", bytes.NewReader(encoded))
 	if err != nil {
 		d.t.Fatalf("POST %s: %v", path, err)
 	}
@@ -960,7 +959,7 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
 					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
 			},
-			want: `the daemon answered 400 Bad Request: role "controller" is not a role`,
+			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`,
 		},
 		{
 			name: "a bearer the daemon does not hold",
@@ -1034,7 +1033,7 @@ func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 	token := writeFile(t, "operator-token", claimsOperatorToken)
 	for _, sub := range []struct {
 		name  string
-		flags [][2]string // every required flag, with a valid value
+		flags [][2]string
 	}{
 		{"spawn", [][2]string{{"operator-token-file", token}, {"tree", "LEGION-208"}, {"issue", "LEGION-208"}, {"role", "architect"}}},
 		{"deliver", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}, {"task", "Review the plan."}}},

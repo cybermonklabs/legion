@@ -40,9 +40,9 @@ func TestStartAtBranchAsksThePanesShim(t *testing.T) {
 		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 	conn := fake.NewConn()
 	conns.Register(loc.Claim, conn)
-	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main"}
+	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40)}
 	answer := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true}
-	conn.AnswerStartAtBranch(answer)
+	conn.SetStartAtBranch(answer)
 
 	started, err := f.StartAtBranch(context.Background(), loc, at)
 	if err != nil || started != answer {

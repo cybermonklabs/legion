@@ -185,6 +185,11 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 		t.Fatalf("the kept copy is from %q, session %q, source event %q; want Dispatch's, naming no session and the post %q",
 			kept.Source, kept.SourceSession, kept.SourceEventID, bus.DispatchPostEventID(deliveredPost))
 	}
+	ctx := testwait.Context(t)
+	keptCopy, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatalf("read role %s's kept copy: %v", role, err)
+	}
 	awaitWake(t, wakes, wakeKindRole, role)
 
 	const holder = "ses_post_first_holder"
@@ -199,16 +204,31 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 		}
 	}
 	claim("first")
-	forwarded := expectFrames(t, frames, 1, 500*time.Millisecond)[0]
+	forwarded := expectFrames(t, frames, 1)[0]
 	if forwarded.EventID != result.EventID || forwarded.SourceEventID != kept.SourceEventID {
 		t.Fatalf("the first holder received event %s (source event %s), want the kept %s", forwarded.EventID, forwarded.SourceEventID, result.EventID)
 	}
-	claim("second")
-	select {
-	case again := <-frames:
-		t.Fatalf("a second claim of %s forwarded event %s again", role, again.EventID)
-	case <-time.After(time.Second):
+	// What keeps a second claim from forwarding the copy again is the cursor the first claim's
+	// handover leaves: past the copy, with no claim of it outstanding. It is read once that
+	// handover is over.
+	awaitKeptHandoversIdle(t, d.delivery, role)
+	cursor, err := client.ReadKeptRoleCursor(ctx, role)
+	if err != nil {
+		t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
+	if cursor.Cursor.Kept < keptCopy.Sequence || cursor.Cursor.Claiming != 0 {
+		t.Fatalf("role %s's drain cursor after the first claim's handover is %+v, want it past the kept copy at %d with no claim outstanding",
+			role, cursor.Cursor, keptCopy.Sequence)
+	}
+	claim("second")
+	// Once the second claim's handover is over too, the holder's agent subject holds every forward
+	// either handover stored, and a marker published after them on the client they forward on
+	// reaches the stand-in before any frame they did not send.
+	awaitKeptHandoversIdle(t, d.delivery, role)
+	if count := storedForwards(t, client, contracts.LegacyAgentSubject(holder)); count != 1 {
+		t.Fatalf("the stream holds %d messages on %s's agent subject after two claims of %s, want the one forward of the kept copy", count, holder, role)
+	}
+	noFurtherFrame(t, client.Conn, holder, frames)
 }
 
 // Dispatch's own principal publishing a post that is no delivery Dispatch makes for a role's first
@@ -347,16 +367,16 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		if held.item.SourceSession != "" {
 			t.Fatalf("the kept copy names source session %q, want none", held.item.SourceSession)
 		}
-		rig.startSweeps()
-		rig.letSweepsRun()
+		rig.sweep()
 		if notices := rig.expiryNotices(role); len(notices) != 0 {
 			t.Fatalf("inside the copy's hour the stream holds expiry notices %+v, want none", notices)
 		}
 
 		rig.moveClock(time.Hour + time.Minute)
+		rig.sweep()
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, expiryNoticeLine, 1)
-		rig.letSweepsRun()
+		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
 		if letters := rig.envoyLetters(); len(letters) != 0 {
@@ -385,11 +405,12 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 			t.Fatalf("take role %s's handover guard on the second listener", role)
 		}
 		defer release()
+		awaitKeptHandoversIdle(t, &rig.listeners[0].cfg, role)
 		rig.moveClock(3 * time.Hour)
-		rig.startSweeps()
+		rig.sweep()
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, expiryNoticeLine, 1)
-		rig.letSweepsRun()
+		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
 		if letters := rig.envoyLetters(); len(letters) != 0 {
@@ -407,12 +428,12 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 			holder = "ses_hour_delivery_mode_holder"
 		)
 		held := rig.keptForDispatch(rig.listeners[0], role, "steer")
-		rig.startSweeps()
+		rig.sweep()
 		rig.claim(rig.listeners[1], holder, role,
 			session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, expiryNoticeLine, 1)
-		rig.letSweepsRun()
+		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
 		if lines := rig.lines(hourModeLine, map[string]any{"role": role, "event_id": held.item.EventID}); len(lines) != 1 {
@@ -435,9 +456,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 // hold that forward, so the copy may have reached the session that held the role then.
 func (r *hourRig) writeForwardClaim(role string, seq uint64) {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	current, err := r.client().ReadKeptRoleCursor(ctx, role)
+	current, err := r.client().ReadKeptRoleCursor(r.ctx, role)
 	if err != nil {
 		r.t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
@@ -445,7 +464,7 @@ func (r *hourRig) writeForwardClaim(role string, seq uint64) {
 	if err != nil {
 		r.t.Fatalf("encode the forward's claim: %v", err)
 	}
-	if _, err := r.client().PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), body, current.Sequence); err != nil {
+	if _, err := r.client().PublishCursorAt(r.ctx, bus.KeptRoleCursorSubject(role), body, current.Sequence); err != nil {
 		r.t.Fatalf("write the forward's claim of the copy at %d: %v", seq, err)
 	}
 }
@@ -494,29 +513,30 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 			}
 			seam := failingOnce(role, nil)
 			seam.installExpiryNotices(t, rig)
-			// Moving the clock makes every claim read older than bus.KeptRoleClaimWindow to the
-			// listeners the moment it is written, which lets a walk take the claims over. It would
-			// let the first listener's sweep take over the notice's claim while the second
-			// listener's walk publishes, so the first listener's guard is held for the whole row:
-			// both walks are the second listener's.
+			// Holding the clock at the copy's stored time plus 30 minutes, or plus an hour and a
+			// minute, makes every claim read older than bus.KeptRoleClaimWindow to the listeners the
+			// moment it is written, which lets a walk take the claims over. It would let the first
+			// listener's sweep take over the notice's claim while the second listener's walk
+			// publishes, so the first listener's guard is held for the whole row: both walks are the
+			// second listener's.
 			release, taken := rig.listeners[0].cfg.roleKeepDrains.hold(context.Background(), role)
 			if !taken {
 				t.Fatalf("take role %s's handover guard on the first listener", role)
 			}
 			defer release()
 			if tc.refused {
-				rig.moveClock(30 * time.Minute)
+				rig.holdClock(held.stored.Add(30 * time.Minute))
 			} else {
-				rig.moveClock(time.Hour + time.Minute)
+				rig.holdClock(held.stored.Add(time.Hour + time.Minute))
 			}
-			rig.startSweeps()
+			rig.sweep()
 			if tc.refused {
 				rig.claim(rig.listeners[1], holder, role,
 					session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 			}
 			rig.waitPassed(role, held.sequence)
 			rig.waitReported(role, expiryNoticeLine, 1)
-			rig.letSweepsRun()
+			rig.sweep()
 
 			assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, tc.forward)
 			for i, call := range seam.assertTakenOver(t, "expiry notice", held, 0) {
@@ -645,8 +665,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 			if err != nil {
 				t.Fatalf("keep the copy of Dispatch's delivery: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
+			ctx := testwait.Context(t)
 			if tc.claimed {
 				// The cursor a walk leaves when it ends with the copy claimed to forward it,
 				// written as the bytes a walk writes.

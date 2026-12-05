@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -117,27 +116,6 @@ type editLostError struct {
 	Suggestion   *string       `json:"suggestion,omitempty"`
 }
 
-// closedByClient reports whether err failed the request w answers because the request's own
-// client closed it before the answer (a page that navigated away, a search the bar replaced), and
-// when it did, gives the request's line status 499 (accesslog.MarkClosedByClient) and logs the
-// one debug line that stands in for the ERROR line a server fault writes. The caller still
-// answers the request as it answers any other failure, so a client that only half-closed its side
-// and still reads gets the error rather than an empty 200 that would read as success (net/http
-// ends the request's context on that half-close too). The debug line carries no part of the
-// error: its chain carries whatever the request wrapped it in, the caller's own identity among
-// it, and the request line already names the route and the caller (CodeQL
-// go/clear-text-logging). A cancel the client did not cause - a handler's own context, the
-// server's lifetime - leaves the request's context live and reports false, as does a keyed
-// write, whose handler runs on in a context of its own and answers a writer that hides the
-// request's.
-func closedByClient(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, context.Canceled) || !accesslog.MarkClosedByClient(w) {
-		return false
-	}
-	slog.Debug("dispatch: API request closed by its client")
-	return true
-}
-
 // deletedPostError is the 409 every write that would put text on a post its author withdrew
 // answers, and the one place that names that refusal's code and its words: a reply under the
 // post, an edit or a delete of it, an accept or a reject of its suggestion, a send or a reply
@@ -150,8 +128,8 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	// Only what the operator reads changes for a request its own client closed: its line says
-	// 499 and no ERROR line calls it a server fault (closedByClient).
-	closed := closedByClient(w, err)
+	// 499 and no ERROR line calls it a server fault (accesslog.ClosedByClient).
+	closed := accesslog.ClosedByClient(w, err)
 	// A refusal of the form of The Spec carries every finding beside its words, so it is written
 	// whole, at 409 SPEC_FORM (spec_form.go), under the name and the status r's version answers it
 	// with.
@@ -351,8 +329,9 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 // its status, its headers and its body, for a caller that answers it in a form of its own. A test
 // hook sends it as a process's acknowledgement (runTestHook), and the status-change route answers
 // it with the entries of the steps that committed (writeStatusChangeRefusal). outer is the writer
-// of the request it answers for, where there is one: Unwrap hands it to closedByClient's walk, so
-// a request its client closed is logged 499 with no ERROR line through this writer too.
+// of the request it answers for, where there is one: Unwrap hands it to the walk of
+// accesslog.MarkClosedByClient, so a request its client closed is logged 499 with no ERROR line
+// through this writer too.
 type errorAnswer struct {
 	outer  http.ResponseWriter
 	header http.Header

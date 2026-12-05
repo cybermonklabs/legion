@@ -62,6 +62,7 @@ func TestEveryPhaseFinishedStartsAtItsIssue(t *testing.T) {
 }
 
 func TestMergeNoticesStartAtDifferentIssues(t *testing.T) {
+	t.Parallel()
 	root, child := "LEGION-1", "LEGION-2"
 	tree := map[string]Issue{
 		root:  {Key: root, Tree: root},

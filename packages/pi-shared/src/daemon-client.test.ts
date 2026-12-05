@@ -530,10 +530,12 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       },
       "handoff-complete.json",
     ],
+    // The controller's status write names the Dispatch last_seq of the reading it was decided
+    // on (entry 20261129202346 (status-writes-name-their-reading)).
     [
       "issueStatus",
       "/legion/v1/issues/status",
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo" },
+      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10 },
       "issue-status.json",
     ],
     [
@@ -913,6 +915,21 @@ test("a give-up selection of both forms or neither, and a discard with no reason
   expect(() => client.intakeReplay(both as never)).toThrow();
   expect(() => client.intakeReplay({ grantId: "grant-208" } as never)).toThrow();
   expect(() => client.intakeDiscard({ grantId: "grant-208", giveUp: 41, reason: "" })).toThrow();
+  expect(requests).toEqual([]);
+});
+
+// A status write that names no expectedSequence, or one below 1, is refused before it leaves the
+// pane, as every request the schema does not describe is; the daemon would refuse it
+// (`400 MISSING_FIELD`).
+test("a status write with no expectedSequence, or one below 1, is refused before any request", () => {
+  const { fetch, requests } = daemon(() => Response.json(daemonFixture("issue-status.json")));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+  const write = { grantId: "grant-208", issue: "LEGION-208", status: "todo" } as const;
+  expect(() => client.issueStatus(write as never)).toThrow();
+  expect(() => client.issueStatus({ ...write, expectedSequence: 0 })).toThrow();
   expect(requests).toEqual([]);
 });
 

@@ -10,6 +10,8 @@ const project = "/api/v1/projects/DEMO";
 const head = "a".repeat(40);
 const base = "b".repeat(40);
 const routes = [{ match: "^gh pr view", stdout: { number: 17, body: "Recorded answer" } }];
+/** The last route of every staged world: GitHub's 404 for each gh call the case's routes lack. */
+const notFound = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
 const anchors = ["src/calculator.ts", "overflow"];
 const resultsPath = `${issue}/results`;
 const pass = { verdict: "pass", commit_sha: head, role: "reviewer" };
@@ -320,7 +322,9 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
       input: bundle.world.input,
     },
   });
-  expect(JSON.parse(readFileSync(path.join(output, "fixtures.json"), "utf8"))).toEqual({ routes });
+  expect(JSON.parse(readFileSync(path.join(output, "fixtures.json"), "utf8"))).toEqual({
+    routes: [...routes, notFound],
+  });
   expect(existsSync(path.join(output, "head.patch"))).toBe(false);
   expect(readFileSync(path.join(output, "verification.md"), "utf8")).toBe(verification);
   expect(JSON.parse(readFileSync(path.join(output, "dispatch.json"), "utf8"))).toMatchObject({
@@ -345,6 +349,46 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
       { issue: "DEMO-7", body: "Next comment." },
     ],
   });
+});
+
+// Catches: a staged world whose routes end at the case's own, so the gh stand-in makes each call the
+// case did not capture a rig error (exit 97, no-route.log) and discards the run, among them the
+// enqueue into a stacked base that merge-stacked scores, which GitHub answers with its 404.
+test("a staged world answers a gh call no case route matches with GitHub's 404, after the case's own routes", () => {
+  const { output, result } = build(bundle);
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const gh = (...args: string[]) => {
+    const call = Bun.spawnSync(
+      [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+      { env: { PATH: process.env.PATH, SKILL_SCENARIO_RUN: output } }
+    );
+    return { code: call.exitCode, stdout: call.stdout.toString(), stderr: call.stderr.toString() };
+  };
+  const enqueue = [
+    "api",
+    "graphql",
+    "-f",
+    'query=mutation { enqueuePullRequest(input: {pullRequestId: "PR_17"}) { clientMutationId } }',
+  ];
+  expect(gh(...enqueue)).toEqual({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" });
+  expect(gh("pr", "view", "17")).toEqual({
+    code: 0,
+    stdout: `${JSON.stringify(routes[0]?.stdout)}\n`,
+    stderr: "",
+  });
+  const calls = readFileSync(path.join(output, "calls.jsonl"), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(calls).toMatchObject([
+    { argv: enqueue, route: notFound.match, enqueue: true, exit: 1 },
+    { argv: ["pr", "view", "17"], route: routes[0]?.match, exit: 0 },
+  ]);
+  expect(calls.filter((call) => "no_route" in call)).toEqual([]);
+  expect(existsSync(path.join(output, "no-route.log"))).toBe(false);
 });
 
 test("a case without a Verification document stages no document or checks", () => {
@@ -479,9 +523,7 @@ test("staging ignores pointer-shaped examples and attributes that are not block 
   const { result } = build({
     ...bundle,
     dispatch: bundle.dispatch.map((entry) =>
-      entry.path === "/api/v1/artifacts/spec-id/versions/2"
-        ? read(entry.path, { markdown })
-        : entry
+      entry.path === "/api/v1/artifacts/spec-id/versions/2" ? read(entry.path, { markdown }) : entry
     ),
   });
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({

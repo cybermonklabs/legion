@@ -140,7 +140,7 @@ func QueuedBehind(ctx context.Context, holder pgx.Tx, pid uint32) (bool, error) 
 // connection. It returns the call's answer and true if the call answers on answered before its
 // backend has queued: such a call never waited on the lock, and the caller fails with what it
 // answered. It fails the test if neither ever happens, naming the locks the caller's backend
-// waited for at the last try and the backends that blocked each (lockWaitsOf).
+// waited for at the last try and the backends that blocked each (LockWaitsOf).
 func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answered <-chan T) (T, bool) {
 	t.Helper()
 	var answer T
@@ -160,7 +160,7 @@ func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answere
 		if queued {
 			return "queued", true
 		}
-		waits, err := lockWaitsOf(ctx, holder, pid)
+		waits, err := LockWaitsOf(ctx, holder, pid)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -169,10 +169,10 @@ func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answere
 	return answer, early
 }
 
-// lockWaitsOf names each lock the backend pid waits for, by its type and mode, and the backends
+// LockWaitsOf names each lock the backend pid waits for, by its type and mode, and the backends
 // that block it (pg_blocking_pids), or answers "no lock". It reads pg_locks through holder's own
 // connection, as WaitForLockWaiters does and for the reason it gives.
-func lockWaitsOf(ctx context.Context, holder pgx.Tx, pid uint32) (string, error) {
+func LockWaitsOf(ctx context.Context, holder pgx.Tx, pid uint32) (string, error) {
 	var waits string
 	if err := holder.QueryRow(ctx, `
 		select coalesce(string_agg(format('%s %s, blocked by backends %s', locktype, mode, pg_blocking_pids(pid)), '; '), 'no lock')

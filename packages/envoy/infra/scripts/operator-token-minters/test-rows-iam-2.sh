@@ -64,8 +64,6 @@ if row ah; then
   passed "(ah) a holder of each IAM-writing permission over a checked resource is a finding"
 fi
 
-# --- (at) A fleet member's own project's IAM: each member permission held by grade-ci through a
-# role of its own that grants nothing else (plant_permissions), all in one world and one run. ---
 member_iam_permissions=(container.namespaces.update container.serviceAccounts.update container.pods.update
   container.clusters.impersonate container.clusterRoles.bind container.clusterRoles.escalate
   container.clusterRoleBindings.create container.clusterRoleBindings.update container.roles.bind container.roles.escalate
@@ -84,9 +82,6 @@ if row at; then
   passed "(at) each of the ${#member_iam_permissions[@]} member permissions, held by grade-ci on a fleet member's project through a role granting it alone, is a finding naming it"
 fi
 
-# --- (av) The reviewer's two roles on a fleet member's project: roles/resourcemanager.projectIamAdmin,
-# and one holding both container.clusterRoleBindings.create and container.clusterRoles.bind. Each
-# entry is the role and the permissions the line names. ---
 member_role_row() {
   local role_name="${1%%=*}" held="${1#*=}"
   base_world
@@ -107,7 +102,6 @@ if row av; then
   passed "(av) grade-ci holding roles/resourcemanager.projectIamAdmin, or a role with container.clusterRoleBindings.create and container.clusterRoles.bind, on a fleet member's project exits 1"
 fi
 
-# --- (au) The ancestors of a fleet member's project. ---
 if row au; then
   base_world
   grade_member

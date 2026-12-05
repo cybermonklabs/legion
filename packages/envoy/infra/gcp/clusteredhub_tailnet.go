@@ -21,11 +21,15 @@ const (
 	clusteredHubTailnetGraceSeconds = 60
 
 	// clusteredHubTailnetUID is the one uid every container of a tailnet host pod runs as
-	// (tailnetPodSecurity says why one), and the uid the listener pod runs as too. It is a
-	// non-root uid both images run as: the listener image creates user envoy with `useradd -r` on
-	// debian:bookworm-slim (packages/envoy/docker/Dockerfile), the first system uid, 999, and runs
-	// as it (USER envoy), and the Tailscale image names no user and runs as root unless told
-	// otherwise.
+	// (restrictedPodSecurity), and the uid the listener pod runs as too. One uid, because tailscaled
+	// writes its state and certificate cache owner-only (feature/acme/certstore.go:77,132,161) and
+	// grants LocalAPI write access to a caller of its own uid, so the advertiser, the preStop hook
+	// and any container that reads the cache must run as the uid tailscaled runs as; and tailscaled
+	// runs in userspace (TS_USERSPACE), so it needs no capability and no tun device
+	// (restrictedContainerSecurity). It is a non-root uid both images run as: the listener image
+	// creates user envoy with `useradd -r` on debian:bookworm-slim (packages/envoy/docker/Dockerfile),
+	// the first system uid, 999, and runs as it (USER envoy), and the Tailscale image names no user
+	// and runs as root unless told otherwise.
 	clusteredHubTailnetUID = 999
 
 	// The tailnet host pod's volumes and where its containers mount them: the state volume the
@@ -105,14 +109,14 @@ func clusteredHubTailnetPod(s clusteredHubSettings) corev1.PodSpecArgs {
 		ServiceAccountName:            pulumi.String(name),
 		EnableServiceLinks:            pulumi.Bool(false),
 		TerminationGracePeriodSeconds: pulumi.Int(clusteredHubTailnetGraceSeconds),
-		SecurityContext:               tailnetPodSecurity(clusteredHubTailnetUID),
+		SecurityContext:               restrictedPodSecurity(clusteredHubTailnetUID),
 		TopologySpreadConstraints:     corev1.TopologySpreadConstraintArray{zone, spread("kubernetes.io/hostname")},
 		InitContainers: corev1.ContainerArray{corev1.ContainerArgs{
 			Name: pulumi.String("tailscale-state"), Image: pulumi.String(t.tailscaleImage),
 			Command:         pulumi.ToStringArray([]string{"mkdir", "-p", host.paths.stateDir()}),
 			Resources:       resources(clusteredHubAdvertiserCPU, clusteredHubAdvertiserMemory),
 			VolumeMounts:    corev1.VolumeMountArray{stateMount},
-			SecurityContext: tailnetContainerSecurity(),
+			SecurityContext: restrictedContainerSecurity(),
 		}},
 		Containers: corev1.ContainerArray{
 			corev1.ContainerArgs{
@@ -129,14 +133,14 @@ func clusteredHubTailnetPod(s clusteredHubSettings) corev1.PodSpecArgs {
 				ReadinessProbe:  tailnetServiceReadiness(host),
 				LivenessProbe:   tailnetServiceLiveness(host),
 				Lifecycle:       tailnetPreStop(host),
-				SecurityContext: tailnetContainerSecurity(),
+				SecurityContext: restrictedContainerSecurity(),
 			},
 			corev1.ContainerArgs{
 				Name: pulumi.String("advertiser"), Image: pulumi.String(t.tailscaleImage),
 				Command:         pulumi.ToStringArray([]string{"/bin/sh", "-c", tailnetAdvertiserScript(host)}),
 				Resources:       resources(clusteredHubAdvertiserCPU, clusteredHubAdvertiserMemory),
 				VolumeMounts:    corev1.VolumeMountArray{stateMount},
-				SecurityContext: tailnetContainerSecurity(),
+				SecurityContext: restrictedContainerSecurity(),
 			},
 		},
 		Volumes: corev1.VolumeArray{

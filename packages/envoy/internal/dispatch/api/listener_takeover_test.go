@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -312,21 +313,27 @@ func stepListenerWaits(fake *clocktest.Fake, calls *listenerCalls) {
 
 // answerWhileCallsAreHeld waits for a request running on a goroutine of its own, whose listener
 // calls a stand-in holds, moving fake - the server's clock - through the waits those calls leave
-// the request in (stepListenerWaits) until it answers.
+// the request in (stepListenerWaits) until it answers. A try with no answer reads what the step it
+// takes acts on: the calls open and held, and the fake's moment and what is armed on it.
 func answerWhileCallsAreHeld(
 	t *testing.T, fake *clocktest.Fake, calls *listenerCalls, answered <-chan *httptest.ResponseRecorder,
 ) *httptest.ResponseRecorder {
 	t.Helper()
-	return testwait.Until(t, "the request to answer once the calls its stand-in holds had run out of window",
-		func() (*httptest.ResponseRecorder, bool) {
+	var response *httptest.ResponseRecorder
+	testwait.Until(t, "the request to answer once the calls its stand-in holds had run out of window",
+		func() (string, bool) {
 			select {
-			case response := <-answered:
-				return response, true
+			case response = <-answered:
+				return "answered", true
 			default:
 			}
+			open, held := calls.counts()
+			reading := fmt.Sprintf("no answer; %d listener calls open, %d of them held; the fake at %s holds %v armed",
+				open, held, fake.Now().Format(time.RFC3339Nano), fake.Armed())
 			stepListenerWaits(fake, calls)
-			return nil, false
+			return reading, false
 		})
+	return response
 }
 
 // A listener being replaced refuses connections, answers 503, or does not hold a session yet for
@@ -448,13 +455,19 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 // renewMessageDeliveryClaim), so the claims written on the attempt are its tries: one, the claim
 // it took before its first try, with no renewal. It says nothing of how soon that try runs: the
 // product records the attempt's times but states no bound on how soon an attempt with no listener
-// settles, so a delay before the first try is not this test's to see.
+// settles, so a delay before the first try is not this test's to see. The server runs the
+// production window on a fake clock the test never moves, so a send that waited out any part of a
+// take-over would never answer at all: testwait.Returns runs the send off the test goroutine and
+// awaits its return through the shared wait.
 func TestASendWithNoListenerConfiguredSettlesOnItsFirstTry(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{takeoverWindow: listenerTakeoverWindow})
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.New(time.Now()), takeoverWindow: listenerTakeoverWindow})
 	claims := countAttemptClaims(t, database)
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
-		map[string]any{"body": "Nobody listens", "delivery": "steer"}, "alice")
+	var response *httptest.ResponseRecorder
+	testwait.Returns(t, "the send to answer with no listener configured", func() {
+		response = dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
+			map[string]any{"body": "Nobody listens", "delivery": "steer"}, "alice")
+	})
 	if response.Code != http.StatusCreated {
 		t.Fatalf("send: status=%d body=%s", response.Code, response.Body.String())
 	}

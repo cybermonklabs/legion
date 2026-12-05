@@ -1,1 +1,0 @@
-When the reviewer requests changes, return the issue as **Owner acceptance** says.

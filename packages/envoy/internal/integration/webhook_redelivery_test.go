@@ -32,7 +32,7 @@ const redeliverySecret = "redelivery-secret"
 func TestWebhookRedelivery_AGitHubRedeliveryLandsOnceAndAnotherDeliveryLands(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
-	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	body := `{
 		"action": "submitted",
 		"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"},
@@ -56,7 +56,7 @@ func TestWebhookRedelivery_AGitHubRedeliveryLandsOnceAndAnotherDeliveryLands(t *
 func TestWebhookRedelivery_AGitHubFanOutLandsOncePerTopic(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
-	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	body := `{
 		"action": "created",
 		"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"},
@@ -258,7 +258,7 @@ func TestWebhookRedelivery_AFanOutThatFailedPartWayIsCompletedByTheRedelivery(t 
 
 	// The first attempt publishes the first topic and fails on the second.
 	failing := &failAfter{inner: env.client, after: 1}
-	partial := webhook.GitHubHandler(redeliverySecret, "@legion", "", "", failing, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	partial := webhook.GitHubHandler(redeliverySecret, "@legion", "", failing, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	postGitHubExpecting(t, partial, "issue_comment", "delivery-partial", body, http.StatusServiceUnavailable)
 	if failing.published != 1 {
 		t.Fatalf("the first attempt published %d envelopes, want the one before the failure", failing.published)
@@ -273,7 +273,7 @@ func TestWebhookRedelivery_AFanOutThatFailedPartWayIsCompletedByTheRedelivery(t 
 	}
 
 	// GitHub redelivers the failed delivery, now against a listener whose publishes all succeed.
-	whole := webhook.GitHubHandler(redeliverySecret, "@legion", "", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	whole := webhook.GitHubHandler(redeliverySecret, "@legion", "", env.client, refusingRecorder{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	postGitHub(t, whole, "issue_comment", "delivery-partial", body)
 
 	for _, topic := range topics {

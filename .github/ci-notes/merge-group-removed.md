@@ -108,18 +108,35 @@ GITHUB_REPOSITORY=cybermonklabs/legion .github/scripts/cancel-started-act.sh rep
 
 Its header says what each line means and what each exit means: 0 is a pass, though an exit 0 with
 `cancels 0` proves only that the trigger fires, not that the job can cancel; 3 is UNKNOWN, a
-refused read or a window with no deletion old enough to judge, so run it again later with the
-same `<since>`; 1 says the `delete` trigger starts no run; 2 names each judged branch whose
-canceller did not act, each branch with no canceller run, each non-queue deletion whose run was
-not skipped, and each slow cancel with no named cause. For each `not acted` branch whose canceller
-concluded `failure`, the report reads that job's log and says which of two it was. `stopped on a
-read` is a stop the act is built for: its log holds an `##[error]UNKNOWN:` line (a read GitHub
-refused, the API budget spent past the job's limit, whose gh-read.sh line comes first, or a read of
-the refs that listed no base branch), and the report prints that line. `a defect` is any other
-failure, a refused force-cancel above all, and the report prints the log's first `##[error]` line.
-A `not acted` branch whose canceller concluded otherwise (`skipped`, `startup_failure`,
-`cancelled`), a `defect`, or a non-queue deletion that was not skipped, is a defect of this
-workflow.
+refused read or a window with no deletion it can judge yet, so run it again later with the same
+`<since>`. A deletion counts in `deleted` at once, and the report judges it once its group's run
+was last updated 600 s or more before the report and its canceller runs have all concluded or are
+1,800 s old (a deletion with no canceller run is judged at once, as `missing`), or one of them
+concluded `success`. A canceller run with no conclusion 1,800 s after it was created counts as not
+acting. A deletion whose group's run is old enough, none of whose canceller runs concluded
+`success`, and one of whose canceller runs has not concluded and is younger than 1,800 s, gets a
+`pending` line with each canceller run's conclusion, or its status and age: a canceller run can
+wait many minutes for a runner. A pending branch is not judged, so after an exit 0 with `pending`
+lines, run the report again later with the same `<since>`. 1 says the `delete` trigger starts no
+run: deletions were judged, none has a canceller run, and none is pending. 2 names each judged
+branch whose canceller did not act, each judged branch with no canceller run, each non-queue
+deletion whose run did not conclude `skipped` (a skipped job concludes within seconds, so one
+still not concluded 600 s after it was created is named too), and each slow cancel with no named
+cause. Before it calls a branch missing, the report reads the canceller's runs again at least 60 s
+after it read the refs, because a canceller run is created seconds after the deletion.
+
+For each `not acted` branch whose canceller concluded `failure`, the report reads that job's log
+and says which of two it was. `stopped on a read` is a stop the act is built for: its log holds an
+`##[error]UNKNOWN:` line (a read GitHub refused, the API budget spent past the job's limit, whose
+gh-read.sh line comes first, or a read of the refs that listed no base branch), and the report
+prints that line. `a defect` is any other failure, a refused force-cancel above all, and the
+report prints the log's first `##[error]` line. A `not acted` branch whose canceller concluded
+otherwise (`skipped`, `startup_failure`, `cancelled`), a `defect`, or a non-queue deletion that was
+not skipped, is a defect of this workflow. A `not acted` branch whose canceller run had not
+concluded 1,800 s after it was created is a delay on GitHub's side, not a defect of this workflow:
+the job's limit is 5 minutes, so such a run spent most of those 1,800 s waiting for one of
+GitHub's runners, or GitHub did not end it at that limit. The report exits 2 for it all the same,
+so that an outage of GitHub's runners cannot read as a pass.
 
 A planted removal proves one cancel end to end, on the production queue:
 

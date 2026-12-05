@@ -69,6 +69,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -481,7 +482,7 @@ func cmdRenewSignIn(stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	renewer := &signInRenewer{renewal: renewal, store: store, broker: newClient(base), trade: tradeForRenewal(base),
-		stderr: stderr, after: time.After, now: time.Now, release: release}
+		stderr: stderr, after: time.After, now: time.Now, bounds: clock.Real(), release: release}
 	return runSignInRenewer(ctx, renewer)
 }
 
@@ -539,6 +540,9 @@ type signInRenewer struct {
 	stderr  io.Writer
 	after   func(time.Duration) <-chan time.Time
 	now     func() time.Time
+	// bounds is the clock need's bound on its broker reads runs on, clock.Real() outside this
+	// package's tests.
+	bounds  clock.Clock
 	release func()
 }
 
@@ -862,13 +866,13 @@ func (r *signInRenewer) endRefused(id string) bool {
 // recorded request the broker no longer holds pending, or answers is not this session's (403 or
 // 404), is removed. An answer the renewer cannot read is cannotTell; it asks again next cycle, for
 // the blind limit at most (runSignInRenewer). All the reads of one call share a third of the lease
-// (leasetime.RenewAfter), so however slowly the broker answers them, the renewal that follows has
-// a third of the lease left before the lease lapses.
+// (leasetime.RenewAfter) on the renewer's bounds clock, so however slowly the broker answers them,
+// the renewal that follows has a third of the lease left before the lease lapses.
 func (r *signInRenewer) need(ctx context.Context, signer *fileSigner, s renewalState, lease time.Duration) renewalNeed {
 	if r.now().Sub(s.used) < lease {
 		return stillNeeded
 	}
-	ctx, cancel := context.WithTimeout(ctx, leasetime.RenewAfter(lease))
+	ctx, cancel := r.bounds.WithTimeout(ctx, leasetime.RenewAfter(lease))
 	defer cancel()
 	unreadable := false
 	for _, id := range s.pending {

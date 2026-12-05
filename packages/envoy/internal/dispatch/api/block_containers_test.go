@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// A container's prefix is what the containers of a document's block write before each of the
-// block's lines after the first, read from the block's lead, the bytes before its first byte on
-// the line it starts on (containerPrefix). Each space of the lead is kept, a quote's `>` is kept
-// with the one space after it where it has one, a list item's marker and the space after it are
-// written as as many spaces, a task item's checkbox after the marker as nothing, and a footnote
-// definition's label, whose `]` the renderer escapes, as the definition's four columns. A lead
-// holding any other byte is no container's, and is refused. It reads no database.
 func TestAContainersPrefixIsWhatItsLeadWritesBeforeEachLaterLine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -94,11 +87,6 @@ func listWhoseLinesRepeatItsBlock(r, run int) (list, block string) {
 	return "- xA\\" + strings.Repeat(line+"\\", 2*r-2) + "\n- " + block, block
 }
 
-// A block placed in a container whose lines repeat its text takes its own prefix: the second item
-// of listWhoseLinesRepeatItsBlock with r = 1,000 and a run of 30 `z`. Its bytes stand in the list
-// 999 times before its own occurrence, each after a lead of two spaces and `z`s, which no
-// container writes, so the block is placed at its own occurrence, after the marker `- `, and its
-// prefix is the item's two columns (placedPrefix). It reads no database.
 func TestABlockInAContainerWhoseLinesRepeatItsTextTakesItsOwnPrefix(t *testing.T) {
 	t.Parallel()
 	list, block := listWhoseLinesRepeatItsBlock(1_000, 30)
@@ -154,10 +142,6 @@ func TestABlockIsAmbiguousOnlyWhereItsStartsWriteDifferentPrefixes(t *testing.T)
 	}
 }
 
-// mebibyteList is the list BenchmarkABlockPlacedInAMebibyteContainerWhoseLinesRepeatItsText
-// places its block in, and that block, listWhoseLinesRepeatItsBlock with r = 5,000 and a run of
-// 63 `z`, with the list's size as an upload measures it (pmdoc.MeasureDocument): made and
-// measured once for the whole run, by the benchmark's first call, which logs that size.
 var mebibyteList struct {
 	sync.Once
 	list, block string
@@ -244,8 +228,6 @@ func requestPlacements(outer string, texts []string) []blockPlacement {
 	return containerPlacements(outermost, blocks, texts, &left)
 }
 
-// placeRequest is the prefix of each of texts and whether each is ambiguous, where one request
-// places them in outer (requestPlacements).
 func placeRequest(outer string, texts []string) (prefixes []string, ambiguous []bool) {
 	placed := requestPlacements(outer, texts)
 	prefixes, ambiguous = make([]string, len(texts)), make([]bool, len(texts))
@@ -255,22 +237,6 @@ func placeRequest(outer string, texts []string) (prefixes []string, ambiguous []
 	return prefixes, ambiguous
 }
 
-// A request places each block of one container as it places the block alone, and each block
-// takes the prefix and the ambiguity written for it here, whatever order the request names the
-// blocks in. The container is one top-level list, written as the renderer writes it, whose blocks
-// differ in their text's length, their first line's length, their prefix and their ambiguity: an
-// item's paragraph of two lines, which takes the item's two columns; the paragraph of an item of a
-// list inside an item, which takes four; the paragraph of an item of an ordered list inside an
-// item, which takes five; a quote's paragraph inside an item, which takes `  > `; and a code block
-// in a quote inside the last item, whose bytes the list holds before it too, in the code of a code
-// block in a quote inside the second item, after the code's `> `. That copy's start writes
-// `  > > ` and the block's own start `  > `, so the block takes the first start's prefix,
-// `  > > `, and is ambiguous: its read takes `  > ` from its document's parse instead. Each copy
-// of a block's bytes, and each block's own place, ends where a line ends. The blocks are placed
-// together as one request of the batched reference read places them (placeRequest), in the list's
-// order and again in the reverse order, and each alone (placedPrefix), and each answer is checked
-// against the prefix and the ambiguity written for its block, never against another answer of the
-// same code. It reads no database.
 func TestARequestPlacesEachBlockOfOneContainerAsItPlacesItAlone(t *testing.T) {
 	t.Parallel()
 	list := "- The item's first line, a hard break after it.\\\n" +
@@ -355,10 +321,6 @@ func TestARequestPlacesEachBlockOfOneContainerAsItPlacesItAlone(t *testing.T) {
 	}
 }
 
-// paragraphList is the list BenchmarkARequestPlacing256BlocksOfAMebibyteList places the
-// paragraphs of, and their texts, mebibyteListOfParagraphs, with the list's size as an upload
-// measures it (pmdoc.MeasureDocument): made and measured once for the whole run, by the
-// benchmark's first call, which logs that size.
 var paragraphList struct {
 	sync.Once
 	list  string
@@ -366,13 +328,6 @@ var paragraphList struct {
 	size  pmdoc.DocumentSize
 }
 
-// BenchmarkARequestPlacing256BlocksOfAMebibyteList times the placement of the 256 paragraphs of
-// mebibyteListOfParagraphs, a list of about a mebibyte, as one request of the batched reference
-// read places them: the shape of review 6098707764's thread on placedPrefix. Each operation is
-// one call of placeRequest, which must answer each paragraph its item's two columns and none of
-// them ambiguous. The list is made and measured outside the timed loop, and the benchmark fails
-// where an upload refuses it for its bytes or its elements, so what it times is a placement one
-// request can ask of a read of a document one upload can store.
 func BenchmarkARequestPlacing256BlocksOfAMebibyteList(b *testing.B) {
 	shape := &paragraphList
 	shape.Do(func() {
@@ -539,15 +494,6 @@ func placeRequestAsDocument(markdown, outer string, texts []string) []string {
 	return prefixes
 }
 
-// manyCopiesShape is one shape TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes and
-// BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer place: its name, which names the
-// subtest and the sub-benchmark, and build, which makes the list and the stored texts of its 256
-// paragraphs. The benchmark makes the shape once for the whole run, by its first call of it, which
-// logs the document's size: list and texts; document, the list's document, the list and the
-// newline the renderer writes after a document's last line; size, the document's size as an
-// upload measures it (pmdoc.MeasureDocument); and parsed, the prefix of each paragraph that the
-// document's parse gives it (footnoteParseOf, rangedPrefix), "" for a paragraph it gives no
-// range, each of which unranged counts.
 type manyCopiesShape struct {
 	name  string
 	build func() (list string, texts []string)
@@ -561,28 +507,12 @@ type manyCopiesShape struct {
 	unranged int
 }
 
-// manyCopiesShapes are the shapes of check c-placed-crafted-cost, in order: copies
-// (listWithManyCopies), shared-ends (listWithSharedEnds) and distinct-copies
-// (listWithDistinctCopies).
 var manyCopiesShapes = []*manyCopiesShape{
 	{name: "copies", build: listWithManyCopies},
 	{name: "shared-ends", build: listWithSharedEnds},
 	{name: "distinct-copies", build: listWithDistinctCopies},
 }
 
-// A request places blocks whose bytes, or their ends alone, their container's code repeats many
-// times as their document's parse places them: the shapes of check c-placed-crafted-cost
-// (manyCopiesShapes), the subtests copies (listWithManyCopies) and shared-ends
-// (listWithSharedEnds), of review 6099364022's thread on containerIndex.place, and
-// distinct-copies (listWithDistinctCopies). Each shape's document is its list and the newline the
-// renderer writes after a document's last line, so the list is the document's one top-level block
-// and the stored text of its paragraphs' outermost container, which is the whole markdown but that
-// newline. Each document is within the bytes and the elements one upload may send, as an upload
-// measures it (pmdoc.MeasureDocument). The parse of the document (footnoteParseOf) gives each of
-// its 256 paragraphs a range whose lead writes the item's two columns (rangedPrefix), and each
-// paragraph, placed together with the others as one request of the batched reference read places
-// and resolves them (placeRequestAsDocument), takes that prefix, whether the placement answers it
-// or leaves it to the parse. It reads no database.
 func TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes(t *testing.T) {
 	t.Parallel()
 	for _, shape := range manyCopiesShapes {
@@ -619,15 +549,6 @@ func TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes(t *testing.T) {
 	}
 }
 
-// BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer times the placement of the 256
-// paragraphs of each shape of check c-placed-crafted-cost (manyCopiesShapes) as one request of the
-// batched reference read places and resolves them, in its sub-benchmarks copies, shared-ends and
-// distinct-copies. Each operation is one call of placeRequestAsDocument, which must answer each
-// paragraph the prefix its document's parse gives it. Each shape's document is made, measured and
-// parsed outside the timed loop, the benchmark fails where an upload refuses the document for its
-// bytes or its elements or where the parse gives a paragraph no range, and the parse is kept
-// (footnoteParseOf) before the timer starts, so what it times is the placement one request can ask
-// of a read of a document one upload can store, with that document's parse kept.
 func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 	for _, shape := range manyCopiesShapes {
 		b.Run(shape.name, func(b *testing.B) {

@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 
-import { isShellCommandReport, isTypableCommandName } from "./agent-stream";
+import stop from "../fixtures/agent-stream-stop.json";
+import {
+  isAgentStreamTurnFrame,
+  isShellCommandReport,
+  isTypableCommandName,
+  parseAgentStreamInterrupt,
+  parseAgentStreamInterruptAnswer,
+} from "./agent-stream";
 
 // The one rule the session's publisher lists a command by and the page accepts one by: a name a
 // person types after the slash, as one token.
@@ -21,9 +28,7 @@ test("a command name is one token a person can type", () => {
 test("a turn's text is the report of the `!` message whose body it carries", () => {
   expect(isShellCommandReport("!printf hi\n\n```\nhi\n```", "!printf hi")).toBe(true);
   expect(isShellCommandReport("!true\n\nThe command printed nothing.", "!true")).toBe(true);
-  // The body is no command, so no text of a turn is its report.
   expect(isShellCommandReport("printf hi\n\nhi", "printf hi")).toBe(false);
-  // The line itself, with nothing after it, is the person's own message rather than a report.
   expect(isShellCommandReport("!printf hi", "!printf hi")).toBe(false);
   // One line break is not the separator, and a report of another command is not this one's.
   expect(isShellCommandReport("!printf hi\nhi", "!printf hi")).toBe(false);
@@ -43,3 +48,22 @@ test("a turn's text is the report of the `!` message whose body it carries", () 
   expect(isShellCommandReport("!ls\t\n\nThe command printed nothing.", "!ls\t")).toBe(true);
   expect(isShellCommandReport("!ls\n\nThe command printed nothing.", "!ls\t")).toBe(false);
 });
+
+// The Go readers use the same rows, including values at and just past the wire limits.
+for (const { name, valid, value } of stop.turnFrames) {
+  test(`turn frame: ${name}`, () => {
+    expect(isAgentStreamTurnFrame(value)).toBe(valid);
+  });
+}
+
+for (const { name, valid, value } of stop.interrupts) {
+  test(`interrupt: ${name}`, () => {
+    expect<unknown>(parseAgentStreamInterrupt(value)).toEqual(valid ? value : null);
+  });
+}
+
+for (const { name, valid, value } of stop.interruptAnswers) {
+  test(`interrupt answer: ${name}`, () => {
+    expect<unknown>(parseAgentStreamInterruptAnswer(value)).toEqual(valid ? value : null);
+  });
+}

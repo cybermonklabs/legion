@@ -1,9 +1,12 @@
 package api
 
 import (
+	"cmp"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
 // listCIReconcilePasses answers the CI reconcile passes of the last day, newest first.
@@ -17,10 +20,16 @@ func (s *server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	passes, err := cireconcile.RecentPasses(r.Context(), s.deps.Store.Pool)
+	passes, err := cireconcile.RecentPasses(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, passes)
+}
+
+// ciPassLiveWindow is the live window both CI reconcile passes routes judge a pass's process by:
+// processes.LiveWindow, unless a test gave this server a window of its own (processLiveWindow).
+func (s *server) ciPassLiveWindow() time.Duration {
+	return cmp.Or(s.processLiveWindow, processes.LiveWindow)
 }

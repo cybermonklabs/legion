@@ -177,7 +177,7 @@ func (l *Listener) onConnected() {
 // given (cmd/cipherd's peerReread) discards the Lookup and answers nil, so the policy's own refusal
 // line records the refusal and ReadMessage the read. Neither WARN line carries the payload's own
 // text, which an unreadable payload makes arbitrary bytes, and each names the fan-out rather than
-// repeating the HTTP reread's own "broker: reread secret failed", so an operator alarming on that
+// repeating the HTTP reread's own "broker: reread secret failed", so a reader filtering on that
 // line still reads one pod's own request path alone.
 func (l *Listener) notified(ctx context.Context, payload string) {
 	note, err := parse(payload)

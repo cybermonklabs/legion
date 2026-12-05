@@ -23,17 +23,18 @@ import (
 // The pod's cache trimmer as the launcher runs it: which connection decides whether it runs,
 // what it runs by and where its reports go, and when Run may return (launcher.go's
 // serveVolumeTrim). What the trimmer does with the settings once it has them is
-// volumetrim_test.go's; every case here drives the real launcher of an issue pod — six roles,
-// six connections, six answers — against the package's own fake daemon rig, and reads only what
-// the wiring decides.
+// volumetrim_test.go's; every case here drives the real launcher of an issue pod whose deployment
+// defines no role of its own — six roles, six connections, six answers — against the package's own
+// fake daemon rig, and reads only what the wiring decides.
 //
 // The file builds only under Linux, as volumetrim_test.go does, because the machine the trimmer
 // reads here is that file's fixture: its volume tree, its /proc, its clock and its ticker, put
 // into the trimmer the launcher built rather than into one the case built itself.
 
-// podRoles is an issue pod's six roles in the order its --role list carries them. The first is
-// the architect, whose connection the pod's one trimmer is bound to: that role exists for the
-// life of the pod, and the architect is who the daemon tells about a volume filling up.
+// podRoles is the six roles of an issue pod whose deployment defines no role of its own, in the
+// order its --role list carries them. The first is the architect, whose connection the pod's one
+// trimmer is bound to: that role exists for the life of the pod, and the architect is who the
+// daemon tells about a volume filling up.
 var podRoles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
 
 // otherTrimSettings is the answer every role but the first is given. Its high mark is above any
@@ -264,7 +265,7 @@ func (g *roleConn) refuseVolumeReport(bound time.Duration) {
 }
 
 // The pod's trimmer runs by the first role's answer alone: it starts when that connection's
-// answer carries settings and not before, however many other roles have answered, and the five
+// answer carries settings and not before, however many other roles have answered, and the
 // other answers — which arrive both before and after it — change nothing about the sweep it
 // makes or the clock it waits on. One connection decides the settings and carries the reports,
 // so a report can never meet a daemon that did not send the settings that produced it.
@@ -395,7 +396,7 @@ func TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInside
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
 	const (
-		step    = 2 * time.Second        // the trimmer's clock at each of its readings
+		step    = 2 * time.Second
 		stopAt  = 10                     // the reading the stop arrives at: the sweep's start, the used-path set's, then the listing's eighth
 		listing = 150 * time.Millisecond // the wall clock each reading of the listing costs once the stop has arrived
 	)
@@ -477,14 +478,14 @@ func TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInside
 func TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTheGrace(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
-	const blockAt = 3 // the target of the second walk the stop arrives in
+	const blockAt = 3
 	grace := shim.DefaultStopGrace
 	f := newTrimFixture(t, 10) // forty entries, four points: the first sweep leaves 86%, still at the high mark
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
 
 	var armed atomic.Bool
-	var blocked string // the name of the target the walk blocks in, written before walking closes
+	var blocked string
 	walking, release := make(chan struct{}), make(chan struct{})
 	releaseWalk := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseWalk)
@@ -526,7 +527,7 @@ func TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTh
 
 	f.clock.advance(volumeWalkInterval + time.Minute)
 	armed.Store(true)
-	f.tickUntil("the sweep ended") // the walk is held at its third target until the container stops
+	f.tickUntil("the sweep ended")
 	awaitClosed(t, walking, "the second sweep's size walk to reach its third target")
 
 	stoppedAt := time.Now()
@@ -569,7 +570,7 @@ func TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTh
 }
 
 // No trimmer runs where none is owed: not when the bound connection's answer carries no
-// settings, whatever the other five carry, and not in the single-role form the controller's pod
+// settings, whatever the others carry, and not in the single-role form the controller's pod
 // uses, whose volume belongs to its sandbox rather than to an issue and whose report no
 // architect would read.
 func TestNoTrimmerRunsWithoutSettingsOrInTheControllersPod(t *testing.T) {
@@ -828,7 +829,7 @@ func TestAnAnswerWithNoSettingsStopsTheSweepInFlightAndDiscardsTheHeldReport(t *
 	f := newTrimFixture(t, 25) // a hundred entries: the first sweep ends on its budget and leaves the rest
 	f.useVolume(func(call int) volumeUsage {
 		if call == 1 {
-			return usageAt(90) // the interval reading that starts the first sweep
+			return usageAt(90)
 		}
 		// Every reading after it: still above the high mark, so the interval after the first
 		// sweep starts a second one, and two points below the first, so the first sweep freed
@@ -946,7 +947,7 @@ func TestAReportIsNeverWrittenOnAConnectionWhoseAnswerCarriesNoSettings(t *testi
 			ackPod(pod, trimSettings())
 			trim := trims.await()
 
-			f.tickUntil("the sweep ended") // the walk is held at its first directory until the case releases it
+			f.tickUntil("the sweep ended")
 			awaitClosed(t, walking, "the size walk the report is built from")
 
 			// The daemon goes away with the report half made, and its answer to the redial is

@@ -86,17 +86,6 @@ func ControllerRoleToken(project string) string {
 	return "legion-" + project + "-controller"
 }
 
-// UncapturedTopicRefusal is what a caller that named topic, a notification topic no stream
-// subject captures and no role lane (bus.ReachesNoSession), is told: nothing would ever be
-// delivered to sessionID on it. POST /v1/interests/subscribe leaves such a topic out of the
-// registration and names it in this warning (splitUncapturedTopics in cmd/listener), and either
-// plugin's explicit subscribe refuses such a topic in the same words. Generated from
-// uncapturedTopicRefusal in packages/contracts, which both plugins build their refusal from, so
-// the listener and the hosts cannot word it apart.
-func UncapturedTopicRefusal(topic, sessionID string) string {
-	return topic + " was not registered: no stream subject captures it, so nothing would be delivered to " + sessionID + " on it; follow a notifications.team.<name> topic instead"
-}
-
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
 // /v1/messages/publish answer for a message the bus refused before it sent anything, because the
 // deployed stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed): nothing
@@ -160,6 +149,10 @@ const KeptForwardUnconfirmedCause = "The Envoy listener kept this message for th
 // cannot drift apart.
 const MaxBroadcastRecipients = 100
 
+// MaxCommentMentions is the most delivery targets one comment may mention. Generated from
+// MAX_COMMENT_MENTIONS in packages/contracts so the server, comment tool and Inbox agree.
+const MaxCommentMentions = 10
+
 // KnownSessionsMax is the most session ids one GET /api/v1/agents/known names. Generated from
 // KNOWN_SESSIONS_MAX in packages/contracts so the server's refusal and the dashboard's batches
 // cannot drift apart.
@@ -212,6 +205,9 @@ const SearchKindDepth = 100
 // Generated from SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE in packages/contracts so the string
 // Dispatch writes and the string search-answer.ts compares against cannot drift apart.
 const SearchDegradedEmbedderUnavailable = "embedder_unavailable"
+
+// SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
+const SearchDegradedMeaningTimeout = "meaning_timeout"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
@@ -335,6 +331,12 @@ const SpecCheckObservedStart = 500
 const SpecCheckObservedCutNote = "\n[The middle of the text is cut here. A result keeps 2000 characters of what the job observed: its start and its end.]\n"
 const SpecCheckObservedEnd = 1381
 
+// SpecCheckResultBound is the one bound of a CI job's `dispatch result --project`: the command
+// ends every call it makes within it, answered or not. Generated from SPEC_CHECK_RESULT_BOUND_MS in
+// packages/contracts, so a Go program that runs the command reads the command's own bound from the
+// one source, whatever that bound becomes.
+const SpecCheckResultBound = 60000 * time.Millisecond
+
 // MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
 // DefaultThreadPageLimit the page size when a caller names no limit: GET
 // /api/v1/issues/{key}/comments, GET /api/v1/issues/{key}/messages and GET
@@ -421,6 +423,7 @@ var DispatchEventTypes = []string{
 	"issue.created",
 	"issue.deployed",
 	"issue.pull_request_attribution_changed",
+	"issue.pull_request_closed",
 	"issue.released",
 	"issue.role_holders_changed",
 	"issue.updated",
@@ -430,8 +433,10 @@ var DispatchEventTypes = []string{
 	"message.deleted",
 	"message.delivery",
 	"message.edited",
+	"message.withdrawn",
 	"priority.updated",
 	"project.access_changed",
+	"project.controller_changed",
 	"project.created",
 	"project.updated",
 	"result.recorded",
@@ -440,6 +445,7 @@ var DispatchEventTypes = []string{
 	"settings.architecture_source.updated",
 	"settings.project_default_assignee.updated",
 	"settings.repo_project.updated",
+	"settings.spec_source.updated",
 	"subscription.remove_requested",
 	"subscription.removed",
 	"suggestion.accepted",
@@ -588,6 +594,36 @@ const ProjectNameMax = 80
 const DocumentSchemaCloseCode = 4409
 const DocumentSchemaCloseReason = "DOC_SCHEMA"
 
+// DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
+// reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
+// close a browser whose update the document refuses. DocumentBusyCloseCode, 4503, is transient:
+// with DocumentBusyCloseReason it is to close a browser Dispatch cannot serve for now. No server
+// sends either code yet.
+// Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
+// DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
+// DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+// DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON, DOCUMENT_BUSY_CLOSE_CODE and
+// DOCUMENT_BUSY_CLOSE_REASON in packages/contracts so the server's closes and the dashboard's
+// reading of them cannot drift apart.
+const DocumentTooLargeCloseCode = 4413
+const DocumentTooLargeCloseReason = "DOC_TOO_LARGE"
+const DocumentTooTangledCloseReason = "DOC_TOO_TANGLED"
+const DocumentNeedsRebuildCloseReason = "DOC_NEEDS_REBUILD"
+const DocumentUpdateRefusedCloseReason = "DOC_UPDATE_REFUSED"
+const DocumentClientIdRefusedCloseReason = "DOC_CLIENT_ID_REFUSED"
+const DocumentBusyCloseCode = 4503
+const DocumentBusyCloseReason = "DOC_BUSY"
+
+// DocumentClientIdParameter is the query parameter a document websocket's page is to present the
+// Yjs client id it holds for that document under, and DocumentClientIdMessagePrefix starts the
+// stateless message that socket is to be sent first, naming the client id Dispatch gives the page.
+// No server reads the parameter or sends the message yet.
+// Generated from DOCUMENT_CLIENT_ID_PARAMETER and DOCUMENT_CLIENT_ID_MESSAGE_PREFIX in
+// packages/contracts so the server's admission and the dashboard's reading of it cannot drift
+// apart.
+const DocumentClientIdParameter = "client_id"
+const DocumentClientIdMessagePrefix = "dispatch.client_id:"
+
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
 // reconnects on the code. Generated from DOCUMENT_NEWER_CONTENT_CLOSE_CODE and
@@ -616,6 +652,28 @@ const LiveSocketMaxAgeClose = 4001
 const LiveSocketMinAge = 1800000 * time.Millisecond
 const LiveSocketMaxAge = 3600000 * time.Millisecond
 const LiveSocketMaxSubscriptions = 64
+
+// LiveSocketBuildRetiredClose is the close code Dispatch ends a live socket with at once when its
+// page is of a retired build, which the page answers with Reload rather than a reconnect.
+// DashboardEntryChunkPattern is the path of a dashboard build's entry chunk, which a page names its
+// build by and dashboard_builds.entry records. DispatchWebBuildHeader is the request header a
+// dashboard page names its build in on every request, and LiveSocketWebBuildParam the query
+// parameter its live socket names it in, since a browser sets no header on a websocket; the
+// request's log line writes it as web_build. Generated from LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+// DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER and LIVE_SOCKET_WEB_BUILD_PARAM in
+// packages/contracts so the server and the dashboard name them once.
+const LiveSocketBuildRetiredClose = 4002
+const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
+const DispatchWebBuildHeader = "Dispatch-Web-Build"
+const LiveSocketWebBuildParam = "web_build"
+
+// The direct session message header and the v1 session upload field are optional source
+// markers. These are generated from packages/contracts so the dashboard and server use
+// the same field names and values in requests and the server's access log.
+const DispatchMessageSourceHeader = "Dispatch-Message-Source"
+const DispatchLiveViewMessageSource = "live-view"
+const DispatchUploadSourceField = "upload_source"
+const DispatchFilePickerUploadSource = "file-picker"
 
 // IdempotencyKeyHeader is the request header a write names its intent with, the same on every
 // retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
@@ -727,6 +785,12 @@ const BusUnansweredPrefix = "envoy: the message bus did not answer"
 // packages/contracts so the server's check and the page's header cannot drift apart.
 const DispatchLoginHeader = "Dispatch-Login"
 const DispatchLoginChanged = "LOGIN_CHANGED"
+
+// DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
+// with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
+// be served markdown with none of an ask block's eight server-owned attributes. Generated from
+// DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
+const DispatchAsksHeader = "Dispatch-Asks"
 
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and
@@ -907,6 +971,15 @@ func GhostWisprSubject(sessionId string, kind string) string {
 // "notifications." deliberately: that family is what the notification stream captures, so every
 // frame travels over core NATS and the bus retains none of it.
 const AgentStreamSubjectPrefix = "agentstream."
+
+// The live stream's stop timeout and limits, shared with the session and the viewer.
+// Turn IDs and reasons are counted as Unicode code points.
+const (
+	AgentStreamInterruptAnswerMS = 5000
+	AgentStreamTurnIDChars       = 200
+	AgentStreamStopReasonChars   = 200
+	AgentStreamWithdrawnMessages = 100
+)
 
 func AgentStreamFramesSubject(sessionID string) string {
 	return AgentStreamSubjectPrefix + sessionID + ".frames"

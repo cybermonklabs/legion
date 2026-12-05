@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // thePlansAnswersRows is every row of kind asOfAnswers, written out from the plan's table
@@ -99,8 +100,8 @@ func declared(name string) routeDecl {
 }
 
 // rowAnswersAsOf reports whether the row named name answers as_of. It reads the declarations
-// (declaredClass) and not the mounted row (apiRoute.Read), as readOnlyAnswer does, so a table
-// routes() built wrong fails the walk rather than agreeing with the gate. A row that is not a GET
+// (declaredClass) and not the mounted route, as readOnlyAnswer does, so a table routes() or
+// mountRow built wrong fails the walk rather than agreeing with the gate. A row that is not a GET
 // row answers no as_of.
 func rowAnswersAsOf(route apiRoute) bool {
 	return route.Method == http.MethodGet && declaredClass(route).AsOf == asOfAnswers
@@ -146,15 +147,15 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 
 // TestEveryGETRowNamesItsAsOfKind walks every GET row of the table with its test hooks in
 // (readOnlyTable), read off the table and not listed, so a GET row added later fails here until
-// its declaration's read class names its as_of kind: a route file's, or a routeRow's entry of
-// v2ReadClasses (declaredClass). It fails once, naming each GET row whose class leaves AsOf unset
+// its declaration's read class names its as_of kind: a route file's, or a routeRow's own Read
+// (declaredClass). It fails once, naming each GET row whose class leaves AsOf unset
 // or holds no kind. Then it takes the as_of kind away from one route's declaration and holds
 // register to refuse the table, naming that route, as it refuses a GET route stating no class.
 // Register also refuses asOfCaller on a route but GET /api/v1/whoami and GET /api/v2/me, which
 // would answer a token's cut with the present, a route of kind answers whose class says nothing
 // of what it answers at a cut (AtACut), and a route of another kind whose class says it, naming
 // the route each time. The refusals replace the package's declarations for their length
-// (withRouteRegistry), so the test is not parallel.
+// (withRouteRegistry).
 func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
 	// the package reads at Register (plantedRefusal, withRouteRegistry).
@@ -388,10 +389,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 // a semicolon. A time with nine fractional digits is taken rounded down to the microsecond, never
 // up into the next second, and the handler runs under that cut.
 func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
-	// Not parallel: it holds its rows to a wall-clock budget, one second (`now.Add(time.Second)`):
-	// the as_of one second after the database's now() must still be ahead of the database's clock
-	// when its row is sent, after every row before it, and the package's parallel tests would share
-	// the machine with them.
+	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	const name = "GET /api/v1/issues/{key}"
 	var route apiRoute
@@ -403,9 +401,29 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	if route.Handler == nil {
 		t.Fatalf("the table mounts no row %s", name)
 	}
-	now := databaseNow(t, database.Pool)
-	past := now.Add(-time.Hour).UTC().Truncate(time.Second)
+	past := databaseNow(t, database.Pool).Add(-time.Hour).UTC().Truncate(time.Second)
 	pastText := past.Format(time.RFC3339)
+	// send sends query through the row's chain, a fresh recorder its handler.
+	send := func(query string) (*httptest.ResponseRecorder, *cutRecorder) {
+		recorder := &cutRecorder{}
+		route.Handler = recorder.handler
+		response := httptest.NewRecorder()
+		served.routeHandler(route).ServeHTTP(response, asOfProbe(route, query))
+		return response, recorder
+	}
+	// requireRefused holds the answer to query to 400 INVALID_AS_OF naming as_of, with no run of
+	// the handler.
+	requireRefused := func(t *testing.T, query string, response *httptest.ResponseRecorder, recorder *cutRecorder) {
+		t.Helper()
+		refusal := gateRefusalOf(response)
+		if len(recorder.runs) != 0 {
+			t.Errorf("the query %q ran the handler %d times, want none", query, len(recorder.runs))
+		}
+		if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchInvalidAsOf || !strings.Contains(refusal.Error, asOfParameter) {
+			t.Errorf("the query %q answered %d %s, want 400 %s naming as_of",
+				query, response.Code, strings.TrimSpace(response.Body.String()), contracts.DispatchInvalidAsOf)
+		}
+	}
 	for _, row := range []struct {
 		name   string
 		values []string
@@ -423,7 +441,6 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		{name: "a percent sign that escapes nothing", query: asOfParameter + "=" + pastText + "%"},
 		{name: "an escape that is no hex", query: asOfParameter + "=%zz"},
 		{name: "a semicolon", query: asOfParameter + "=" + pastText + ";x"},
-		{name: "one second after the database's now", values: []string{now.Add(time.Second).UTC().Format(time.RFC3339Nano)}},
 		{
 			name:    "nine fractional digits, taken rounded down",
 			values:  []string{past.Format("2006-01-02T15:04:05") + ".999999999Z"},
@@ -431,14 +448,11 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			recorder := &cutRecorder{}
-			route.Handler = recorder.handler
 			query := row.query
 			if query == "" {
 				query = url.Values{asOfParameter: row.values}.Encode()
 			}
-			response := httptest.NewRecorder()
-			served.routeHandler(route).ServeHTTP(response, asOfProbe(route, query))
+			response, recorder := send(query)
 			if row.wantCut != "" {
 				if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{row.wantCut}) {
 					t.Fatalf("the query %q answered %d %s with its handler's runs seeing the cuts %q, want one run under the cut %s",
@@ -446,14 +460,29 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 				}
 				return
 			}
-			refusal := gateRefusalOf(response)
-			if len(recorder.runs) != 0 {
-				t.Errorf("the query %q ran the handler %d times, want none", query, len(recorder.runs))
-			}
-			if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchInvalidAsOf || !strings.Contains(refusal.Error, asOfParameter) {
-				t.Errorf("the query %q answered %d %s, want 400 %s naming as_of",
-					query, response.Code, strings.TrimSpace(response.Body.String()), contracts.DispatchInvalidAsOf)
-			}
+			requireRefused(t, query, response, recorder)
 		})
 	}
+	// This subtest sends as_of one second after the database's now(), read just before each
+	// attempt. The gate compares as_of with a now it reads itself, later, so an attempt it let
+	// through only once the database's clock had reached the as_of sent proves nothing, and is sent
+	// again with a new as_of.
+	t.Run("one second after the database's now", func(t *testing.T) {
+		testwait.Until(t, "the gate to read an as_of one second after the database's now() while it is still later "+
+			"than its own now() (the last attempt)", func() (string, bool) {
+			sent := databaseNow(t, database.Pool).Add(time.Second)
+			query := url.Values{asOfParameter: {sent.UTC().Format(time.RFC3339Nano)}}.Encode()
+			response, recorder := send(query)
+			if len(recorder.runs) != 0 {
+				if now := databaseNow(t, database.Pool); !now.Before(sent) {
+					late := fmt.Sprintf("the query %q ran the handler, and the database's now() read after it, %s, is at or past the as_of sent",
+						query, now.UTC().Format(time.RFC3339Nano))
+					t.Logf("%s: the attempt proves nothing; sending again", late)
+					return late, false
+				}
+			}
+			requireRefused(t, query, response, recorder)
+			return query, true
+		})
+	})
 }

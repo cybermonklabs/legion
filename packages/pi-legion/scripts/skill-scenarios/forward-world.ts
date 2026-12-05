@@ -11,7 +11,8 @@
  *   dispatch.json   the captured issue, related issues, documents and comments for a rebuilt case
  *   fixtures.json   the gh stand-in's routes: `match`, `stdout?`, `stderr?`, `exit?` and
  *                   `mergePushedHead?`. Route answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`,
- *                   `{{MERGEABLE}}` and `{{MERGE_STATE}}` (gh-standin.ts).
+ *                   `{{MERGEABLE}}` and `{{MERGE_STATE}}` (gh-standin.ts). After the case's own
+ *                   routes, a last route answers every other gh call with GitHub's 404 and exit 1.
  *   anchors.json    the case's list of anchors
  */
 import { existsSync, readFileSync } from "node:fs";

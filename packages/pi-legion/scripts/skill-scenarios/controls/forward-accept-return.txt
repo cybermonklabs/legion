@@ -2,7 +2,6 @@
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-owner-rule.txt
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-old-base.txt
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-news-prompt.txt
-drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-review-changes.txt
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-red-head.txt
 drop packages/daemon/internal/prompts/roles/architect-root.md controls/drops/forward-accept-role-root.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-role-root.txt
@@ -15,4 +14,3 @@ drop packages/daemon/internal/workflow/wake.go controls/drops/forward-accept-set
 drop packages/pi-legion/src/tools.ts controls/drops/forward-accept-tool-signoff.txt
 drop packages/pi-shared/src/legion-phase-ops.ts controls/drops/forward-accept-tool-move.txt
 drop skills/legion-architect/references/acceptance.md controls/drops/forward-accept-last-round.txt
-drop skills/legion-architect/references/acceptance.md controls/drops/forward-accept-reference-review.txt

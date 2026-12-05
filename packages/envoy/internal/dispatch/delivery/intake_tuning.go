@@ -81,8 +81,6 @@ func newIntakeTuning() *intakeTuning {
 	return tuning
 }
 
-// addDurable creates the durable config describes on the notification stream: what a take-over's
-// create sends outside tests (intakeTuning.createDurable).
 func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
 	return js.AddConsumer(bus.Stream, config, opts...)
 }

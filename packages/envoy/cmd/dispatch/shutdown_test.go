@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -51,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
@@ -78,6 +80,47 @@ const quickHTTPDrain = 3 * time.Second
 // streamedSessionID is the session whose conversation the test's agent view watches; an agent
 // view names a session uuid.
 const streamedSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
+
+func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	var armed time.Time
+	arm := func(deadline time.Time) {
+		armed = deadline
+		probe, cancel := context.WithTimeout(t.Context(), promptShutdown)
+		defer cancel()
+		request, err := http.NewRequestWithContext(probe, http.MethodGet, "http://"+listener.Addr().String(), nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Errorf("HTTP listener was not serving when the NATS exit deadline was armed: %v", err)
+			return
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			t.Errorf("the listener returned %d when the NATS exit deadline was armed", response.StatusCode)
+		}
+	}
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	deadline, err := serveUntilStopped(ctx, stop, server, listener, service, database.Pool,
+		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments)
+	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
+		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
+	}
+}
 
 // A deploy stops Dispatch while people have the dashboard open: every tab holds a live socket
 // subscribed to the event feed, and one on an agent's page holds that conversation's agent view on
@@ -201,15 +244,14 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
 
-// A write in flight at SIGTERM can wait on a lock past the HTTP drain's share, the document
-// service's budget and the point a fixed shutdown bound would end it, here a title change behind
-// another writer that holds the issue for 27 seconds after the signal, 3 s inside the runtime's
-// kill. The database is answering, so Dispatch keeps the request's connection open until the write
-// commits and its answer is sent, and only then closes the pool, as the deferred close of the pool
-// before this shutdown order did.
+// TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit holds a title change behind
+// another writer for 27 s after SIGTERM, 3 s inside the runtime's kill. This outlasts the HTTP
+// drain (11 s), the document budget (14 s), the serving exit deadline (25 s) and delivery's
+// intakeStopBudget (15 s). The database is answering: if any of those bounds ends the held write,
+// it cannot commit and answer before Dispatch exits.
 func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.T) {
 	t.Parallel()
-	const lockHeldAfterSIGTERM = 27 * time.Second
+	const lockHeldAfterSIGTERM = stopGrace - 3*time.Second
 	database := storetest.Open(t)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
@@ -235,23 +277,17 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	storetest.WaitForLockWaiters(t, holder, 1)
 
 	signalled := process.Terminate(t)
-	select {
-	case <-process.Exited:
-		t.Errorf("Dispatch exited %v after SIGTERM, with the write still waiting on the lock", time.Since(signalled))
-	case <-time.After(time.Until(signalled.Add(lockHeldAfterSIGTERM))):
-	}
+	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
+	testwait.Quiet(t, "Dispatch's exit", process.Exited, time.Until(signalled.Add(lockHeldAfterSIGTERM)),
+		"no state shows whether a shutdown bound gives up on the held write. Releasing the lock, the only later action, ends that write")
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
 	process.WaitExit(t, "SIGTERM")
 	t.Logf("exited %v after SIGTERM", time.Since(signalled))
-	select {
-	case got := <-answered:
-		if got.err != nil || got.status != http.StatusOK {
-			t.Errorf("the title change answered %d (%v), want 200", got.status, got.err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Errorf("the title change had no answer 5s after Dispatch exited")
+	got := testwait.Receive(t, "the title change's answer", answered)
+	if got.err != nil || got.status != http.StatusOK {
+		t.Errorf("the title change answered %d (%v), want 200", got.status, got.err)
 	}
 	var title string
 	if err := database.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, key).Scan(&title); err != nil {
@@ -262,9 +298,6 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	}
 	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
-	}
-	if t.Failed() {
-		t.Logf("Dispatch's output:\n%s", process.Output.String())
 	}
 }
 
@@ -569,7 +602,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 			close(entered)
 			<-release
 			background.Wait()
-		}, func() {}, func() {}, nil, httpDrainBeforeDocuments)
+		}, func() {}, func() {}, nil, httpDrainBeforeDocuments, time.Time{})
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -621,7 +654,7 @@ func (p *stallingPublisher) Probe(time.Duration) error { return nil }
 // closes the pool: the outbox, still inside a send when the process context ends, records its
 // batch and releases the hold through that pool, so the hold's row is gone when Dispatch exits and
 // a standby takes the hold at once rather than when it lapses. The shutdown runs on a fake clock
-// the row never moves, so its wait for the outbox, armed for outboxStopBudget after it began,
+// the row never moves, so its wait for the outbox, armed for the exit deadline,
 // ends only when the outbox stops.
 func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	t.Parallel()
@@ -685,15 +718,15 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	// A fixed moment: nothing the shutdown arms on the fake is compared with the wall clock.
 	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(began)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments)
+		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline)
 	}()
-	// The fake stands at the shutdown's start, so the wait for the outbox, once armed for its
-	// budget (waitForOutbox), is where the shutdown stands: no other timer on the fake is due then,
-	// and only the outbox's stop ends that wait while the fake is not moved.
-	fake.AwaitArmedAt(t, "shutdown's wait for the outbox, outboxStopBudget after it began", began.Add(outboxStopBudget))
+	// The fake stands at the shutdown's start. Once the outbox wait is armed, only the outbox
+	// stopping ends that wait while the fake clock is not moved.
+	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the exit deadline", exitDeadline)
 	select {
 	case <-done:
 		t.Fatal("shutdown returned with the outbox still inside its batch")
@@ -716,39 +749,49 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	}
 }
 
-// A graceful stop waits for the events outbox until outboxStopBudget after it began and no longer:
-// an outbox that never stops, its database having stopped answering inside its batch, would
-// otherwise hold the pool open and Dispatch running until the runtime's kill. Shutdown reads the
-// outbox only through outboxStopped, so one that never closes is an outbox that never stops. The
-// shutdown runs on a fake clock the row moves to the budget's end once the wait is armed for it:
-// the shutdown then warns that it closes the pool with the outbox still stopping (waitForOutbox),
-// closes the pool and returns.
-func TestShutdownGivesUpOnAnOutboxThatNeverStopsAtItsBudget(t *testing.T) {
+// A graceful stop waits for the events outbox until the serving exit deadline and no longer,
+// even if waiting from a new shutdown start would give it more time. Shutdown reads the
+// outbox only through outboxStopped, so one that never closes is an outbox that never stops.
+// Once the wait is armed, the fake's wall clock moves past the deadline. Shutdown warns with
+// the supplied deadline, closes the pool and returns.
+func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) {
+	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
-	logged := capturedLog(t)
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	// A fixed moment: nothing the shutdown arms on the fake is compared with the wall clock.
 	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(began)
-	budget := began.Add(outboxStopBudget)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve - time.Second)
 	outboxStopped := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments)
+		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline)
 	}()
-	fake.AwaitArmedAt(t, "shutdown's wait for the outbox, outboxStopBudget after it began", budget)
+	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
 	case <-done:
-		t.Fatal("shutdown returned before its wait for the outbox reached its budget, with the outbox not stopped")
+		t.Fatal("shutdown returned before its wait for the outbox reached the exit deadline, with the outbox not stopped")
 	default:
 	}
-	fake.Set(budget)
-	testwait.Receive(t, "shutdown to return once its wait for the outbox reached outboxStopBudget", done)
-	if !strings.Contains(logged.String(), `msg="dispatch: close the pool with the events outbox still stopping"`) {
-		t.Errorf("the shutdown did not warn that it closes the pool with the outbox still stopping:\n%s", logged)
+	// Set fires the timer at its armed moment. Step Now ahead first so even a warning written
+	// as the timer fires cannot confuse Now with the configured deadline.
+	fake.StepWall(time.Second)
+	fake.Set(exitDeadline)
+	testwait.Receive(t, "shutdown to return once its wait for the outbox reached the exit deadline", done)
+	line := logged.Lines("dispatch: close the pool with the events outbox still stopping")
+	var warning struct {
+		Deadline time.Time `json:"deadline"`
+	}
+	if err := json.Unmarshal([]byte(line), &warning); err != nil {
+		t.Fatalf("read the outbox shutdown warning: %v\n%s", err, logged.String())
+	}
+	if !warning.Deadline.Equal(exitDeadline) {
+		t.Errorf("outbox shutdown warning deadline = %s, want %s:\n%s", warning.Deadline, exitDeadline, line)
 	}
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
 		t.Fatal("shutdown left the pool open once its wait for the outbox was over")
@@ -843,7 +886,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}))
+	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -886,8 +929,9 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	go func() {
 		// As main does: the stop of the intakes, which begins as ctx is cancelled, is what shutdown
 		// waits for beside the delivery sockets.
-		served <- serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService,
-			database.Pool, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments)
+		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService,
+			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments)
+		served <- err
 	}()
 	cancel()
 	select {
@@ -899,7 +943,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		t.Fatal("the shutdown did not end within stopGrace")
 	}
 
-	reader, err := pgx.Connect(context.Background(), database.Pool.Config().ConnString())
+	reader, err := pgx.ConnectConfig(context.Background(), database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to read the delivery settings: %v", err)
 	}
@@ -960,7 +1004,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}))
+	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1178,7 +1222,10 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 	ctx := context.Background()
 	database := storetest.Open(t)
 	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
-	config, err := testpool.ParseConfig(relay.url)
+	config, err := store.PoolConfig(relay.url)
+	if err == nil {
+		err = testpool.Size(config)
+	}
 	if err != nil {
 		t.Fatalf("parse the relay's URL: %v", err)
 	}
@@ -2036,7 +2083,7 @@ func (p *dispatchProcess) openEditor(t *testing.T, artifactID, want string) *doc
 func (p *dispatchProcess) openEditorAs(t *testing.T, login, artifactID, want string) *docstest.Peer {
 	t.Helper()
 	editor := docstest.Dial(t, p.documentURL(artifactID), http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
-	if err := editor.WaitForText(markdown, want, 10*time.Second); err != nil {
+	if err := editor.AwaitText(t, markdown, want); err != nil {
 		t.Fatalf("%v:\n%s", err, p.Output.String())
 	}
 	return editor
@@ -2115,28 +2162,23 @@ func settlementMarkedAt(t *testing.T, database *store.Store, artifactID string) 
 	return marked
 }
 
+// waitForSettlementMarkedAfter waits for the editor's durable update to advance the pending
+// settlement marker past before. On failure it reports the last marker read.
 func waitForSettlementMarkedAfter(t *testing.T, database *store.Store, artifactID string, before time.Time) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !settlementMarkedAt(t, database, artifactID).After(before) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the editor's durable update did not advance the pending settlement marker within 10s")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("the pending settlement marker for %s to advance past %s", artifactID, before), func() (time.Time, bool) {
+		marked := settlementMarkedAt(t, database, artifactID)
+		return marked, marked.After(before)
+	})
 }
 
-// waitForSettlementOwed waits up to 10 s for the document's pending-settlement row to be there, or
-// gone.
+// waitForSettlementOwed waits for the document's pending-settlement row to be there, or gone.
 func waitForSettlementOwed(t *testing.T, database *store.Store, artifactID string, owed bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for settlementOwed(t, database, artifactID) != owed {
-		if time.Now().After(deadline) {
-			t.Fatalf("the document's pending-settlement row was not %s within 10s", map[bool]string{true: "there", false: "gone"}[owed])
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, "the document's pending-settlement row to be "+map[bool]string{true: "there", false: "gone"}[owed], func() (bool, bool) {
+		held := settlementOwed(t, database, artifactID)
+		return held, held == owed
+	})
 }
 
 // latestVersion is the number, markdown and authors (JSON) of the document's latest version.

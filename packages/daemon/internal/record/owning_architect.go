@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,6 +14,23 @@ import (
 // (OwningIssue). It fails when that issue's key, or project, makes no claim token.
 func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) (claim.Token, error) {
 	return claim.NewToken(project, OwningIssue(project, tree, issue, fromParent, runs), claim.RoleArchitect)
+}
+
+// OwnerClaim is the claim of the owner of issue's acceptance by rule: the architect of issue
+// itself, whatever architect runs now. The start record of the acceptance names it, and the
+// notice owner-step reaches it and no architect above it (the daemon's noticeArchitect), so a
+// child's acceptance waits for the child's own architect while that claim does not hold its role.
+// An architect above keeps sign_off and request_backward_move on the issue in accepting.
+func OwnerClaim(issue Issue) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", fmt.Errorf("the owner of %s: %w", issue.Key, err)
+	}
+	token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return "", fmt.Errorf("the owner of %s: %w", issue.Key, err)
+	}
+	return token, nil
 }
 
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts
@@ -115,6 +133,20 @@ func TreeByKey(members []Issue) map[string]Issue {
 		}
 	}
 	return tree
+}
+
+// ClaimEnded is whether a claim in state will not hold its role again: the daemon does not
+// supervise it (""), or it failed or retired. A child's own architect that failed does start again,
+// at its child's next phase start (workflow's reviveArchitect); a notice for an ended claim waits
+// while a start that brings it work is queued (internal/daemon's architectComing). A suspended
+// claim has not ended: a resume starts its agent again — the operator's resume or deliver whoever
+// suspended it (`legion claims resume`), and the controller's any suspension but the operator's
+// (supervise.Claim.HeldAgainst) — and so does the workflow's
+// next start of its role for a claim the workflow suspended, which for a child's own architect is
+// the child's next first phase start (workflow's StartFirstPhase), or, after its tree's linger,
+// the re-admission's start of a child past admitted (admit's startMidPhaseMembers).
+func ClaimEnded(state supervise.ClaimState) bool {
+	return state == "" || supervise.FailedOrRetired(state)
 }
 
 // ArchitectRuns is the owner walk's runs for a reader in a transaction (ReadOwnerWalk): it reads

@@ -1,12 +1,12 @@
 -- 20261130100000_stacked_check_waits.up.sql — a closed stacked pull request can owe a
 -- production check on a later merge. Index the branch the check waits on, not the
 -- historical pull requests. GitHub's merge time orders the links independently of
--- webhook delivery order. Old rows have no recorded pull request merge time or check wait.
+-- webhook delivery order. Old rows have no recorded merge time or check wait.
 --
--- The previous daemon names its columns and ignores these. The way back drops the pull
--- request merge times and pending waits, not the issue snapshots or any check already opened.
--- It deletes unsent pr-merged-into-base notices, which the previous daemon cannot decode.
--- Run it with every daemon using the database stopped, before starting the previous release.
+-- The previous daemon names its columns and ignores these. The way back drops the
+-- merge times and pending waits, not any production check already opened. It deletes
+-- unsent pr-merged-into-base notices, which the previous daemon cannot decode. Run
+-- it with every daemon using the database stopped, before starting the previous release.
 --
 -- begin;
 -- delete from outbox where kind = 'notice' and payload->>'kind' = 'pr-merged-into-base';

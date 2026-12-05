@@ -2,6 +2,7 @@ import { test } from "@playwright/test";
 
 import type { RecordResponse } from "../web/src/api/types";
 import type {
+  FakeDecision,
   FakeGrant,
   FakeLauncherCredential,
   FakeMachineLogin,
@@ -11,15 +12,21 @@ import type {
 import { usesFakeBroker } from "./harness-broker";
 import { harnessPorts } from "./harness-ports";
 
-async function fixtureRequest(path: string, body: unknown): Promise<void> {
-  const response = await fetch(`http://127.0.0.1:${harnessPorts().fakeBroker.port}${path}`, {
-    body: JSON.stringify(body),
-    headers: { "Content-Type": "application/json" },
-    method: "PUT",
-  });
+async function fixtureRequest(path: string, body?: unknown): Promise<Response> {
+  const response = await fetch(
+    `http://127.0.0.1:${harnessPorts().fakeBroker.port}${path}`,
+    body === undefined
+      ? { method: "GET" }
+      : {
+          body: JSON.stringify(body),
+          headers: { "Content-Type": "application/json" },
+          method: "PUT",
+        }
+  );
   if (!response.ok) {
     throw new Error(`fake broker ${path}: ${response.status}`);
   }
+  return response;
 }
 
 /** Replaces the fake broker's listed credential requests wholesale, pending and expired, and
@@ -91,6 +98,14 @@ export function expiredMachineLogin(
 export async function setSignIns(signIns: readonly FakeSignIn[]): Promise<void> {
   test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
   await fixtureRequest("/__fixture/signins", signIns);
+}
+
+/** Reads the decisions the fake broker received, including ones it refused.
+ *  Skipped the same way `setPendingCredentialRequests` is. */
+export async function fakeBrokerDecisions(): Promise<readonly FakeDecision[]> {
+  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  const response = await fixtureRequest("/__fixture/decisions");
+  return response.json();
 }
 
 /** Whether the fake broker's RFC 8414 metadata names RFC 8628's device grant, which is what

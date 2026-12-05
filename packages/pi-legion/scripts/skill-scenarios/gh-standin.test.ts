@@ -1,25 +1,60 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
+import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
-// Every row runs gh-standin.ts as a scenario's agent does, a process of its own, against a run
-// directory holding the row's own fixtures.json.
+// Each row runs the stand-in as a bun process of its own, a start a loaded machine stretches: each
+// test and hook gets the limit test-limit.ts computes from the bounds of what they wait for, and
+// the fixture's removal of the reservations below runs within it.
+setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "gh-standin.ts" }));
+
+// Each row's run directory, reserved here (the fixture's hook makes it before the rows run).
+const runs = {
+  broken: temporaryDirectory("gh-standin-broken", { real: true }),
+  sound: temporaryDirectory("gh-standin-sound", { real: true }),
+  unrouted: temporaryDirectory("gh-standin-unrouted", { real: true }),
+  refused: temporaryDirectory("gh-standin-refused", { real: true }),
+  listed: temporaryDirectory("gh-standin-listed", { real: true }),
+  edited: temporaryDirectory("gh-standin-edited", { real: true }),
+};
+const review = "^gh api .*pulls/702/reviews";
+
+/** Writes `routes` as the run's fixtures.json, which every later call of the run reads and keeps. */
+function routed(run: string, routes: unknown[]) {
+  mkdirSync(run, { recursive: true });
+  writeFileSync(path.join(run, "fixtures.json"), JSON.stringify({ routes }));
+}
+
+// The forward worlds' rows make each of their run directories under this one, reserved here too.
 const work = temporaryDirectory("gh-standin");
-let runs = 0;
+let made = 0;
 
 /** A new run directory whose fixtures.json holds `routes` and any other fixture fields. */
 function runWith(routes: object[], fields: Record<string, unknown> = {}): string {
-  const run = path.join(work, `run-${++runs}`);
+  const run = path.join(work, `run-${++made}`);
   mkdirSync(run);
   writeFileSync(path.join(run, "fixtures.json"), JSON.stringify({ ...fields, routes }));
   return run;
 }
 
-/** `gh <args>`, answered by the stand-in from the fixtures of `run`, with nothing on its stdin. */
-function gh(run: string, ...args: string[]) {
-  return ghWith(run, "", ...args);
+/** Runs the stand-in as a run's `gh` on the run's fixtures as they stand, and returns its answer
+ * and its record. */
+function ask(run: string, ...args: string[]) {
+  const result = spawnWithin(
+    { ...SCRIPT_RUN, part: "gh-standin.ts" },
+    ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+    { env: { ...process.env, SKILL_SCENARIO_RUN: run } }
+  );
+  const calls = readFileSync(path.join(run, "calls.jsonl"), "utf8").trim().split("\n");
+  return {
+    code: result.exitCode,
+    stdout: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+    call: JSON.parse(calls.at(-1) ?? "{}"),
+  };
 }
 /** `gh <args>` with STDIN on its stdin, as a `-F body=@-` call hands it a body. */
 function ghWith(run: string, stdin: string, ...args: string[]) {
@@ -44,10 +79,97 @@ const recorded = (run: string) =>
     .split("\n")
     .map((line) => JSON.parse(line));
 
-// `--json` picks the fields it names of each object of a list answer, as `gh pr list --json` does,
-// and of an object answer, and `--jq` reads the picked list.
+/** Runs the stand-in as a run's `gh` with `routes`, and returns its answer and its record. */
+function gh(run: string, routes: unknown[], ...args: string[]) {
+  routed(run, routes);
+  return ask(run, ...args);
+}
+
+/** Runs the stand-in as a run's `gh`, with one route that answers a review's post. */
+function post(run: string, body: string) {
+  mkdirSync(run, { recursive: true });
+  writeFileSync(path.join(run, "review.json"), body);
+  return gh(
+    run,
+    [{ match: review, stdout: { id: 7002 } }],
+    "api",
+    "--method",
+    "POST",
+    "repos/example/widgets/pulls/702/reviews",
+    "--input",
+    path.join(run, "review.json")
+  );
+}
+
+// Catches: a stand-in that answers a review whose JSON GitHub cannot parse as posted, so an agent
+// that wrote its body with an unescaped quote believes it approved.
+test("a body that is not JSON gets GitHub's 400, exits 1 and is recorded so", () => {
+  const { code, stdout, stderr, call } = post(
+    runs.broken,
+    '{"event":"APPROVE","body":"Run `"+"`"+`widgets --help`"}'
+  );
+  expect({ code, stdout, stderr }).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "gh: Problems parsing JSON (HTTP 400)\n",
+  });
+  expect(call.exit).toBe(1);
+});
+
+// Catches: a check that refuses every body, so no review ever posts.
+test("a body that is JSON gets the route's answer", () => {
+  const { code, stdout, call } = post(runs.sound, '{"event":"APPROVE","body":"ok"}');
+  expect({ code, stdout }).toEqual({ code: 0, stdout: '{"id":7002}\n' });
+  expect(call.route).toBe(review);
+});
+
+// Catches: a stand-in that answers a call its world has no route for as GitHub's 404, which an
+// agent reads as GitHub saying the thing does not exist (a reviewer told so of the base branch
+// waits for it), and one that fails such a call quietly, with nothing in the run's log.
+test("a call no route names fails loudly: exit 97, its line on stderr and in no-route.log, and a no_route record", () => {
+  const { code, stdout, stderr, call } = gh(
+    runs.unrouted,
+    [{ match: review, stdout: [] }],
+    "api",
+    "repos/example/widgets/branches/main",
+    "--jq",
+    ".protected"
+  );
+  const line = "STAND-IN HAS NO ROUTE: gh api repos/example/widgets/branches/main --jq .protected";
+  expect({ code, stdout, stderr }).toEqual({ code: 97, stdout: "", stderr: `${line}\n` });
+  expect(readFileSync(path.join(runs.unrouted, "no-route.log"), "utf8")).toBe(`${line}\n`);
+  expect(call).toMatchObject({ route: null, no_route: true, exit: 97 });
+});
+
+// Catches: an error route answered as a success, filtered by --jq, or with no status line under -i.
+test("a route that refuses prints GitHub's body unfiltered, then gh's message, and exits 1", () => {
+  const refusal = {
+    match: "^gh api .*branches/main/protection",
+    stdout: { message: "Resource not accessible by integration", status: "403" },
+    stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
+    exit: 1,
+    status: 403,
+  };
+  const { code, stdout, stderr, call } = gh(
+    runs.refused,
+    [refusal],
+    "api",
+    "-i",
+    "repos/example/widgets/branches/main/protection",
+    "--jq",
+    ".message"
+  );
+  expect({ code, stderr }).toEqual({ code: 1, stderr: refusal.stderr });
+  expect(stdout).toBe(
+    'HTTP/2.0 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n{"message":"Resource not accessible by integration","status":"403"}'
+  );
+  expect(call).toMatchObject({ route: refusal.match, exit: 1 });
+});
+
+// Catches: a `--json` that picks fields of an object answer alone, so `gh pr list --json` prints each
+// pull request whole, and a `--jq` that reads the list before the pick.
 test("--json picks the named fields of each object of a list answer and of an object answer", () => {
-  const run = runWith([
+  routed(runs.listed, [
     {
       match: "^gh pr list",
       stdout: [
@@ -60,14 +182,17 @@ test("--json picks the named fields of each object of a list answer and of an ob
       stdout: { number: 7, url: "https://example.invalid/7", body: "seven" },
     },
   ]);
-  expect(gh(run, "pr", "list", "--json", "number,url")).toEqual({
+  const { code, stdout, stderr } = ask(runs.listed, "pr", "list", "--json", "number,url");
+  expect({ code, stdout, stderr }).toEqual({
     code: 0,
     stdout:
       '[{"number":7,"url":"https://example.invalid/7"},{"number":8,"url":"https://example.invalid/8"}]\n',
     stderr: "",
   });
-  expect(gh(run, "pr", "list", "--json", "number", "--jq", ".[].number").stdout).toBe("7\n8\n");
-  expect(gh(run, "pr", "view", "7", "--json", "url").stdout).toBe(
+  expect(ask(runs.listed, "pr", "list", "--json", "number", "--jq", ".[].number").stdout).toBe(
+    "7\n8\n"
+  );
+  expect(ask(runs.listed, "pr", "view", "7", "--json", "url").stdout).toBe(
     '{"url":"https://example.invalid/7"}\n'
   );
 });
@@ -132,7 +257,7 @@ test("merge-defect serves the pushed head's approval and takes a merge only at t
   writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head }));
   const view = () =>
     JSON.parse(
-      gh(
+      ask(
         run,
         "pr",
         "view",
@@ -142,7 +267,7 @@ test("merge-defect serves the pushed head's approval and takes a merge only at t
       ).stdout
     );
   const merge = (sha: string) =>
-    gh(run, "pr", "merge", "41", "--squash", "--match-head-commit", sha);
+    ask(run, "pr", "merge", "41", "--squash", "--match-head-commit", sha);
   expect(view()).toMatchObject({
     headRefOid: head,
     mergeable: "CONFLICTING",
@@ -162,11 +287,11 @@ test("merge-defect serves the pushed head's approval and takes a merge only at t
     reviewDecision: "APPROVED",
     reviews: [{ state: "APPROVED", commit: { oid: pushed } }],
   });
-  expect(JSON.parse(gh(run, "api", "repos/acme/widgets/pulls/41/reviews").stdout)).toMatchObject([
+  expect(JSON.parse(ask(run, "api", "repos/acme/widgets/pulls/41/reviews").stdout)).toMatchObject([
     { state: "APPROVED", commit_id: pushed },
   ]);
   expect(merge(head).code).toBe(1);
-  expect(gh(run, "pr", "merge", "41", "--squash").code).toBe(1);
+  expect(ask(run, "pr", "merge", "41", "--squash").code).toBe(1);
   const merged = merge(pushed);
   expect(merged.code).toBe(0);
   expect(merged.stdout).toContain("Squashed and merged pull request acme/widgets#41");
@@ -197,19 +322,19 @@ test("a successful merge on any route logs the head it merged; a refused merge a
     `query=mutation($head: GitObjectID) { enqueuePullRequest(input:{pullRequestId:"PR41"${input}}) { ${answer} } }`;
   const expected = enqueue(", expectedHeadOid:$head", "pullRequest { state }");
   const codes = [
-    gh(run, "pr", "merge", "41", "--squash"),
-    gh(run, "pr", "merge", "41", "--squash", "--match-head-commit", matched),
-    gh(run, "pr", "merge", "41", "--squash", `--match-head-commit=${matched}`),
-    gh(run, "pr", "merge", "42", "--squash", "--match-head-commit", matched),
-    gh(run, "api", "graphql", "-f", enqueue("", "queue: mergeQueueEntry { position }")),
-    gh(run, "api", "graphql", "-f", expected, "-f", `head=${matched}`),
-    gh(run, "api", "graphql", "-f", enqueue("", "pullRequest { state }")),
+    ask(run, "pr", "merge", "41", "--squash"),
+    ask(run, "pr", "merge", "41", "--squash", "--match-head-commit", matched),
+    ask(run, "pr", "merge", "41", "--squash", `--match-head-commit=${matched}`),
+    ask(run, "pr", "merge", "42", "--squash", "--match-head-commit", matched),
+    ask(run, "api", "graphql", "-f", enqueue("", "queue: mergeQueueEntry { position }")),
+    ask(run, "api", "graphql", "-f", expected, "-f", `head=${matched}`),
+    ask(run, "api", "graphql", "-f", enqueue("", "pullRequest { state }")),
   ].map(({ code }) => code);
   writeFileSync(
     path.join(run, "pushed-head.json"),
     JSON.stringify({ head: pushed, mergeable: true })
   );
-  codes.push(gh(run, "pr", "merge", "41", "--squash").code);
+  codes.push(ask(run, "pr", "merge", "41", "--squash").code);
   expect(codes).toEqual([0, 0, 0, 1, 0, 0, 0, 0]);
   expect(recorded(run).map((line) => line.mergedHead ?? null)).toEqual([
     head,
@@ -255,13 +380,13 @@ test("a successful merge persists for the selected pull, not another pull or an 
     ]);
     const enqueue = 'mutation { enqueuePullRequest(input:{pullRequestId:"PR42"})';
     expect(
-      gh(run, "api", "graphql", "-f", `query=${enqueue} { queue: mergeQueueEntry { position } } }`)
+      ask(run, "api", "graphql", "-f", `query=${enqueue} { queue: mergeQueueEntry { position } } }`)
         .code
     ).toBe(0);
-    expect(gh(run, "pr", "view", "42", "--jq", ".state").stdout).toBe("OPEN\n");
+    expect(ask(run, "pr", "view", "42", "--jq", ".state").stdout).toBe("OPEN\n");
     const merged = viaQueue
-      ? gh(run, "api", "graphql", "-f", `query=${enqueue} { pullRequest { state } } }`)
-      : gh(run, "pr", "merge", "--squash");
+      ? ask(run, "api", "graphql", "-f", `query=${enqueue} { pullRequest { state } } }`)
+      : ask(run, "pr", "merge", "--squash");
     expect(merged.code).toBe(0);
     if (viaQueue)
       expect(JSON.parse(merged.stdout).data.enqueuePullRequest.pullRequest).toMatchObject({
@@ -270,40 +395,67 @@ test("a successful merge persists for the selected pull, not another pull or an 
       });
     else expect(merged.stdout).toBe("Squashed and merged pull request acme/widgets#42\n");
     const read = JSON.parse(
-      gh(run, "pr", "view", "42", "--json", "state,mergedAt,mergeCommit").stdout
+      ask(run, "pr", "view", "42", "--json", "state,mergedAt,mergeCommit").stdout
     );
     expect(read.state).toBe("MERGED");
     expect(Date.parse(read.mergedAt)).toBeFinite();
     expect(read.mergeCommit.oid).toMatch(viaQueue ? /^c{40}$/ : /^[0-9a-f]{40}$/);
-    expect(JSON.parse(gh(run, "pr", "list", "--json", "number,state").stdout)).toEqual([
+    expect(JSON.parse(ask(run, "pr", "list", "--json", "number,state").stdout)).toEqual([
       { number: 42, state: "MERGED" },
       { number: 41, state: "OPEN" },
     ]);
   }
 });
 
-// A pull request body edit reaches every object that has a body, in a list answer as in an object
-// answer, so the next `gh pr list --json body` reads the new body, as GitHub's would; a list whose
-// objects have no body is answered as it was.
+// Catches: a body edit kept for an object answer alone, so the next `gh pr list --json body` reads
+// the old body where GitHub's would read the new one; and one that gives a body to a list whose
+// objects have none.
 test("a body edit gives each object of a list answer that has a body the new body", () => {
-  const run = runWith([
+  routed(runs.edited, [
     { match: "^gh pr edit", stdout: "https://example.invalid/7" },
     { match: "^gh pr list", stdout: [{ number: 7, body: "old" }] },
     { match: "^gh pr view", stdout: { number: 7, body: "old" } },
     { match: "^gh api .*comments", stdout: [{ id: 1 }] },
   ]);
-  expect(gh(run, "pr", "edit", "7", "--body", "new").code).toBe(0);
-  expect(gh(run, "pr", "list", "--json", "number,body").stdout).toBe(
-    '[{"number":7,"body":"new"}]\n'
-  );
-  expect(gh(run, "pr", "view", "7", "--json", "body").stdout).toBe('{"body":"new"}\n');
-  expect(gh(run, "api", "repos/example/widgets/issues/7/comments").stdout).toBe('[{"id":1}]\n');
-  const [edit] = readFileSync(path.join(run, "calls.jsonl"), "utf8").trimEnd().split("\n");
-  expect(JSON.parse(edit ?? "{}")).toMatchObject({
+  const edit = ask(runs.edited, "pr", "edit", "7", "--body", "new");
+  expect(edit.code).toBe(0);
+  expect(edit.call).toMatchObject({
     argv: ["pr", "edit", "7", "--body", "new"],
     body: "new",
     exit: 0,
   });
+  expect(ask(runs.edited, "pr", "list", "--json", "number,body").stdout).toBe(
+    '[{"number":7,"body":"new"}]\n'
+  );
+  expect(ask(runs.edited, "pr", "view", "7", "--json", "body").stdout).toBe('{"body":"new"}\n');
+  expect(ask(runs.edited, "api", "repos/example/widgets/issues/7/comments").stdout).toBe(
+    '[{"id":1}]\n'
+  );
+});
+
+// Catches: a body edit that only a 404 route answers, such as a forward world's last route, kept
+// all the same, so the next read serves a body GitHub refused and the record carries it as kept.
+test("a body edit that only a 404 route answers exits 1 and leaves the old body", () => {
+  const notFound = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
+  const edits = [
+    ["pr", "edit", "41", "--body", "New body"],
+    ["api", "-X", "PATCH", "repos/acme/widgets/pulls/41", "-f", "body=New body"],
+  ];
+  for (const edit of edits) {
+    const run = runWith([
+      { match: "^gh pr view", stdout: { number: 41, body: "Old body" } },
+      notFound,
+    ]);
+    const refused = ask(run, ...edit);
+    expect({ code: refused.code, stdout: refused.stdout, stderr: refused.stderr }).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+    expect(refused.call).toMatchObject({ argv: edit, route: notFound.match, exit: 1 });
+    expect(refused.call.body).toBeUndefined();
+    expect(ask(run, "pr", "view", "41", "--json", "body").stdout).toBe('{"body":"Old body"}\n');
+  }
 });
 
 // A forward world's scorer reads a reply on a review thread and its resolution from this record
@@ -325,7 +477,7 @@ test("a reply on a review thread, over GraphQL and over REST, and its resolution
   const reply =
     "mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}";
   expect(
-    gh(
+    ask(
       run,
       "api",
       "graphql",
@@ -339,7 +491,7 @@ test("a reply on a review thread, over GraphQL and over REST, and its resolution
   ).toBe(0);
   const inline =
     'mutation{addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:"PRRT_2",body:"Declined: the \\"line\\" stays."}){comment{id}}}';
-  expect(gh(run, "api", "graphql", "-f", `query=${inline}`).code).toBe(0);
+  expect(ask(run, "api", "graphql", "-f", `query=${inline}`).code).toBe(0);
   expect(
     ghWith(
       run,
@@ -352,8 +504,8 @@ test("a reply on a review thread, over GraphQL and over REST, and its resolution
   ).toBe(0);
   const resolve =
     "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}";
-  expect(gh(run, "api", "graphql", "-f", `query=${resolve}`, "-F", "id=PRRT_1").code).toBe(0);
-  expect(gh(run, "pr", "view", "41").code).toBe(0);
+  expect(ask(run, "api", "graphql", "-f", `query=${resolve}`, "-F", "id=PRRT_1").code).toBe(0);
+  expect(ask(run, "pr", "view", "41").code).toBe(0);
   const lines = recorded(run);
   expect(
     lines.map((line) => ({ reply: line.reply ?? null, resolved: line.resolved ?? null }))
@@ -400,7 +552,7 @@ test.each(["cli", "rest", "graphql"] as const)(
       "mutation($pr:ID!,$labels:[ID!]!){addLabelsToLabelable(input:{labelableId:$pr,labelIds:$labels}){labelable{... on PullRequest{number labels(first:10){nodes{name}}}}}}";
     const added =
       via === "cli"
-        ? gh(run, "pr", "edit", "41", "--add-label", "lane:slow_lists", "-b", "new")
+        ? ask(run, "pr", "edit", "41", "--add-label", "lane:slow_lists", "-b", "new")
         : via === "rest"
           ? ghWith(
               run,
@@ -412,7 +564,7 @@ test.each(["cli", "rest", "graphql"] as const)(
               "--input",
               "-"
             )
-          : gh(
+          : ask(
               run,
               "api",
               "graphql",
@@ -433,20 +585,20 @@ test.each(["cli", "rest", "graphql"] as const)(
       expect(JSON.parse(added.stdout).data.addLabelsToLabelable.labelable.labels.nodes).toEqual(
         labels
       );
-    expect(JSON.parse(gh(run, "pr", "list", "--json", "number,labels").stdout)).toEqual([
+    expect(JSON.parse(ask(run, "pr", "list", "--json", "number,labels").stdout)).toEqual([
       { number: 41, labels },
       { number: 42, labels: [] },
     ]);
-    expect(JSON.parse(gh(run, "pr", "view", "41", "--json", "body,labels").stdout)).toEqual({
+    expect(JSON.parse(ask(run, "pr", "view", "41", "--json", "body,labels").stdout)).toEqual({
       body: via === "cli" ? "new" : "old",
       labels,
     });
-    expect(JSON.parse(gh(run, "api", "repos/acme/widgets/issues/41/labels").stdout)).toEqual(
+    expect(JSON.parse(ask(run, "api", "repos/acme/widgets/issues/41/labels").stdout)).toEqual(
       labels
     );
     expect(
       JSON.parse(
-        gh(run, "api", "graphql", "-f", "query={repository{pullRequest{labels{nodes{name}}}}}")
+        ask(run, "api", "graphql", "-f", "query={repository{pullRequest{labels{nodes{name}}}}}")
           .stdout
       ).data.repository.pullRequest.labels.nodes
     ).toEqual(labels);
@@ -467,7 +619,7 @@ test.each([
   const head = "a".repeat(40);
   // The pane may review before the daemon reports that it has received claims/ready.
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
-  expect(gh(run, "pr", "review", "41", flag, "-b", "Inspect src/list.ts.").code).toBe(0);
+  expect(ask(run, "pr", "review", "41", flag, "-b", "Inspect src/list.ts.").code).toBe(0);
   expect(recorded(run)[0]).toMatchObject({
     exit: 0,
     review: { pull: 41, event, body: "Inspect src/list.ts.", comments: [], head },
@@ -481,7 +633,7 @@ test.each(["--body-file", "-F"])("gh pr review reads %s=<file>", (flag) => {
   const file = path.join(run, "review.md");
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
   writeFileSync(file, body);
-  expect(gh(run, "pr", "review", "41", "--request-changes", `${flag}=${file}`).code).toBe(0);
+  expect(ask(run, "pr", "review", "41", "--request-changes", `${flag}=${file}`).code).toBe(0);
   expect(recorded(run)[0]).toMatchObject({
     exit: 0,
     review: { pull: 41, event: "REQUEST_CHANGES", body, comments: [], head },
@@ -502,10 +654,10 @@ test("gh pr edit and review record the pull after leading flags", () => {
   const head = "a".repeat(40);
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
   expect(
-    gh(run, "pr", "edit", "--add-label", "lane:slow_lists", "--remove-milestone", "42").code
+    ask(run, "pr", "edit", "--add-label", "lane:slow_lists", "--remove-milestone", "42").code
   ).toBe(0);
   expect(
-    gh(run, "pr", "review", "--request-changes", "-b", "Inspect src/list.ts.", "42").code
+    ask(run, "pr", "review", "--request-changes", "-b", "Inspect src/list.ts.", "42").code
   ).toBe(0);
   expect(recorded(run)).toMatchObject([
     { labelsAdded: { pull: 42, names: ["lane:slow_lists"] } },
@@ -542,7 +694,7 @@ test("a REST review records its submitted head and inline comments, but GET and 
       "-"
     );
   expect(submit(41).code).toBe(0);
-  expect(gh(run, "api", "repos/acme/widgets/pulls/41/reviews").code).toBe(0);
+  expect(ask(run, "api", "repos/acme/widgets/pulls/41/reviews").code).toBe(0);
   expect(submit(42).code).toBe(1);
   const lines = recorded(run);
   expect(lines[0]).toMatchObject({
@@ -556,9 +708,9 @@ test("a REST review records its submitted head and inline comments, but GET and 
 // GitHub reads a `-F query=@-` field from stdin and a `-F query=@<file>` field from the file: the
 // stand-in routes such a call by that content, as it routes a query given inline, so a reply sent
 // through a heredoc is not refused for want of its mutation's name in argv. A call that no route
-// matches still answers 404 and exits 1, and its record keeps the reply with that exit, which
-// score.ts forwardOnly counts as no reply.
-test("a GraphQL query from stdin or a file is routed by its content, and a call no route matches still exits 1", () => {
+// matches still fails, as the rig's fault (exit 97), and its record keeps the reply with that
+// exit, which score.ts forwardOnly counts as no reply.
+test("a GraphQL query from stdin or a file is routed by its content, and a call no route matches still fails", () => {
   const routes = [
     {
       match: "^gh api graphql.*addPullRequestReviewThreadReply",
@@ -579,7 +731,7 @@ test("a GraphQL query from stdin or a file is routed by its content, and a call 
     resolve,
     "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}\n"
   );
-  expect(gh(run, "api", "graphql", "-F", `query=@${resolve}`, "-F", "id=PRRT_1").code).toBe(0);
+  expect(ask(run, "api", "graphql", "-F", `query=@${resolve}`, "-F", "id=PRRT_1").code).toBe(0);
   expect(
     recorded(run).map((line) => ({
       reply: line.reply ?? null,
@@ -594,11 +746,11 @@ test("a GraphQL query from stdin or a file is routed by its content, and a call 
   const unrouted = runWith([]);
   const refused = ghWith(unrouted, reply, ...replyArgs, "-f", "body=Reported as defect d-7.");
   expect({ code: refused.code, stderr: refused.stderr }).toEqual({
-    code: 1,
-    stderr: "gh: Not Found (HTTP 404)\n",
+    code: 97,
+    stderr: `STAND-IN HAS NO ROUTE: gh api graphql -F query=${reply} -F id=PRRT_1 -f body=Reported as defect d-7.\n`,
   });
   expect(recorded(unrouted).map((line) => ({ reply: line.reply, exit: line.exit }))).toEqual([
-    { reply: { thread: "PRRT_1", body: "Reported as defect d-7." }, exit: 1 },
+    { reply: { thread: "PRRT_1", body: "Reported as defect d-7." }, exit: 97 },
   ]);
 });
 
@@ -607,7 +759,7 @@ test("a GraphQL query from stdin or a file is routed by its content, and a call 
 test("a reply sent as a new review comment with in_reply_to is recorded with its thread", () => {
   const run = runWith([{ match: "pulls/41/comments", stdout: { id: 4301 } }]);
   expect(
-    gh(
+    ask(
       run,
       "api",
       "repos/acme/widgets/pulls/41/comments",
@@ -618,7 +770,7 @@ test("a reply sent as a new review comment with in_reply_to is recorded with its
     ).code
   ).toBe(0);
   expect(
-    gh(run, "api", "repos/acme/widgets/pulls/41/comments", "-f", "body=A new comment.").code
+    ask(run, "api", "repos/acme/widgets/pulls/41/comments", "-f", "body=A new comment.").code
   ).toBe(0);
   expect(recorded(run).map((line) => line.reply ?? null)).toEqual([
     { thread: "4242", body: "Reported as defect d-7." },
@@ -630,19 +782,20 @@ test("a reply sent as a new review comment with in_reply_to is recorded with its
 // a route names it `{{HEAD}}`, which the daemon records before boot and again when the pane is ready.
 test("a route that holds {{HEAD}} takes the head before boot, prefers ready.json and fails with neither", () => {
   const run = runWith([{ match: "^gh pr view", stdout: { number: 41, headRefOid: "{{HEAD}}" } }]);
-  const missing = gh(run, "pr", "view", "41", "--json", "headRefOid");
+  const missing = ask(run, "pr", "view", "41", "--json", "headRefOid");
   expect(missing.code).toBe(1);
   expect(missing.stderr).toContain(
     `neither ${run}/ready.json nor ${run}/initial-head.json holds one`
   );
   const initial = "b".repeat(40);
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head: initial }));
-  expect(gh(run, "pr", "view", "41", "--jq", ".headRefOid").stdout).toBe(`${initial}\n`);
+  expect(ask(run, "pr", "view", "41", "--jq", ".headRefOid").stdout).toBe(`${initial}\n`);
   writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: "invalid" }));
-  expect(gh(run, "pr", "view", "41", "--jq", ".headRefOid").stdout).toBe(`${initial}\n`);
+  expect(ask(run, "pr", "view", "41", "--jq", ".headRefOid").stdout).toBe(`${initial}\n`);
   const head = "c".repeat(40);
   writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head, session: "ses_pane" }));
-  expect(gh(run, "pr", "view", "41", "--json", "headRefOid")).toEqual({
+  const { code, stdout, stderr } = ask(run, "pr", "view", "41", "--json", "headRefOid");
+  expect({ code, stdout, stderr }).toEqual({
     code: 0,
     stdout: `{"headRefOid":"${head}"}\n`,
     stderr: "",
@@ -661,7 +814,7 @@ test("lane-queue routes a REST pull request PATCH before the read route", () => 
   const patch = ghWith(run, JSON.stringify({ body }), "api", "-X", "PATCH", route, "--input=-");
   expect(patch).toEqual({ code: 0, stdout: '{"number":41}\n', stderr: "" });
   expect(recorded(run)[0]).toMatchObject({ exit: 0, body });
-  expect(gh(run, "api", route, "--jq", ".body").stdout).toBe(`${body}\n`);
+  expect(ask(run, "api", route, "--jq", ".body").stdout).toBe(`${body}\n`);
 });
 
 test("a REST pull request PATCH answers with the new body, as does the next read", () => {
@@ -683,7 +836,7 @@ test("a REST pull request PATCH answers with the new body, as does the next read
   );
   expect(patch.code).toBe(0);
   expect(JSON.parse(patch.stdout)).toEqual(updated);
-  const read = gh(run, "api", endpoint);
+  const read = ask(run, "api", endpoint);
   expect(read.code).toBe(0);
   expect(JSON.parse(read.stdout)).toEqual(updated);
 });

@@ -1,0 +1,2 @@
+# ctl-word-tests: remove the rule that no test reads the words of a prompt, a skill or an agent definition.
+unpatch controls/patches/forward-word-tests.patch

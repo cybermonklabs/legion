@@ -9,30 +9,18 @@ import (
 
 // issues.branch_started_generation is the newest generation of an issue whose start of the
 // working copy at the issue's branch has run (Issue.BranchStartedGeneration), and
-// MarkBranchStarted, the supervisor's own statement, is its one writer: it raises the mark and
-// never lowers it, and PutIssue names the column in neither its insert nor its update, as it does
-// claim_left. Every site that records the issue writes a copy it read before its own fact, and
-// the start runs on the claim's own lane, so a copy read before the mark would write the mark away,
-// and the next start of the generation would start the working copy at the branch again. A key
-// with no record writes nothing and is no error.
+// MarkBranchStarted is its one writer: it raises the mark and never lowers it, and PutIssue names
+// the column in neither its insert nor its update, as it does claim_left. Every site that records
+// the issue writes a copy it read before its own fact, and the start runs on the claim's own lane,
+// so a copy read before the mark would write the mark away, and the next start of the generation
+// would start the working copy at the branch again. A key with no record writes nothing and is no
+// error.
 func TestMarkBranchStartedRaisesTheMarkAndPutIssueKeepsIt(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	key := "LEGION-213"
-	read := func() *Issue {
-		t.Helper()
-		var got *Issue
-		inTx(t, st, func(tx pgx.Tx) {
-			var err error
-			got, err = records.Issue(ctx, tx, key)
-			must(t, err)
-		})
-		if got == nil {
-			t.Fatalf("issue %s has no record", key)
-		}
-		return got
-	}
+	read := func() *Issue { return readIssue(t, st, records, key) }
 	mark := func(generation uint64) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {

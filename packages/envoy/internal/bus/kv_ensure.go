@@ -122,14 +122,19 @@ func namedRequest(request string, err error) error {
 // retry passes the retry's context, and the webhook redelivery sweep the context of its pass.
 //
 // Its lines, the WARNs of its waits and of a request it sends again, go where the client that owns
-// conn writes, and where slog.Default() points at each line when no client owns it (loggerOwning).
+// conn writes, and where slog.Default() points at each line when no client owns it (loggerOwning),
+// and its hang guard and the limits of its reads run on that client's clock, the real one when no
+// client owns conn (WithClock, ownClock): it looks that client up once (clientOwning).
 func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
-	return ensureKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, config)
+	owner := clientOwning(conn)
+	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), startHangGuard, conn, js, config)
 }
 
 // ensureKeyValue is EnsureKeyValue with guard, its hang guard, named by the caller: a test of the
 // guard shortens it, and every other caller is EnsureKeyValue, which passes startHangGuard. Its
-// lines go to logger.
+// lines go to logger. The guard and the limits of its reads run on the clock ctx carries
+// (withWaitClock), the real one when it carries none: EnsureKeyValue's is the clock of the client
+// that owns conn.
 func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
 	ctx, cancel := hangGuard(ctx, guard)
 	defer cancel()
@@ -148,7 +153,7 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 	// lookUpBucket is the one lookup this call makes, here and again while it waits a member out,
 	// so the two are the same request, and it names its own error rather than leave each caller
 	// to name it. The name wraps the server's answer with %w (namedRequest), so awaitBucketApplied
-	// still reads the member's "bucket not found" through it (bucketMissing) and the switch below
+	// still reads the member's "bucket not found" through it (BucketMissing) and the switch below
 	// still reads nats.ErrBucketNotFound.
 	lookUpBucket := func() (nats.KeyValue, error) {
 		kv, err := readAgain(ctx, logger, lookup, readLimitOf(ctx), func() (nats.KeyValue, error) { return js.KeyValue(config.Bucket) })
@@ -196,7 +201,7 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 			// again until the member holds it, the second is sent again. A lost send here would
 			// end the start the create above has just carried through.
 			createdElsewhere = err != nil
-			kv, err = awaitBucketApplied(ctx, logger, config.Bucket, bucketMissing, lookUpBucket)
+			kv, err = awaitBucketApplied(ctx, logger, config.Bucket, BucketMissing, lookUpBucket)
 		case unanswered(err) || ctx.Err() != nil:
 			// No answer, or the wait ended: the server refused nothing, so no setting is named.
 			err = namedRequest(create, err)
@@ -317,10 +322,11 @@ func awaitBucketApplied[T any](ctx context.Context, logger *slog.Logger, bucket 
 	}
 }
 
-// bucketMissing reports whether err is a member's answer that the bucket's stream is not there,
-// however the legacy or the jetstream package names it: the answer a member that has not applied
-// a create of it gives (bucketAppliedInterval).
-func bucketMissing(err error) bool {
+// BucketMissing reports whether err is an answer that the bucket's stream is not there, however
+// the legacy or the jetstream package names it: the answer a member that has not applied a create
+// of it gives (bucketAppliedInterval), and the answer to the lookup of a bucket nobody has created
+// yet (the listener's task relay, which never creates the bucket it opens).
+func BucketMissing(err error) bool {
 	return errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, jetstream.ErrBucketNotFound) ||
 		errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound)
 }
@@ -444,16 +450,19 @@ func copiesBehind(info *nats.StreamInfo, replicas int) string {
 // ends or the start's hang guard passes (startHangGuard), the update in flight then abandoned
 // (updateStream). The session reaper also makes this call on each pass, under a context of one
 // RequestTimeout, since a pass has no start behind it and its next tick asks again. Its lines go
-// where EnsureKeyValue's go: to the logger of the client that owns conn (loggerOwning).
+// where EnsureKeyValue's go: to the logger of the client that owns conn (loggerOwning), and its hang
+// guard and the limits of its reads run on that client's clock, the real one when no client owns
+// conn (WithClock, ownClock), the client looked up once (clientOwning).
 func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration) (time.Duration, error) {
 	if maxAge <= 0 {
 		return 0, nil
 	}
-	ctx, cancel := hangGuard(ctx, startHangGuard)
+	owner := clientOwning(conn)
+	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), startHangGuard)
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	js = readsRefusals(conn, namedJetStream(conn, js))
-	logger := loggerOwning(conn)
+	logger := owner.log()
 	stream := "KV_" + bucket
 	read := stream + " STREAM.INFO"
 	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })

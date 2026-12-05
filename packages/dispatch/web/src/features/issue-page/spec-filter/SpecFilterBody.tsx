@@ -14,22 +14,31 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
-import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueAsksQuery,
+  issueCoverageQuery,
+  issueResultsQuery,
+} from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
+import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   pageDecisionText,
   pageFocusedRow,
   pageHairBg,
   pageHairBorder,
-  pageInkText,
   pageKindBullet,
-  pageLineBorder,
-  pageMutedText,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
   pageWordsText,
 } from "../../../theme/classes";
+import {
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../../theme/shell-classes";
+import { moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
@@ -89,7 +98,6 @@ import {
   TAB_STOP_ROW,
 } from "../tree-focus";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
-import { issueAsksQuery } from "../useIssueTree";
 import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
@@ -990,8 +998,8 @@ function useOnScreenUnderHeads(
   };
 }
 
-/** Scrolls the page until `element` stands below its view's column heads, where its top is
- *  under them; nothing where the heads are not drawn. */
+/** Scrolls what carries `element` - the page, on the issue page - until `element` stands below
+ *  its view's column heads, where its top is under them; nothing where the heads are not drawn. */
 function clearOfHeads(element: HTMLElement): void {
   const heads = element
     .closest("[data-spec-body]")
@@ -999,7 +1007,7 @@ function clearOfHeads(element: HTMLElement): void {
     ?.getBoundingClientRect();
   if (heads === undefined || heads.height === 0) return;
   const top = element.getBoundingClientRect().top;
-  if (top < heads.bottom) window.scrollBy({ top: top - heads.bottom - CLEARANCE });
+  if (top < heads.bottom) moveTheScroll(element, top - heads.bottom - CLEARANCE);
 }
 
 /** The key `event` is as one of the keymap's single-key bindings reads it - a letter in lower
@@ -1008,7 +1016,7 @@ function clearOfHeads(element: HTMLElement): void {
 function bareKey(event: KeyboardEvent): string | undefined {
   if (
     event.defaultPrevented ||
-    event.nativeEvent.isComposing ||
+    inputMethodKey(event) ||
     event.altKey ||
     event.ctrlKey ||
     event.metaKey ||

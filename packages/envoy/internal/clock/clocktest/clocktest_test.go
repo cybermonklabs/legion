@@ -38,6 +38,23 @@ const childTimeout = "35s"
 // alarm would end it. The move's give-up names no reading, so the child needs no room before it.
 const moveChildTimeout = "30s"
 
+// Arms counts each deadline armed on the fake, one that fires as it is armed among them, while
+// Armed holds only the deadline still pending: a driver that reads Arms sees a wait of zero that
+// Armed never shows.
+func TestArmsCountsTimersThatFireAsTheyAreArmed(t *testing.T) {
+	c := clocktest.New(epoch)
+	c.NewTimer(time.Minute)
+	c.NewTimer(0)
+
+	if got := c.Arms(); got != 2 {
+		t.Errorf("Arms() = %d, want 2", got)
+	}
+	want := []time.Time{epoch.Add(time.Minute)}
+	if got := c.Armed(); !slices.Equal(got, want) {
+		t.Errorf("Armed() = %v, want %v", got, want)
+	}
+}
+
 // Advance fires every timer due by the moment it moves to, earliest first and the timers due
 // together in the order they were armed, each reading its own deadline as the fake's time; a
 // timer one of them arms inside the span fires in the same move, and none due after it fires.
@@ -425,6 +442,45 @@ func TestADeadlineContextEndsAtTheFakesDeadline(t *testing.T) {
 	}
 }
 
+// A deadline WithDeadline takes is a moment as Now reads it, every step of StepWall in it, so on a
+// fake whose wall was stepped, forward or back, a deadline a minute past Now is armed a minute past
+// the fake's own moment and ends once the fake has moved a minute, as context.WithDeadline's ends
+// once the monotonic clock has, whatever the wall clock did. A deadline of the moment Now reads has
+// passed, and its context is ended before it is returned, as context.WithDeadline's is.
+func TestADeadlineContextOnASteppedFakeEndsAsTheRealClocksWould(t *testing.T) {
+	for _, step := range []time.Duration{time.Hour, -2 * time.Hour} {
+		c := clocktest.New(epoch)
+		c.StepWall(step)
+		ctx, cancel := c.WithDeadline(context.Background(), c.Now().Add(time.Minute))
+		defer cancel()
+		if armed := c.Armed(); !slices.Equal(armed, []time.Time{epoch.Add(time.Minute)}) {
+			t.Errorf("after a step of %v, armed for a deadline a minute past Now: %v, want a minute past the fake's own moment, %s", step, armed, epoch.Add(time.Minute))
+		}
+		c.Advance(time.Minute - time.Nanosecond)
+		if err := ctx.Err(); err != nil {
+			t.Errorf("after a step of %v the context ended with %v before the fake had moved a minute", step, err)
+		}
+		c.Advance(time.Nanosecond)
+		select {
+		case <-ctx.Done():
+		default:
+			t.Errorf("after a step of %v the context was not done once the fake had moved a minute", step)
+		}
+		if err, cause := ctx.Err(), context.Cause(ctx); err != context.DeadlineExceeded || cause != context.DeadlineExceeded {
+			t.Errorf("after a step of %v the context ended with %v (cause %v), want context.DeadlineExceeded for both", step, err, cause)
+		}
+
+		now, cancelNow := c.WithDeadline(context.Background(), c.Now())
+		defer cancelNow()
+		if err, cause := now.Err(), context.Cause(now); err != context.DeadlineExceeded || cause != context.DeadlineExceeded {
+			t.Errorf("after a step of %v a deadline of the moment Now reads gave a context ended with %v (cause %v), want context.DeadlineExceeded for both", step, err, cause)
+		}
+		if armed := c.Armed(); len(armed) != 0 {
+			t.Errorf("after a step of %v armed once every deadline context ended: %v, want nothing", step, armed)
+		}
+	}
+}
+
 // A deadline context whose parent has already ended is ended at once, with the parent's error.
 func TestADeadlineContextUnderAnEndedParentIsEnded(t *testing.T) {
 	c := clocktest.New(epoch)
@@ -550,6 +606,69 @@ func TestStopAndReset(t *testing.T) {
 	c.Advance(time.Hour)
 	if ran {
 		t.Error("a stopped AfterFunc ran")
+	}
+}
+
+// ResetAt arms a timer again for an instant and says whether it was armed: an instant ahead is
+// armed there, and a move to it fires the timer; an instant the fake has passed fires it at once,
+// sending the fake's present as a Reset of zero or less does, and no receive after it reads a value
+// the timer sent before it. The instant is a moment as Now reads it, so on a fake whose wall was
+// stepped the timer lands where a Reset to it from Now would, and the fake's Now fires it at once.
+func TestResetAtArmsTheTimerForItsInstant(t *testing.T) {
+	c := clocktest.New(epoch)
+	timer := c.NewTimer(time.Minute)
+	at := epoch.Add(30 * time.Second)
+	if !timer.ResetAt(at) {
+		t.Error("ResetAt of an armed timer reported it was not armed")
+	}
+	if armed := c.Armed(); !slices.Equal(armed, []time.Time{at}) {
+		t.Errorf("armed after ResetAt: %v, want its instant only, %s", armed, at)
+	}
+	c.Advance(at.Sub(epoch) - time.Nanosecond)
+	if got := len(timer.C()); got != 0 {
+		t.Errorf("a move to just before the instant fired the timer: its channel holds %d values", got)
+	}
+	c.Advance(time.Nanosecond)
+	if got := testwait.Receive(t, "the send of the timer ResetAt armed, once a move reached its instant", timer.C()); !got.Equal(at) {
+		t.Errorf("the timer ResetAt armed sent %s, want its instant, %s", got, at)
+	}
+
+	// The timer fires at the next instant, a minute on, and nobody receives what it sent; the fake
+	// stands half a minute past it when ResetAt is asked for an instant behind it.
+	if timer.ResetAt(at.Add(time.Minute)) {
+		t.Error("ResetAt of a fired timer reported it armed")
+	}
+	c.Advance(90 * time.Second)
+	present := c.Now()
+	if timer.ResetAt(epoch) {
+		t.Error("ResetAt of a fired timer reported it armed")
+	}
+	if armed := c.Armed(); len(armed) != 0 {
+		t.Errorf("armed after a ResetAt of an instant the fake has passed: %v, want nothing pending", armed)
+	}
+	if got := testwait.Receive(t, "the send of the timer ResetAt asked for an instant the fake has passed", timer.C()); !got.Equal(present) {
+		t.Errorf("the timer ResetAt asked for a passed instant sent %s, want the fake's present, %s, and not what it sent before", got, present)
+	}
+	select {
+	case got := <-timer.C():
+		t.Errorf("a second receive after ResetAt read %s, a value sent before it", got)
+	default:
+	}
+
+	stepped := clocktest.New(epoch)
+	stepped.StepWall(time.Hour)
+	timer = stepped.NewTimer(time.Hour)
+	if !timer.ResetAt(stepped.Now().Add(time.Minute)) {
+		t.Error("ResetAt of an armed timer on a stepped fake reported it was not armed")
+	}
+	if armed := stepped.Armed(); !slices.Equal(armed, []time.Time{epoch.Add(time.Minute)}) {
+		t.Errorf("armed after ResetAt of a minute past Now on a fake stepped an hour: %v, want %s, where Reset of a minute arms", armed, epoch.Add(time.Minute))
+	}
+	if !timer.ResetAt(stepped.Now()) {
+		t.Error("ResetAt of an armed timer on a stepped fake reported it was not armed")
+	}
+	if got := len(timer.C()); got != 1 {
+		t.Errorf("ResetAt of the moment Now reads on a stepped fake left %d values on the channel, want its firing", got)
 	}
 }
 

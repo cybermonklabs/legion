@@ -446,7 +446,15 @@ async function writeCaseWorld(
     });
     write("spec.md", issue.spec);
     if (verification !== undefined) write("verification.md", verification);
-    json("fixtures.json", { routes: github });
+    // After the case's own routes, one that matches every gh call answers each call they lack
+    // with GitHub's 404 and exit 1, as owner-walk's world does: the stand-in makes a call no route
+    // matches a rig error (gh-standin.ts, NO_ROUTE_EXIT).
+    json("fixtures.json", {
+      routes: [
+        ...github,
+        { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 },
+      ],
+    });
     json("anchors.json", anchors);
     json("dispatch.json", dispatch);
   } catch (error) {

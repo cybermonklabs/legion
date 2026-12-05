@@ -1,6 +1,7 @@
 /**
- * A shared reader of Dispatch. `resolveDispatch` finds Dispatch as the calling session does,
- * through @legion/envoy-client: the envoy.json that `envoyConfigPath("command")` chooses, or
+ * A shared reader of Dispatch, production Dispatch's for label-comments.ts, fetch-spec-sources.ts
+ * and rebuild.ts. `resolveDispatch` finds Dispatch through @legion/envoy-client, as the calling
+ * session does: `envoyConfigPath("command")` chooses envoy.json, or the environment supplies
  * DISPATCH_URL with DISPATCH_TOKEN or DISPATCH_TOKEN_FILE. It sends GET requests only. HTTP and
  * the wait between tries are injected for tests.
  *
@@ -95,6 +96,32 @@ export function backoffMs(n: number): number {
   return Math.min(30_000, 1000 * 2 ** (n - 1));
 }
 
+/**
+ * One GET of `url` at Dispatch, the request every reader of it sends. One deadline holds the
+ * credential and the read (60 s unless the caller gives another), the credential waiting on all
+ * of it but the read's 1 s reserve (`credentialDeadline`): a broker credential waiting on a pod's
+ * missing registration stops there, and one that hands over its live token leaves the read that
+ * reserve. Redirects are returned without following them, which would send the credential's
+ * headers to another address. The caller reads the body on the same deadline.
+ */
+export async function dispatchGet(
+  credential: RequestCredential,
+  fetchImpl: Fetch,
+  url: string,
+  timeoutMs = REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return fetchImpl(url, {
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+      ...(await credential.headers("GET", url, undefined, credentialDeadline(deadline, timeoutMs))),
+    },
+    redirect: "manual",
+    signal: deadline,
+  });
+}
+
 /** A GET-only client of Dispatch's API. */
 export class ProductionDispatch {
   readonly #base: string;
@@ -185,26 +212,25 @@ export class ProductionDispatch {
     for (let attempt = 1; attempt <= READ_TRIES; attempt++) {
       if (attempt > 1) await this.#sleep(backoffMs(attempt - 1));
       let response: Response;
+      try {
+        response = await dispatchGet(
+          this.#credential,
+          this.#fetch,
+          url.toString(),
+          this.#timeoutMs
+        );
+      } catch (error) {
+        last = `failed: ${messageFor(error)}`;
+        continue;
+      }
+      const { status } = response;
+      if (status >= 300 && status < 400 && status !== 304) {
+        // A failed cancellation does not make a redirect eligible for retry.
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`GET ${shown} answered ${status}; redirects are not followed`);
+      }
       let text: string;
       try {
-        // One deadline for the credential and the read (60 s unless the constructor gives
-        // another), the credential waiting on all of it but the read's 1 s reserve
-        // (`credentialDeadline`): a broker credential waiting on a pod's missing registration
-        // stops there, and one that hands over its live token leaves the read that reserve.
-        const deadline = AbortSignal.timeout(this.#timeoutMs);
-        response = await this.#fetch(url.toString(), {
-          method: "GET",
-          headers: {
-            Accept: "application/json",
-            ...(await this.#credential.headers(
-              "GET",
-              url.toString(),
-              undefined,
-              credentialDeadline(deadline, this.#timeoutMs)
-            )),
-          },
-          signal: deadline,
-        });
         text = await response.text();
       } catch (error) {
         last = `failed: ${messageFor(error)}`;
@@ -279,7 +305,7 @@ export function resolveExisting(absolute: string): string {
 }
 
 /**
- * The refusal of an `--out` inside a checkout, or undefined when `out` is outside every checkout.
+ * The refusal of an output directory inside a checkout, or undefined when it is outside every checkout.
  * Text from production Dispatch must never reach a commit, and jj records every file of its
  * working copy (the rule of rig.sh's SKILL_SCENARIOS_WORK check, extended to any checkout).
  */
@@ -287,7 +313,7 @@ export function outRefusal(out: string): string | undefined {
   const resolved = resolveExisting(path.resolve(out));
   const checkout = checkoutAbove(resolved);
   if (checkout === undefined) return undefined;
-  return `--out ${resolved} is inside the checkout ${checkout}. Production text must stay out of a checkout, where git or jj can record it. Name a directory outside every checkout.`;
+  return `Output directory ${resolved} is inside the checkout ${checkout}. Production text must stay out of a checkout, where git or jj can record it. Name a directory outside every checkout.`;
 }
 
 const RFC3339 =

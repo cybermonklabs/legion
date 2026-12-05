@@ -16,7 +16,6 @@
 #        credentials are refused, and a project's cluster list gcloud says is incomplete each exit 2
 #        with UNKNOWN; --pool-project naming another pool cannot read clean.
 
-# --- (g) A second cluster of the project. ---
 if row g; then
   base_world
   add_cluster other-cluster us-east1
@@ -66,7 +65,6 @@ if row r; then
     "a fleet member whose cluster has a minter"
   passed "(r) a fleet member that is no GKE cluster, on the listing's second page, whose cluster lets a ServiceAccount make a namespace, exits 1 naming it"
 
-  # A GKE member in another project, read in that project, holding the operator's namespace.
   base_world
   make_cluster shared-cluster
   echo envoy-operator >>"$world/clusters/shared-cluster/namespaces"
@@ -77,7 +75,6 @@ if row r; then
     "a GKE fleet member in another project holding the namespace envoy-operator"
   passed "(r) a GKE fleet member in another project holding the namespace envoy-operator exits 1 naming the cluster"
 
-  # A member that is one of the project's own clusters, read once, by the project's step.
   base_world
   add_cluster other-cluster us-east1
   add_member "$(jq -nc --arg p "$project" '{id: "other", location: "global", gke: {project: $p, location: "us-east1", cluster: "other-cluster"}}')"
@@ -87,7 +84,6 @@ if row r; then
     "a fleet member that is one of the project's clusters"
   passed "(r) a fleet member that is one of the project's clusters is read once, by the project's step"
 
-  # A fleet the API answers with no membership.
   base_world
   edit "$world/fleet.json" '.memberships = []'
   run
@@ -96,7 +92,6 @@ if row r; then
     "an empty fleet"
   passed "(r) a fleet the API answers with no membership reads UNKNOWN, naming --fleet none"
 
-  # A listing that could not reach a location.
   base_world
   edit "$world/fleet.json" '.unreachable = ["us-west1"]'
   run
@@ -105,7 +100,6 @@ if row r; then
     "a fleet listing with an unreachable location"
   passed "(r) a fleet listing that could not reach a location exits 2 with UNKNOWN"
 
-  # A refused listing.
   base_world
   : >"$world/refuse-fleet"
   run
@@ -114,7 +108,6 @@ if row r; then
     "a refused fleet listing"
   passed "(r) a refused fleet listing exits 2 with UNKNOWN naming the permission"
 
-  # No access token for the running identity.
   base_world
   : >"$world/refuse-token"
   run
@@ -122,7 +115,6 @@ if row r; then
   want_text "UNKNOWN $fleet_step: gcloud auth print-access-token gave no access token for the running identity" "no access token"
   passed "(r) no access token for the running identity exits 2 with UNKNOWN"
 
-  # A member whose credentials are refused.
   base_world
   make_cluster edge-cluster
   add_member '{"id": "edge", "location": "global", "cluster": "edge-cluster", "refuse": true}'
@@ -132,7 +124,6 @@ if row r; then
     "a fleet member whose credentials are refused"
   passed "(r) a fleet member whose credentials are refused exits 2 with UNKNOWN"
 
-  # A project's cluster list gcloud says is incomplete.
   base_world
   : >"$world/missing-zones"
   run
@@ -142,8 +133,6 @@ if row r; then
     "an incomplete cluster list"
   passed "(r) a cluster list gcloud says is incomplete exits 2 with UNKNOWN"
 
-  # --pool-project naming another pool: the analysis lists the real pool's member, not the one
-  # named, and that pool's fleet cannot be listed, so the run cannot read clean.
   base_world
   run --pool-project other-pool
   [ "$status" -ne 0 ] || fail "--pool-project other-pool: exit 0"
