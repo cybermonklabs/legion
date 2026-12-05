@@ -5,4 +5,4 @@ body: |-
   same selection to tmux, Kubernetes, Claude Code and operator-started controllers.
 time: 2026-12-05T19:46:54Z
 custom:
-  Issue: role-profile
+  Issue: INFRA-7972

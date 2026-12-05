@@ -4,7 +4,8 @@ body: |-
   ancestor to close. That was no remedy where the ancestor is the tree's root. The description now
   says to do what the refusal names: the daemon's refusal names the remedy the ancestor's record
   allows, such as asking the implementer or the merger that works its retro or merge to move it
-  back with `request_backward_move`.
+  back with `request_backward_move`. Its description of `ready_for_update` no longer says that every
+  reviewer creates no commit: a reviewer pushes only the commits its role text lets it push.
 time: 2026-12-05T21:15:00Z
 custom:
   Issue: INFRA-7972
