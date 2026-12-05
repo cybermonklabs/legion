@@ -291,9 +291,13 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 // mention's stored excerpt while its row's excerpt_version is set, whatever the document's owed
 // row says, and its reconciliation lists a document only by a null row, so a version that owes its
 // document whole sets each mention row null as well while one lives (replaceVersionRefs). A
-// process of that build that starts after this read owes the document's rows in its first pass
-// (refs.StoredExcerpts says why). Once no process of that build can serve, the gate reads false on
-// every write and the release after this one can delete it with ClearExcerpts' call.
+// process of that build that registers after this read owes the document's rows in its first
+// MarkStaleExcerpts pass only when that pass sees this version: its walk reads without locks, so a
+// pass that reads before this write commits leaves the rows stamped, and that process serves the
+// older stamped excerpts until the block-index pass this write queues records the version. That
+// window is short and of the same class as a rollback's (refs.StoredExcerpts). Once no process of
+// that build can serve, the gate reads false on every write and the release after this one can
+// delete it with ClearExcerpts' call.
 func fleetOwesExcerptsByRow(ctx context.Context, db processes.Querier) (bool, error) {
 	return processes.ExcerptsOwedByRow(ctx, db)
 }
