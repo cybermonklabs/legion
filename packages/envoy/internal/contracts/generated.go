@@ -149,6 +149,10 @@ const KeptForwardUnconfirmedCause = "The Envoy listener kept this message for th
 // cannot drift apart.
 const MaxBroadcastRecipients = 100
 
+// MaxCommentMentions is the most delivery targets one comment may mention. Generated from
+// MAX_COMMENT_MENTIONS in packages/contracts so the server, comment tool and Inbox agree.
+const MaxCommentMentions = 10
+
 // KnownSessionsMax is the most session ids one GET /api/v1/agents/known names. Generated from
 // KNOWN_SESSIONS_MAX in packages/contracts so the server's refusal and the dashboard's batches
 // cannot drift apart.
@@ -443,6 +447,7 @@ var DispatchEventTypes = []string{
 	"message.deleted",
 	"message.delivery",
 	"message.edited",
+	"message.withdrawn",
 	"priority.updated",
 	"project.access_changed",
 	"project.controller_changed",
@@ -675,6 +680,14 @@ const LiveSocketBuildRetiredClose = 4002
 const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
 const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
+
+// The direct session message header and the v1 session upload field are optional source
+// markers. These are generated from packages/contracts so the dashboard and server use
+// the same field names and values in requests and the server's access log.
+const DispatchMessageSourceHeader = "Dispatch-Message-Source"
+const DispatchLiveViewMessageSource = "live-view"
+const DispatchUploadSourceField = "upload_source"
+const DispatchFilePickerUploadSource = "file-picker"
 
 // IdempotencyKeyHeader is the request header a write names its intent with, the same on every
 // retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
@@ -972,6 +985,15 @@ func GhostWisprSubject(sessionId string, kind string) string {
 // "notifications." deliberately: that family is what the notification stream captures, so every
 // frame travels over core NATS and the bus retains none of it.
 const AgentStreamSubjectPrefix = "agentstream."
+
+// The live stream's stop timeout and limits, shared with the session and the viewer.
+// Turn IDs and reasons are counted as Unicode code points.
+const (
+	AgentStreamInterruptAnswerMS = 5000
+	AgentStreamTurnIDChars       = 200
+	AgentStreamStopReasonChars   = 200
+	AgentStreamWithdrawnMessages = 100
+)
 
 func AgentStreamFramesSubject(sessionID string) string {
 	return AgentStreamSubjectPrefix + sessionID + ".frames"

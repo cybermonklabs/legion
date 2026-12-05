@@ -1014,8 +1014,8 @@ function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: T
  *   a node of another kind, which the drafts hold the type of, and a `requirement` block of a
  *   document other than the spec is a requirement and no statement. A target deleted after it,
  *   such as a requirement taken out of the spec, leaves the citation naming nothing, which the
- *   page can tell only of a document whose blocks it holds: the spec and the plan,
- *   Verification and decisions documents (`useIssueTree.ts`'s `treeDocumentIds`), whose blocks
+ *   page can tell only of a document whose blocks it holds: the spec, the plan and the
+ *   Verification document (`useIssueTree.ts`'s `treeDocumentIds`), whose blocks
  *   arrive in `IssueTreeReads.documents`. A target of this issue that no draft answers to is
  *   therefore no statement once the blocks of the document it names are held, and no such
  *   citation while they are out: `useIssueTree` hands each document in with no blocks until
