@@ -49,8 +49,8 @@ export const lazyPieces = {
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
   echarts:
-    "the delivery timeline's chart and the command bar's chart block, echarts " +
-    "(features/delivery/Timeline.tsx, features/search/blocks/ChartBlock.tsx)",
+    "the delivery timeline's chart, ECharts through features/delivery/echarts-parts.ts " +
+    "(features/delivery/Timeline.tsx)",
   editor:
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +

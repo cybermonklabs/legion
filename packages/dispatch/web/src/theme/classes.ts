@@ -1265,6 +1265,24 @@ export const chartBar = {
   targetLine: "stroke-chart-target",
 } as const;
 
+/** The command bar's chart block (`features/search/blocks/ChartBlock.tsx`), drawn as SVG: its one
+ *  series in the accent, the delivery charts' neutral bar colour, with its bars and points filled
+ *  and its line stroked; the value axis's grid lines in the default border's shades and the
+ *  category axis in the strong border's; the tick labels and each point's value in muted ink; the
+ *  place whose tip shows shaded in the muted surface; and a ring round the focused point in the
+ *  focus colour. Each point's value is written above it and in the table under the chart, so the
+ *  fills are decorative and no contrast check applies to them. */
+export const answerChart = {
+  bar: "fill-accent",
+  point: "fill-accent",
+  line: "stroke-accent",
+  grid: "stroke-line",
+  axis: "stroke-line-strong",
+  label: "fill-ink-muted",
+  band: "fill-surface-muted",
+  ring: "stroke-focus",
+} as const;
+
 // ---------------------------------------------------------------------------------------------
 // Sizing-agnostic composites the components import directly
 // ---------------------------------------------------------------------------------------------

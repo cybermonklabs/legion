@@ -1,5 +1,12 @@
-import type { ReactNode } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import {
   TableBody,
@@ -9,20 +16,10 @@ import {
   TableRow,
   TableShell,
 } from "../../../components/TableShell";
-import { CHART_AXIS_COLORS } from "../../../theme/chart-colors";
-import { borderDefault } from "../../../theme/shell-classes";
+import { answerChart, textPrimaryOnSurface } from "../../../theme/classes";
+import { borderDefault, card, textMutedOnSurface } from "../../../theme/shell-classes";
 import { issueStatuses } from "../../project/board-model";
-import { useMediaQuery } from "../../shell/useDialog";
 import { type BlockOf, cellNumber, columnText, columnWords } from "./block-cells";
-
-// echarts is loaded here as the delivery timeline loads it (features/delivery/Timeline.tsx): by
-// the one dynamic import, so its chunk arrives with the first chart an answer draws and nothing
-// the shell loads earlier pulls it in. The bar is part of the shell; a static import here would
-// put echarts in the entry chunk every page pays for.
-
-/** The chart draws on a canvas, so its colours are values: the axis colours every chart shares,
- *  and one series colour that reads on either scheme. */
-const SERIES_COLOR = "#0284c7";
 
 /** One point of a chart: its place along the axis in Dispatch's words, and its value. */
 export interface ChartPoint {
@@ -54,9 +51,38 @@ export function chartPoints(block: BlockOf<"chart">): readonly ChartPoint[] {
   });
 }
 
-/** The room, in pixels, that the chart's grid and its value axis's labels take from its width;
- *  the places along the category axis share what is left. */
-const AXIS_ROOM = 64;
+/** The height, in pixels, of the drawing of the bars or the line with the value axis beside it;
+ *  the category axis's labels stand in a row of their own under it. */
+const PLOT_HEIGHT = 160;
+
+/** The room, in pixels, above the value axis's top tick: the value written over the tallest bar
+ *  or point stands in it. */
+const TOP_ROOM = 20;
+
+/** The room, in pixels, under the value axis's lowest tick, which holds the lower half of that
+ *  tick's label. */
+const BOTTOM_ROOM = 8;
+
+/** The room, in pixels, right of the last place. */
+const RIGHT_ROOM = 16;
+
+/** The gap, in pixels, on each side of a tick label: from the chart's left edge, and from the
+ *  plot. */
+const TICK_GAP = 8;
+
+/** The width, in pixels, a tick label is given for each of its characters: the widest digit of the
+ *  12 px faces the app draws in. */
+const TICK_CHARACTER = 8;
+
+/** How many steps the value axis aims for between its lowest tick and its highest. */
+const TICK_STEPS = 4;
+
+/** The share of its place a bar takes, and the widest a bar grows, in pixels. */
+const BAR_SHARE = 0.6;
+const BAR_MAX = 48;
+
+/** The radius, in pixels, of a point of a line. */
+const POINT_RADIUS = 4;
 
 /** The narrowest place along the axis, in pixels, whose label still sits level under it, wrapped
  *  at its words to that place's width. A narrower place slants its label instead: a label broken
@@ -66,114 +92,348 @@ const LEVEL_LABEL_MIN = 48;
 /** How long a slanted label runs, in pixels, before it is cut with an ellipsis. */
 const SLANTED_LABEL_MAX = 96;
 
+/** How far, in pixels, a slanted label at its longest reaches across and down: it runs at 45
+ *  degrees from its place. The row of slanted labels is that tall, with room for a line of text,
+ *  and the plot starts at least that far in, so the first label stays inside the chart. */
+const SLANTED_REACH = Math.ceil(SLANTED_LABEL_MAX * Math.SQRT1_2);
+const SLANTED_ROW = SLANTED_REACH + 16;
+
+/** The gap, in pixels, between a bar or a point and the tip that shows its value. */
+const TIP_GAP = 6;
+
 /**
- * The echarts option of a chart (design v2, state 5): one series of `points` drawn as `mark`,
- * named as the spec's `y` field is headed, so hovering a bar or a point shows a tooltip with that
- * point's place and its value; each bar or point labelled with its value above it, as the
- * products the design follows label theirs, so the numbers read without a hover; the axes in
- * `palette`'s colours, and no animation. Every place along the axis shows its label, and no two
- * collide: each sits level, wrapped at its words to the width of its place in a chart `width`
- * pixels wide, or slants where that place is too narrow for a word.
+ * The ticks of a value axis that starts at 0 and holds every one of `values`, the lowest first:
+ * whole multiples of one step of 1, 2 or 5 times a power of ten, about `TICK_STEPS` of them, and
+ * a step of at least 1 where every value is a whole number, as a count is. A negative value takes
+ * the axis below 0; with no value or only zeros, the axis runs from 0 to one step.
  */
-export function chartOption(
-  points: readonly ChartPoint[],
-  mark: BlockOf<"chart">["spec"]["mark"],
-  name: string,
-  palette: { readonly axis: string; readonly label: string; readonly split: string },
-  width: number
-): Record<string, unknown> {
-  const place = Math.floor((width - AXIS_ROOM) / Math.max(points.length, 1));
-  const fit =
-    place >= LEVEL_LABEL_MIN
-      ? { overflow: "break", width: place - 8 }
-      : { overflow: "truncate", rotate: 45, width: SLANTED_LABEL_MAX };
+function valueTicks(values: readonly number[]): readonly number[] {
+  const low = Math.min(0, ...values);
+  const high = Math.max(0, ...values);
+  const rough = (high - low || 1) / TICK_STEPS;
+  const power = 10 ** Math.floor(Math.log10(rough));
+  const nice = [1, 2, 5].map((factor) => factor * power).find((step) => step >= rough);
+  const step = Math.max(nice ?? 10 * power, values.every(Number.isInteger) ? 1 : 0);
+  const first = Math.floor(low / step);
+  const last = Math.max(Math.ceil(high / step), first + 1);
+  // Each tick is rounded to 12 significant digits, so a step of 0.1 writes 0.3, not
+  // 0.30000000000000004.
+  return Array.from({ length: last - first + 1 }, (_, index) =>
+    Number(((first + index) * step).toPrecision(12))
+  );
+}
+
+/** Where a chart `width` pixels wide draws its points. */
+interface ChartLayout {
+  /** The x of the value axis: the plot runs from it to `RIGHT_ROOM` short of the right edge. */
+  readonly left: number;
+  /** The width of each point's place along the category axis. */
+  readonly place: number;
+  /** Whether a place is too narrow for a word, so the category labels slant. */
+  readonly slanted: boolean;
+  /** The value axis's ticks, the lowest first. */
+  readonly ticks: readonly number[];
+  /** The y of a value on the value axis, down from the top of the drawing. */
+  readonly y: (value: number) => number;
+}
+
+/** How `points` are laid out across a chart `width` pixels wide: the value axis's ticks and the
+ *  room their labels take at the left, and each place's share of what is left. */
+function chartLayout(points: readonly ChartPoint[], width: number): ChartLayout {
+  const ticks = valueTicks(points.map((point) => point.value));
+  const widest = Math.max(...ticks.map((tick) => String(tick).length));
+  const axisRoom = TICK_GAP + widest * TICK_CHARACTER + TICK_GAP;
+  const count = Math.max(points.length, 1);
+  const slanted = (width - axisRoom - RIGHT_ROOM) / count < LEVEL_LABEL_MIN;
+  const left = slanted ? Math.max(axisRoom, SLANTED_REACH + TICK_GAP) : axisRoom;
+  const place = Math.max(width - left - RIGHT_ROOM, 0) / count;
+  const bottom = ticks[0] ?? 0;
+  const top = ticks.at(-1) ?? 1;
+  const span = PLOT_HEIGHT - TOP_ROOM - BOTTOM_ROOM;
   return {
-    animation: false,
-    // The top of the grid leaves room for the label above the tallest bar.
-    grid: { bottom: 8, containLabel: true, left: 8, right: 16, top: 24 },
-    series: [
-      {
-        data: points.map((point) => point.value),
-        itemStyle: { color: SERIES_COLOR },
-        label: { color: palette.label, position: "top", show: true },
-        lineStyle: { color: SERIES_COLOR },
-        name,
-        type: mark,
-      },
-    ],
-    tooltip: { trigger: "axis" },
-    xAxis: {
-      axisLabel: { color: palette.label, hideOverlap: false, interval: 0, ...fit },
-      axisLine: { lineStyle: { color: palette.axis } },
-      data: points.map((point) => point.label),
-      type: "category",
-    },
-    yAxis: {
-      axisLabel: { color: palette.label },
-      splitLine: { lineStyle: { color: palette.split } },
-      type: "value",
-    },
+    left,
+    place,
+    slanted,
+    ticks,
+    y: (value) => TOP_ROOM + ((top - value) / (top - bottom)) * span,
   };
 }
 
+/** Where the tip of a point stands in a chart `width` wide: beside its bar or point, whose centre
+ *  is at `centre` and whose edge `reach` from it, on the side with more room, and no wider than
+ *  the room on that side. */
+function tipPlace(centre: number, reach: number, width: number): CSSProperties {
+  if (centre <= width / 2) {
+    const left = centre + reach + TIP_GAP;
+    return { left, maxWidth: width - left - TIP_GAP };
+  }
+  const right = width - (centre - reach - TIP_GAP);
+  return { maxWidth: width - right - TIP_GAP, right };
+}
+
 /**
- * A chart: one series, the spec's `x` along the axis and its `y` plotted, as bars or a line, each
- * place in Dispatch's words, every one labelled at the width the chart has, and again as that
- * width changes; hovering a bar or a point shows its value. Every point is a row the server's
- * read returned, and the same rows are written out beneath the canvas as a table a screen reader
- * reads, so the numbers drawn are the numbers a reader can check. Nothing of the chart is stored:
- * it is drawn from the answer's own block frame, and drawn again from the same frame when the run
- * is replayed.
+ * A chart: one series, the spec's `x` along a category axis and its `y` on a value axis from 0, as
+ * bars or a line, drawn as SVG at the width its box has and drawn again as that width changes
+ * (a `ResizeObserver`). Each place is labelled in Dispatch's words under the axis: level and
+ * wrapped at its words where it is wide enough, slanted and cut with an ellipsis where it is not.
+ * Each bar or point has its value written above it, and shows its place and its value in a tip
+ * while the pointer is over its place or it has the focus.
+ *
+ * The drawing is named by the chart's caption, and is one stop of the tab order however many
+ * points it has: the focus enters on one point, and the arrow keys, Home and End move it along
+ * the points in the axis's order, each named by its place and its value, so a keyboard reaches
+ * every value without a stop per point. Every point is a row the server's read returned, and the
+ * same rows are written out under the chart as a table a screen reader reads. Nothing of the chart
+ * is stored: it is drawn from the answer's own block frame, and drawn again from the same frame
+ * when the run is replayed.
  */
 export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): ReactNode {
-  const container = useRef<HTMLDivElement>(null);
-  const [drawn, setDrawn] = useState(false);
-  const dark = useMediaQuery("(prefers-color-scheme: dark)");
-  const palette = dark ? CHART_AXIS_COLORS.dark : CHART_AXIS_COLORS.light;
+  const host = useRef<HTMLDivElement>(null);
+  const marks = useRef<(SVGGElement | null)[]>([]);
+  const [width, setWidth] = useState(0);
+  // The point the chart's one tab stop is on, the point the pointer is over and the point that
+  // has the focus.
+  const [stop, setStop] = useState(0);
+  const [pointed, setPointed] = useState<number | null>(null);
+  const [focused, setFocused] = useState<number | null>(null);
   const { mark, x, y } = block.spec;
   const points = useMemo(() => chartPoints(block), [block]);
   const xWords = columnWords(x);
   const yWords = columnWords(y);
-  // What the chart counts: the table under it is named and captioned by it.
+  // What the chart counts: the chart and the table under it are named by it.
   const caption = block.title === "" ? `${yWords} by ${xWords}` : block.title;
 
-  useEffect(() => {
-    let disposed = false;
-    let cleanup: (() => void) | undefined;
-    void import("echarts").then((echarts) => {
-      const element = container.current;
-      if (disposed || element === null) {
-        return;
-      }
-      const chart = echarts.init(element, undefined, { renderer: "canvas" });
-      chart.setOption(chartOption(points, mark, yWords, palette, element.clientWidth));
-      const observer = new ResizeObserver(() => {
-        chart.resize();
-        chart.setOption(chartOption(points, mark, yWords, palette, element.clientWidth));
-      });
-      observer.observe(element);
-      setDrawn(true);
-      cleanup = () => {
-        observer.disconnect();
-        chart.dispose();
-      };
-    });
-    return () => {
-      disposed = true;
-      cleanup?.();
-      setDrawn(false);
-    };
-  }, [mark, palette, points, yWords]);
+  // The width is read before the browser paints, so the first frame already holds the chart.
+  useLayoutEffect(() => {
+    const element = host.current;
+    if (element === null) {
+      return;
+    }
+    const measure = () => setWidth(element.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const layout = width > 0 ? chartLayout(points, width) : undefined;
+  const tabStop = Math.min(stop, points.length - 1);
+  const shown = pointed ?? focused;
+
+  const onKeyDown = (event: KeyboardEvent<SVGGElement>, index: number) => {
+    const next =
+      event.key === "ArrowRight"
+        ? index + 1
+        : event.key === "ArrowLeft"
+          ? index - 1
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? points.length - 1
+              : undefined;
+    if (next === undefined) {
+      return;
+    }
+    event.preventDefault();
+    // The point's focus handler moves the tab stop to it.
+    marks.current[Math.max(0, Math.min(points.length - 1, next))]?.focus();
+  };
+
+  const drawing = (() => {
+    if (layout === undefined) {
+      return null;
+    }
+    const { left, place, slanted, ticks } = layout;
+    const plotRight = width - RIGHT_ROOM;
+    const zero = layout.y(0);
+    const barWidth = Math.min(place * BAR_SHARE, BAR_MAX);
+    const reach = mark === "bar" ? barWidth / 2 : POINT_RADIUS;
+    const centre = (index: number) => left + place * (index + 0.5);
+    const tipPoint = shown === null ? undefined : points[shown];
+    return (
+      <>
+        {/* The drawing is named by the chart's caption. What only draws the scale (the band
+            behind the place whose tip shows, the grid, the ticks, the line and the axis) is in
+            two layers a screen reader skips; each point is named by its place and its value. */}
+        <svg
+          aria-label={caption}
+          aria-roledescription={mark === "bar" ? "bar chart" : "line chart"}
+          className="block w-full overflow-visible text-xs"
+          height={PLOT_HEIGHT}
+          viewBox={`0 0 ${width} ${PLOT_HEIGHT}`}
+        >
+          <svg aria-hidden="true" overflow="visible">
+            {shown === null ? null : (
+              <rect
+                className={answerChart.band}
+                height={PLOT_HEIGHT - TOP_ROOM - BOTTOM_ROOM}
+                width={place}
+                x={left + place * shown}
+                y={TOP_ROOM}
+              />
+            )}
+            {ticks.map((tick) => (
+              <g key={tick}>
+                <line
+                  className={answerChart.grid}
+                  x1={left}
+                  x2={plotRight}
+                  y1={layout.y(tick)}
+                  y2={layout.y(tick)}
+                />
+                <text
+                  className={answerChart.label}
+                  data-testid="going-block-chart-tick"
+                  dominantBaseline="middle"
+                  textAnchor="end"
+                  x={left - TICK_GAP}
+                  y={layout.y(tick)}
+                >
+                  {String(tick)}
+                </text>
+              </g>
+            ))}
+            {mark === "line" ? (
+              <polyline
+                className={answerChart.line}
+                data-testid="going-block-chart-line"
+                fill="none"
+                points={points
+                  .map((point, index) => `${centre(index)},${layout.y(point.value)}`)
+                  .join(" ")}
+                strokeLinejoin="round"
+                strokeWidth={2}
+              />
+            ) : null}
+          </svg>
+          {points.map((point, index) => {
+            const at = centre(index);
+            const end = layout.y(point.value);
+            // A bar runs from the axis's 0 to its value, and its value is written past its end:
+            // above a bar that rises, below one that falls; above every point of a line.
+            const valueAt =
+              mark === "bar" && point.value < 0 ? end + 12 : end - (mark === "bar" ? 4 : 8);
+            return (
+              // biome-ignore lint/a11y/noInteractiveElementToNoninteractiveRole: a point is a picture of one value with no action; it takes the focus only so a keyboard reaches its tip, and a screen reader its name.
+              <g
+                aria-label={`${point.label}, ${yWords}: ${point.value}`}
+                className="outline-none"
+                data-testid="going-block-chart-mark"
+                key={index}
+                onBlur={() => setFocused((was) => (was === index ? null : was))}
+                onFocus={() => {
+                  setStop(index);
+                  setFocused(index);
+                }}
+                onKeyDown={(event) => onKeyDown(event, index)}
+                onPointerEnter={() => setPointed(index)}
+                onPointerLeave={() => setPointed((was) => (was === index ? null : was))}
+                ref={(element) => {
+                  marks.current[index] = element;
+                }}
+                role="img"
+                tabIndex={index === tabStop ? 0 : -1}
+              >
+                {/* The whole of the place is where the pointer shows the tip, however short its
+                    bar. */}
+                <rect
+                  fill="transparent"
+                  height={PLOT_HEIGHT - TOP_ROOM - BOTTOM_ROOM}
+                  width={place}
+                  x={left + place * index}
+                  y={TOP_ROOM}
+                />
+                {mark === "bar" ? (
+                  <rect
+                    className={answerChart.bar}
+                    height={Math.abs(zero - end)}
+                    width={barWidth}
+                    x={at - barWidth / 2}
+                    y={Math.min(zero, end)}
+                  />
+                ) : (
+                  <circle className={answerChart.point} cx={at} cy={end} r={POINT_RADIUS} />
+                )}
+                {focused === index ? (
+                  <rect
+                    className={answerChart.ring}
+                    fill="none"
+                    height={(mark === "bar" ? Math.abs(zero - end) : 2 * POINT_RADIUS) + 4}
+                    rx={2}
+                    strokeWidth={2}
+                    width={2 * reach + 4}
+                    x={at - reach - 2}
+                    y={(mark === "bar" ? Math.min(zero, end) : end - POINT_RADIUS) - 2}
+                  />
+                ) : null}
+                <text className={answerChart.label} textAnchor="middle" x={at} y={valueAt}>
+                  {String(point.value)}
+                </text>
+              </g>
+            );
+          })}
+          <svg aria-hidden="true" overflow="visible">
+            <line className={answerChart.axis} x1={left} x2={plotRight} y1={zero} y2={zero} />
+          </svg>
+        </svg>
+        {/* Each place's label, under its place: the points' own names carry them for a screen
+            reader. */}
+        <div
+          aria-hidden="true"
+          className={`grid text-xs ${textMutedOnSurface}`}
+          data-labels={slanted ? "slanted" : "level"}
+          data-testid="going-block-chart-labels"
+          style={{
+            gridTemplateColumns: `repeat(${Math.max(points.length, 1)}, minmax(0, 1fr))`,
+            height: slanted ? SLANTED_ROW : undefined,
+            marginLeft: left,
+            marginRight: RIGHT_ROOM,
+          }}
+        >
+          {points.map((point, index) =>
+            slanted ? (
+              <span className="relative" key={index}>
+                {/* Its end at its place, running down to the left at 45 degrees. */}
+                <span
+                  className="absolute top-1 right-1/2 block origin-top-right -rotate-45 truncate"
+                  style={{ maxWidth: SLANTED_LABEL_MAX }}
+                  title={point.label}
+                >
+                  {point.label}
+                </span>
+              </span>
+            ) : (
+              <span className="break-words px-1 pt-1 pb-2 text-center" key={index}>
+                {point.label}
+              </span>
+            )
+          )}
+        </div>
+        {tipPoint === undefined || shown === null ? null : (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-1 z-10 rounded border px-2 py-1 text-xs break-words ${card}`}
+            data-testid="going-block-chart-tip"
+            style={tipPlace(centre(shown), reach, width)}
+          >
+            <div className={`font-medium ${textPrimaryOnSurface}`}>{tipPoint.label}</div>
+            <div className={textMutedOnSurface}>{`${yWords}: ${tipPoint.value}`}</div>
+          </div>
+        )}
+      </>
+    );
+  })();
 
   return (
     <div>
       <div
-        aria-hidden="true"
-        className={`h-48 w-full rounded border ${borderDefault}`}
-        data-chart-drawn={drawn ? "true" : "false"}
+        className={`relative w-full rounded border ${borderDefault}`}
+        data-chart-drawn={layout === undefined ? "false" : "true"}
         data-testid="going-block-chart"
-        ref={container}
-      />
+        ref={host}
+      >
+        {drawing}
+      </div>
       {/* The chart's points for a reader who cannot see it, in the shared table, out of sight. */}
       <div className="sr-only" data-testid="going-block-chart-data">
         <TableShell label={caption} size="dense">
@@ -184,11 +444,7 @@ export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): Rea
           </TableHead>
           <TableBody>
             {points.map((point, index) => (
-              <TableRow
-                data-testid="going-block-chart-point"
-                // biome-ignore lint/suspicious/noArrayIndexKey: a block's rows never reorder.
-                key={index}
-              >
+              <TableRow data-testid="going-block-chart-point" key={index}>
                 <TableCell>{point.label}</TableCell>
                 <TableCell>{point.value}</TableCell>
               </TableRow>

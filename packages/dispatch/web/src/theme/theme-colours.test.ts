@@ -543,7 +543,7 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "canvasText",
 ];
 
-/** Every export name `classes.ts` keeps exporting: 244, its two interfaces among them. */
+/** Every export name `classes.ts` keeps exporting: 245, its two interfaces among them. */
 const BASE_CLASSES_EXPORTS: readonly string[] = [
   "ColorPair",
   "ContrastCheck",
@@ -784,6 +784,7 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "switchThumbBg",
   "brushBand",
   "chartBar",
+  "answerChart",
   "scrollFadeTrailing",
   "STALE_BLOCK_BORDER",
   "staleBlockMark",
@@ -898,6 +899,14 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › unknownDotBorder": ["border=slate-400/slate-500"],
   "classes.ts › activeTabIndicatorBorder": ["border=sky-600/sky-400"],
   "classes.ts › activeTabIndicatorText": ["text=sky-700/sky-400"],
+  "classes.ts › answerChart.axis": ["stroke=slate-300/slate-700"],
+  "classes.ts › answerChart.band": ["fill=slate-100/slate-800"],
+  "classes.ts › answerChart.bar": ["fill=sky-500/sky-400"],
+  "classes.ts › answerChart.grid": ["stroke=slate-200/slate-800"],
+  "classes.ts › answerChart.label": ["fill=slate-500/slate-400"],
+  "classes.ts › answerChart.line": ["stroke=sky-500/sky-400"],
+  "classes.ts › answerChart.point": ["fill=sky-500/sky-400"],
+  "classes.ts › answerChart.ring": ["stroke=sky-600/sky-400"],
   "classes.ts › approvalPill.approved": [
     "border=emerald-700/emerald-400",
     "text=emerald-700/emerald-400",
