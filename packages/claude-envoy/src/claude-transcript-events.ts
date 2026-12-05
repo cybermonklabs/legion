@@ -243,8 +243,8 @@ function replaceWholePath(text: string, value: string, replacement: string): str
   return sanitized + text.slice(kept)
 }
 
-/** The names a path has after its root: none for `/` or `~`, one for `/app`. */
-function pathNames(value: string): number {
+/** How many names a path has after its root: none for `/` or `~`, one for `/app`. */
+function nameCount(value: string): number {
   return value
     .replace(ROOT, "")
     .split(/[\\/]/)
@@ -259,16 +259,13 @@ function redactFields(
   // A root alone is kept: it would match separators in unrelated words. A path of two or more
   // names is replaced wherever it appears, longest first. A one-name path such as `/app` is
   // replaced only as a whole path, so it never damages `src/app/main.ts`.
-  const strings = values.filter(
-    (value): value is string => typeof value === "string" && pathNames(value) > 0,
-  )
+  const strings = values.filter((value): value is string => typeof value === "string")
   strings.sort((left, right) => right.length - left.length)
   let sanitized = text
   for (const value of strings) {
-    sanitized =
-      pathNames(value) > 1
-        ? sanitized.replaceAll(value, replacement)
-        : replaceWholePath(sanitized, value, replacement)
+    const names = nameCount(value)
+    if (names > 1) sanitized = sanitized.replaceAll(value, replacement)
+    else if (names === 1) sanitized = replaceWholePath(sanitized, value, replacement)
   }
   return sanitized
 }

@@ -603,23 +603,15 @@ export async function checkPhase({
       row &&
       attachment &&
       (attachment.privateValues.length > 0 || attachment.guardValues.length > 0)
-        ? [
-            [
-              text(row.uuid),
-              { paths: attachment.privateValues, guards: attachment.guardValues },
-            ] as const,
-          ]
+        ? [[text(row.uuid), attachment] as const]
         : []
     )
   );
   // A private path shows as `containsPrivatePath` reads it. Any other guarded value shows anywhere.
-  const reveals = (
-    found: { paths: readonly string[]; guards: readonly string[] } | undefined,
-    value: string
-  ) =>
+  const reveals = (found: ExpectedClaudeAttachment | undefined, value: string) =>
     found !== undefined &&
-    (found.paths.some((path) => containsPrivatePath(value, path)) ||
-      found.guards.some((guard) => value.includes(guard)));
+    (found.privateValues.some((path) => containsPrivatePath(value, path)) ||
+      found.guardValues.some((guard) => value.includes(guard)));
   // Opt-in fixture guards apply to every captured frame and the whole DOM, not only joined UUIDs.
   const globalGuards =
     globalPrivateValues === undefined
