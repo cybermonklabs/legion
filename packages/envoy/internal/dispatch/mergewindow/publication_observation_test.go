@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,17 +63,19 @@ func TestAnUnreadPublicationStillPreservesTheConfirmedQueueStay(t *testing.T) {
 	s := newStay(t, false)
 	h := s.h
 	h.Issue("ACME-1", "ACME", 3, "M")
-	h.GitHub.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 1)
+	// Refuse both patches and both publication reads, P's and Q's, since P's rank change
+	// changes Q's held summary too.
+	h.GitHub.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 2)
 	h.Pass()
 	s.failQueueRead(t)
-	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 1)
+	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 2)
 	h.Clock.Advance(time.Minute)
 	reads := h.GitHub.PublicationReads()
 	h.Pass()
 	if h.GitHub.PublicationReads() <= reads {
 		t.Fatal("the queue-stay control never exercised the refused publication read")
 	}
-	s.requireKept(t, "queue and publication unread")
+	s.requireKept(t, "queue and publication unread", s.qNotJudgedOnP())
 	latest := requireLatestPublication(t, h, s.p, "success", queuedTitle(1))
 	if latest.ID != s.run.ID {
 		t.Fatalf("unread queue/publication replaced the confirmed stay: %+v -> %+v", s.run, latest)
@@ -217,7 +219,7 @@ func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 	older := time.Now().UTC().Add(-time.Hour)
 	old := h.Evaluator
 	old.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{older}}),
-		githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
@@ -362,7 +364,7 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	// A process replacement resets both caches: an evaluator token minted by the
 	// first client has no installation provenance in a separately constructed client.
 	old := replica(h.Evaluator)
-	old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+	old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	h.Settle(2, x.q, "ci-ok")
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })

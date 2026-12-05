@@ -14,18 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // largeRefusal is a body GitHub could answer a refused request with: a JSON object that names its
-// message first, filled to the 1 MiB a response may hold.
+// message first, filled to responseLimit, 1 MiB, the bound a call that names no other reads within.
 var largeRefusal = `{"message":"Server Error","filler":"` + strings.Repeat("x", 1<<20-len(`{"message":"Server Error","filler":""}`)) + `"}`
 
 // An error's text shows GitHub's body to a bound, and names the body's size where it cut it, at
 // every place this package puts a body GitHub answered into an error: a line that logs the error
-// writes it whole, and a body may be 1 MiB, so a WARN line carried 1,048,697 bytes in one field
-// (review of cybermonklabs/legion#4209 at def907052c, H3). The start of the body, where GitHub
-// writes its message, is kept. Message reads the whole body, not the text.
+// writes it whole, and a body may be 1 MiB or more, so a WARN line carried 1,048,697 bytes in one
+// field (review of cybermonklabs/legion#4209 at def907052c, H3). The start of the body, where
+// GitHub writes its message, is kept. Message reads the whole body, not the text.
 func TestAnErrorShowsGitHubsBodyToABound(t *testing.T) {
 	ctx := context.Background()
 	failing := refusingGitHub(t, false)
@@ -119,7 +119,7 @@ func refusingGitHub(t *testing.T, appAnswers bool) *githubapp.Client {
 		}
 	}))
 	t.Cleanup(server.Close)
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.refusing", PEM: pemText}, server.URL)
 	if err != nil {
 		t.Fatalf("new client: %v", err)

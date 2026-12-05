@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -54,7 +55,17 @@ func scan(row pgx.Row) (Limit, error) {
 	var limit Limit
 	var seconds float64
 	err := row.Scan(&limit.Scope, &limit.Until, &seconds, &limit.Strikes, &limit.updatedAt)
-	limit.Wait = time.Duration(seconds * float64(time.Second))
+	// At the duration limit, rounding the database's seconds to float64 can push
+	// the nanoseconds just past MaxInt64. Saturate before converting to Duration.
+	nanos := seconds * float64(time.Second)
+	switch {
+	case nanos >= math.MaxInt64:
+		limit.Wait = math.MaxInt64
+	case nanos <= math.MinInt64:
+		limit.Wait = math.MinInt64
+	default:
+		limit.Wait = time.Duration(nanos)
+	}
 	return limit, err
 }
 
@@ -133,9 +144,8 @@ func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) er
 // the count only ever rose, since Clear is reached solely by a sweep that found GitHub willing
 // again within the one pass that was already backing off, so a scope struck six times over a
 // month met its next limit, unrelated to any of them, with a 64-minute wait: an hour of webhook
-// redeliveries not made because of a limit six weeks old. An hour of quiet is far longer than
-// any secondary limit GitHub hands out and far shorter than the gap between two unrelated ones,
-// so a strike an hour after the last is treated as the first of a new run.
+// redeliveries not made because of a limit six weeks old. After an hour with no strike,
+// the next strike starts at one minute again without shortening any hold GitHub named.
 const StrikeReset = time.Hour
 
 // strike is Strike's statement: one more strike, and the latest of now() plus GitHub's wait, one

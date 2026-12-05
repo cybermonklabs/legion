@@ -1,11 +1,19 @@
 // Package mergewindow judges whether a pull request may merge now or must wait for a ready pull
-// request of higher delivery rank whose merge it would conflict with. This file holds the model
-// the verdict reads; ready.go holds the readiness rule.
+// request of higher delivery rank, or for a merge-queue entry that a queue read found at its head
+// on the default branch, whose merge it would conflict with. This file holds the model the verdict
+// reads; ready.go holds the readiness rule.
 package mergewindow
 
 // CheckRunName is the name of the check run the window posts, and its one home: delivery never
 // names it.
 const CheckRunName = "merge-window"
+
+// GitHubCaller is the caller kind of every call the merge window makes to GitHub
+// (githubrate.WithCaller): the reconcile's complete passes and refreshes
+// (delivery.WindowReconcile), and the evaluator's passes, its token mints, the conflict worker's
+// among them, and its check-run reads and writes. Dispatch's GitHub rate reading counts the
+// window's calls of each installation under it, apart from every other caller.
+const GitHubCaller = "merge_window"
 
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
@@ -51,6 +59,9 @@ type StackPlace struct {
 // from which Head adds only forward merges of the base (the conflict worker's answer).
 // FailedChecks are every failed check name at ChecksHead. StackKnown says the stack was read at
 // Head and BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries.
+// QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
+// delivery marks UnreadQueue while a queued pull request's QueueHead differs from Head, and a
+// QueueHead that is not "" and differs from Head makes the queue place unread on its own.
 //
 // QueueStay marks an unread queue place that the last complete read confirmed at the same
 // head and base, including a layer in a stack that targets the default branch. A pending
@@ -60,6 +71,7 @@ type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
 	Draft, Queued                     bool
+	QueueHead                         string
 	Approvals                         []Approval
 	CarriedFrom                       map[string]bool
 	FailedChecks                      []string

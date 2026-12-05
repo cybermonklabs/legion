@@ -162,7 +162,7 @@ const server = Bun.serve({
     if (route === proxyRuns) {
       return settings.controls === "answered"
         ? Response.json({ total_count: 0, workflow_runs: [] })
-        : Response.json({ code: "GITHUB_TOKEN_UNAVAILABLE" }, { status: 503 });
+        : Response.json({ code: "GITHUB_APP_NOT_INSTALLED" }, { status: 404 });
     }
     return Response.json({ code: "NOT_FOUND" }, { status: 404 });
   },
