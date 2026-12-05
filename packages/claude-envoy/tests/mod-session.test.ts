@@ -10,6 +10,7 @@
  * that accepts it (`./user-turn-router.test.ts`).
  */
 import { expect, test } from "bun:test"
+import { randomUUID } from "node:crypto"
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import { modSession } from "../src/mod-session"
 import { settled } from "./channel-session-harness"
@@ -193,4 +194,46 @@ test("a person's prompt the session dropped is reported, and a refused row throw
   await expect(
     refused.session.deliver({ ...delivered, failed: (error) => failures.push(error) }),
   ).rejects.toThrow("the conversation is compacting")
+})
+
+// A Stop's cancel of its armed withdrawal is answered with the withdrawal the mod already
+// committed under the same token, which the Stop answers as stopped (`../src/claude-stop.ts`).
+// An answer that names none, an older mod's `{ cancelled }` alone included, or none in time,
+// reads as nothing committed.
+test("a cancel reads only a withdrawal the mod committed under its own token", async () => {
+  const token = randomUUID()
+  const committed = { token, withdrawn: [MESSAGE] }
+  const answers: ModCallResults["session.withdraw-cancel"][] = [
+    { cancelled: false, stop: committed },
+    { cancelled: true },
+    { cancelled: false },
+    { cancelled: false, stop: { token: randomUUID(), withdrawn: [] } },
+  ]
+  const bounds: (number | undefined)[] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      request<N extends ModCallName>(
+        call: N,
+        args: ModCallArguments[N],
+        options?: { readonly timeoutMs?: number },
+      ): Promise<ModCallResults[N]> {
+        if (call !== "session.withdraw-cancel") {
+          return Promise.reject(new Error(`the cancel made an unexpected mod call: ${call}`))
+        }
+        expect(args as ModCallArguments["session.withdraw-cancel"]).toEqual({ token })
+        bounds.push(options?.timeoutMs)
+        const answer = answers.shift()
+        return answer === undefined
+          ? Promise.reject(new Error("the mod did not answer session.withdraw-cancel"))
+          : (Promise.resolve(answer) as Promise<ModCallResults[N]>)
+      },
+    },
+    warn: () => undefined,
+  })
+  expect(await session.cancelStop(token, 900)).toEqual(committed)
+  for (let left = 4; left > 0; left -= 1) {
+    expect(await session.cancelStop(token, 900)).toBeUndefined()
+  }
+  expect(bounds).toEqual([900, 900, 900, 900, 900])
 })

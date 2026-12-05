@@ -116,9 +116,13 @@ test("a terminal session answers a relay frame received at once and done only on
 async function heldInbox(directory: string) {
   const lines: {
     readonly id: string
+    readonly kind?: string
+    readonly turn?: string
     readonly message?: string
     readonly content: string
     answer(outcome: boolean | "withdrawn"): void
+    /** Answers a stop line: the turn stopped, withdrawing the deliveries `withdrawn` names. */
+    stopped(withdrawn: readonly string[]): void
   }[] = []
   const sockets = new Set<Socket>()
   const path = join(directory, "inbox.sock")
@@ -131,6 +135,8 @@ async function heldInbox(directory: string) {
       for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
         const line = JSON.parse(buffered.slice(0, end)) as {
           id: string
+          kind?: string
+          turn?: string
           message?: string
           content: string
         }
@@ -147,6 +153,10 @@ async function heldInbox(directory: string) {
                     ? { ok: false, code: "withdrawn", error: "withdrawn by a stop of turn test" }
                     : { ok: false, error: "Claude Code has exited" }),
               })}\n`,
+            ),
+          stopped: (withdrawn) =>
+            socket.write(
+              `${JSON.stringify({ id: line.id, ok: true, outcome: "stopped", withdrawn })}\n`,
             ),
         })
       }
@@ -213,7 +223,7 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
   }
 })
 
-test("bridge mode answers done for a delivery the bridge withdrew, and records no delivery", async () => {
+test("bridge mode answers done for a delivery this server's Stop withdrew, and records no delivery", async () => {
   const directory = scratchState()
   const inbox = await heldInbox(directory)
   const nats = new FakeNats()
@@ -284,10 +294,19 @@ test("bridge mode answers done for a delivery the bridge withdrew, and records n
     }),
   )
   try {
+    const { turnStop } = session
+    if (turnStop === undefined) throw new Error("a session behind the bridge has a turn stop")
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.withdrawn" })
     await waitFor(async () => inbox.lines.length === 1, "the inbox line")
     expect(inbox.lines[0]).toMatchObject({ message: messageId, content: "Dispatch's stored body" })
+    // The stop's answer names the message, which Dispatch marks Not run from; so the bridge's
+    // withdrawal of it, answered on the delivery's own connection, settles the frame unshown.
+    const stopped = turnStop.stopTurn("bridge-turn")
+    await waitFor(async () => inbox.lines.length === 2, "the stop line")
+    expect(inbox.lines[1]).toMatchObject({ kind: "stop", turn: "bridge-turn" })
     inbox.lines[0]?.answer("withdrawn")
+    inbox.lines[1]?.stopped([messageId])
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId] })
     expect(await nats.settled("_INBOX.withdrawn")).toBe("done")
     expect(nats.repliesOn("_INBOX.withdrawn")).toEqual(["received", "done"])
 
@@ -300,7 +319,7 @@ test("bridge mode answers done for a delivery the bridge withdrew, and records n
       delivered: 2,
     })
     expect(await nats.settled("_INBOX.withdrawn-again")).toBe("done")
-    expect(inbox.lines).toHaveLength(1)
+    expect(inbox.lines).toHaveLength(2)
     expect(accepted).toEqual([messageId])
     expect(session.delivery.inbox()).toEqual([])
   } finally {

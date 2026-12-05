@@ -5,6 +5,9 @@ import type { ModStopSession } from "./mod-session"
 import type { TmuxPaneInput } from "./session-title"
 
 const TMUX_STOP_MS = 3_000
+/** The bound of a tmux stop's whole answer, inside the live view route's 5 s: what is left of it
+ *  after `TMUX_STOP_MS` is the time the mod has to say it committed the withdrawal anyway. */
+const TMUX_ANSWER_MS = 4_000
 const NOT_TAKEN = "Claude Code did not end the turn after the interrupt; the turn runs on."
 export const NO_CLAUDE_STOP_PATH =
   "this Claude Code session has no verified tmux pane and is not behind the Legion bridge"
@@ -22,8 +25,9 @@ export type ClaudeStopCapability =
 export interface StopQueueMark {
   /** Captured ids, in delivery order, after their admission decisions are known. */
   ids?(): Promise<readonly string[]>
-  /** Releases the marks, withdrawing the captured messages only if the turn stopped. */
-  finish(stopped: boolean): readonly string[]
+  /** Releases the marks. `stopped` is undefined where the turn did not stop; where it did, it
+   *  holds the ids the stop's own answer named, and the captured messages are withdrawn too. */
+  finish(stopped: readonly string[] | undefined): readonly string[]
 }
 
 export interface ClaudeStop {
@@ -66,7 +70,7 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
   ): void => {
     const ms = Math.round(performance.now() - began)
     host.log(
-      `envoy-channel: stop ${JSON.stringify({ session, path: "bridge", turn, outcome, withdrawn, ms })}`,
+      `envoy-channel: stop ${JSON.stringify({ session, path: "bridge", turn, outcome, withdrawn, ms })}\n`,
     )
   }
 
@@ -77,10 +81,7 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
         : "this Legion bridge does not advertise Stop for its inbox socket"
     return {
       capability: { stoppable: false, reason },
-      stopTurn(turn) {
-        if (inboxSocket !== undefined) {
-          log(host.sessionId(), turn, "cannot_stop", [], performance.now())
-        }
+      stopTurn() {
         return Promise.resolve({ outcome: "cannot_stop", reason })
       },
     }
@@ -95,11 +96,11 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
     try {
       result = await stopTurn(inboxSocket, turn, signal)
     } catch (error) {
-      marked.finish(false)
+      marked.finish(undefined)
       log(session, turn, "cannot_stop", [], began)
       return { outcome: "cannot_stop", reason: messageFor(error) }
     }
-    const waiting = marked.finish(result.outcome === "stopped")
+    const waiting = marked.finish(result.outcome === "stopped" ? result.withdrawn : undefined)
     host.bridgeSettled?.(result.outcome)
     if (result.outcome === "stopped") {
       const ids = new Set(result.withdrawn)
@@ -194,7 +195,9 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     const revision = turnRevision
     const marked = host.markWaiting()
     const token = randomUUID()
-    const deadline = Date.now() + TMUX_STOP_MS
+    const began = Date.now()
+    const deadline = began + TMUX_STOP_MS
+    const answerBy = began + TMUX_ANSWER_MS
     const clock = new AbortController()
     const signal =
       host.signal === undefined ? clock.signal : AbortSignal.any([clock.signal, host.signal])
@@ -205,6 +208,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     }, TMUX_STOP_MS)
     const remaining = (): number => Math.max(1, deadline - Date.now())
     const completion = Promise.withResolvers<ClaudeStopOutcome>()
+    let armRequested = false
     let keyAttempted = false
     let ended = false
     const unwatch = mod.watchStopEvents((event) => {
@@ -235,6 +239,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
         {
           ready: async () => {
             if (!stillCurrent()) return false
+            armRequested = true
             const armed = await mod.armStop({ turnId: turn, token, deadline, waiting }, remaining())
             return armed && stillCurrent()
           },
@@ -259,8 +264,20 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       clearTimeout(timer)
       unwatch()
     }
-    if (outcome.outcome !== "stopped") mod.cancelStop(token)
-    const waiting = marked.finish(outcome.outcome === "stopped")
+    // The mod commits a withdrawal at a turn's end before the deadline, and sends the event only
+    // once the note is appended, which can be after this server stopped waiting. So an armed
+    // withdrawal is cancelled before the answer, and a commit the mod already made is answered
+    // as its `turn-complete` would have been. A cancel the mod has not answered within the
+    // answer's bound leaves the outcome as it stands.
+    if (outcome.outcome !== "stopped" && armRequested) {
+      const committed = await mod.cancelStop(token, Math.max(1, answerBy - Date.now()))
+      if (committed?.error !== undefined) {
+        outcome = { outcome: "cannot_stop", reason: committed.error }
+      } else if (committed !== undefined) {
+        outcome = { outcome: "stopped", withdrawn: committed.withdrawn }
+      }
+    }
+    const waiting = marked.finish(outcome.outcome === "stopped" ? outcome.withdrawn : undefined)
     if (outcome.outcome === "stopped") {
       outcome = { outcome: "stopped", withdrawn: [...new Set([...outcome.withdrawn, ...waiting])] }
     }
@@ -271,7 +288,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     const withdrawn = outcome.outcome === "stopped" ? outcome.withdrawn : []
     const ms = Math.round(performance.now() - start)
     host.log(
-      `envoy-channel: stop ${JSON.stringify({ session, path: "tmux", turn, outcome: result, withdrawn, ms })}`,
+      `envoy-channel: stop ${JSON.stringify({ session, path: "tmux", turn, outcome: result, withdrawn, ms })}\n`,
     )
     return outcome
   }

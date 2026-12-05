@@ -94,8 +94,9 @@ export interface AgentStreamOptions {
   /** The bridge or verified tmux controller; without one Stop is unavailable. */
   readonly turnStop?: ClaudeStop
   readonly now?: () => number
-  /** Where a failure that must not stop the session is written: the server's stderr, through its
-   *  tell gate (`./stop-gates`), so a read the link's close at the stop ends says nothing. */
+  /** Where a line of the session's own is written: a failure that must not stop the session, and
+   *  the stop line of a press this stream answers without a stop. The server's stderr, through
+   *  its tell gate (`./stop-gates`), so a read the link's close at the stop ends says nothing. */
   readonly warn: (text: string) => void
   /**
    * Takes every event this stream reads, before the stream records it. The link's events have one
@@ -303,9 +304,24 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     request: AgentStreamInterrupt,
   ): Promise<AgentStreamInterruptAnswer> {
     const v = AGENT_STREAM_PROTOCOL
+    const began = performance.now()
+    // A press answered here reaches no stop path, so its stop line is written here, in the
+    // shape `./claude-stop` writes the others in.
+    const logPress = (outcome: "cannot_stop" | "nothing"): void => {
+      const capability = turnStop?.capability
+      const path = capability?.stoppable === true ? capability.path : "none"
+      const ms = Math.round(performance.now() - began)
+      warn(
+        `stop ${JSON.stringify({ session, path, turn: request.turnId, outcome, withdrawn: [], ms })}`,
+      )
+    }
     const reason = unavailableReason()
-    if (reason !== undefined) return { v, outcome: "cannot_stop", reason }
+    if (reason !== undefined) {
+      logPress("cannot_stop")
+      return { v, outcome: "cannot_stop", reason }
+    }
     if (turnStop === undefined || turn?.running !== true || turn.turn !== request.turnId) {
+      logPress("nothing")
       return { v, outcome: "nothing_to_stop" }
     }
     try {

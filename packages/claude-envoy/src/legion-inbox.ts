@@ -97,9 +97,9 @@ function connectInbox(
 
 /**
  * Delivery answers come in input order on a persistent socket, which is reopened on next use
- * after a failure. An answer of `withdrawn` is final like `taken`, but neither the relay ledger
- * nor the inbox list should record that Claude Code saw the message. Missing and refused answers
- * still reject so the relay can send them again.
+ * after a failure. An answer of `withdrawn` is final like `taken`, and carries the bridge's
+ * reason; neither the relay ledger nor the inbox list should record that Claude Code saw the
+ * message. Missing and refused answers still reject so the relay can send them again.
  */
 export function createInboxNotifier(socketPath: string): {
   notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
@@ -124,7 +124,14 @@ export function createInboxNotifier(socketPath: string): {
         waiting.shift()
         if (answer["ok"] === true) pending.settle.resolve("taken")
         else if (answer["ok"] === false && answer["code"] === "withdrawn") {
-          pending.settle.resolve("withdrawn")
+          const reason = answer["error"]
+          pending.settle.resolve({
+            outcome: "withdrawn",
+            reason:
+              typeof reason === "string" && reason.trim() !== ""
+                ? reason
+                : "the bridge gave no reason",
+          })
         } else {
           const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
           pending.settle.reject(

@@ -40,6 +40,7 @@ import {
   type ModEvent,
   type ModSessionState,
   type ModUnreadMessage,
+  type ModWithdrawal,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
 import { rememberBounded } from "./bounded-set"
@@ -59,7 +60,10 @@ export interface ModStopSession {
   connected(): boolean
   stopState(timeoutMs?: number): Promise<ModSessionState>
   armStop(args: ModCallArguments["session.withdraw"], timeoutMs: number): Promise<boolean>
-  cancelStop(token: string): void
+  /** Drops the withdrawal armed under `token`, within `timeoutMs`. Where a turn's end already
+   *  committed it, answers that withdrawal once its note is appended; undefined where nothing was
+   *  committed, where the answer does not say (a mod built before it could), or past the bound. */
+  cancelStop(token: string, timeoutMs: number): Promise<ModWithdrawal | undefined>
   watchStopEvents(report: (event: ModStopEvent) => void): () => void
 }
 
@@ -478,10 +482,13 @@ export function modSession(options: ModSessionOptions): ModSession {
       const result = await link.request("session.withdraw", args, { timeoutMs })
       return result.armed
     },
-    cancelStop(token) {
-      void link
-        .request("session.withdraw-cancel", { token }, { timeoutMs: 500 })
-        .catch(() => undefined)
+    async cancelStop(token, timeoutMs) {
+      try {
+        const { stop } = await link.request("session.withdraw-cancel", { token }, { timeoutMs })
+        return stop?.token === token ? stop : undefined
+      } catch {
+        return undefined
+      }
     },
     watchStopEvents(report) {
       stopListeners.add(report)

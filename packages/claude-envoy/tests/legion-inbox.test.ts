@@ -126,14 +126,17 @@ test("a stop goes on a connection of its own and resolves with the bridge's outc
   expect(await pending).toBe("taken")
 })
 
-test("a delivery the bridge withdrew resolves as withdrawn, not as a refusal", async () => {
+test("a delivery the bridge withdrew resolves as withdrawn with the bridge's reason, not as a refusal", async () => {
   const { socketPath } = await inbox(({ id }) => ({
     id,
     ok: false,
     code: "withdrawn",
     error: "withdrawn by a stop of turn bridge-turn",
   }))
-  expect(await createInboxNotifier(socketPath).notification(notification("held"))).toBe("withdrawn")
+  expect(await createInboxNotifier(socketPath).notification(notification("held"))).toEqual({
+    outcome: "withdrawn",
+    reason: "withdrawn by a stop of turn bridge-turn",
+  })
 })
 
 test("the turns watch reports each turn the bridge names", async () => {

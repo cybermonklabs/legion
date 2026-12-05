@@ -372,6 +372,49 @@ test("a bridge without Stop support reports its refusal and never uses the mod's
   }
 })
 
+test("a press answered without a stop writes its stop line, naming no stop path or the one in use", async () => {
+  const pathless = running()
+  const stop = stopController(async () => {
+    throw new Error("a stale turn must not reach the bridge")
+  })
+  const bridged = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const stopLine = (warnings: readonly string[]) => {
+    const lines = warnings.filter((line) => line.startsWith("stop "))
+    expect(lines).toHaveLength(1)
+    return JSON.parse(lines[0]?.slice("stop ".length) ?? "null")
+  }
+  try {
+    pathless.mod.push({ kind: "turn-start", turnId: "running-turn" })
+    await settle()
+    await pathless.control(SESSION, interruptRequest("running-turn"), "_INBOX.no-path")
+    expect(wireAnswer(pathless.nats, "_INBOX.no-path")?.outcome).toBe("cannot_stop")
+    expect(stopLine(pathless.warnings)).toEqual({
+      session: SESSION,
+      path: "none",
+      turn: "running-turn",
+      outcome: "cannot_stop",
+      withdrawn: [],
+      ms: expect.any(Number),
+    })
+
+    stop.report({ running: true, turn: TURN })
+    await bridged.control(SESSION, interruptRequest("an-earlier-turn"), "_INBOX.stale")
+    expect(wireAnswer(bridged.nats, "_INBOX.stale")?.outcome).toBe("nothing_to_stop")
+    expect(stop.calls).toEqual([])
+    expect(stopLine(bridged.warnings)).toEqual({
+      session: SESSION,
+      path: "bridge",
+      turn: "an-earlier-turn",
+      outcome: "nothing",
+      withdrawn: [],
+      ms: expect.any(Number),
+    })
+  } finally {
+    pathless.runner.stop()
+    bridged.runner.stop()
+  }
+})
+
 test("a valid interrupt answers with Dispatch message ids without arming a viewer", async () => {
   const stop = stopController(async () => ({ outcome: "stopped", withdrawn: [WITHDRAWN] }))
   const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })

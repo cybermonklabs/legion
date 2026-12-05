@@ -267,6 +267,7 @@ async function harness(input: {
         )
         if (write === undefined) return false
         const outcome = await write.handoff()
+        if (typeof outcome === "object") return "withdrawn"
         return outcome === "withdrawn" || outcome === "refused" ? outcome : true
       },
     },
@@ -1056,7 +1057,7 @@ test("a withdrawn bridge delivery never claims a later row containing the same w
   const session = await harness({
     link: fakeMod({}).link,
     accept: () => accepted("same words"),
-    inbox: async () => "withdrawn",
+    inbox: async () => ({ outcome: "withdrawn", reason: "withdrawn by a stop of turn test" }),
   })
   try {
     expect(await session.router.route(frame(personSends("untrusted envelope")))).toBe("withdrawn")

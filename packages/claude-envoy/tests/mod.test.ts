@@ -9,6 +9,7 @@
  */
 import { afterAll, beforeAll, expect, jest, test } from "bun:test"
 import { AsyncLocalStorage } from "node:async_hooks"
+import { randomUUID } from "node:crypto"
 import { mkdtemp, rm } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { tmpdir } from "node:os"
@@ -218,7 +219,7 @@ let transportBoundary: TransportBoundary | undefined
 /** Hold one recovery result before the real ModLink can receive it. */
 let heldRecoveryResult:
   | {
-      readonly call: "composer.finish" | "composer.run" | "command.run"
+      readonly call: "composer.finish" | "composer.run" | "command.run" | "session.withdraw-cancel"
       id?: string
       readonly reached: PromiseWithResolvers<void>
       readonly release: PromiseWithResolvers<void>
@@ -1238,6 +1239,47 @@ test("a natural or cancelled stop leaves the person's row in the watch until a r
   }
 })
 
+test("a cancel that arrives while an aborted turn's note is being appended answers the withdrawal once the note lands", async () => {
+  const { engine, server, turnStart, turnComplete } = started()
+  const turnId = "withdraw-then-cancel"
+  await turnStart(engine, { text: "go", turnId }, async (e) => ({ turnId: e.turnId }))
+  expect((await message("withdraw this one", undefined, "person")).as).toBe("row")
+  expect(await armWithdrawal(turnId)).toEqual({ armed: true })
+  const stored = appends.length
+  const note = Promise.withResolvers<void>()
+  holdNextAppend = note
+  const taken: NonNullable<typeof heldRecoveryResult> = {
+    call: "session.withdraw-cancel",
+    reached: Promise.withResolvers<void>(),
+    release: Promise.withResolvers<void>(),
+  }
+  taken.release.resolve()
+  try {
+    const completed = turnComplete(
+      engine,
+      { answer: "", durationMs: 1, isAborted: true, reason: "aborted", turnId },
+      async (e) => ({ text: e.answer }),
+    )
+    await waitUntil("the withdrawal note's append", () => holdNextAppend === undefined)
+    heldRecoveryResult = taken
+    const cancel = server.request("session.withdraw-cancel", { token: turnId })
+    await waitUntil("the mod's take of the cancel", () => taken.id !== undefined)
+    note.resolve()
+    const stop = { token: turnId, withdrawn: [MESSAGE] }
+    expect(await cancel).toEqual({ cancelled: false, stop })
+    await completed
+    expect(appends).toHaveLength(stored + 1)
+    expect(appends[stored]?.text).toContain("withdraw this one")
+    expect(
+      (await eventsThrough((e) => e.kind === "turn-complete" && e.turnId === turnId)).at(-1),
+    ).toMatchObject({ stop })
+    expect((await server.request("session.state", undefined)).unread).toEqual([])
+  } finally {
+    note.resolve()
+    heldRecoveryResult = undefined
+  }
+})
+
 const literalBodies = [
   "@local-context.txt\nReply without tools.",
   "! printf SHELL-CANARY",
@@ -1250,7 +1292,7 @@ test.each(literalBodies)(
   async (text) => {
     const { engine, promptSubmit, server, appended } = started()
     const token = fixtureSecret("literal")
-    const marker = `${RECOVERY_MARKER_PREFIX}${token}`
+    const marker = `${RECOVERY_MARKER_PREFIX}${randomUUID()}`
     const saved = { text: "Unsent draft", cursor: 5 }
     draft = saved
     dropNextPrompt = HOST_STOPPED
@@ -1326,7 +1368,7 @@ test("a missing marker fails closed, preserves newer input, and never attributes
   const { engine, promptSubmit, server } = started()
   const token = "mismatch"
   draft = { text: "Unsent draft", cursor: 5 }
-  const marker = `${RECOVERY_MARKER_PREFIX}${token}`
+  const marker = `${RECOVERY_MARKER_PREFIX}${randomUUID()}`
   expect(
     await server.request("composer.prepare", {
       token,
@@ -1351,6 +1393,33 @@ test("a missing marker fails closed, preserves newer input, and never attributes
   expect(draft).toEqual({ text: "A newer draft", cursor: 2 })
 })
 
+test("a typed prompt that only contains the recovery prefix is submitted, and a whole marker no guarded Send owns is dropped", async () => {
+  const { engine, promptSubmit } = started()
+  for (const text of [
+    `What does ${RECOVERY_MARKER_PREFIX}${randomUUID()} in this log line mean?`,
+    `${RECOVERY_MARKER_PREFIX}${randomUUID()} was pasted with more after it`,
+    `${RECOVERY_MARKER_PREFIX}not-a-uuid`,
+  ]) {
+    const received: string[] = []
+    expect(
+      await promptSubmit(engine, { text, origin: { kind: "composer" } }, async (e) => {
+        received.push(e.text)
+        return { text: e.text }
+      }),
+    ).toEqual({ text })
+    expect(received).toEqual([text])
+  }
+  expect(
+    await promptSubmit(
+      engine,
+      { text: `${RECOVERY_MARKER_PREFIX}${randomUUID()}`, origin: { kind: "composer" } },
+      async () => {
+        throw new Error("a marker no guarded Send owns must not submit")
+      },
+    ),
+  ).toEqual({ drop: "no guarded Dispatch Send owns this marker" })
+})
+
 test("after Esc the exact command runs once without a model prompt and restores the draft before execution", async () => {
   const { engine, server } = started()
   await expect(message("/context", undefined, "person")).rejects.toThrow("host check")
@@ -1360,7 +1429,7 @@ test("after Esc the exact command runs once without a model prompt and restores 
   } finally {
     stoppedCommand = false
   }
-  const token = "slash"
+  const token = randomUUID()
   const saved = { text: "Unsent draft", cursor: 5 }
   const originalRun = engine.command.run
   const output = { context: ["## Context Usage"] }

@@ -373,6 +373,15 @@ export type ModStepPart =
       readonly args: string
     }
 
+/** The withdrawal the mod committed at the end of a turn that a guarded Esc aborted before its
+ *  deadline: the person's messages it withdrew, once the note telling the model of them is
+ *  appended, or the error that kept that note out, which withdraws none. */
+export interface ModWithdrawal {
+  readonly token: string
+  readonly withdrawn: readonly string[]
+  readonly error?: string
+}
+
 /** Something that happened in the session, sent by the mod. The server turns these into the
  *  Agents page's live view (`../src/agent-stream-runner.ts`); nothing here knows about that. */
 export type ModEvent =
@@ -412,11 +421,7 @@ export type ModEvent =
       readonly kind: "turn-complete"
       readonly turnId: string
       readonly stopReason: ModTurnReason
-      readonly stop?: {
-        readonly token: string
-        readonly withdrawn: readonly string[]
-        readonly error?: string
-      }
+      readonly stop?: ModWithdrawal
     }
   /** A token-bearing native command returned. Queued before its echo rows, independently of
    *  the RPC result, so the server can claim those rows while that result is in flight. */
@@ -584,6 +589,16 @@ export function unreadRowPrompt(unread: readonly ModUnreadMessage[]): string {
 export const WITHDRAWABLE_MESSAGE_LIMIT = 100
 export const HOST_STOPPED = "the session was stopped and nobody has sent input since"
 export const RECOVERY_MARKER_PREFIX = "claude-envoy-recovery-"
+const RECOVERY_MARKER = new RegExp(
+  `^${RECOVERY_MARKER_PREFIX}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
+)
+
+/** Whether `text` is a guarded Send's recovery marker: the whole text is the prefix and one UUID
+ *  as `randomUUID` writes it. A prompt a person typed or pasted that only contains the prefix,
+ *  a log line or a question about this code, is no marker. */
+export function isRecoveryMarker(text: string): boolean {
+  return RECOVERY_MARKER.test(text)
+}
 
 export type ComposerRecovery =
   | {
@@ -712,7 +727,11 @@ export interface ModCallResults {
     | { readonly deny: string; readonly as: "row" | "prompt"; readonly uuid?: undefined }
   "session.state": ModSessionState
   "session.withdraw": { readonly armed: boolean }
-  "session.withdraw-cancel": { readonly cancelled: boolean }
+  /** `cancelled` says the armed withdrawal was dropped before a turn's end took it. `stop` is
+   *  the withdrawal the mod already committed under this token, answered once its note is
+   *  appended: the one the turn's `turn-complete` event carries. An answer without `stop`, an
+   *  older mod's included, means nothing was committed. */
+  "session.withdraw-cancel": { readonly cancelled: boolean; readonly stop?: ModWithdrawal }
   "composer.prepare": { readonly deny?: string }
   "composer.ready": { readonly ready: boolean }
   "composer.finish": ComposerAdmissionResult

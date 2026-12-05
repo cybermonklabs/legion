@@ -29,6 +29,7 @@ import {
   type ModEvent,
   type ModTurnReason,
   type ModUnreadMessage,
+  type ModWithdrawal,
   unreadRowPrompt,
   WITHDRAWABLE_MESSAGE_LIMIT,
 } from "./mod-protocol"
@@ -155,10 +156,7 @@ export interface MessageWriter {
     args: ModCallArguments["session.message"],
   ) => Promise<ModCallResults["session.message"]>
   readonly turnStarted: (turnId: string) => void
-  readonly turnEnded: (
-    turnId: string,
-    reason: ModTurnReason,
-  ) => Promise<Extract<ModEvent, { kind: "turn-complete" }>["stop"]>
+  readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<ModWithdrawal | undefined>
   readonly pointAtTurnEnd: (turnId: string) => void
   /** A request of the turn is going out: a row stored before this moment is in this request,
    *  and one stored after it is in none. */
@@ -168,7 +166,9 @@ export interface MessageWriter {
   readonly idle: () => boolean
   readonly unread: () => string[]
   readonly withdraw: (args: ModCallArguments["session.withdraw"]) => boolean
-  readonly cancelWithdrawal: (token: string) => boolean
+  /** Drops the withdrawal armed under `token`, or answers the one a turn's end already committed
+   *  under it, once that commit's note is appended. */
+  readonly cancelWithdrawal: (token: string) => Promise<ModCallResults["session.withdraw-cancel"]>
   readonly notePending: () => Promise<void> | undefined
   readonly rememberPrompt: (engine: WriterHost, eventId: string) => Promise<void>
   readonly pointerPending: () => Promise<void> | undefined
@@ -200,6 +200,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
    *  call answers (`submitPrompt`). So nothing else bounds this. */
   const awaitedRows: AwaitedRow[] = []
   let withdrawal: ModCallArguments["session.withdraw"] | undefined
+  /** The last withdrawal a turn's end committed, from the moment it starts: a cancel that
+   *  arrives while its note is still being appended waits for it (`cancelWithdrawal`). */
+  let committed: { readonly token: string; readonly stop: Promise<ModWithdrawal> } | undefined
   let noting: PromiseWithResolvers<void> | undefined
   let pointing: Promise<void> | undefined
   /** The write running for each Envoy event id, so a copy of that event which arrives while the
@@ -508,22 +511,13 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return settle.promise
   }
 
-  const turnEnded = async (
+  /** Withdraw the person's rows of the aborted `turnId` and the waiting messages `armed` names,
+   *  behind one note telling the model not to act on them. */
+  const commitWithdrawal = async (
+    armed: ModCallArguments["session.withdraw"],
     turnId: string,
-    reason: ModTurnReason,
-  ): Promise<Extract<ModEvent, { kind: "turn-complete" }>["stop"]> => {
-    if (turn === turnId) turn = undefined
-    const armed = withdrawal?.turnId === turnId ? withdrawal : undefined
-    if (armed !== undefined) withdrawal = undefined
-    const engine = options.engine()
-    if (
-      armed === undefined ||
-      reason !== "aborted" ||
-      Date.now() >= armed.deadline ||
-      engine === undefined
-    ) {
-      return undefined
-    }
+    engine: WriterHost,
+  ): Promise<ModWithdrawal> => {
     const rows: [string, WatchedRow][] = []
     const withdrawn = new Set<string>()
     for (const entry of watched) {
@@ -564,6 +558,27 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
   }
 
+  const turnEnded = async (
+    turnId: string,
+    reason: ModTurnReason,
+  ): Promise<ModWithdrawal | undefined> => {
+    if (turn === turnId) turn = undefined
+    const armed = withdrawal?.turnId === turnId ? withdrawal : undefined
+    if (armed !== undefined) withdrawal = undefined
+    const engine = options.engine()
+    if (
+      armed === undefined ||
+      reason !== "aborted" ||
+      Date.now() >= armed.deadline ||
+      engine === undefined
+    ) {
+      return undefined
+    }
+    const stop = commitWithdrawal(armed, turnId, engine)
+    committed = { token: armed.token, stop }
+    return await stop
+  }
+
   return {
     writeMessage,
     writeOnce,
@@ -590,10 +605,13 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       withdrawal = args
       return true
     },
-    cancelWithdrawal(token) {
-      if (withdrawal?.token !== token) return false
-      withdrawal = undefined
-      return true
+    async cancelWithdrawal(token) {
+      if (withdrawal?.token === token) {
+        withdrawal = undefined
+        return { cancelled: true }
+      }
+      if (committed?.token === token) return { cancelled: false, stop: await committed.stop }
+      return { cancelled: false }
     },
     notePending: () => noting?.promise,
     pointerPending: () => pointing,

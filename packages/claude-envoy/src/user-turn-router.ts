@@ -224,7 +224,7 @@ export interface UserTurnRouterOptions {
   readonly commandWaitingMs?: number
 }
 
-type PersonWriteOutcome = ChannelNotificationOutcome | "refused"
+type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
 
 /** Wait for a Stop to settle before handing off an already accepted person message. */
 type GuardPersonWrite = (write: () => Promise<PersonWriteOutcome>) => Promise<PersonWriteOutcome>
@@ -425,7 +425,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           messageId: turn.messageId,
           ...(blocks.length > 1 ? { blocks } : {}),
         })
-        if (outcome === "withdrawn") {
+        if (outcome !== "taken") {
           forgetRow(expected)
           return outcome
         }

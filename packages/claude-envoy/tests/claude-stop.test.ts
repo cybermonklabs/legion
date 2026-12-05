@@ -6,7 +6,12 @@ import { legacyAgentSubject } from "@legion/contracts"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
+import type {
+  ModCallArguments,
+  ModCallName,
+  ModCallResults,
+  ModWithdrawal,
+} from "../hooks/mod-protocol"
 import { createClaudeStop, type StopQueueMark } from "../src/claude-stop"
 import { createChannelDelivery } from "../src/envoy-channel-server"
 import { createInboxNotifier } from "../src/legion-inbox"
@@ -117,6 +122,7 @@ async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<str
     accepted,
     delivery,
     logs,
+    notifier,
     replies,
     requests,
     socketPath,
@@ -351,7 +357,6 @@ test("the person's messages waiting in claude-envoy's own queue when the stop ca
     const stop = await rig.next(1)
 
     active.answer({ ok: false, code: "withdrawn" })
-    expect(await first).toBe("withdrawn")
     await settled()
     expect(rig.requests).toHaveLength(2)
     expect(rig.accepted).toEqual([1, 2, 3, 4].map(messageId))
@@ -361,6 +366,8 @@ test("the person's messages waiting in claude-envoy's own queue when the stop ca
       withdrawn: [1, 2, 3, 4].map(messageId),
     })
     expect(await Promise.all(waiting)).toEqual(["withdrawn", "withdrawn", "withdrawn"])
+    expect(await first).toBe("withdrawn")
+    expect(rig.replies).toEqual([])
 
     for (const [index, id] of [
       [2, "event-5"],
@@ -479,6 +486,75 @@ test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answe
     rig.close()
   }
 }, 10_000)
+
+test("a delivery the bridge withdraws after this server gave up on its stop at 3.5 s is answered on Dispatch with the bridge's reason", async () => {
+  const rig = await bridge()
+  jest.useFakeTimers()
+  try {
+    const first = rig.delivery.enqueue(send(1), openDelivery)
+    const active = await rig.next(0)
+    const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    await rig.next(1)
+    jest.advanceTimersByTime(3_500)
+    expect(await pending).toMatchObject({
+      outcome: "cannot_stop",
+      reason: expect.stringContaining("the turn runs on"),
+    })
+    // The bridge took the stop line late and its turn ended interrupted near its own bound, so
+    // its `stopped` answer reached no one, and it withdraws the delivery all the same.
+    const reason = `withdrawn by a stop of turn ${TURN}`
+    active.answer({ ok: false, code: "withdrawn", error: reason })
+    expect(await first).toBe("refused")
+    expect(rig.replies).toEqual([{ id: messageId(1), error: expect.stringContaining(reason) }])
+    expect(rig.delivery.inbox()).toEqual([])
+  } finally {
+    jest.useRealTimers()
+    rig.close()
+  }
+})
+
+test("a delivery a stop line of another client withdrew is answered on Dispatch with the bridge's reason", async () => {
+  const rig = await bridge()
+  try {
+    const first = rig.delivery.enqueue(send(1), openDelivery)
+    const active = await rig.next(0)
+    const reason = `withdrawn by a stop of turn ${TURN}`
+    active.answer({ ok: false, code: "withdrawn", error: reason })
+    expect(await first).toBe("refused")
+    expect(rig.replies).toEqual([{ id: messageId(1), error: expect.stringContaining(reason) }])
+  } finally {
+    rig.close()
+  }
+})
+
+test("a withdrawal that arrives before this server's stop answers waits for that answer, which names it", async () => {
+  const rig = await bridge()
+  try {
+    const first = rig.delivery.enqueue(send(1), openDelivery)
+    const active = await rig.next(0)
+    const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await rig.next(1)
+    active.answer({ ok: false, code: "withdrawn", error: `withdrawn by a stop of turn ${TURN}` })
+    // A line behind the withdrawal on the same connection: once it is answered, the withdrawal
+    // has arrived too.
+    const behind = rig.notifier.notification({ content: "behind the withdrawal" })
+    const line = await rig.next(2)
+    line.answer({ ok: true })
+    expect(await behind).toBe("taken")
+    let settledEarly = false
+    void first.then(() => {
+      settledEarly = true
+    })
+    await settled()
+    expect(settledEarly).toBe(false)
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await pending).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await first).toBe("withdrawn")
+    expect(rig.replies).toEqual([])
+  } finally {
+    rig.close()
+  }
+})
 
 test("each stop is logged with its session, path, turn, outcome, withdrawn ids and time", async () => {
   const rig = await bridge()
@@ -599,6 +675,8 @@ function terminalStop(
     readonly verify?: TmuxPaneInput["verify"]
     readonly sessionId?: () => string
     readonly signal?: AbortSignal
+    /** What the mod answers a cancel with: the withdrawal it already committed, if any. */
+    readonly cancel?: (token: string) => Promise<ModWithdrawal | undefined>
   } = {},
 ) {
   const watchers = new Set<(event: ModStopEvent) => void>()
@@ -607,6 +685,7 @@ function terminalStop(
   const keyed = Promise.withResolvers<void>()
   const keys: string[] = []
   const cancellations: string[] = []
+  const cancelBounds: number[] = []
   const logs: string[] = []
   let state = { interactive: input.interactive ?? true, idle: false, turnId: TURN, unread: [] }
   const mod: ModStopSession = {
@@ -618,8 +697,10 @@ function terminalStop(
       armed.resolve(args)
       return true
     },
-    cancelStop: (token) => {
+    cancelStop: async (token, timeoutMs) => {
       cancellations.push(token)
+      cancelBounds.push(timeoutMs)
+      return await input.cancel?.(token)
     },
     watchStopEvents: (report) => {
       watchers.add(report)
@@ -654,6 +735,7 @@ function terminalStop(
     stop,
     keys,
     cancellations,
+    cancelBounds,
     logs,
     armed: armed.promise,
     keyed: keyed.promise,
@@ -774,8 +856,8 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
 test("a tmux stop whose turn ends naturally or whose key fails restores its marks", async () => {
   const finishes: boolean[] = []
   const mark = () => ({
-    finish: (stopped: boolean) => {
-      finishes.push(stopped)
+    finish: (stopped: readonly string[] | undefined) => {
+      finishes.push(stopped !== undefined)
       return []
     },
   })
@@ -815,6 +897,44 @@ test("a tmux stop without a completion answers cannot_stop within three seconds 
     expect(terminal.keys).toEqual(["Escape"])
     expect(terminal.logs[0]).toContain('"outcome":"not_taken"')
     expect(terminal.cancellations).toEqual([(await terminal.armed).token])
+    expect(terminal.cancelBounds).toEqual([1_000])
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("a withdrawal the mod committed before the deadline, whose note lands after the timer, answers the stop stopped", async () => {
+  jest.useFakeTimers()
+  try {
+    const cancelled = Promise.withResolvers<void>()
+    const committing = Promise.withResolvers<ModWithdrawal | undefined>()
+    const finishes: (readonly string[] | undefined)[] = []
+    const terminal = terminalStop({
+      cancel: () => {
+        cancelled.resolve()
+        return committing.promise
+      },
+      mark: () => ({
+        finish: (stopped) => {
+          finishes.push(stopped)
+          return stopped === undefined ? [] : [messageId(12)]
+        },
+      }),
+    })
+    const stop = terminal.stop.stopTurn(TURN)
+    await terminal.keyed
+    const { token } = await terminal.armed
+    jest.advanceTimersByTime(3_000)
+    // The turn ended aborted just before the deadline; the mod's note is still being appended.
+    await cancelled.promise
+    expect(terminal.cancelBounds).toEqual([1_000])
+    expect(finishes).toEqual([])
+    committing.resolve({ token, withdrawn: [messageId(11)] })
+    expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(11), messageId(12)] })
+    expect(finishes).toEqual([[messageId(11)]])
+    expect(terminal.keys).toEqual(["Escape"])
+    expect(terminal.logs).toHaveLength(1)
+    expect(terminal.logs[0]).toContain('"outcome":"stopped"')
   } finally {
     jest.useRealTimers()
   }
@@ -909,7 +1029,7 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
         signal: abort.signal,
         mark: () => ({
           finish: (stopped) => {
-            finishes.push(stopped)
+            finishes.push(stopped !== undefined)
             return []
           },
         }),

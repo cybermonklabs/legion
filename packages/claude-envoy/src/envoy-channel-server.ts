@@ -115,6 +115,7 @@ import { name as packageName, version as packageVersion } from "../package.json"
   type: "json",
 }
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
+import { rememberBounded } from "./bounded-set"
 import {
   admittingMoves,
   channelReopener,
@@ -290,7 +291,15 @@ export interface ChannelNotification {
   readonly blocks?: readonly ModContentBlock[]
 }
 
-export type ChannelNotificationOutcome = "taken" | "withdrawn"
+/** The Legion bridge's answer that a Stop withdrew the line before Claude Code took it, with the
+ *  reason the bridge gave. Final, like `taken`: neither the relay ledger nor the inbox list
+ *  records that Claude Code saw the message. */
+export interface ChannelWithdrawal {
+  readonly outcome: "withdrawn"
+  readonly reason: string
+}
+
+export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
 
 export interface ChannelNotifier {
   /** Notifiers that cannot withdraw a delivery may resolve without an outcome. */
@@ -760,6 +769,13 @@ export function createChannelDelivery(input: {
   const waiting = new Set<WaitingPersonDelivery>()
   const reservations = new Set<WaitingPersonDelivery>()
   const stopHolds = new Set<Promise<void>>()
+  /** Each Stop of this server's that has not answered yet. The bridge answers a stop and the
+   *  deliveries it withdrew on separate connections, so a delivery's withdrawal can arrive
+   *  before the stop's own answer, and waits for these (`bridgeWithdrew`). */
+  const stopsInFlight = new Set<Promise<void>>()
+  /** The messages a `stopped` answer this server returned named, each until the bridge's
+   *  withdrawal of it arrives: Dispatch marks those Not run from that answer. */
+  const namedByStops = new Set<string>()
   let readingUnread:
     | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
     | undefined
@@ -838,22 +854,59 @@ export function createChannelDelivery(input: {
     return true
   }
 
-  const refuseFull = async (delivery: DispatchDelivery, recipient: string): Promise<"refused"> => {
-    const reason = `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`
+  /** Answers `delivery` on Dispatch with `reason` as its error, in place of handing it to the
+   *  session. `refusal` names the answer in the lines that say it did not land as sent. */
+  const refuse = async (
+    delivery: DispatchDelivery,
+    recipient: string,
+    refusal: string,
+    reason: string,
+  ): Promise<"refused"> => {
     try {
       await input.reply(delivery, { error: reason }, recipient)
     } catch (error) {
       if (!(error instanceof DispatchWriteLandedError)) {
         throw new Error(
-          `Could not report the queue-full refusal for ${delivery.id}: ${messageFor(error)}`,
+          `Could not report the ${refusal} for ${delivery.id}: ${messageFor(error)}`,
           { cause: error },
         )
       }
       input.stderr(
-        `envoy-channel: the queue-full refusal landed on Dispatch, which gave no copy of its answer — ${error.message}\n`,
+        `envoy-channel: the ${refusal} landed on Dispatch, which gave no copy of its answer — ${error.message}\n`,
       )
     }
     return "refused"
+  }
+
+  const refuseFull = (delivery: DispatchDelivery, recipient: string): Promise<"refused"> =>
+    refuse(
+      delivery,
+      recipient,
+      "queue-full refusal",
+      `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+    )
+
+  /**
+   * Settles a person's message the Legion bridge answered withdrawn. Dispatch marks a message Not
+   * run only from a `stopped` answer this server returned to the live view, so a message such an
+   * answer named is settled in silence. Any other withdrawal, from a stop line another client of
+   * the inbox socket wrote or from a stop whose answer came after this server stopped waiting for
+   * it, is answered on Dispatch with the bridge's reason, as the queue bound is. A stop of this
+   * server's still waiting for its answer is waited out first; each is bounded (`stopTurn`).
+   */
+  const bridgeWithdrew = async (
+    delivery: DispatchDelivery,
+    recipient: string,
+    reason: string,
+  ): Promise<"withdrawn" | "refused"> => {
+    if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
+    if (namedByStops.delete(delivery.id)) return "withdrawn"
+    return await refuse(
+      delivery,
+      recipient,
+      "bridge's withdrawal",
+      `Claude Code did not run this message: the Legion bridge withdrew it (${reason}). Send it again to run it.`,
+    )
   }
 
   const admitTerminal = async (
@@ -1112,6 +1165,15 @@ export function createChannelDelivery(input: {
                 return input.notifier.notification(notification(rendered, rendered.content))
               })
             : await write.handoff()
+        if (typeof outcome === "object") {
+          // The bridge withdraws only a person's message, which a card never carries.
+          if (write === undefined || rendered.delivery === undefined) {
+            throw new Error(
+              `the Legion inbox withdrew ${rendered.envelope?.event_id ?? "a line"}, which carries no person's message: ${outcome.reason}`,
+            )
+          }
+          return await bridgeWithdrew(rendered.delivery, recipient, outcome.reason)
+        }
         if (outcome === "withdrawn" || outcome === "refused") return outcome
         checkSession()
         list(rendered)
@@ -1143,6 +1205,7 @@ export function createChannelDelivery(input: {
         captured.push(entry)
       }
       if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
+      stopsInFlight.add(hold.promise)
       return {
         async ids() {
           await Promise.allSettled(captured.map((entry) => entry.admission))
@@ -1155,7 +1218,7 @@ export function createChannelDelivery(input: {
           for (const entry of captured) {
             if (
               !entry.marks?.delete(hold.promise) ||
-              !stopped ||
+              stopped === undefined ||
               !entry.admitted ||
               entry.withdrawn ||
               !waiting.has(entry) ||
@@ -1170,7 +1233,13 @@ export function createChannelDelivery(input: {
             entry.result.resolve("withdrawn")
             withdrawn.push(entry.messageId)
           }
+          // A stop names at most the person's messages this session holds at the bridge, which
+          // the queue bound keeps within `WITHDRAWABLE_MESSAGE_LIMIT`.
+          for (const id of stopped ?? []) {
+            rememberBounded(namedByStops, id, WITHDRAWABLE_MESSAGE_LIMIT)
+          }
           stopHolds.delete(hold.promise)
+          stopsInFlight.delete(hold.promise)
           hold.resolve()
           return withdrawn
         },

@@ -63,6 +63,7 @@ import {
   type ComposerAdmissionResult,
   type ComposerRecovery,
   HOST_STOPPED,
+  isRecoveryMarker,
   MOD_APPEND_DOORS,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
@@ -469,10 +470,13 @@ function createLink(): SessionLink {
     ) {
       return { deny: "Claude Code is not idle at its composer" }
     }
-    if (
-      recovery.kind === "prompt" &&
-      (!recovery.marker.startsWith(RECOVERY_MARKER_PREFIX) || recovery.text.startsWith("/"))
-    ) {
+    // The composer holds this text until the Send is submitted, and the prompt hook refuses it
+    // whenever no guarded Send owns it, so it must be a marker of the exact shape.
+    const text = recovery.kind === "prompt" ? recovery.marker : `${RECOVERY_MARKER_PREFIX}${token}`
+    if (!isRecoveryMarker(text)) {
+      return { deny: "the guarded Dispatch Send names no recovery marker" }
+    }
+    if (recovery.kind === "prompt" && recovery.text.startsWith("/")) {
       return { deny: "the Dispatch input is not a literal prompt" }
     }
     const draft = await engine.readPrompt()
@@ -484,7 +488,6 @@ function createLink(): SessionLink {
     ) {
       return { deny: "Claude Code is not idle at its composer" }
     }
-    const text = recovery.kind === "prompt" ? recovery.marker : `${RECOVERY_MARKER_PREFIX}${token}`
     const armed: ArmedComposer = {
       token,
       deadline,
@@ -516,7 +519,7 @@ function createLink(): SessionLink {
     const armed = composer
     const recovery = armed?.recovery
     if (armed === undefined || recovery === undefined || armed.claimed) {
-      if (input.text.includes(RECOVERY_MARKER_PREFIX)) {
+      if (isRecoveryMarker(input.text)) {
         return { drop: "no guarded Dispatch Send owns this marker" }
       }
       if (armed?.recovery.kind === "command") {
@@ -591,7 +594,7 @@ function createLink(): SessionLink {
         if (personWrites.size > 0) await Promise.allSettled(personWrites)
         return { armed: isInteractive && writer.withdraw(request.args) }
       case "session.withdraw-cancel":
-        return { cancelled: writer.cancelWithdrawal(request.args.token) }
+        return await writer.cancelWithdrawal(request.args.token)
       case "composer.prepare":
         return await prepareComposer(engine, request.args)
       case "composer.ready": {
@@ -982,7 +985,7 @@ export function register(on: On): void {
 
   on("prompt.submit", async (_, e, next) => await link.composerPrompt(e, next)).catch(
     (_, e, next) =>
-      !next.called && e.origin.kind === "composer" && e.text.includes(RECOVERY_MARKER_PREFIX)
+      !next.called && e.origin.kind === "composer" && isRecoveryMarker(e.text)
         ? { drop: "Claude Code did not rewrite the guarded Dispatch Send" }
         : next(e),
   )

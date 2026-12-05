@@ -590,7 +590,8 @@ The event worker sends batches in order and can reconnect while the request work
 Both workers share one bounded reconnect attempt.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
 A failed event batch is dropped, as before, rather than replayed.
-An aborted turn is confirmed only by its named `turn-complete` event, after the writer finishes any withdrawal note.
+An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
+A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch
@@ -603,6 +604,7 @@ arrives as the rendered card that names its sender.
 
 After Stop in a verified tmux pane, the first Dispatch slash command uses a fresh random recovery marker.
 The prompt hook consumes only the exact guarded marker, without adding it to the transcript or starting a model turn.
+A prompt is a marker only when the whole of it is `claude-envoy-recovery-` and a UUID: one that merely contains that prefix, such as a pasted log line, is submitted as typed, and a whole marker no guarded Send owns is dropped.
 Changed input, a replacement slash command or added arguments refuse the delivery.
 Marker admission and command submission keep the three-second deadline and the idle/readiness checks.
 The plugin restores the previous draft and cursor before submitting the stored command through Claude Code's command API.
