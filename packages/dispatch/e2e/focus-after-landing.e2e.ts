@@ -285,7 +285,7 @@ async function expectInboxLanding(
     await expectHandoff(paneScroller(page), "the next item's reading pane scroller");
   } else {
     await expect(paneScroller(page)).toHaveCount(0);
-    const name = inColumns ? "Inbox items" : "Inbox";
+    const name = inColumns ? "Inbox list" : "Inbox";
     await expectHandoff(page.getByRole("region", { exact: true, name }), name);
   }
 }

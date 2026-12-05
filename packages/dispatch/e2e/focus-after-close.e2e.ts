@@ -136,7 +136,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         ]);
         const target =
           count === 1
-            ? page.getByRole("region", { name: "Inbox items" })
+            ? page.getByRole("region", { name: "Inbox list" })
             : inboxRow(page, id === first ? second : first);
         await selectRow(page, id);
         const surfaceRoot = surface === "list" ? inboxList(page) : inboxPane(page);
@@ -225,7 +225,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
           }
           const fallback = page.getByRole("region", {
             exact: true,
-            name: inReadingView ? "Inbox" : "Inbox items",
+            name: inReadingView ? "Inbox" : "Inbox list",
           });
           const successor = inReadingView
             ? view.locator(`[data-inbox-dismiss="${other}"]`)
@@ -311,7 +311,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
           if (count === 1) {
             const fallback = page.getByRole("region", {
               exact: true,
-              name: inReadingPane ? "Inbox items" : "Inbox",
+              name: inReadingPane ? "Inbox list" : "Inbox",
             });
             await expectHandoff(page, fallback, label);
           } else {
