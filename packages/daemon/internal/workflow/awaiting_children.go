@@ -682,15 +682,17 @@ func acceptedEntry(row record.PhaseRow) bool {
 //     carries the Handoff line of the implementer's last handoff and names the held start and its
 //     reason (returnTask).
 //   - A return onto a step whose role the engine's deployment no longer defines (Walk.lostAt)
-//     starts no role: the task moves to that step as the return moves it, the status of step is
-//     written as a return writes the status of the phase it takes the issue to, and the task
-//     stops there as stop_task stops it, naming the step and the role (stopLostRole), so the issue
-//     is held from step where no other task of it runs, keeping that status, and the task's owner
-//     is told once. Only a rebuilt return lands on such a step: a step that runs as a phase of its
-//     own is one of Legion's own roles, which every deployment defines, and a role of a
-//     deployment's own runs as step. Nothing below is made for that task (childrenBack.stopped):
-//     no task is built, no handoff cleared and no start sent, and a return that starts no task
-//     queues no news.
+//     starts no role: the task moves to that step as the return moves it (goBack). The return
+//     then writes the issue once, as for every return, where its tasks put it with that task at
+//     step, and writes the status of that phase once. After that write, the task stops at step
+//     as stop_task stops it, naming the step and the role (stopLostRole), on its scope read again
+//     (scopeAgain). Where no other task of the issue runs, the stop holds the issue from step and
+//     keeps the status the return wrote; where another task runs, the issue stands where its tasks
+//     then put it, as after every stop_task. The task's owner is told once. Only a rebuilt return
+//     lands on such a step: a step that runs as a phase of its own is one of Legion's own roles,
+//     which every deployment defines, and a role of a deployment's own runs as step. Nothing below
+//     is made for that task (childrenBack.stopped): no task is built, no handoff cleared and no
+//     start sent, and a return that starts no task queues no news.
 //   - Each task it starts names every child of the wait (record.ChildrenWait.Children) that
 //     merged during it, with its pull request (mergedChildren). The task is composed here, and
 //     its start decorates it once, as every start into a phase does (start, enter): a testing
@@ -794,6 +796,22 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return err
 	}
+	// Each task the return moved onto a step whose role the deployment no longer defines stops
+	// there only now, after the one write of the issue, on its scope read again (scopeAgain): no
+	// stop writes the issue while another task still holds its start, and the status above is
+	// written once.
+	for _, c := range backs {
+		if !c.stopped {
+			continue
+		}
+		s, err := e.scopeAgain(ctx, tx, c.back)
+		if err != nil {
+			return err
+		}
+		if err := e.stopLostRole(ctx, tx, s, c.lost, stepStopped); err != nil {
+			return err
+		}
+	}
 	for _, c := range backs {
 		if c.stopped {
 			continue
@@ -836,14 +854,16 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 // the scope of the task it is of, and held, the wait that start was held on (waitingStarts); then,
 // once the task is taken back (goBack), back moved where the return takes it, the role the return
 // starts there and the task it gives that role, whether it starts a worker at all (starts),
-// whether the pull request of the task merged during the wait, and whether the return stopped the
-// task instead at a step whose role the engine's deployment no longer defines (stopped), for which
-// the return sends nothing.
+// whether the pull request of the task merged during the wait, and whether the return moved the
+// task instead onto a step whose role the engine's deployment no longer defines (stopped), at the
+// place lost, for which the return sends nothing. The return stops that task at lost after its
+// one write of the issue.
 type childrenBack struct {
 	back                    TaskScope
 	held                    record.ChildrenWait
 	role                    claim.Role
 	work                    string
+	lost                    record.TaskPlace
 	starts, merged, stopped bool
 }
 
@@ -883,8 +903,9 @@ func (e *Engine) waitingStarts(ctx context.Context, tx pgx.Tx, issue record.Issu
 // request of the issue's tasks (record.Store.TaskPullRequestRows). It clears the task's own start
 // where it holds one (record.Store.SetHeldStart), so no later return sends it again, moves the task
 // (moveTask), and fills in c's role, task and pull request's merge; or, where the step it moved the
-// task to names a role the engine's deployment no longer defines, writes that step's status, stops
-// the task there (stopLostRole) and marks c stopped.
+// task to names a role the engine's deployment no longer defines, marks c stopped at that step
+// (childrenBack.lost). It writes no status and stops no task: ReturnFromChildren writes the issue
+// and its status once, and then stops that task (stopLostRole).
 func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []record.PullRequest) error {
 	s, held := c.back, c.held
 	if s.walk.HeldStart != (record.HeldStart{}) {
@@ -922,19 +943,13 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []r
 	if err := e.moveTask(ctx, tx, &back, to, place, record.TaskRunning); err != nil {
 		return err
 	}
-	// A return onto the step of a role the deployment no longer defines starts no role: the status
-	// of that step is written, as the return writes the status of the phase it takes the issue to,
-	// and the task stops at that step, where the return moved it (stopLostRole).
+	// A return onto the step of a role the deployment no longer defines starts no role: the task
+	// stays at that step, where the return moved it, and c is marked stopped there. The task is not
+	// stopped here: a stop writes the issue, and a later task can still hold its start. The return
+	// writes the issue once, then stops the task (ReturnFromChildren).
 	if lost, ok := back.walk.lostAt(place, e.cfg.Deployment); ok {
-		status := PhaseStatus(to)
-		if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
-			return err
-		}
-		if status != "" {
-			back.issue.Status = status
-		}
-		c.back, c.merged, c.stopped = back, merged, true
-		return e.stopLostRole(ctx, tx, back, lost, stepStopped)
+		c.back, c.merged, c.stopped, c.lost = back, merged, true, lost
+		return nil
 	}
 	// The role the return starts is read on the walk moveTask moved: the role the step at the task's
 	// place names (Walk.endingRole), so a step of the task is never read as another task's step at

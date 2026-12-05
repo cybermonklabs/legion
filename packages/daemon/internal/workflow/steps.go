@@ -94,10 +94,11 @@ type stepSite struct {
 func standingIn(at phase.Phase) stepSite { return stepSite{at: at} }
 
 // placeNamed is place, which the caller names for at. On a stored walk the place is taken as it is
-// given and at is not read: the move to done names the merge row's place (Row.ToPlace), the merge,
-// which runs as merging, so the step at that site is the merge's (placeOnWalk). On a walk with no
-// plan rows, whose line holds each phase once, it is the place of at on today's line, so an issue
-// that ran before plan rows keeps the ids of its records.
+// given and at is not read: a move to done names its row's place (Row.ToPlace). On a line that
+// merges, that place is the merge, which runs as merging, so the step at that site is the merge's
+// (placeOnWalk); on a line that does not merge, it is the last step. On a walk with no plan rows,
+// whose line holds each phase once, it is the place of at on today's line, so an issue that ran
+// before plan rows keeps the ids of its records.
 func placeNamed(place record.TaskPlace, at phase.Phase) stepSite {
 	return stepSite{at: at, place: place, named: true}
 }
