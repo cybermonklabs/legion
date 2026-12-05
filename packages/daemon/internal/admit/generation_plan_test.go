@@ -564,6 +564,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 // control: readmit without ReleaseHeldTasks, which leaves task a of generation 1 held for
 // escalated).
 func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	lingeringRoot(t, pool)
