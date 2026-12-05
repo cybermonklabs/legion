@@ -2,7 +2,7 @@
 # Every test file git tracks runs in a Bazel test target, or EXCLUDED below names it with the
 # reason (the lint job's step "Check every test file is in a Bazel test target",
 # .github/workflows/ci-job-lint.yaml, runs this). A test file that no target holds would stop
-# running with no failure, so such a file fails this check with its path.
+# running with no failure, so such a file fails this check with its path and the target it joins.
 #
 # A test file is one of:
 # - a Go test file: a *_test.go file outside the directories the go command ignores (a testdata
@@ -66,6 +66,59 @@ query() {
   grep '^//' <<< "$out" | sed -e 's#^//##' -e 's#^:##' -e 's#:#/#' | LC_ALL=C sort -u
 }
 
+# package_of PATH: the Bazel package that holds PATH, the nearest directory above it with a
+# BUILD.bazel or BUILD file ("" for the root).
+package_of() {
+  local dir
+  dir=$(dirname "$1")
+  while [ "$dir" != . ] && [ ! -f "$dir/BUILD.bazel" ] && [ ! -f "$dir/BUILD" ]; do
+    dir=$(dirname "$dir")
+  done
+  [ "$dir" != . ] || dir=
+  printf '%s\n' "$dir"
+}
+
+# fix_for PATH: what puts a test file that no target holds into one. A Go test file joins its
+# package's go_test, which Gazelle writes and names after the directory (<dir>_test). A shell
+# harness gets a harness_test of its own in the BUILD.bazel of its directory, named after the file
+# with - and . as _ (bazel/sh/defs.bzl). A Bun or Python test joins the test targets that hold a
+# test file of its kind in its directory, which one more query names; with none there, a test
+# target of its package's BUILD.bazel: the nearest directory at or above its own with a
+# BUILD.bazel, BUILD or package.json, or its own directory when only the root has one.
+fix_for() {
+  local path=$1 dir name kind near pkg out
+  dir=$(dirname "$path")
+  case $path in
+    *_test.go)
+      echo "run bazel run //:gazelle from the repository root, which writes it into //$dir:$(basename "$dir")_test"
+      return ;;
+    *.test.sh)
+      [ "$dir" != . ] || dir=
+      name=$(basename "$path" .sh)
+      name=${name//[-.]/_}
+      echo "add a harness_test named $name for it to ${dir:+$dir/}BUILD.bazel (//$dir:$name)"
+      return ;;
+    *.test.ts | *.test.tsx) kind='[.]test[.]tsx?$' ;;
+    *) kind='(^|/)(test_[^/]*|[^/]*_test)[.]py$' ;;
+  esac
+  near=$(awk -v d="$dir" -v k="$kind" '{ p = $0; if (!sub(/\/[^\/]*$/, "", p)) p = "."; if (p == d && $0 ~ k) { print; exit } }' "$scratch/other-held")
+  if [ -n "$near" ]; then
+    pkg=$(package_of "$near")
+    if out=$("$bazel" query --output=label "tests(rdeps(//..., //$pkg:${near#"$pkg/"}, 1))" 2> "$scratch/query.err"); then
+      echo "add it to $(grep '^//' <<< "$out" | paste -sd ' ' -), the test targets that hold $near"
+      return
+    fi
+    cat "$scratch/query.err" >&2
+  fi
+  pkg=$dir
+  while [ "$pkg" != . ] && [ ! -f "$pkg/BUILD.bazel" ] && [ ! -f "$pkg/BUILD" ] && [ ! -f "$pkg/package.json" ]; do
+    pkg=$(dirname "$pkg")
+  done
+  [ "$pkg" != . ] || pkg=$dir
+  [ "$pkg" != . ] || pkg=
+  echo "add it to a test target in ${pkg:+$pkg/}BUILD.bazel"
+}
+
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
@@ -105,10 +158,10 @@ checked=$(cat "$scratch/go" "$scratch/other" | wc -l)
 missing=$(cat "$scratch/go-missing" "$scratch/other-missing" | wc -l)
 
 while IFS= read -r path; do
-  echo "::error file=$path::$path is in the srcs of no go_test target: run bazel run //:gazelle, or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
+  echo "::error file=$path::$path is in the srcs of no go_test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
 done < "$scratch/go-missing"
 while IFS= read -r path; do
-  echo "::error file=$path::$path is in no Bazel test target: add it to the test target of its package, or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
+  echo "::error file=$path::$path is in no Bazel test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
 done < "$scratch/other-missing"
 
 if [ "$missing" -gt 0 ]; then

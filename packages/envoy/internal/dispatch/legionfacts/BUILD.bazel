@@ -63,6 +63,7 @@ go_test(
         "roll_test.go",
         "rowless_move_test.go",
         "scope_agreement_test.go",
+        "scope_plan_test.go",
         "session_left_closed_row_test.go",
         "setting_only_project_test.go",
         "stale_closed_test.go",
@@ -82,6 +83,7 @@ go_test(
     embed = [":legionfacts"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
