@@ -73,6 +73,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"server.go NewDeps System#3":                                  {apiSystemWork, "NewDeps hands the system store on to Deps.System"},
 	"server.go NewDeps System#4":                                  {apiSystemWork, "the architecture importer, which architecture.Run and the delivery intakes also run on no request's viewer"},
 	"server.go register System#1":                                 {apiSystemWork, "register's refusal of a Deps whose Store is set with no system store beside it; it reads no row"},
+	"server.go register context.Background#1":                     {apiSystemWork, "the exit deadline of the server's NATS waits (natsExitWait), which ends a queued publish's and an agent-stream join's wait at shutdown; no statement runs on it, and it reads no row"},
 	"server.go server.withViewer System#1":                        {apiSystemWork, "whether there is a system store to resolve the request's caller and its viewer on (resolveViewer), before any request-pool statement"},
 	"server.go server.resolveViewer System#1":                     {apiSystemWork, "access.Resolve of a caller, before any request-pool statement: a request's (withViewer), and a live socket's again on each heartbeat, access notification, relayed access change and subscription start (refreshSight)"},
 	"agent_tokens.go server.personalTokenActor System#1":          {apiSystemWork, "credential resolution: the personal token's row, before the viewer is resolved"},

@@ -2058,6 +2058,76 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
+	// The per-repository CI read of a check CI proves that names its repository in ci_repo
+	// (deriveCIResults, ciHeadsOf): the check is read at the heads of its issue's pull requests in
+	// that repository alone, read under the caller's viewer. #c1 names acme/veiled, VEIL's default
+	// repository, and OPEN-1 links pull request 97 there, whose open head row VEIL-1 holds. alice,
+	// who sees VEIL, is read that head and go-checks' run at it. bob sees neither acme/veiled nor
+	// VEIL-1, so he is read no head there: #c1 answers him what a check naming a repository that
+	// holds no pull request of OPEN-1 answers him, the case no_head naming the repository, and
+	// Dispatch reads no check run for him. The block is handed to the read as the results route
+	// hands it, since this build creates no ci_repo in a document (pmdoc's creatable_since).
+	t.Run("a_check_naming_a_private_projects_repository_in_ci_repo_is_read_at_no_head_there_for_a_viewer_who_does_not_see_it", func(t *testing.T) {
+		const sha = "c97c97c97c97c97c97c97c97c97c97c97c97c97c"
+		veil := w.content[rlsVeil]
+		github := newCIEachHeadGitHub()
+		github.set("acme/veiled", sha, completedRun(9701, "go-checks", "success"))
+		options := resultsGitHubOptions(t, map[string]bool{"acme/veiled": true}, nil, "main",
+			func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+		ci := newRLSServer(t, w.database, rlsServerConfig{app: options.app, githubAPIBase: options.githubAPIBase})
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsVeil+"/default-repository", map[string]any{"repo": "acme/veiled"}, http.StatusOK)
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('acme/veiled', 97, $1, 'feature/97', 'main', 'open', $2)`, sha, veil.issue)
+		t.Cleanup(func() {
+			unlink(t, open.issue)
+			seed(t, `delete from pull_request_link_reads where repo = 'acme/veiled' and number = 97`)
+			seed(t, `delete from pull_request_heads where repo = 'acme/veiled' and number = 97`)
+			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsVeil+"/default-repository", map[string]any{"repo": nil}, http.StatusOK)
+		})
+		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue, map[string]any{"external_links": pullLink("acme/veiled", 97)}, http.StatusOK)
+		const head = `select count(*) from pull_request_heads where repo = 'acme/veiled' and number = 97`
+		repository, bobs, alices := countAs(t, bobSees, `select dispatch_repo_visible('acme/veiled')::int`), countAs(t, bobSees, head), countAs(t, aliceSees, head)
+		if repository != 0 || bobs != 0 || alices != 1 {
+			t.Fatalf("bob sees acme/veiled %d times (want 0) and reads the head of its pull request 97 %d times (want 0), and alice %d times (want 1), so the row proves nothing",
+				repository, bobs, alices)
+		}
+		read := func(viewer model.Viewer, repo string) *model.CheckCI {
+			t.Helper()
+			viewed := store.WithViewer(ctx, viewer)
+			checks := []model.CheckBlock{{BlockID: "c1", NegativeControl: "A build whose server does not build.", CICheck: "go-checks", CIRepo: repo}}
+			if _, err := ci.served.deriveCIResults(viewed, newComparisonReader(viewed, ci.served, noCommitNamed), open.issue, checks); err != nil {
+				t.Fatalf("read #c1 of %s naming %s under %s's viewer: %v", open.issue, repo, viewer.Person, err)
+			}
+			if checks[0].CI == nil {
+				t.Fatalf("#c1 of %s naming %s carries no ci under %s's viewer", open.issue, repo, viewer.Person)
+			}
+			return checks[0].CI
+		}
+		if seen := read(aliceSees, "acme/veiled"); seen.Commit != sha || seen.Repo != "acme/veiled" || seen.State != model.CIStatePass {
+			t.Fatalf("alice's read of #c1 naming acme/veiled is %+v, want the pass of go-checks at acme/veiled@%s, so bob's read proves nothing", *seen, sha)
+		}
+		asked := github.requests("acme/veiled", sha)
+		hidden, missing := read(bobSees, "acme/veiled"), read(bobSees, "acme/nowhere")
+		if hidden.Case != ciCaseNoHead || hidden.Commit != "" || hidden.Repo != "acme/veiled" {
+			t.Errorf("bob's read of #c1 naming acme/veiled is %+v, want the case %s naming acme/veiled and no commit", *hidden, ciCaseNoHead)
+		}
+		hiddenJSON, err := json.Marshal(hidden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		missingJSON, err := json.Marshal(missing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.ReplaceAll(string(missingJSON), "acme/nowhere", "acme/veiled"); string(hiddenJSON) != want {
+			t.Errorf("bob's read of #c1 naming acme/veiled is %s, and naming acme/nowhere, which holds no pull request of %s, %s: want one answer",
+				hiddenJSON, open.issue, missingJSON)
+		}
+		if again := github.requests("acme/veiled", sha); again != asked {
+			t.Errorf("bob's read of #c1 asked GitHub for the check runs at acme/veiled@%s %d times, want none", sha, again-asked)
+		}
+	})
+
 	t.Run("a_reference_to_a_component_or_a_block_is_judged_by_its_project_or_its_item", func(t *testing.T) {
 		// lena, a limited member HUSH lists, cites a component of HUSH in a remark on HUSH-1: the
 		// write answers 201 and she reads the reference back.

@@ -16,6 +16,7 @@ export const walkRoutes = [
   { page: "InboxPage", path: "/" },
   { page: "AnswersPage", path: "/answers" },
   { page: "AgentsPage", path: "/agents" },
+  { page: "LiveViewRoute", path: "/agents/workspace" },
   { page: "BroadcastsPage", path: "/agents/broadcasts" },
   { page: "BroadcastPage", path: "/agents/broadcasts/:id" },
   // The live route renders nothing of its own: the walk still loads the live view's chunk,

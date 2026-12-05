@@ -553,7 +553,14 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reserve a lease connection: %v", err)
 		}
-		owner("the system pool's Leases", leases)
+		// The lease pool hands its callers a LeasePool, whose statements run on a connection
+		// they acquire from it, as duty.Exclusive's do.
+		leased, err := leases.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire a lease connection: %v", err)
+		}
+		owner("the system pool's Leases", leased)
+		leased.Release()
 		listener, err := system.Listener(ctx)
 		if err != nil {
 			t.Fatalf("the system pool's Listener: %v", err)

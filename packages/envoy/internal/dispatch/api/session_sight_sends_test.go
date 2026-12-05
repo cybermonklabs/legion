@@ -314,8 +314,12 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 		queue := func(project string) sendOutcome {
 			issue := w.issue[project]
 			message := model.Message{ID: "m1-" + project, IssueKey: &issue, Body: "A note for bob's agent.", Target: new("session:" + sendsOutside)}
-			return w.served.queueForUnknownSession(store.WithSystemWork(t.Context()), message, pending, message.ID+":btw",
+			outcome, cutoff := w.served.queueForUnknownSession(store.WithSystemWork(t.Context()), message, pending, message.ID+":btw",
 				contracts.ExpectsReplyOptional, deliverymask.NoLiveSessionPrefix+" "+sendsOutside)
+			if cutoff != nil {
+				t.Fatalf("a queued send of %s's to %s was cut off by an exit deadline nothing armed: %v", project, sendsOutside, cutoff)
+			}
+			return outcome
 		}
 		if withheld := queue(rlsHush); withheld.queued || withheld.envelopeID != nil || !withholds(withheld.failure, sendsOutside, rlsHush) {
 			t.Errorf("a queued send of %s's to %s = %+v, want it withheld naming why", rlsHush, sendsOutside, withheld)

@@ -28,6 +28,7 @@ import {
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   ISSUE_STATUSES,
+  MAX_COMMENT_MENTIONS,
   PATH_KEEPS_BYTES,
   PROJECT_KEY_PATTERN,
   SEARCH_KINDS,
@@ -418,9 +419,6 @@ const commentOwner = documentOwnerValidation(true);
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
 
-/** The most mentions one comment carries, and the refusal of one more, both as Dispatch states
- *  them (`validateCommentMentions` in packages/envoy/internal/dispatch/api/comment_create.go). */
-const MAX_COMMENT_MENTIONS = 10;
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
 /** The two forms of a mention's target and the refusal of any other, as Dispatch reads them
