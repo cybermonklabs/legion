@@ -93,7 +93,7 @@ func readForkUpstream(ctx context.Context, ownersDir string, repo ghrepo.Reposit
 // names. An unset GH_CONFIG_DIR, one outside the bundle, and a hosts.yml that cannot be read or
 // names no token are each an error naming which, and no read is made.
 func forkReadToken(ownersDir string, repo ghrepo.Repository) (string, error) {
-	configDir := os.Getenv("GH_CONFIG_DIR")
+	configDir := envValue(ghRoutedEnviron(os.Environ()), "GH_CONFIG_DIR")
 	if configDir == "" {
 		return "", fmt.Errorf("GH_CONFIG_DIR is unset, so there is no token to read %s from GitHub with", repo)
 	}

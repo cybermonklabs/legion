@@ -77,12 +77,14 @@ const gitHubAPI = "https://" + gitHubAPIHost
 //   - "context deadline exceeded (Client.Timeout exceeded while awaiting headers)": the HTTP
 //     client's own Timeout ended the request before any response header came. The caller's
 //     bound is never this: a gh that the caller's bound stops is killed and is a *stoppedError.
+//   - "EOF": legion gh's relay closed the connection because its upstream sent no answer.
 var ghTransportFailures = []string{
 	"net/http: TLS handshake timeout",
 	"i/o timeout",
 	"connection reset by peer",
 	"connection refused",
 	"context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
+	"EOF",
 }
 
 // ghTransportFailure is the transport failure that gh's REST read of slug reports, where gh exited

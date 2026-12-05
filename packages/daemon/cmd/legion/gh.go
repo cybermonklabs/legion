@@ -17,10 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
@@ -28,11 +26,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH with GH_CONFIG_DIR set to the gh directory of the owner the command names, under LEGION_GH_OWNERS_DIR; run watch polls at intervals of at least 60 seconds)"
+const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; run watch polls at intervals of at least 60 seconds)"
 
 // runGh is `legion gh`, the gh a pane or pod runs. It reads the repositories the command acts on,
 // and their owners, as gh resolves them (ghroute.TargetOf) and execs the real gh (LEGION_GH_PATH)
-// as `gh` with its arguments untouched and GH_CONFIG_DIR set to a gh directory under
+// as gh with its arguments untouched and the token of one routed directory under
 // LEGION_GH_OWNERS_DIR: the one directory that answers for every repository the command names
 // (ghroute.DirFor), which is the owner's own — the one directory the bundle holds for that
 // account, whose token reaches every repository its installation holds — except for a
@@ -150,21 +148,15 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // deadline, which the guard runs under, so it waits for no rate-limit reset the caller would not
 // see the end of.
 //
-// A TLS handshake timeout is recorded in the pod at the moment it is met, as one line on this
-// command's standard error (ghTLSTimeouts, tlstimeout.Recorder): the host, the event, the phases of
-// a fresh Go handshake and of one curl handshake to it, this process's CPU and the cgroup's CPU and
-// process count, bounded and at most once a minute. The real gh's own, where its output is the
-// caller's, is read off gh's standard error as gh exits (runGhChild), with that gh's CPU; the
-// guard's own gh read's is told by the guard (leakguard.Options.OnTLSTimeout), on gh's own timeout
-// line and where the guard's own 8 s bound, not one LEGION_GH_DEADLINE shortened, stopped that read
-// before GitHub sent any answer, and recorded once the call is over (guardTLSTimeout), with no gh's
-// CPU: that read goes on to curl, so the call it is recorded after may have failed or succeeded.
-// Neither changes the status the call exits with or what the guard allows or refuses, but a
-// record's probes end with this command's context: a SIGINT or a SIGTERM that comes while they run
-// ends them, and the command with 128+<signal> (endedBySignal), as a signal before gh runs does.
+// TLS handshakes belong to the request relay (ghRelays), which records its own timeouts.
+// The guard still reports the stalls of a gh it runs without a relay (guardTLSTimeout).
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
+	if err := ghRelayPlatformStart(); err != nil {
+		ghroute.PrintRefusal(stderr, err)
+		return 2
+	}
 	started := time.Now()
-	env := processEnvironment()
+	env := environmentOf(ghRoutedEnviron(os.Environ()))
 	steps := openGhSteps(env[ghStepFileVar], started)
 	defer steps.close()
 	// The step file is this call's alone. A `legion gh` this call starts inherits this process's
@@ -293,6 +285,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		call.repository = target.Owner + "/" + target.Repo
 	}
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
+	relays := newGhRelays(ctx, stderr)
+	defer relays.close()
 	// The guard, between the directory this command resolved and the gh it is about to run. The
 	// whole argv is what it reads, rather than the options a parser calls text: the shared check's
 	// own gh-guard reads full argv, and a private name is refusable wherever it stands. The call's
@@ -355,14 +349,18 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	case ghReadCall, ghGuardedCall:
 		// The guard tells its three steps as it starts each; a call whose caller asked for none
 		// has a nil steps, whose write writes nothing.
+		guardEnv := call.openGuardFile()
+		if guardEnv == nil {
+			guardEnv = os.Environ()
+		}
 		guard := leakguard.New(leakguard.Options{
 			OnVisibility: call.guardAnswered,
 			OnStep:       steps.write,
 			OnTLSTimeout: guardTLS.told,
 			Curl:         leakguardCurl,
 			RoleState:    ghRoleStateBase,
-			GhRead:       ghGuardRead(env),
-			Env:          call.openGuardFile(),
+			GhRead:       ghGuardRead(env, relays),
+			Env:          ghRoutedEnviron(guardEnv),
 		})
 		// The guard bounds its wait for a near rate-limit reset by its context's deadline
 		// (leakguard's Guard.waitFits), and beforeGh has none: a caller's own bound ends this
@@ -404,7 +402,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	// repository and the owner of that directory as that guard's read names them (guardReads).
 	var childEnv []string
 	if mode == ghVisibilityCall {
-		readChild, err := ghVisibilityReadChild(env, os.Environ(), wrapper, visibilityRead)
+		readChild, err := ghVisibilityReadChild(os.Environ(), wrapper, visibilityRead, relays)
 		if err != nil {
 			ghroute.PrintRefusal(stderr, err)
 			return 2
@@ -444,6 +442,11 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			ghroute.PrintRefusal(stderr, err)
 			return 2
 		}
+		childEnv, err = relays.child(childEnv, ghKindRun)
+		if err != nil {
+			ghroute.PrintRefusal(stderr, err)
+			return 2
+		}
 	}
 	// runGhChild arms a forwarding of its own, so the SIGHUP watch ends here, and a SIGHUP it took
 	// in its last moment, which nothing else will end the command on, is read after it ends.
@@ -459,10 +462,16 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			fmt.Fprintln(stderr, ghRunWatchNotice)
 		}
 	}
-	streams, uncounted := ghStreamsOf(target.Command, target.Verbose, os.Stdout, os.Stderr)
-	call.uncounted = uncounted
 	steps.write(ghStepGh)
-	return runGhChild(ctx, gh, args, childEnv, buffered, stderr, call, streams)
+	status = runGhChild(ctx, gh, args, childEnv, buffered, stderr, call)
+	relays.close()
+	if status != 0 {
+		relays.reportFailures()
+	}
+	if signal, ok := signalled(ctx); ok {
+		return signal
+	}
+	return status
 }
 
 // ghCallMode is what runGh does with a call before gh runs it, decided once per call
@@ -563,25 +572,6 @@ func ghVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, 
 // is standard error where it is a terminal, so gh's reading of its terminal — its colour, its
 // spinner, its prompts — is what an exec'd gh would have read.
 //
-// Where gh's output is the caller's (every call but the guard's own visibility reads, whose output
-// the guard reads: ghVisibilityCall, whose call is of kind ghKindGuardRead) and this process's
-// standard error is no terminal, gh's standard error is a pipe this process copies on to its own
-// at once and keeps the end of (ghStderrTail), so that a TLS handshake timeout gh met is recorded
-// where it happened: after a gh that exited non-zero whose kept text holds a line of Go's
-// `<Method> "<URL>": net/http: TLS handshake timeout` (tlstimeout.HostInLine, its last), this
-// writes the record line for that URL's host on stderr, with gh's own CPU (ghTLSTimeouts), unless
-// a signal ended ctx.
-// The record runs under ctx, so a SIGINT or a SIGTERM that comes while its probes run ends them,
-// and the status is then that signal's, 128+<signal> (endedBySignal), as for a signal that came
-// before gh started. Otherwise gh's status is the status, record or none, and its standard error
-// reaches this process's whole and in order; where standard output and standard error are one
-// file, a line gh writes to each at the same moment can reach it in the other order, since the
-// copy is a step of its own. A gh that exits while something it started still holds that pipe is
-// waited for no longer than procgroup's WaitDelay, as every other child's output here is, and its
-// status is still gh's own.
-// A terminal is left to gh, and nothing is recorded there: the line is the person's to read, and
-// gh's terminal is gh's to read.
-//
 // This child is given no process group of its own (no procgroup.Configure), unlike every other
 // child of this module. gh is an interactive program — its pager and its editor read the
 // terminal and change its mode — and a process group that is not the terminal's foreground
@@ -615,18 +605,9 @@ func ghVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, 
 // own status, where the cancellation would kill gh outright, mid-clone, and answer with a
 // status nobody sent.
 //
-// The stream ghStreamsOf names is a pipe this process reads (ghStreamCopy), counting gh's
-// requests into call; gh gets GH_DEBUG only with the pipe that takes its lines out of its standard
-// error, so a pipe that cannot be made leaves gh writing the caller's own descriptors, uncounted
-// (ghUncountedNoPipe). The reporter of call's line starts with gh (ghCallRecord.startReporting).
-//
-// Where gh's output is the caller's (call's kind is not ghKindGuardRead), and this process's
-// standard error is no terminal, gh's standard error is also kept in its last bytes as it passes
-// (ghStderrTail): from what the stream copy passes on, where gh's standard error is piped through
-// it, and through a pipe of exec's otherwise. A gh that exited non-zero whose last line there is
-// Go's TLS handshake timeout (tlstimeout.HostInLine) is recorded (ghTLSTimeouts) once gh and its
-// output are done.
-func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, call *ghCallRecord, streams ghStreams) int {
+// The relay observes requests without changing either output descriptor. The reporter starts
+// with gh, and the child retains the same terminal and signal behavior as an exec'd gh.
+func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, call *ghCallRecord) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env
 	child.Stdin = os.Stdin
@@ -671,35 +652,13 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 		return 1
 	}
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
-	var tail *ghStderrTail
-	if call.kind != ghKindGuardRead && !term.IsTerminal(int(os.Stderr.Fd())) {
-		tail = &ghStderrTail{}
-	}
-	var copied *ghStreamCopy
-	if streams != ghStreamsDirect {
-		var err error
-		if copied, err = newGhStreamCopy(call, streams, child, tail); err != nil {
-			call.uncounted = ghUncountedNoPipe
-		}
-	}
-	if tail != nil && child.Stderr == io.Writer(os.Stderr) {
-		// gh's standard error is not the stream copy's: exec copies it through a pipe of its own,
-		// which a process gh left holding it would keep open past gh's exit, so it is waited for
-		// no longer than that exit (procgroup.WaitDelayNow).
-		tail.to = os.Stderr
-		child.Stderr = tail
-		child.WaitDelay = procgroup.WaitDelayNow()
-	}
 	call.startReporting()
 	if err := child.Start(); err != nil {
-		copied.abort()
 		ghroute.PrintRefusal(stderr, fmt.Errorf("run %s: %w", gh, err))
 		return 1
 	}
-	copied.started()
 	defer forwardTo(child.Process, signals)()
 	err := child.Wait()
-	copied.wait()
 	status := 0
 	var exited *exec.ExitError
 	switch {
@@ -711,14 +670,6 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 		return 1
 	default:
 		status = procgroup.ExitStatus(exited.ProcessState)
-	}
-	if _, ended := signalled(ctx); tail != nil && status != 0 && !ended {
-		if host, ok := tlstimeout.HostInLine(string(tail.kept)); ok {
-			ghTLSTimeouts(stderr, ghChildCPU(child.ProcessState)).RecordContext(ctx, host, tlstimeout.HandshakeTimeout)
-			if signal, ok := signalled(ctx); ok {
-				return signal
-			}
-		}
 	}
 	return status
 }

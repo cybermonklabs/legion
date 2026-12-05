@@ -88,6 +88,13 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 // routes that read (ghGuardRead), and starts no `legion gh` for it; elsewhere it runs `gh` from
 // PATH.
 func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) int {
+	if err := ghRelayPlatformStart(); err != nil {
+		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{
+			What: "the push", Why: "the gh relay's platform trust could not be set", Err: err,
+		})
+	}
+	ctx, stopHangup := hangupCancels(ctx)
+	defer stopHangup()
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
 	updates, err := leakguard.ParseUpdates(leakCheckStdin)
@@ -99,8 +106,11 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) i
 		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: "the repository the hook runs in could not be read", Err: err})
 	}
 	var guardTLS guardTLSTimeout
+	environ := ghRoutedEnviron(os.Environ())
+	relays := newGhRelays(ctx, stderr)
+	defer relays.close()
 	guard := leakguard.New(leakguard.Options{
-		Curl: leakguardCurl, RoleState: ghRoleStateBase, GhRead: ghGuardRead(processEnvironment()),
+		Curl: leakguardCurl, RoleState: ghRoleStateBase, GhRead: ghGuardRead(environmentOf(environ), relays), Env: environ,
 		OnTLSTimeout: guardTLS.told, Stderr: stderr,
 	})
 	if guard.StaysLocal(ctx, dir, url) {

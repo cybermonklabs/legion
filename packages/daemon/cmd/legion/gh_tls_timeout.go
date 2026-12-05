@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"io"
-	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/tlstimeout"
@@ -25,16 +24,12 @@ var (
 	tlsTimeoutBound    time.Duration
 )
 
-// ghTLSTimeouts is the record of a TLS handshake timeout `legion gh` writes, its line to stderr
-// under the client name legion-gh: where the real gh of a call whose output is the caller's printed
-// Go's `<Method> "<URL>": net/http: TLS handshake timeout` and exited non-zero (runGhChild), with
-// that gh's CPU as childCPU; and where the leak guard's own gh read met one of the two events the
-// guard tells (guardTLSTimeout), once the call is over, with no child CPU, since the gh that
-// failed was the guard's, which `legion gh` did not wait for. Its curl starts through
-// procgroup.NoReaper: `legion gh` reaps no child it did not start.
-func ghTLSTimeouts(stderr io.Writer, childCPU func() (user, sys time.Duration, ok bool)) *tlstimeout.Recorder {
+// ghTLSTimeouts records a TLS handshake timeout of the request relay, or a legacy guard read
+// told through guardTLSTimeout. Neither has a child CPU measurement. Its curl starts through
+// procgroup.NoReaper: legion gh reaps no child it did not start.
+func ghTLSTimeouts(stderr io.Writer) *tlstimeout.Recorder {
 	return &tlstimeout.Recorder{
-		Client: "legion-gh", Stderr: stderr, Start: procgroup.NoReaper, ChildCPU: childCPU,
+		Client: "legion-gh", Stderr: stderr, Start: procgroup.NoReaper,
 		Curl: tlsTimeoutCurl, StampDir: tlsTimeoutStampDir, Bound: tlsTimeoutBound,
 	}
 }
@@ -69,7 +64,7 @@ func recordGuardTLSTimeout(ctx context.Context, told guardTLSTimeout, stderr io.
 			return 0, false
 		}
 	}
-	ghTLSTimeouts(stderr, nil).RecordContext(ctx, told.host, told.event)
+	ghTLSTimeouts(stderr).RecordContext(ctx, told.host, told.event)
 	return signalled(ctx)
 }
 
@@ -106,15 +101,4 @@ func (t *ghStderrTail) Write(p []byte) (int, error) {
 	}
 	t.kept = append(t.kept, p...)
 	return len(p), nil
-}
-
-// ghChildCPU is the user and system CPU of the gh state describes, which has exited, for the
-// record's ChildCPU.
-func ghChildCPU(state *os.ProcessState) func() (time.Duration, time.Duration, bool) {
-	return func() (time.Duration, time.Duration, bool) {
-		if state == nil {
-			return 0, 0, false
-		}
-		return state.UserTime(), state.SystemTime(), true
-	}
 }
