@@ -4340,12 +4340,16 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 	return store.ClaimAgentFromSteps(ctx, r.pool, issue, token)
 }
 
-// childArchitectFirstStart says whether payload is the plain start of issue's own architect that a
+// childArchitectFirstStart says whether payload is the start of issue's own architect that a
 // child's first phase start queues (workflow's childArchitectStart, from gateOpened): the
-// architect's role, on an issue that is not its tree's root, naming no phase, carrying no task, and
-// queued for more than news. Other rows of that shape — a failed architect's revive (workflow's
-// reviveArchitect), a released one's resume (releaseResume) — start a claim that exists, so
-// supervise asks this only of a start that found none, which is the one that creates the claim.
+// architect's role, on an issue that is not its tree's root, naming no phase and queued for more
+// than news. Its task is empty, or the request's (workflow.RequestedTask) where the issue stands on
+// its next change (record.OnNextChange): childArchitectStart gives the start that task while the
+// open next change carries a request for new work, as it does when a request starts a child's next
+// change in a running tree. A start with any other task is no such start. Other rows of that
+// shape — a failed architect's revive (workflow's reviveArchitect), a released one's resume
+// (releaseResume) — start a claim that exists, so supervise asks this only of a start that found
+// none, which is the one that creates the claim.
 //
 // A start queued for news alone (record.SuperviseRequest.News) has the same shape, since the
 // reconcile queues an architect's with no phase (the daemon's settleNews), and it is no first
@@ -4386,7 +4390,10 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 // stands, two reads each try (the child and its root), and only a child whose tree left the
 // workflow between its first phase start and that start's run ever has such a row.
 func childArchitectFirstStart(issue record.Issue, payload record.SuperviseRequest) bool {
-	return payload.Role == claim.RoleArchitect && !claim.IsTreeRoot(issue.Key, issue.Tree) && payload.Phase == "" && payload.Task == "" && !payload.News
+	if payload.Role != claim.RoleArchitect || claim.IsTreeRoot(issue.Key, issue.Tree) || payload.Phase != "" || payload.News {
+		return false
+	}
+	return payload.Task == "" || record.OnNextChange(issue) && payload.Task == workflow.RequestedTask(issue)
 }
 
 // stopElsewhere suspends, as the daemon and keeping its session, every claim of issue that still

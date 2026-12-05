@@ -30,13 +30,14 @@ const requestInstruction = "This issue's work merged, and " + RequestInstruction
 	"A request of a person ends with no pull request only when that person sets the issue to `done`, so ask them. " +
 	"This change's first phase does not wait for that edit."
 
-// requestedTask is the task of the architect that owns issue's open next change a request for new
+// RequestedTask is the task of the architect that owns issue's open next change a request for new
 // work started, at a root's start (ArchitectStartTask), a child's own (childArchitectStart) or the
 // restart of a root's owner at its acceptance (restartFailedOwner, through childArchitectStart):
 // the change runs with issue's approved design kept, and the request's instruction follows
 // (requestInstruction). It names none of the change's reasons: the first start of the change's
-// phase names each.
-func requestedTask(issue record.Issue) string {
+// phase names each. The daemon's outbox compares a start's task with it to know the first start
+// of a child's own architect on such a change (its childArchitectFirstStart).
+func RequestedTask(issue record.Issue) string {
 	return fmt.Sprintf("%s is yours, and its next change %d runs with its approved design kept. %s", issue.Key, issue.Generation, requestInstruction)
 }
 
