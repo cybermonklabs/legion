@@ -493,7 +493,7 @@ test("accept sends optional timing as flat fields on the existing v1 request", a
     plugin_receipt_to_accept_ms: 0,
   };
 
-  await client.acceptMessageDelivery("message-1", 1, { actor }, timing);
+  await client.acceptMessageDelivery("message-1", 1, { actor }, undefined, timing);
   await client.acceptMessageDelivery("message-1", 1, { actor });
 
   expect(sent).toEqual([{ actor, ...timing }, { actor }]);

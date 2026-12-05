@@ -71,6 +71,7 @@ function host(
   const refusals: UserTurnRefusal[] = [];
   return {
     actorId: SESSION,
+    checkRecipient: () => undefined,
     dispatch:
       input.dispatch ??
       (async () =>
@@ -120,7 +121,7 @@ test("records the attempt before it asks Dispatch, and injects the stored body",
 test("measures receipt to accept after the handled write and Dispatch setup", async () => {
   const storedAt = "2026-12-03T04:05:06.123456789Z";
   const session = host({
-    accept: (id, attempt, input, timing) => {
+    accept: (id, attempt, input, _beforeFirstSend, timing) => {
       expect(attempt).toBe(1);
       expect(input).toEqual({ actor: { id: SESSION, kind: "session" } });
       expect(timing).toEqual({
@@ -155,6 +156,35 @@ test("measures receipt to accept after the handled write and Dispatch setup", as
   } finally {
     now.mockRestore();
   }
+});
+
+test("does not ask Dispatch to accept when the recipient moves during configuration", async () => {
+  const configuring = Promise.withResolvers<void>();
+  const configured = Promise.withResolvers<void>();
+  const client = host();
+  const session = host({
+    dispatch: async () => {
+      configuring.resolve();
+      await configured.promise;
+      return client.dispatch();
+    },
+  });
+  let open = true;
+  const accepted = acceptUserTurn({
+    rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+    ...session,
+    checkRecipient: () => {
+      if (!open) throw new Error("the recipient moved");
+    },
+  });
+
+  await configuring.promise;
+  open = false;
+  configured.resolve();
+
+  expect(await accepted).toBeUndefined();
+  expect(session.order).toEqual([`handle:${MESSAGE}#1`, "warn:failed"]);
+  expect(client.order).toEqual([]);
 });
 
 // The route answers 404 for a transient database error too, so forgetting the attempt would let

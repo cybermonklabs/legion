@@ -8,18 +8,21 @@
 //
 //   - the attempts this session has already handled, as a card or as a turn. The accept route may
 //     be asked for an attempt once, so the record goes in before Dispatch is asked, and a frame
-//     naming a recorded attempt is a card with no accept call - a replay, or one forged inside the
-//     accept's minute. It has to outlive the process, because a restart must not accept an attempt
-//     the process before it already spent.
+//     naming a recorded attempt normally becomes a card with no accept call - a replay, or one
+//     forged inside the accept's minute. The record has to outlive the process, because a restart
+//     must not accept an attempt the process before it already spent.
+//   - receipts for Dispatch-confirmed slash commands, without their text. A returned command
+//     must not become a card or run again, even if the process stopped before handing it off.
 //   - the Dispatch message each delivered row of the conversation is, which is what tags the row
 //     on the live view's frames so a person's own message shows once rather than twice
 //     (`packages/dispatch/web/src/features/agent-view/conversation.ts`). A row is recorded only
 //     once it exists, which is the point of the write order the router keeps.
 //
-// Both are bounded, by the rule the package writes once (`rememberBounded`,
+// These records are bounded, by the rule the package writes once (`rememberBounded` and
 // `rememberBoundedEntry` in `./bounded-set`): a session that runs for weeks must not grow a file
-// without end, and neither record is worth keeping once it is thousands of messages old.
+// without end, and entries thousands of messages old no longer help.
 import { join } from "node:path"
+import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { pruneStateDirectory, writeAtomicStateFile, writtenLongAgo } from "./session-state"
@@ -37,13 +40,16 @@ const HANDLED_ATTEMPTS_MAX = 1_000
 const DELIVERED_ROWS_MAX = 1_000
 
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
+const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
+type CommandReceipt = z.infer<typeof CommandReceiptSchema>
 
 /**
- * A session's file. Both lists are oldest first, and a reader of a file written by another
+ * A session's file. The lists are oldest first, and a reader of a file written by another
  * release takes what it knows: an unknown key is left alone, and a missing one is empty.
  */
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
+  commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
 })
 
@@ -65,7 +71,7 @@ export async function readUserTurnState(file: string): Promise<UserTurnStateFile
   return await readStateFile(
     file,
     UserTurnStateSchema,
-    { handled: [], rows: [] },
+    { handled: [], commands: [], rows: [] },
     "holds no record of this session's turns",
   )
 }
@@ -78,6 +84,15 @@ export interface UserTurnState {
    * the disk must not be spent.
    */
   handle(key: string): Promise<void>
+  /** The Dispatch-confirmed command this attempt names, if any. */
+  command(key: string): CommandReceipt | undefined
+  /** Records a confirmed command before the channel releases the next accept. */
+  queueCommand(key: string): Promise<void>
+  /** Checks the relay, records the start, and invokes the handoff in one synchronous step. */
+  startCommand(key: string, checkRecipient: () => void, handoff: () => void): Promise<void>
+  /** Resolves true for a started or answered command, or once Dispatch confirms the refusal of
+   *  a queued one and the file records that fact. A replay can retry the same first reply. */
+  settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
   /** The Dispatch message a delivered row is, or undefined for a row of the session's own. */
   messageOf(row: string): string | undefined
   delivered(row: string, messageId: string): Promise<void>
@@ -86,24 +101,74 @@ export interface UserTurnState {
 
 export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
   const handled = new Set(restored.handled)
+  const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
+  const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let writing: Promise<void> = Promise.resolve()
 
-  const write = (): Promise<void> => {
+  const snapshot = (): string => {
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
+      commands: [...commands],
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
     }
-    const run = writing.then(() => writeAtomicStateFile(file, `${JSON.stringify(state)}\n`))
+    return `${JSON.stringify(state)}\n`
+  }
+
+  const afterWrites = (persist: () => void | Promise<void>): Promise<void> => {
+    const run = writing.then(persist)
     writing = run.catch(() => undefined)
     return run
   }
+  const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
 
   return {
     handled: (key) => handled.has(key),
     handle(key) {
       rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
       return write()
+    },
+    command: (key) => commands.get(key),
+    queueCommand(key) {
+      rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
+      return write()
+    },
+    startCommand(key, checkRecipient, handoff) {
+      return afterWrites(() => {
+        checkRecipient()
+        rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_MAX)
+        try {
+          // The queued receipt already created the directory. A stop before this step leaves
+          // it queued. Do not yield between the rename and handing the command to the host.
+          writeAtomically(file, snapshot())
+        } catch (error) {
+          commands.set(key, "queued")
+          throw error
+        }
+        handoff()
+      })
+    },
+    settleCommand(key, reply) {
+      const pending = refusing.get(key)
+      if (pending !== undefined) return pending
+      const refusal = (async () => {
+        const status = commands.get(key)
+        if (status === "started" || status === "answered") return true
+        rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
+        // The previous queue write may have failed after recording the receipt in memory.
+        await write()
+        if (!(await reply())) return false
+        rememberBoundedEntry(commands, key, "answered", HANDLED_ATTEMPTS_MAX)
+        try {
+          await write()
+        } catch (error) {
+          if (commands.has(key)) commands.set(key, "queued")
+          throw error
+        }
+        return true
+      })().finally(() => refusing.delete(key))
+      refusing.set(key, refusal)
+      return refusal
     },
     messageOf: (row) => rows.get(row),
     delivered(row, messageId) {

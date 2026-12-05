@@ -82,6 +82,8 @@ export interface UserTurnAcceptOptions {
   readonly dispatch: () => Promise<DispatchClient | undefined>;
   /** The id this session accepts as, read at the call so a `/clear` moves it. */
   readonly actorId: string;
+  /** Throws if the frame's relay or recipient no longer owns this accept. */
+  readonly checkRecipient: () => void;
   /** Where the host says why a frame kept its card. */
   readonly warn: (refusal: UserTurnRefusal) => void;
 }
@@ -94,10 +96,10 @@ export interface UserTurnAcceptOptions {
  * is a side turn; a broadcast keeps its envelope and its reply counts, and a frame that falsely
  * claims one only yields the card. It rules frames out and never in: Dispatch decides the rest.
  *
- * It is the first of the steps and is not exported, because a host that could take it alone
- * could take the steps in another order, which is what this module exists to prevent.
+ * A true result permits preparation only. A host must call `acceptUserTurn` to take the frame
+ * as a user turn.
  */
-function isUserTurnCandidate(
+export function isUserTurnCandidate(
   rendered: RenderInboundResult
 ): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
   const { delivery } = rendered;
@@ -121,8 +123,7 @@ const AcceptedDeliverySchema = z.object({
 /**
  * The turn Dispatch's 200 from the accept route says to inject: the message's stored body in the
  * stored attempt's mode, never the frame's text or mode. The answer is JSON off the network, so
- * one without that shape injects nothing. It is the last of the steps and is not exported, for
- * the reason `isUserTurnCandidate` is not: only an accept this module made reaches it.
+ * one without that shape injects nothing. Only an accept this module made reaches this check.
  */
 function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
   const parsed = AcceptedDeliverySchema.safeParse(accepted);
@@ -147,8 +148,10 @@ export async function acceptUserTurn(
   }
   await options.handle(key, delivery);
   try {
+    options.checkRecipient();
     const dispatch = await options.dispatch();
     if (dispatch === undefined) return undefined;
+    options.checkRecipient();
     const { frame } = options;
     const elapsedMs =
       frame === undefined ? undefined : performance.now() - frame.receivedAtMonotonicMs;
@@ -160,6 +163,7 @@ export async function acceptUserTurn(
       delivery.id,
       delivery.attempt,
       { actor: { id: options.actorId, kind: "session" } },
+      options.checkRecipient,
       timing
     );
     const turn = turnFromAccept(accepted);
