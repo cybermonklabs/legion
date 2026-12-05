@@ -37,11 +37,11 @@ import (
 // three services silent for the whole test and reads each landing back within the bound and its
 // margin.
 //
-// The read's context carries a connection mark of its own (store.ForConcurrentRead). The agents
-// read takes the open-ask counts and the last activity from the database beside the listener, as
-// the landing's roster read takes the roster row; on the request's one mark, either's open cursor
-// would have the pool refuse the database part read beside it, or have that part's refuse it
-// (store.ErrNestedAcquire).
+// The read's context carries a connection mark of its own (store.ForConcurrentRead), as each
+// database part's does (startLandingDatabasePart). The agents read takes the open-ask counts and
+// the last activity from the database beside the listener, as the landing's roster read takes the
+// roster row; on a mark it shared with another part, either's open cursor would have the pool
+// refuse the other's read (store.ErrNestedAcquire).
 type landingServicePart[T any] struct {
 	name string
 	// request is the request's own context: its end is the caller going away, which is no
@@ -57,7 +57,9 @@ type landingServicePart[T any] struct {
 
 // startLandingServicePart starts read under landingServiceBound and answers the part wait takes
 // its answer from. ctx is the request's, and must hold no pooled connection, which is how every
-// caller starts one: before the first database part, or between two of them.
+// caller starts one: on the request's goroutine, which holds none while it starts a part, since
+// each database part reads on a mark of its own (startLandingDatabasePart) and the request reads
+// the database itself only to resolve a page's display trees, after that page's last part started.
 //
 // The read runs on a goroutine that can outlive the request: a part no later part waits on, such
 // as the roster read on a page that shows no route, runs on to its bound after the answer is
