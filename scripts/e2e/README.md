@@ -202,6 +202,15 @@ Each item below names a script, then what it proves.
   Before its teardown it reads its own Claude Code step's record with `step-models-check.sh`, which judges that second step and whose `--lower-one` control must fail it.
   Devbox, from the operator's own session, or Legion issue pod
 
+- `role-profile-tmux.sh`
+
+  every role the daemon starts under `runtime: tmux` gets the prompt, the skill row, the task agents and the tools its project's `role_profile` selects, read from each launch's first model request (dispatch://INFRA-7972), over the whole daemon `legion start` boots, a PostgreSQL the caller names, a `nats-server` and the Envoy listener of the run's own, with the implementer on Claude Code through `worker_backends` and every other role on Oh My Pi, each answered by an Anthropic stand-in of the driver's own that records each request whole:
+  a project with `role_profile` omitted, one with `role_profile: rebuilt` and that project again with `role_profile: legacy` each launch the controller, the root architect, the planner, a child's architect, the implementer, the tester, the reviewer, the merger and a retro;
+  each launch of the project with no setting is held, line by line, to the same launch on main's plugins and role texts, and each line that differs is named;
+  each launch of the rebuilt project holds its repository's `.legion/roles/<role>.md` after Legion's role text and before its addressing.
+  Its two negative controls, `--control hidden-skill` and `--control unread-setting`, must each fail at their own check.
+  Legion issue pod or devbox
+
 - `burstable-kind.sh`
 
   on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, an issue pod Legion's own loader, `sandboxOptions` and Sandbox runtime build from a `legion.yaml` giving the issue pod `issue: {memory: 32Gi, memory_request: 8Gi}` is admitted, scheduled and recorded `Burstable`, its `roles` container carrying exactly that request and limit, while one from a file with no `resources` block stays `Guaranteed`;
@@ -239,6 +248,10 @@ Each item below names a script, then what it proves.
 - `issue-pod-start-small-kind.sh`
 
   `issue-pod-start-kind.sh` on `tmux/tmux`, where the head's `workspace-init` runs at most 10 s longer than the base's: a pod of a small repository starts no slower
+
+- `role-profile-kind.sh`
+
+  `role-profile-tmux.sh`'s launches and reads, every role on Oh My Pi, on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, run as a GitHub-hosted proof at a branch's head alone: the whole daemon runs on its Sandbox runtime, and every launch is a pod of the worker image of the checkout's commit
 
 - `tar-pin.sh`
 
@@ -804,6 +817,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `REVIEW_RANGE_EVIDENCE_DIR`
 
+- `ROLE_PROFILE_KIND_EVIDENCE_DIR`
+
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
 
 - `SHARED_CLONE_EVIDENCE_DIR`
@@ -1106,6 +1121,65 @@ and its Legion role (`LEGION_*`), all but the run's own `LEGION_E2E_*` inputs an
 Everything else stays, `HOME`, `PATH`, `TMPDIR` and the broker's own `AGENT_SECRETS_*` among it, and the run's notes name each variable it dropped, never a value.
 With `LEGION_ROLE` unset, as in an operator's own session, it drops nothing.
 The `EXIT` trap stops every process and container, `legion-testpg`'s cluster with `legion-testpg stop` and the `go run` of nats-server with its tree before the sweep of the run's processes, copies every Oh My Pi session and Claude Code transcript into the evidence directory's `transcripts/`, closes any pull request of the run's project, and deletes the issue's branch on the smoke repository.
+
+## role-profile-tmux.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_OMP_PATH=/opt/omp/bin/omp] bash scripts/e2e/role-profile-tmux.sh   # -> "role profile tmux e2e: PASS in <n>s", exit 0
+bash scripts/e2e/role-profile-tmux.sh --control hidden-skill                 # must fail omitted-the-reviewer-loads-the-structure-audit-through-its-own-tool
+bash scripts/e2e/role-profile-tmux.sh --control unread-setting               # must fail rebuilt-each-prompt-is-the-selected-composition
+```
+
+The proof reads, for every role the daemon starts, the first model request that role's agent sends, and holds its prompt, its skills, its task agents and its tools to what its project's `role_profile` selects.
+Its driver is `TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive` (`packages/daemon/internal/daemon/role_profile_live_test.go`, `-tags e2e`), and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) runs it, which starts the run's `nats-server` and requires the driver's own `--- PASS` line.
+`role-profile-kind.sh` runs the same driver on the Sandbox runtime.
+
+The driver boots the whole daemon through the function `legion start` calls, from a `legion.yaml` its loader reads, four times in turn, each a leg:
+
+- `omitted`: a project whose file leaves `role_profile` out.
+
+- `main`: a second project whose file leaves `role_profile` out, its panes on main's `pi-envoy`, `pi-legion` and `claude-envoy`, built from the tree of this checkout's fork point from `main@origin`.
+
+- `rebuilt`: a project with `role_profile: rebuilt`.
+
+- `legacy-after-rebuilt`: the rebuilt project's state and claims under `role_profile: legacy`, each launch relaunched by a task delivered to it, or, for the controller, by the operator's resume.
+
+Each fresh leg seeds one tree through the workflow's own start path: a root in planning, a child in planning whose architect's launch an earlier daemon left unfinished, and a child for each phase worker on an open pull request.
+The daemon launches nine roles: the controller it runs itself (`controller: daemon`), the root architect, the planner, the child's architect, the implementer on Claude Code through `worker_backends`, the tester, the reviewer, the merger and the implementer of a retro, the rest on Oh My Pi with this checkout's two plugins.
+The driver holds each start until it releases it, and suspends each role once its first request is read, so one role runs at a time.
+Every pane's model is an Anthropic stand-in of the driver's own, which writes each request to `requests/` whole and attributes it to its launch by the role topic the daemon's addressing names.
+GitHub's API is a stand-in too, which serves the issues' public repository at its default branch's head and its `.legion/roles/<role>.md` for every role but the merger.
+Each workspace is git's own clone of that repository.
+
+| check | what it holds |
+| :--- | :--- |
+| `<leg>-boot` | the leg's file loads as the catalog its `role_profile` names, and the daemon serves |
+| `<leg>-…-sends-its-first-request` | each launch sends a first request that offers tools within its bound |
+| `<leg>-the-controller-hears-another-session-as-its-profile-says` | (`omitted`, `rebuilt`) a message another agent session sends the controller through the listener reaches the controller with no setting, and the rebuilt controller's filter drops it, a person's message on the same route reaching it after |
+| `<leg>-the-reviewer-loads-the-structure-audit-through-its-own-tool` | (`omitted`, `rebuilt`) the reviewer, whose list does not show `thermonuclear-code-quality`, reads it by name and gets every line of its `SKILL.md` |
+| `<leg>-each-prompt-is-the-selected-composition` | the daemon's text in each system prompt is `runtime.ComposePrompt` of the selected catalog's parts for the role, its backend's part, the repository's role file under `rebuilt`, its addressing and the deployment's instructions, and no request holds the other catalog's composition |
+| `<leg>-each-role-holds-its-repository-role-file-as-its-setting-says` | with `role_profile: rebuilt`, each role's request holds, after Legion's role text and before its addressing, the daemon's preamble (`runtime.RepositoryRolePreamble`, which says what the file does not change) and its `.legion/roles/<role>.md` whole, and the merger, whose file the repository lacks, holds nothing there; with no setting or `legacy`, no request holds any part of any file |
+| `<leg>-each-role-lists-its-selected-skills` | the Legion and community skills each request lists are the role's row of the selected catalog, less each skill whose `SKILL.md` hides it |
+| `<leg>-each-role-offers-its-selected-task-agents` | each task agent the catalog selects is offered by its definition's own description, and no agent the catalog leaves out is |
+| `<leg>-no-role-offers-ask-or-holds-a-start-text-its-profile-drops` | no request offers `ask` or `AskUserQuestion` or holds superpowers' start text, and the dispatch-first text is in each request with no setting or `legacy` and in none with `rebuilt` |
+| `omitted-launch-inputs-are-main-but-the-controller-routes` | each launch of `omitted` against the same launch of `main`, line by line: its system prompt, with the daemon's text composed again from main's role texts, its tools and its first message, once the run's own names (project, directories, ids, times) are made one; each run of differing lines is printed and written to `legs/main/<launch>.diff`, and one that names no controller fails, since `a-controller-route-texts` requires only the routes to a controller |
+| `legacy-and-rebuilt-offer-each-role-the-same-tools` | each role offers the same tool names under both catalogs |
+| `every-other-source-gives-each-launch-the-same-skills` | the skills of every other source (pi-envoy's, the repository's, a harness's own) are one list for every launch of one harness |
+| `the-start-text-and-ask-reads-see-what-a-control-holds` | an ordinary Oh My Pi session loading superpowers' own extension holds its start text, and one with Oh My Pi's default tools in a terminal offers `ask`, so both absences above are reads that can see |
+
+`--control hidden-skill` removes `thermonuclear-code-quality` from the catalog the reviewer reads, so its load fails;
+`--control unread-setting` builds the driver from a scratch copy of the checkout whose loader (`internal/config/stage3.go`) reads `role_profile` and drops it, so the rebuilt project gets today's roles.
+Each must end the driver's run with that check's `FAIL` line, or the script fails.
+
+It runs on an amd64 (x86_64) Linux host with `go`, `git`, `jj` 0.38 or later, `bun`, `npm`, `jq`, `awk`, `tar`, `python3` and `tmux`, which `lib/build-tmux.sh` builds under `TMPDIR` where none is on `PATH`, and a loopback PostgreSQL (`LEGION_TEST_PG_DSN`).
+`LEGION_OMP_PATH` (default `/opt/omp/bin/omp`) is the Oh My Pi every pane runs, and Claude Code is the pin `LEGION_E2E_CLAUDE_CODE_PIN` (default `/opt/legion/claude-code`) holds, installed under `TMPDIR` with `npm ci`.
+No model route and no secret: every model is the stand-in.
+`LEGION_E2E_REPOSITORY` (default `octocat/Hello-World`) is the issues' repository, and `LEGION_E2E_MAIN_COMMIT` (default the fork point of the working copy and `main@origin`, or `git merge-base HEAD origin/main` in a git checkout) is main's commit, whose tree `git archive` takes from the checkout's own store.
+A hosted runner's checkout holds no commit but its own, which is why the proof runs in a Legion issue pod or on a devbox.
+The run makes every directory under `TMPDIR`, main's tree and both `node_modules` among them, and removes them on any exit, after it kills every process carrying its mark (`LEGION_E2E_RUN`), a tmux server a driver ended by its deadline left behind among them.
+One role runs at a time, so the pod holds one agent process of the run at a time beside the daemon, the listener and `nats-server`, all in the driver's process tree.
+`ROLE_PROFILE_TMUX_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `run.log` and `transcript.log`, every build's log under `logs/`, the driver's `proof.log`, every request under `requests/`, each leg's `legion.yaml`, daemon log and diffs under `legs/`, and `report.json`, each launch's result.
 
 ## dispatch-live-stop.sh
 
@@ -1859,6 +1933,24 @@ that run is the proof's negative control.
 
 It runs `issue-pod-start-kind.sh --small`: the same arms and checks on `tmux/tmux` (`master`), whose verdict is that the head's run is at most the base's plus 10 s, the before-merge reading of a pod of a small repository that starts no slower.
 `ISSUE_POD_START_SMALL_EVIDENCE_DIR` is its evidence directory, which keeps what `ISSUE_POD_START_EVIDENCE_DIR` keeps for the large run.
+
+## role-profile-kind.sh
+
+```sh
+bash scripts/e2e/role-profile-kind.sh   # -> "role profile kind e2e: PASS in <n>s", exit 0
+gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=role-profile-kind
+```
+
+It runs [`role-profile-tmux.sh`](#role-profile-tmuxsh)'s driver on the Sandbox runtime, on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor from [`lib/kind-sandbox.sh`](#libkind-sandboxsh), `legion-role-profile-<pid>`.
+The legs are `omitted`, `rebuilt` and `legacy-after-rebuilt`, and every role is on Oh My Pi, so the `main` leg, the comparison with main and the two controls are `role-profile-tmux.sh`'s alone.
+The whole daemon boots its own Sandbox runtime factory, image probe included, and each launch is a pod of the worker image `ghcr.io/cybermonklabs/legion-worker` publishes for the checkout's commit (`sha-<first 12 hex>`), read anonymously by digest; `LEGION_E2E_IMAGE` names another.
+The image is published for a branch's head alone, so the hosted row is `dispatch_only`: run `worker-image.yaml` on the branch first.
+The driver runs as a static binary in a container on the kind network, every service of its own bound on that container's address, which the pods reach, beside a Postgres container that holds the daemon's store and the pods' session database.
+
+It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `sha256sum`, `sha512sum` and kind, the tools `burstable-kind.sh` needs and `bun` for the checkout's `node_modules`, whose shipped skills and start-text markers the driver reads.
+The cluster, the containers and the work directory are deleted on any exit.
+One role runs at a time, so the cluster holds one issue pod of the run at a time.
+`ROLE_PROFILE_KIND_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, the driver's `proof.log`, every request, each leg's daemon log and `report.json`, and, on a failure, what the cluster held.
 
 ## tar-pin.sh
 
