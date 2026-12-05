@@ -178,8 +178,9 @@ export class LiveViews {
   }
 
   /** Ends this registry: its person signed out, or another login replaced it. It drops that
-   *  person's drafts and pending uploads, in the page and in the tab, and its open list, pane
-   *  assignment and pane share, and it takes no write after this. */
+   *  person's drafts and pending uploads, in the page and in the tab, and the open list, pane
+   *  assignment and pane share it holds in the page; the tab keeps those three under the login's
+   *  key. It takes no write after this. */
   end(): void {
     if (this.#ended) return;
     this.#ended = true;
@@ -537,7 +538,8 @@ export function liveViewsSignedIn(client: QueryClient, login: string | undefined
   registries.set(client, new LiveViews(login));
 }
 
-/** Clears the signed-out person's live drafts and workspace from the page and the tab. */
+/** Clears the signed-out person's live drafts from the page and the tab, and their workspace
+ *  from the page. */
 export function liveViewsSignedOut(client: QueryClient, login: string): void {
   liveViewsOf(client).signOut(login);
 }
