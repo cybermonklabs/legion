@@ -72,7 +72,7 @@ seconds from entry (a float, negative before it); `>T` means strictly after T.
   entry <epoch>            second 0 (default 1796464800, 2026-12-05T10:00:00Z)
   repo <owner/name>        default cybermonklabs/legion
   run <run id>
-  job <key> <id> <name> [fixture=<file>[#<job id>]] [listed=T|>T|never] [end=T|start=T]
+  job <key> <id> <name> [fixture=<file>[@<job id>]] [listed=T|>T|never] [end=T|start=T]
       A job of the run's list, in directive order. Its record is the fixture's job (a job object,
       or the job of that id in a list), else a bare one; id, name and run_id are set. end= or
       start= moves every time of the record and its steps by one offset, so completed_at (or
@@ -616,7 +616,7 @@ def at_time(word):
 
 
 def load_fixture(spec):
-    name, _, ident = spec.partition("#")
+    name, _, ident = spec.partition("@")
     path = name if os.path.isabs(name) else os.path.join(FIXTURES, name)
     with open(path) as handle:
         data = json.load(handle)
@@ -647,7 +647,7 @@ class Scenario:
         with open(path) as handle:
             lines = handle.read().splitlines()
         for number, line in enumerate(lines, 1):
-            # A comment is a line of its own: shlex's comments would end `fixture=<file>#<id>` at its #.
+            # A comment is a line of its own, and shlex reads no comment inside a line.
             words = [] if line.lstrip().startswith("#") else shlex.split(line)
             if not words:
                 continue

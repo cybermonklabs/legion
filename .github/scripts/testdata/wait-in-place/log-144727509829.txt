@@ -650,7 +650,7 @@
 2026-12-05T09:49:36.0789435Z $ bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline "--reporter=junit" "--reporter-outfile=/home/runner/work/_temp/bun-test-reports/packages/claude-envoy/test.xml"
 2026-12-05T09:49:36.0809074Z bun test v1.4.4 (38afee6c8)
 2026-12-05T09:49:36.0837480Z 
-2026-12-05T09:49:36.0838615Z ##[group]tests/legion-inbox.test.ts:
+2026-12-05T09:49:36.0838615Z ##[group]tests/legion-inbox.test.ts
 2026-12-05T09:49:36.1071419Z (pass) writes each delivery as one line keyed by its event id and resolves on the bridge's ok [6.18ms]
 2026-12-05T09:49:36.1072178Z (pass) a delivery without an event id still gets an id of its own [1.26ms]
 2026-12-05T09:49:36.1072619Z (pass) rejects a delivery the bridge refuses, naming its error [1.06ms]
@@ -658,12 +658,12 @@
 2026-12-05T09:49:36.1118546Z 
 2026-12-05T09:49:36.1130826Z ##[endgroup]
 2026-12-05T09:49:36.1131095Z 
-2026-12-05T09:49:36.1144323Z ##[group]tests/mcp-result.test.ts:
+2026-12-05T09:49:36.1144323Z ##[group]tests/mcp-result.test.ts
 2026-12-05T09:49:36.3323579Z (pass) a tool result is one JSON text block [0.16ms]
 2026-12-05T09:49:36.3323847Z 
 2026-12-05T09:49:36.3324267Z ##[endgroup]
 2026-12-05T09:49:36.3324367Z 
-2026-12-05T09:49:36.3324651Z ##[group]tests/codex-reopen.test.ts:
+2026-12-05T09:49:36.3324651Z ##[group]tests/codex-reopen.test.ts
 2026-12-05T09:49:36.6588362Z (pass) a Codex session's NATS connection closed for good is dialed again: the relay reopens on a new connection at a new epoch, and the end of the outage is told once [321.39ms]
 2026-12-05T09:49:38.9493559Z (pass) a stop while a Codex session's start waits on its flush ends the start at once, and the server exits leaving no connection open [2290.50ms]
 2026-12-05T09:49:39.2230888Z (pass) a stop while a Codex session's first dial is dialed again ends the dial, and the server exits as an asked-for stop does [273.69ms]
@@ -671,7 +671,7 @@
 2026-12-05T09:49:39.5119533Z 
 2026-12-05T09:49:39.5120358Z ##[endgroup]
 2026-12-05T09:49:39.5120480Z 
-2026-12-05T09:49:39.5120749Z ##[group]tests/envoy-role-reassertion.test.ts:
+2026-12-05T09:49:39.5120749Z ##[group]tests/envoy-role-reassertion.test.ts
 2026-12-05T09:49:39.5566980Z (pass) reasserts a restored role after a successful registration heartbeat loses it [43.01ms]
 2026-12-05T09:49:39.6169340Z (pass) runs the regain hook once a heartbeat's soft claim takes the held role back, and not while the listener still names this session [60.07ms]
 2026-12-05T09:49:39.6527257Z (pass) the role read's 404 still means no live holder: the kept lane changed only the publish route [35.91ms]
@@ -684,13 +684,13 @@
 2026-12-05T09:49:40.9527477Z 
 2026-12-05T09:49:40.9527913Z ##[endgroup]
 2026-12-05T09:49:40.9528014Z 
-2026-12-05T09:49:40.9528902Z ##[group]tests/release-manifest-repository.test.ts:
+2026-12-05T09:49:40.9528902Z ##[group]tests/release-manifest-repository.test.ts
 2026-12-05T09:49:40.9697646Z (pass) the publishing repository's url is written into both manifests [16.03ms]
 2026-12-05T09:49:40.9785281Z (pass) a manifest jq cannot parse fails the step before the next manifest is written [8.75ms]
 2026-12-05T09:49:40.9791812Z 
 2026-12-05T09:49:40.9792589Z ##[endgroup]
 2026-12-05T09:49:40.9792716Z 
-2026-12-05T09:49:40.9822882Z ##[group]tests/codex-transcript.test.ts:
+2026-12-05T09:49:40.9822882Z ##[group]tests/codex-transcript.test.ts
 2026-12-05T09:49:40.9823397Z (pass) transcriptEvents > reads a real Codex transcript into turns, settings, messages and one tool call [0.94ms]
 2026-12-05T09:49:40.9827072Z (pass) transcriptEvents > the model-facing user messages Codex adds (environment, instructions) are not the person's [0.31ms]
 2026-12-05T09:49:40.9827839Z (pass) transcriptEvents > a reasoning summary is read, an empty or encrypted one is not [0.14ms]
@@ -706,7 +706,7 @@
 2026-12-05T09:49:41.3345341Z 
 2026-12-05T09:49:41.3346154Z ##[endgroup]
 2026-12-05T09:49:41.3346292Z 
-2026-12-05T09:49:41.3346541Z ##[group]tests/channel-nats.test.ts:
+2026-12-05T09:49:41.3346541Z ##[group]tests/channel-nats.test.ts
 2026-12-05T09:49:44.8637737Z (pass) dialChannelNats keeps the broker token renewed until it is stopped [3527.06ms]
 2026-12-05T09:49:44.8678565Z the secrets broker has no registration for this pod's session ses_channel_pending yet (pod_session_not_registered: No registration says this pod may write under the session name 'ses_channel_pending'. A pod writes under a session name its deployment registered for it.); trading again in 2 s (1 failed, the first 0 s ago)
 2026-12-05T09:49:45.9628221Z the secrets broker answered this pod's session ses_channel_pending once it was registered, 1 s and 1 failed trades after the first
@@ -724,12 +724,12 @@
 2026-12-05T09:49:58.5458879Z 
 2026-12-05T09:49:58.5459446Z ##[endgroup]
 2026-12-05T09:49:58.5459569Z 
-2026-12-05T09:49:58.5459832Z ##[group]tests/agent-stream-reply-grant.test.ts:
+2026-12-05T09:49:58.5459832Z ##[group]tests/agent-stream-reply-grant.test.ts
 2026-12-05T09:49:59.2199079Z (pass) the replay answer under a session's own NATS grant > answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox [54.37ms]
 2026-12-05T09:49:59.3577603Z 
 2026-12-05T09:49:59.3578464Z ##[endgroup]
 2026-12-05T09:49:59.3578597Z 
-2026-12-05T09:49:59.3578840Z ##[group]tests/send-arguments.test.ts:
+2026-12-05T09:49:59.3578840Z ##[group]tests/send-arguments.test.ts
 2026-12-05T09:49:59.3601753Z (pass) parses a target session followed by the message words [0.57ms]
 2026-12-05T09:49:59.3609004Z (pass) rejects a missing target or an empty message [0.77ms]
 2026-12-05T09:49:59.3613899Z (pass) takes the key an unconfirmed send named, ahead of the target [0.48ms]
@@ -739,7 +739,7 @@
 2026-12-05T09:49:59.4047187Z 
 2026-12-05T09:49:59.4047598Z ##[endgroup]
 2026-12-05T09:49:59.4047702Z 
-2026-12-05T09:49:59.4047936Z ##[group]tests/packed-skills.test.ts:
+2026-12-05T09:49:59.4047936Z ##[group]tests/packed-skills.test.ts
 2026-12-05T09:49:59.5273075Z (pass) the pack resolves every skills link into the skill's own files [3.20ms]
 2026-12-05T09:49:59.5280153Z (pass) the pack puts the links back, leaving the package as it found it [0.77ms]
 2026-12-05T09:49:59.5309548Z (pass) no packed member is writable by group or others, though the copy was packed under umask 0002 [2.92ms]
@@ -757,7 +757,7 @@
 2026-12-05T09:50:00.8834605Z 
 2026-12-05T09:50:00.8835642Z ##[endgroup]
 2026-12-05T09:50:00.8837470Z 
-2026-12-05T09:50:00.8838162Z ##[group]tests/mod-protocol.test.ts:
+2026-12-05T09:50:00.8838162Z ##[group]tests/mod-protocol.test.ts
 2026-12-05T09:50:00.8853229Z (pass) the socket sits under the run directory, else Claude Code's configuration directory [0.75ms]
 2026-12-05T09:50:00.8854067Z (pass) a session with no run, configuration or home directory gets no socket, and TMPDIR names no base [0.13ms]
 2026-12-05T09:50:00.8855067Z (pass) a macOS session resolves under its configuration directory, inside the bound [0.10ms]
@@ -771,7 +771,7 @@
 2026-12-05T09:50:00.8867307Z 
 2026-12-05T09:50:00.8867608Z ##[endgroup]
 2026-12-05T09:50:00.8869054Z 
-2026-12-05T09:50:00.8869383Z ##[group]tests/envoy-channel-start-reopen.test.ts:
+2026-12-05T09:50:00.8869383Z ##[group]tests/envoy-channel-start-reopen.test.ts
 2026-12-05T09:50:01.6699589Z (pass) Claude Code: a connection closed for good while the start's flush waits is replaced, the session starts on the new one and registers with its relay, and the server keeps running [782.19ms]
 2026-12-05T09:50:02.2485990Z (pass) Claude Code: a stop while that replacement is dialed ends the dial, and the server exits 0 leaving no connection open [578.61ms]
 2026-12-05T09:50:03.0351450Z (pass) Codex: a connection closed for good while the start's flush waits is replaced, the session starts on the new one and registers with its relay, and the server keeps running [786.52ms]
@@ -779,7 +779,7 @@
 2026-12-05T09:50:03.6079852Z 
 2026-12-05T09:50:03.6080583Z ##[endgroup]
 2026-12-05T09:50:03.6080693Z 
-2026-12-05T09:50:03.6080950Z ##[group]tests/envelope-role-field.test.ts:
+2026-12-05T09:50:03.6080950Z ##[group]tests/envelope-role-field.test.ts
 2026-12-05T09:50:03.6154864Z (pass) createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the inbox entry, the notification): a frame with the role field is written and listed as without it [5.75ms]
 2026-12-05T09:50:03.6162664Z (pass) deliveryIdentity (channel-topics.ts, DedupeIdentitySchema extended): a frame with the role field has the identity it has without it [0.85ms]
 2026-12-05T09:50:03.6323913Z (pass) the channel session's relay (channel-topics.ts deliveryIdentity, consumer-delivery.ts parseIdentity): a copy of a written frame that carries the role field is the same message, written once [15.98ms]
@@ -789,7 +789,7 @@
 2026-12-05T09:50:03.6420902Z 
 2026-12-05T09:50:03.6421475Z ##[endgroup]
 2026-12-05T09:50:03.6421598Z 
-2026-12-05T09:50:03.6421855Z ##[group]tests/envoy-channel-stop-gates.test.ts:
+2026-12-05T09:50:03.6421855Z ##[group]tests/envoy-channel-stop-gates.test.ts
 2026-12-05T09:50:03.9582154Z (pass) the Legion claim's bound firing during shutdown() sends no claim and writes no role record [314.27ms]
 2026-12-05T09:50:04.2712299Z (pass) control: the Legion claim's bound firing with no stop begun sends the claim and writes the role record [313.00ms]
 2026-12-05T09:50:04.2883632Z (pass) unfollow once the stop has begun drops nothing and sends no removal [17.08ms]
@@ -811,7 +811,7 @@
 2026-12-05T09:50:05.0889082Z 
 2026-12-05T09:50:05.0889672Z ##[endgroup]
 2026-12-05T09:50:05.0889794Z 
-2026-12-05T09:50:05.0890780Z ##[group]tests/envoy-role-claim.test.ts:
+2026-12-05T09:50:05.0890780Z ##[group]tests/envoy-role-claim.test.ts
 2026-12-05T09:50:05.1011621Z (pass) reasserts a role claimed after channel startup on the next heartbeat [10.60ms]
 2026-12-05T09:50:05.1129584Z (pass) the record a remembered role writes names this process, so another one tells it from its own [11.80ms]
 2026-12-05T09:50:05.1406375Z envoy: session id changed ses_old -> ses_new; re-registered
@@ -827,13 +827,13 @@
 2026-12-05T09:50:05.3876139Z 
 2026-12-05T09:50:05.3877302Z ##[endgroup]
 2026-12-05T09:50:05.3877603Z 
-2026-12-05T09:50:05.3878030Z ##[group]tests/envoy-channel-live-view-clear.test.ts:
+2026-12-05T09:50:05.3878030Z ##[group]tests/envoy-channel-live-view-clear.test.ts
 2026-12-05T09:50:05.8908719Z (pass) a /clear the mod reported before the live view listened moves the view once the server adopts it [502.44ms]
 2026-12-05T09:50:06.4015409Z (pass) under the session's broker token, that view takes the new id's control subject once the connection presents the new id's token [510.64ms]
 2026-12-05T09:50:06.4015948Z 
 2026-12-05T09:50:06.4016751Z ##[endgroup]
 2026-12-05T09:50:06.4016856Z 
-2026-12-05T09:50:06.4017069Z ##[group]tests/build-out.test.ts:
+2026-12-05T09:50:06.4017069Z ##[group]tests/build-out.test.ts
 2026-12-05T09:50:06.6858758Z (pass) --out copies the skills as files, not links, and generates the Legion plugin [0.35ms]
 2026-12-05T09:50:06.7860441Z (pass) --out keeps bin/dispatch executable, and it runs the built CLI [100.04ms]
 2026-12-05T09:50:06.8870574Z (pass) bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH [101.06ms]
@@ -843,7 +843,7 @@
 2026-12-05T09:50:07.6133894Z 
 2026-12-05T09:50:07.6134438Z ##[endgroup]
 2026-12-05T09:50:07.6134698Z 
-2026-12-05T09:50:07.6135014Z ##[group]tests/envoy-channel-relay-loss.test.ts:
+2026-12-05T09:50:07.6135014Z ##[group]tests/envoy-channel-relay-loss.test.ts
 2026-12-05T09:50:07.6169244Z envoy-channel: the relay subscription of ses_relay_lost stopped — the server refused a permission (its text is withheld)
 2026-12-05T09:50:07.6171267Z envoy-channel: this session receives nothing (this session holds no relay subject, so the listener can give it no consumer and it can receive nothing, because its relay subject could not be opened: the server refused a permission (its text is withheld)); registering again every heartbeat
 2026-12-05T09:50:07.6423738Z envoy-channel: this session receives again: a registration was accepted
@@ -877,18 +877,18 @@
 2026-12-05T09:50:08.8900537Z 
 2026-12-05T09:50:08.8900897Z ##[endgroup]
 2026-12-05T09:50:08.8901006Z 
-2026-12-05T09:50:08.8901240Z ##[group]tests/installed-build.test.ts:
+2026-12-05T09:50:08.8901240Z ##[group]tests/installed-build.test.ts
 2026-12-05T09:50:08.8921810Z (pass) the installed build is the version of the plugin cache path [0.08ms]
 2026-12-05T09:50:08.8922420Z (pass) a bundle outside the plugin cache names no installed build [0.04ms]
 2026-12-05T09:50:08.8922836Z 
 2026-12-05T09:50:08.8923474Z ##[endgroup]
 2026-12-05T09:50:08.8923669Z 
-2026-12-05T09:50:08.8924055Z ##[group]tests/hooks-timeout.test.ts:
+2026-12-05T09:50:08.8924055Z ##[group]tests/hooks-timeout.test.ts
 2026-12-05T09:50:08.8924663Z (pass) each hook runs its own bundle, with the timeout its work needs: 20 s for the hooks that run a token command, 5 s for answers and session-title [0.19ms]
 2026-12-05T09:50:08.8925177Z 
 2026-12-05T09:50:08.8925372Z ##[endgroup]
 2026-12-05T09:50:08.8925471Z 
-2026-12-05T09:50:08.8925717Z ##[group]tests/envoy-channel-refused-topics.test.ts:
+2026-12-05T09:50:08.8925717Z ##[group]tests/envoy-channel-refused-topics.test.ts
 2026-12-05T09:50:08.9028171Z (pass) never registers a topic no stream subject captures, however it was followed [10.77ms]
 2026-12-05T09:50:08.9047201Z envoy-channel: the listener refused notifications.github.acme.priv, notifications.github.acme.priv.> for this session's projects (repository_not_in_project); the session no longer follows them and registers the rest
 2026-12-05T09:50:08.9405289Z (pass) a topic the edge refuses for the session's projects is dropped, and the heartbeats register the rest [37.68ms]
@@ -898,7 +898,7 @@
 2026-12-05T09:50:09.0650232Z 
 2026-12-05T09:50:09.0650982Z ##[endgroup]
 2026-12-05T09:50:09.0651389Z 
-2026-12-05T09:50:09.0651850Z ##[group]tests/answers-claude.test.ts:
+2026-12-05T09:50:09.0651850Z ##[group]tests/answers-claude.test.ts
 2026-12-05T09:50:09.9626647Z (pass) startup: the first Messages request of `claude -p` carries the list [896.10ms]
 2026-12-05T09:50:11.7000398Z (pass) resume: `claude -p --resume <id>` carries the list as it reads at the resume [1737.33ms]
 2026-12-05T09:50:12.8681234Z (pass) compaction: after `/compact` in stream-json, the next Messages request carries the list [1168.07ms]
@@ -906,7 +906,7 @@
 2026-12-05T09:50:14.0761482Z 
 2026-12-05T09:50:14.0761836Z ##[endgroup]
 2026-12-05T09:50:14.0761975Z 
-2026-12-05T09:50:14.0762211Z ##[group]tests/envoy-channel-mcp.test.ts:
+2026-12-05T09:50:14.0762211Z ##[group]tests/envoy-channel-mcp.test.ts
 2026-12-05T09:50:14.0837070Z (pass) a session home's mod socket fits however deep TMPDIR is [0.88ms]
 2026-12-05T09:50:14.4272959Z (pass) over MCP the server offers only the Envoy tools, refuses dispatch_ask, points at the dispatch command, and advertises nothing until its mod connects [343.51ms]
 2026-12-05T09:50:14.7533460Z (pass) the session advertises its delivery modes for a mod that polls and never says hello [326.04ms]
@@ -916,14 +916,14 @@
 2026-12-05T09:50:16.9014545Z 
 2026-12-05T09:50:16.9014936Z ##[endgroup]
 2026-12-05T09:50:16.9015038Z 
-2026-12-05T09:50:16.9015274Z ##[group]tests/claude-session.test.ts:
+2026-12-05T09:50:16.9015274Z ##[group]tests/claude-session.test.ts
 2026-12-05T09:50:16.9018558Z (pass) prefers an explicit Envoy session ID for controlled channel QA [0.11ms]
 2026-12-05T09:50:16.9019435Z (pass) uses the project directory rather than the plugin working directory [0.07ms]
 2026-12-05T09:50:16.9020095Z (pass) rejects a missing session identity instead of inventing one [0.07ms]
 2026-12-05T09:50:16.9020386Z 
 2026-12-05T09:50:16.9020648Z ##[endgroup]
 2026-12-05T09:50:16.9020756Z 
-2026-12-05T09:50:16.9020977Z ##[group]tests/codex-plugin.test.ts:
+2026-12-05T09:50:16.9020977Z ##[group]tests/codex-plugin.test.ts
 2026-12-05T09:50:16.9217168Z (pass) codexSkill > leaves a skill that sets no invocation field as it is [0.29ms]
 2026-12-05T09:50:16.9217822Z (pass) codexSkill > drops `disable-model-invocation: false` and writes no openai.yaml [0.08ms]
 2026-12-05T09:50:16.9218441Z (pass) codexSkill > turns `disable-model-invocation: true` into Codex's explicit-only policy [0.12ms]
@@ -939,7 +939,7 @@
 2026-12-05T09:50:16.9570779Z 
 2026-12-05T09:50:16.9571735Z ##[endgroup]
 2026-12-05T09:50:16.9572123Z 
-2026-12-05T09:50:16.9572566Z ##[group]tests/codex-real.test.ts:
+2026-12-05T09:50:16.9572566Z ##[group]tests/codex-real.test.ts
 2026-12-05T09:50:16.9591147Z (skip) the Codex plugin on the real Codex binary > (unnamed)
 2026-12-05T09:50:16.9592863Z (skip) the Codex plugin on the real Codex binary > SessionStart records the session; a waiting message reaches the running turn at its next tool call
 2026-12-05T09:50:16.9594171Z (skip) the Codex plugin on the real Codex binary > a side question runs in an ephemeral fork with the plugin off and leaves the session's transcript alone
@@ -947,7 +947,7 @@
 2026-12-05T09:50:16.9668123Z 
 2026-12-05T09:50:16.9668922Z ##[endgroup]
 2026-12-05T09:50:16.9669303Z 
-2026-12-05T09:50:16.9669676Z ##[group]tests/codex-packed.test.ts:
+2026-12-05T09:50:16.9669676Z ##[group]tests/codex-packed.test.ts
 2026-12-05T09:50:17.7246040Z (pass) the packed bin/dispatch runs the bundled CLI, as the installed plugin's and as npm's link to the package bin [245.49ms]
 2026-12-05T09:50:18.3070832Z (pass) a packed tarball without bin/dispatch, or with one no user can run, fails that check [582.44ms]
 2026-12-05T09:50:18.6591916Z (pass) the release's check passes the tarball the build packed [352.09ms]
@@ -959,7 +959,7 @@
 2026-12-05T09:50:20.8760776Z 
 2026-12-05T09:50:20.8761283Z ##[endgroup]
 2026-12-05T09:50:20.8761405Z 
-2026-12-05T09:50:20.8761678Z ##[group]tests/channel-fatal-exit.test.ts:
+2026-12-05T09:50:20.8761678Z ##[group]tests/channel-fatal-exit.test.ts
 2026-12-05T09:50:21.1555072Z (pass) a start the hub refuses closes the mod socket and exits non-zero, naming the setting [277.31ms]
 2026-12-05T09:50:21.9694659Z (pass) a server whose parent is gone exits on its stdin's end of file, its socket removed [813.92ms]
 2026-12-05T09:50:25.0394786Z (pass) a stop asked for while the start waits on a silent hub exits 0, its socket removed [3069.98ms]
@@ -968,7 +968,7 @@
 2026-12-05T09:50:36.6686320Z 
 2026-12-05T09:50:36.6686666Z ##[endgroup]
 2026-12-05T09:50:36.6686765Z 
-2026-12-05T09:50:36.6686983Z ##[group]tests/answers-hook.test.ts:
+2026-12-05T09:50:36.6686983Z ##[group]tests/answers-hook.test.ts
 2026-12-05T09:50:37.4390525Z (pass) puts the list into context at every SessionStart source and at SubagentStart, read for the session the input names [627.47ms]
 2026-12-05T09:50:38.4007439Z (pass) with Dispatch hanging, answers by the hook's deadline with the list a hook read before [961.68ms]
 2026-12-05T09:50:39.2615578Z (pass) with Dispatch hanging after a read gave an empty list, the failure line names the wait rather than nothing [860.79ms]
@@ -994,36 +994,36 @@
 2026-12-05T09:50:50.5383175Z 
 2026-12-05T09:50:50.5383766Z ##[endgroup]
 2026-12-05T09:50:50.5384052Z 
-2026-12-05T09:50:50.5384325Z ##[group]tests/end-once-written.test.ts:
+2026-12-05T09:50:50.5384325Z ##[group]tests/end-once-written.test.ts
 2026-12-05T09:50:50.5402496Z (pass) a trade of this process that takes the device-login lock as the streams end is never cut by the exit [1.00ms]
 2026-12-05T09:50:50.5408878Z (pass) a process that holds the device-login lock as the streams end is left to finish its trade [0.64ms]
 2026-12-05T09:50:50.5409248Z 
 2026-12-05T09:50:50.5409472Z ##[endgroup]
 2026-12-05T09:50:50.5409706Z 
-2026-12-05T09:50:50.5410657Z ##[group]tests/legion-pane-mcp.test.ts:
+2026-12-05T09:50:50.5410657Z ##[group]tests/legion-pane-mcp.test.ts
 2026-12-05T09:50:50.8819534Z (pass) a Legion pane's server registers on its transcript, claims its role, serves the legion tool and delivers through the inbox [339.64ms]
 2026-12-05T09:50:50.8820306Z 
 2026-12-05T09:50:50.8820666Z ##[endgroup]
 2026-12-05T09:50:50.8820776Z 
-2026-12-05T09:50:50.8821009Z ##[group]tests/release-version.test.ts:
+2026-12-05T09:50:50.8821009Z ##[group]tests/release-version.test.ts
 2026-12-05T09:50:50.9193847Z (pass) the release's version is written into all five manifests [36.25ms]
 2026-12-05T09:50:50.9253165Z (pass) a manifest jq cannot parse fails the step before the next manifest is written [5.94ms]
 2026-12-05T09:50:50.9264705Z 
 2026-12-05T09:50:50.9265128Z ##[endgroup]
 2026-12-05T09:50:50.9265246Z 
-2026-12-05T09:50:50.9265481Z ##[group]tests/subscription-topics.test.ts:
+2026-12-05T09:50:50.9265481Z ##[group]tests/subscription-topics.test.ts
 2026-12-05T09:50:50.9275088Z (pass) includes the session route and configured topic patterns [0.59ms]
 2026-12-05T09:50:50.9275392Z 
 2026-12-05T09:50:50.9275644Z ##[endgroup]
 2026-12-05T09:50:50.9275740Z 
-2026-12-05T09:50:50.9275968Z ##[group]tests/session-admission.test.ts:
+2026-12-05T09:50:50.9275968Z ##[group]tests/session-admission.test.ts
 2026-12-05T09:50:50.9281754Z (pass) the dial's id is admitted at once, and a /clear's once its move lands [0.35ms]
 2026-12-05T09:50:50.9283198Z (pass) a wait for the latest id outlives the admission of an earlier one, and lands with its own [0.11ms]
 2026-12-05T09:50:50.9284260Z (pass) a wait for an id asked about before a later one is dropped, never settled [0.12ms]
 2026-12-05T09:50:50.9284573Z 
 2026-12-05T09:50:50.9284831Z ##[endgroup]
 2026-12-05T09:50:50.9284942Z 
-2026-12-05T09:50:50.9285361Z ##[group]tests/legion-claim.test.ts:
+2026-12-05T09:50:50.9285361Z ##[group]tests/legion-claim.test.ts
 2026-12-05T09:50:50.9310871Z (pass) a session with no boot token is no Legion pane [0.28ms]
 2026-12-05T09:50:50.9321521Z (pass) a Legion pane reads its boot token from the file the daemon named, and needs its address and directory [1.05ms]
 2026-12-05T09:50:50.9330250Z (pass) the transcript wait answers the file Claude Code wrote under any project, and stops when aborted [0.87ms]
@@ -1048,19 +1048,19 @@
 2026-12-05T09:50:51.2473737Z 
 2026-12-05T09:50:51.2474110Z ##[endgroup]
 2026-12-05T09:50:51.2474468Z 
-2026-12-05T09:50:51.2474821Z ##[group]tests/codex-prints-no-secret.test.ts:
+2026-12-05T09:50:51.2474821Z ##[group]tests/codex-prints-no-secret.test.ts
 2026-12-05T09:50:51.5635598Z (pass) the Codex server's stderr > shows a broker's refusal echoing the subject token (whole) with the token withheld [314.62ms]
 2026-12-05T09:50:51.8774048Z (pass) the Codex server's stderr > shows a broker's refusal echoing the subject token (a run of it) with the token withheld [313.79ms]
 2026-12-05T09:50:51.8774718Z 
 2026-12-05T09:50:51.8775223Z ##[endgroup]
 2026-12-05T09:50:51.8775328Z 
-2026-12-05T09:50:51.8775572Z ##[group]tests/payload-shown-as-text.test.ts:
+2026-12-05T09:50:51.8775572Z ##[group]tests/payload-shown-as-text.test.ts
 2026-12-05T09:50:51.9181934Z (pass) createChannelDelivery (envoy-channel-server.ts enqueue): a message whose payload is nested 9,999 deep is written as its text, and logged once with its id [39.99ms]
 2026-12-05T09:50:51.9750427Z (pass) createChannelDelivery (envoy-channel-server.ts enqueue, list): a copy of a message shown as its text is not logged again [56.81ms]
 2026-12-05T09:50:51.9751555Z 
 2026-12-05T09:50:51.9752060Z ##[endgroup]
 2026-12-05T09:50:51.9752165Z 
-2026-12-05T09:50:51.9752399Z ##[group]tests/session-identity.test.ts:
+2026-12-05T09:50:51.9752399Z ##[group]tests/session-identity.test.ts
 2026-12-05T09:50:51.9771100Z (pass) the handoff file round-trips the current session id per Claude process [1.04ms]
 2026-12-05T09:50:51.9773182Z (pass) role state is keyed by session id, never by process [0.07ms]
 2026-12-05T09:50:51.9781163Z (pass) a role record carries the process that wrote it, and one written before it still loads [0.99ms]
@@ -1072,7 +1072,7 @@
 2026-12-05T09:50:51.9828431Z 
 2026-12-05T09:50:51.9828904Z ##[endgroup]
 2026-12-05T09:50:51.9831779Z 
-2026-12-05T09:50:51.9832331Z ##[group]tests/legion-phase-hook.test.ts:
+2026-12-05T09:50:51.9832331Z ##[group]tests/legion-phase-hook.test.ts
 2026-12-05T09:50:51.9877175Z (pass) the tool is declared under its own name, describes itself with the refusal a model's call gets, and takes the hook events [1.36ms]
 2026-12-05T09:50:52.0195754Z (pass) a turn settling while the daemon says the claim owes work is blocked once, with the reminder naming that work, and the count is recorded before the answer [31.77ms]
 2026-12-05T09:50:52.1017855Z (pass) a turn the daemon says owes nothing is blocked by nothing, from the Stop or its timer [82.19ms]
@@ -1119,13 +1119,13 @@
 2026-12-05T09:51:03.3360715Z 
 2026-12-05T09:51:03.3361090Z ##[endgroup]
 2026-12-05T09:51:03.3361188Z 
-2026-12-05T09:51:03.3361453Z ##[group]tests/envoy-channel-deregistration.test.ts:
+2026-12-05T09:51:03.3361453Z ##[group]tests/envoy-channel-deregistration.test.ts
 2026-12-05T09:51:03.4238767Z (pass) the shutdown deregistration waits for a stalled registration, then goes out anyway [87.01ms]
 2026-12-05T09:51:03.7106954Z (pass) the shutdown deregistration spends a quarter second settling, not the whole of both waits [286.79ms]
 2026-12-05T09:51:03.7107448Z 
 2026-12-05T09:51:03.7107772Z ##[endgroup]
 2026-12-05T09:51:03.7109136Z 
-2026-12-05T09:51:03.7109358Z ##[group]tests/mod.test.ts:
+2026-12-05T09:51:03.7109358Z ##[group]tests/mod.test.ts
 2026-12-05T09:51:03.7360119Z (pass) every post the mod makes names the one instance this process's mod is [0.28ms]
 2026-12-05T09:51:03.7412079Z (pass) a step of a model with no effort of its own runs and reports none, pick or no pick [5.20ms]
 2026-12-05T09:51:03.7439546Z (pass) a step of a model with an effort of its own runs and reports the picked one [2.74ms]
@@ -1144,7 +1144,7 @@
 2026-12-05T09:51:06.3099873Z 
 2026-12-05T09:51:06.3100654Z ##[endgroup]
 2026-12-05T09:51:06.3100822Z 
-2026-12-05T09:51:06.3101051Z ##[group]tests/legion-tool.test.ts:
+2026-12-05T09:51:06.3101051Z ##[group]tests/legion-tool.test.ts
 2026-12-05T09:51:06.3234495Z (pass) answerLegionTool tells the host an update answered and nothing of a completion or a look [11.21ms]
 2026-12-05T09:51:06.3244364Z (pass) a named look of a running issue reaches the daemon through executeLegionTool, with its look id [1.03ms]
 2026-12-05T09:51:06.3261166Z (pass) declares the six phase-worker operations under one op, and names the Envoy publish tool as Claude Code shows it [1.62ms]
@@ -1161,7 +1161,7 @@
 2026-12-05T09:51:06.3413002Z 
 2026-12-05T09:51:06.3413323Z ##[endgroup]
 2026-12-05T09:51:06.3420796Z 
-2026-12-05T09:51:06.3421172Z ##[group]tests/dist-fresh.test.ts:
+2026-12-05T09:51:06.3421172Z ##[group]tests/dist-fresh.test.ts
 2026-12-05T09:51:06.7896604Z (pass) the fresh bundle starts without node_modules and, with no envoy.json, says Envoy is off and exits 0 once stdin ends [178.12ms]
 2026-12-05T09:51:06.9647121Z (pass) with Envoy off the bundle still writes the session title the dispatch command stamps [175.03ms]
 2026-12-05T09:51:07.3117914Z (pass) the bundle stamps nothing with Dispatch off, or under the QA override ENVOY_SESSION_ID [347.04ms]
@@ -1179,13 +1179,13 @@
 2026-12-05T09:51:08.8136951Z 
 2026-12-05T09:51:08.8137575Z ##[endgroup]
 2026-12-05T09:51:08.8139404Z 
-2026-12-05T09:51:08.8139693Z ##[group]tests/codex-connection-proof.test.ts:
+2026-12-05T09:51:08.8139693Z ##[group]tests/codex-connection-proof.test.ts
 2026-12-05T09:51:09.1392225Z (pass) the Codex server's NATS CONNECT > carries the session's broker token and its key's proof over the server's nonce, told NATS_AUTH=broker in the environment [324.18ms]
 2026-12-05T09:51:09.4619725Z (pass) the Codex server's NATS CONNECT > carries the session's broker token and its key's proof over the server's nonce, told natsAuth: broker in its envoy.json [322.73ms]
 2026-12-05T09:51:09.4620619Z 
 2026-12-05T09:51:09.4621255Z ##[endgroup]
 2026-12-05T09:51:09.4637148Z 
-2026-12-05T09:51:09.4637689Z ##[group]tests/envoy-channel-consumer-stop.test.ts:
+2026-12-05T09:51:09.4637689Z ##[group]tests/envoy-channel-consumer-stop.test.ts
 2026-12-05T09:51:09.5489301Z (pass) a heartbeat that runs after the session's shutdown closed its relay tells the session nothing [85.88ms]
 2026-12-05T09:51:09.6262106Z envoy-channel: the NATS connection closed for good (it closed and named no error); nothing dials a new one
 2026-12-05T09:51:09.6264326Z envoy-channel: this session receives nothing (this session holds no relay subject, so the listener can give it no consumer and it can receive nothing, because its relay subject could not be opened: it closed and named no error); registering again every heartbeat
@@ -1195,12 +1195,12 @@
 2026-12-05T09:51:09.6514667Z 
 2026-12-05T09:51:09.6515595Z ##[endgroup]
 2026-12-05T09:51:09.6515711Z 
-2026-12-05T09:51:09.6515960Z ##[group]tests/envoy-channel-directory.test.ts:
+2026-12-05T09:51:09.6515960Z ##[group]tests/envoy-channel-directory.test.ts
 2026-12-05T09:51:09.6530756Z (pass) reports the Claude project directory rather than the package launch directory [0.44ms]
 2026-12-05T09:51:09.6531358Z 
 2026-12-05T09:51:09.6531693Z ##[endgroup]
 2026-12-05T09:51:09.6531802Z 
-2026-12-05T09:51:09.6532038Z ##[group]tests/envoy-channel-handoff.test.ts:
+2026-12-05T09:51:09.6532038Z ##[group]tests/envoy-channel-handoff.test.ts
 2026-12-05T09:51:09.6838679Z envoy: session id changed ses_old -> ses_new; re-registered
 2026-12-05T09:51:09.6985649Z (pass) follows the session id its Claude process hands off: new subject first, the old one dropped before re-registering, then role transfer [44.05ms]
 2026-12-05T09:51:09.7263910Z envoy: session id changed ses_old -> ses_new; re-registered
@@ -1248,7 +1248,7 @@
 2026-12-05T09:51:11.3762480Z 
 2026-12-05T09:51:11.3762791Z ##[endgroup]
 2026-12-05T09:51:11.3762894Z 
-2026-12-05T09:51:11.3763118Z ##[group]tests/mod-session.test.ts:
+2026-12-05T09:51:11.3763118Z ##[group]tests/mod-session.test.ts
 2026-12-05T09:51:11.3775559Z (pass) a card is handed to the mod as one message, under its own Envoy event id [0.52ms]
 2026-12-05T09:51:11.4781275Z (pass) a card the mod never answers rejects, so its frame goes unanswered [100.41ms]
 2026-12-05T09:51:11.4782948Z (pass) a card the session refused rejects with what it said [0.29ms]
@@ -1259,7 +1259,7 @@
 2026-12-05T09:51:11.4794039Z 
 2026-12-05T09:51:11.4794336Z ##[endgroup]
 2026-12-05T09:51:11.4794600Z 
-2026-12-05T09:51:11.4794967Z ##[group]tests/session-title.test.ts:
+2026-12-05T09:51:11.4794967Z ##[group]tests/session-title.test.ts
 2026-12-05T09:51:11.4823878Z (pass) ENVOY_SESSION_TITLE names the session, ahead of tmux, on one line [0.15ms]
 2026-12-05T09:51:11.4833408Z (pass) a blank or invisible ENVOY_SESSION_TITLE falls through to tmux, asked of the server TMUX names [0.96ms]
 2026-12-05T09:51:11.4834787Z (pass) the name the user gave the session stands alone, with no short id after it [0.14ms]
@@ -1290,7 +1290,7 @@
 2026-12-05T09:51:12.8898651Z 
 2026-12-05T09:51:12.8898972Z ##[endgroup]
 2026-12-05T09:51:12.8899070Z 
-2026-12-05T09:51:12.8899311Z ##[group]tests/envoy-channel-stall.test.ts:
+2026-12-05T09:51:12.8899311Z ##[group]tests/envoy-channel-stall.test.ts
 2026-12-05T09:51:12.8928719Z (skip) the channel server against a real natsd and Envoy listener > (unnamed)
 2026-12-05T09:51:12.8929679Z (skip) the channel server against a real natsd and Envoy listener > a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once
 2026-12-05T09:51:12.8930862Z (skip) the channel server against a real natsd and Envoy listener > a session whose redial once hung still exits on SIGTERM
@@ -1298,7 +1298,7 @@
 2026-12-05T09:51:12.8932405Z 
 2026-12-05T09:51:12.8932665Z ##[endgroup]
 2026-12-05T09:51:12.8932783Z 
-2026-12-05T09:51:12.8933068Z ##[group]tests/envoy-channel-replay.test.ts:
+2026-12-05T09:51:12.8933068Z ##[group]tests/envoy-channel-replay.test.ts
 2026-12-05T09:51:12.8970816Z envoy-channel: a delivery failed — the session refused the write
 2026-12-05T09:51:12.8971911Z envoy-channel: consumer delivery: frame 9 failed; it comes again — the session refused the write
 2026-12-05T09:51:12.9017768Z envoy-channel: a delivery failed — the session refused the write
@@ -1333,12 +1333,12 @@
 2026-12-05T09:51:13.0862918Z 
 2026-12-05T09:51:13.0863234Z ##[endgroup]
 2026-12-05T09:51:13.0870460Z 
-2026-12-05T09:51:13.0871135Z ##[group]tests/stop-gates.test.ts:
+2026-12-05T09:51:13.0871135Z ##[group]tests/stop-gates.test.ts
 2026-12-05T09:51:13.0871615Z (pass) the tell gate writes a stderr line of the server's own before the stop has begun, and none once it has [0.13ms]
 2026-12-05T09:51:13.0872060Z 
 2026-12-05T09:51:13.0872252Z ##[endgroup]
 2026-12-05T09:51:13.0872350Z 
-2026-12-05T09:51:13.0872560Z ##[group]tests/open-asks-hook.test.ts:
+2026-12-05T09:51:13.0872560Z ##[group]tests/open-asks-hook.test.ts
 2026-12-05T09:51:13.2234411Z (pass) summarises the session's open asks into context and records the session id for its Claude process [129.77ms]
 2026-12-05T09:51:13.3549140Z (pass) names itself to Dispatch as claude-envoy-hooks and its release [131.47ms]
 2026-12-05T09:51:13.4775069Z (pass) names itself to Dispatch as codex-envoy-hooks and its release [122.56ms]
@@ -1385,13 +1385,13 @@
 2026-12-05T09:52:56.8020812Z 
 2026-12-05T09:52:56.8021137Z ##[endgroup]
 2026-12-05T09:52:56.8021236Z 
-2026-12-05T09:52:56.8021474Z ##[group]tests/inbound-outage-lines.test.ts:
+2026-12-05T09:52:56.8021474Z ##[group]tests/inbound-outage-lines.test.ts
 2026-12-05T09:52:56.8027389Z (pass) each kind of outage is written to stderr in exactly its own words [0.17ms]
 2026-12-05T09:52:56.8027994Z (pass) the end of each kind of outage is written to stderr in exactly its own words [0.09ms]
 2026-12-05T09:52:56.8028313Z 
 2026-12-05T09:52:56.8028840Z ##[endgroup]
 2026-12-05T09:52:56.8029043Z 
-2026-12-05T09:52:56.8029615Z ##[group]tests/codex-delivery.test.ts:
+2026-12-05T09:52:56.8029615Z ##[group]tests/codex-delivery.test.ts
 2026-12-05T09:52:56.8074934Z (pass) the Codex inbox > a message is taken once, by whichever taker renames it first, oldest first [1.98ms]
 2026-12-05T09:52:56.8092385Z (pass) the Codex inbox > a hook takes only what fits under Codex's cap, and leaves the rest waiting in order [1.71ms]
 2026-12-05T09:52:56.8105651Z (pass) the Codex inbox > a server that binds drops the lines an earlier one left, except those it waits on [1.34ms]
@@ -1418,14 +1418,14 @@
 2026-12-05T09:52:56.8970189Z 
 2026-12-05T09:52:56.8971510Z ##[endgroup]
 2026-12-05T09:52:56.8977957Z 
-2026-12-05T09:52:56.8978333Z ##[group]tests/legion-plugin-fresh.test.ts:
+2026-12-05T09:52:56.8978333Z ##[group]tests/legion-plugin-fresh.test.ts
 2026-12-05T09:52:56.9169744Z (pass) the Legion plugin is named legion, so its skills and agents load as legion:<name> [19.35ms]
 2026-12-05T09:52:56.9170855Z (pass) an agent's tools take Claude Code's names, and its autoloaded skills its skills field [0.16ms]
 2026-12-05T09:52:56.9172156Z (pass) an agent naming a tool with no Claude Code mapping, or keeping none, is refused [0.16ms]
 2026-12-05T09:52:56.9172561Z 
 2026-12-05T09:52:56.9172844Z ##[endgroup]
 2026-12-05T09:52:56.9172951Z 
-2026-12-05T09:52:56.9173272Z ##[group]tests/codex-session.test.ts:
+2026-12-05T09:52:56.9173272Z ##[group]tests/codex-session.test.ts
 2026-12-05T09:52:56.9242220Z (pass) the Codex session record > is written whole and read back; a missing or foreign file reads as none [1.94ms]
 2026-12-05T09:52:56.9310502Z (pass) the Codex session record > a record is this process's only when it names this process's start [6.79ms]
 2026-12-05T09:52:56.9322919Z (pass) the Codex session record > Codex's shared app server is told apart from a codex process of its own [1.24ms]
@@ -1458,7 +1458,7 @@
 2026-12-05T09:53:01.4066311Z 
 2026-12-05T09:53:01.4066778Z ##[endgroup]
 2026-12-05T09:53:01.4066916Z 
-2026-12-05T09:53:01.4067161Z ##[group]tests/envoy-channel-consumer.test.ts:
+2026-12-05T09:53:01.4067161Z ##[group]tests/envoy-channel-consumer.test.ts
 2026-12-05T09:53:01.4293502Z (pass) a terminal session answers a relay frame received at once and done only once the write into the conversation resolves [20.51ms]
 2026-12-05T09:53:01.4468756Z envoy-channel: a delivery failed — the Legion inbox refused delivery evt-refused: Claude Code has exited
 2026-12-05T09:53:01.4469656Z envoy-channel: consumer delivery: frame 2 failed; it comes again — the Legion inbox refused delivery evt-refused: Claude Code has exited
@@ -1502,7 +1502,7 @@
 2026-12-05T09:53:02.0823216Z 
 2026-12-05T09:53:02.0824726Z ##[endgroup]
 2026-12-05T09:53:02.0825802Z 
-2026-12-05T09:53:02.0826176Z ##[group]tests/socket-owner.test.ts:
+2026-12-05T09:53:02.0826176Z ##[group]tests/socket-owner.test.ts
 2026-12-05T09:53:02.0826654Z (pass) a row is the connection from the local port to that port of 127.0.0.1, in a state ss lists by default [0.44ms]
 2026-12-05T09:53:02.0827582Z (pass) a /proc/net/tcp6 row is read by the port after its last colon, its addresses IPv4-mapped [0.13ms]
 2026-12-05T09:53:02.0947204Z (pass) the owner is the holder of the connection's inode that ss names first, the highest pid, by its comm [12.77ms]
@@ -1519,7 +1519,7 @@
 2026-12-05T09:53:02.2153735Z 
 2026-12-05T09:53:02.2154064Z ##[endgroup]
 2026-12-05T09:53:02.2154209Z 
-2026-12-05T09:53:02.2154443Z ##[group]tests/dispatch-first-hook.test.ts:
+2026-12-05T09:53:02.2154443Z ##[group]tests/dispatch-first-hook.test.ts
 2026-12-05T09:53:02.3360343Z (pass) with Dispatch configured, puts the plugin's dispatch-first skill into the session as SessionStart context [120.73ms]
 2026-12-05T09:53:02.4636329Z (pass) a subagent gets the skill under its own SubagentStart event [127.57ms]
 2026-12-05T09:53:02.5814240Z (pass) adds nothing when Dispatch is not configured [117.81ms]
@@ -1528,7 +1528,7 @@
 2026-12-05T09:53:02.8189770Z 
 2026-12-05T09:53:02.8190192Z ##[endgroup]
 2026-12-05T09:53:02.8190308Z 
-2026-12-05T09:53:02.8190542Z ##[group]tests/codex-owner.test.ts:
+2026-12-05T09:53:02.8190542Z ##[group]tests/codex-owner.test.ts
 2026-12-05T09:53:02.8239005Z (pass) the owner of a codex process's Envoy session > is the live server that published first, whatever the clock says [3.04ms]
 2026-12-05T09:53:02.8239762Z (pass) the owner of a codex process's Envoy session > is gone only on ESRCH or a readable start that differs [0.10ms]
 2026-12-05T09:53:02.8266908Z (pass) the owner of a codex process's Envoy session > two servers that publish at once never hold one number [2.64ms]
@@ -1549,13 +1549,13 @@
 2026-12-05T09:53:06.9794670Z 
 2026-12-05T09:53:06.9795295Z ##[endgroup]
 2026-12-05T09:53:06.9808205Z 
-2026-12-05T09:53:06.9808916Z ##[group]tests/codex-packed-terminal.test.ts:
+2026-12-05T09:53:06.9808916Z ##[group]tests/codex-packed-terminal.test.ts
 2026-12-05T09:53:13.9048466Z (pass) the packed dispatch starts and keeps a device login, as the install text's bun dist/dispatch.js does [6394.52ms]
 2026-12-05T09:53:14.0046919Z (pass) bin/dispatch started by a relative path from the package's directory runs under an exported CDPATH [99.80ms]
 2026-12-05T09:53:14.0099578Z 
 2026-12-05T09:53:14.0100332Z ##[endgroup]
 2026-12-05T09:53:14.0100589Z 
-2026-12-05T09:53:14.0100843Z ##[group]tests/envoy-channel-server.test.ts:
+2026-12-05T09:53:14.0100843Z ##[group]tests/envoy-channel-server.test.ts
 2026-12-05T09:53:14.0150109Z (pass) writes each Envoy envelope into the session as the rendered card that names its sender [0.87ms]
 2026-12-05T09:53:14.0211571Z (pass) a cut comment's card keeps the part its frame carried and the note, and a delete is a card of its own kind [6.12ms]
 2026-12-05T09:53:14.0358324Z (pass) delivers each dedupe key once and answers each relayed frame, never a receipt [14.64ms]
@@ -1604,12 +1604,12 @@
 2026-12-05T09:53:16.1890598Z 
 2026-12-05T09:53:16.1891298Z ##[endgroup]
 2026-12-05T09:53:16.1891589Z 
-2026-12-05T09:53:16.1892203Z ##[group]tests/envoy-channel-lifecycle.test.ts:
+2026-12-05T09:53:16.1892203Z ##[group]tests/envoy-channel-lifecycle.test.ts
 2026-12-05T09:53:16.4648447Z (pass) a hangup from the Claude process group deregisters the session before the server exits [275.00ms]
 2026-12-05T09:53:16.4648886Z 
 2026-12-05T09:53:16.4649661Z ##[endgroup]
 2026-12-05T09:53:16.4649812Z 
-2026-12-05T09:53:16.4650304Z ##[group]tests/mod-link.test.ts:
+2026-12-05T09:53:16.4650304Z ##[group]tests/mod-link.test.ts
 2026-12-05T09:53:16.4735778Z (pass) binds the path the mod computes, answers the liveness marker, and keeps the socket private [6.90ms]
 2026-12-05T09:53:16.4743668Z (pass) refuses a socket directory another user could use, rather than binding in it [0.84ms]
 2026-12-05T09:53:16.4807118Z (pass) takes over a socket a dead server left behind [6.29ms]
@@ -1633,7 +1633,7 @@
 2026-12-05T09:53:27.3506775Z 
 2026-12-05T09:53:27.3507090Z ##[endgroup]
 2026-12-05T09:53:27.3507194Z 
-2026-12-05T09:53:27.3507433Z ##[group]tests/envoy-channel-registry.test.ts:
+2026-12-05T09:53:27.3507433Z ##[group]tests/envoy-channel-registry.test.ts
 2026-12-05T09:53:27.3688043Z (pass) drops local topics named by a human Dispatch subscription removal [16.16ms]
 2026-12-05T09:53:27.3780407Z (pass) a resumed server rebuilds the interests its session id already registered and follow reports them as not fresh [8.78ms]
 2026-12-05T09:53:27.3932710Z (pass) a registration in flight when a topic is unsubscribed cannot write it back into the entry [15.76ms]
@@ -1661,7 +1661,7 @@
 2026-12-05T09:53:28.8398067Z 
 2026-12-05T09:53:28.8398890Z ##[endgroup]
 2026-12-05T09:53:28.8399012Z 
-2026-12-05T09:53:28.8399256Z ##[group]tests/agent-stream-claude.test.ts:
+2026-12-05T09:53:28.8399256Z ##[group]tests/agent-stream-claude.test.ts
 2026-12-05T09:53:28.8426782Z (pass) a streaming step's snapshots stay one message, and its text grows [0.62ms]
 2026-12-05T09:53:28.8428299Z (pass) two steps of one turn are two messages, and two steps in one millisecond do not collide [0.17ms]
 2026-12-05T09:53:28.8429786Z (pass) a step keeps its own timestamp when another step is allocated between its snapshots [0.14ms]
@@ -1704,7 +1704,7 @@
 2026-12-05T09:53:28.8698136Z 
 2026-12-05T09:53:28.8698478Z ##[endgroup]
 2026-12-05T09:53:28.8698579Z 
-2026-12-05T09:53:28.8698811Z ##[group]tests/envoy-channel-reopen.test.ts:
+2026-12-05T09:53:28.8698811Z ##[group]tests/envoy-channel-reopen.test.ts
 2026-12-05T09:53:29.9487147Z (pass) a NATS connection closed for good while the session runs is dialed again: the outage is told once naming why, and the relay reopens on the new connection [1077.44ms]
 2026-12-05T09:53:30.4992681Z (pass) a stop while the server dials a new NATS connection ends the dials, and the server exits leaving no connection open [550.55ms]
 2026-12-05T09:53:30.7824885Z (pass) the CONNECT through the gate names the server as its owner, read from /proc at the gate's own address [283.19ms]
@@ -1714,42 +1714,42 @@
 2026-12-05T09:53:36.8871396Z 
 2026-12-05T09:53:36.8871711Z ##[endgroup]
 2026-12-05T09:53:36.8871821Z 
-2026-12-05T09:53:36.8872049Z ##[group]tests/session-title-hook.test.ts:
+2026-12-05T09:53:36.8872049Z ##[group]tests/session-title-hook.test.ts
 2026-12-05T09:53:36.9198577Z (pass) records the name a UserPromptSubmit payload carries, and removes it when it carries none [32.06ms]
 2026-12-05T09:53:37.0178880Z (pass) exits 0 on a malformed payload and with no CLAUDE_PLUGIN_DATA, since exit 2 blocks the prompt [97.97ms]
 2026-12-05T09:53:37.0179497Z 
 2026-12-05T09:53:37.0180281Z ##[endgroup]
 2026-12-05T09:53:37.0180400Z 
-2026-12-05T09:53:37.0180746Z ##[group]tests/transpiler-cache.test.ts:
+2026-12-05T09:53:37.0180746Z ##[group]tests/transpiler-cache.test.ts
 2026-12-05T09:53:37.2737095Z (pass) every Bun child a test of this package starts with an environment of its own turns the transpiler cache off [252.78ms]
 2026-12-05T09:53:37.2742675Z 
 2026-12-05T09:53:37.2743876Z ##[endgroup]
 2026-12-05T09:53:37.2744035Z 
-2026-12-05T09:53:37.2744288Z ##[group]tests/legion-phase-hook-claude.test.ts:
+2026-12-05T09:53:37.2744288Z ##[group]tests/legion-phase-hook-claude.test.ts
 2026-12-05T09:53:48.3262218Z (pass) the generated hook entries arm on the real binary: a Stop answered with a block carries the reminder into one more turn of the same session [11048.11ms]
 2026-12-05T09:53:59.0864030Z (pass) PostToolUse fires for the model's own tool call and for no call the hook itself makes [10760.13ms]
 2026-12-05T09:54:14.8769498Z (pass) a turn that ends with a background task running earns no reminder, and the task's result starts the next turn [15790.52ms]
 2026-12-05T09:54:14.8836851Z 
 2026-12-05T09:54:14.8837335Z ##[endgroup]
 2026-12-05T09:54:14.8837458Z 
-2026-12-05T09:54:14.8837683Z ##[group]tests/hook-arguments.test.ts:
+2026-12-05T09:54:14.8837683Z ##[group]tests/hook-arguments.test.ts
 2026-12-05T09:54:14.8846504Z (pass) session-hook's arguments > name the host Claude Code when hooks.json names none [0.14ms]
 2026-12-05T09:54:14.8849115Z (pass) session-hook's arguments > take --host codex wherever it stands, and keep the mode's own arguments [0.08ms]
 2026-12-05T09:54:14.8849724Z (pass) session-hook's arguments > refuse a host they do not know [0.14ms]
 2026-12-05T09:54:14.8850103Z 
 2026-12-05T09:54:14.8850361Z ##[endgroup]
 2026-12-05T09:54:14.8850463Z 
-2026-12-05T09:54:14.8850690Z ##[group]tests/daemon-api-version.test.ts:
+2026-12-05T09:54:14.8850690Z ##[group]tests/daemon-api-version.test.ts
 2026-12-05T09:54:14.8859358Z (pass) package.json names no daemon API contract, and the plugin speaks this tree's [0.63ms]
 2026-12-05T09:54:14.8859730Z 
 2026-12-05T09:54:14.8860440Z ##[endgroup]
 2026-12-05T09:54:14.8860548Z 
-2026-12-05T09:54:14.8860778Z ##[group]tests/fixture-secrets.test.ts:
+2026-12-05T09:54:14.8860778Z ##[group]tests/fixture-secrets.test.ts
 2026-12-05T09:54:14.9208918Z (pass) every fixture secret this package's tests hand the clients is random [34.65ms]
 2026-12-05T09:54:14.9209272Z 
 2026-12-05T09:54:14.9209537Z ##[endgroup]
 2026-12-05T09:54:14.9209639Z 
-2026-12-05T09:54:14.9209854Z ##[group]tests/envoy-client.test.ts:
+2026-12-05T09:54:14.9209854Z ##[group]tests/envoy-client.test.ts
 2026-12-05T09:54:14.9284331Z (pass) sends a direct message through Envoy's HTTP API under an idempotency key, with no bearer for a listener that asks for none [1.62ms]
 2026-12-05T09:54:15.1804100Z (pass) a send whose first attempt got no answer is sent again under the same key [251.80ms]
 2026-12-05T09:54:15.4324205Z (pass) a send no attempt of which was answered says it may have arrived, naming the key that resends it safely [251.88ms]
@@ -1775,7 +1775,7 @@
 2026-12-05T09:54:34.7302311Z 
 2026-12-05T09:54:34.7303123Z ##[endgroup]
 2026-12-05T09:54:34.7303248Z 
-2026-12-05T09:54:34.7303476Z ##[group]tests/channel-relay.test.ts:
+2026-12-05T09:54:34.7303476Z ##[group]tests/channel-relay.test.ts
 2026-12-05T09:54:34.7503248Z (pass) a relay socket session dials the socket, and neither live view takes a subject on it [17.69ms]
 2026-12-05T09:54:37.7658908Z (pass) trades refused before the session starts are said on stderr once, and the socket opens once one succeeds [3015.49ms]
 2026-12-05T09:54:37.7840214Z (pass) a relay socket dialled with the session's stop reading opens no socket again once the stop has begun [18.09ms]
@@ -1790,31 +1790,31 @@
 2026-12-05T09:54:37.9587080Z 
 2026-12-05T09:54:37.9587410Z ##[endgroup]
 2026-12-05T09:54:37.9587509Z 
-2026-12-05T09:54:37.9587738Z ##[group]tests/process-exit.test.ts:
+2026-12-05T09:54:37.9587738Z ##[group]tests/process-exit.test.ts
 2026-12-05T09:54:37.9880287Z (pass) a process ended by exitProcess first writes out everything queued on stdout and stderr [28.96ms]
 2026-12-05T09:54:37.9881171Z 
 2026-12-05T09:54:37.9881851Z ##[endgroup]
 2026-12-05T09:54:37.9881969Z 
-2026-12-05T09:54:37.9882203Z ##[group]tests/envoy-send-url.test.ts:
+2026-12-05T09:54:37.9882203Z ##[group]tests/envoy-send-url.test.ts
 2026-12-05T09:54:38.1277081Z (pass) envoy-send's failure line names no part of the listener URL's user info > a listener that answers 401 [138.89ms]
 2026-12-05T09:54:38.4910056Z (pass) envoy-send's failure line names no part of the listener URL's user info > a password with an `@` in it [362.49ms]
 2026-12-05T09:54:38.4910811Z 
 2026-12-05T09:54:38.4911276Z ##[endgroup]
 2026-12-05T09:54:38.4911395Z 
-2026-12-05T09:54:38.4911624Z ##[group]tests/build-inputs.test.ts:
+2026-12-05T09:54:38.4911624Z ##[group]tests/build-inputs.test.ts
 2026-12-05T09:54:38.8228663Z (pass) scripts/build-inputs.txt matches every file the build reads [331.59ms]
 2026-12-05T09:54:38.8244906Z (pass) .github/workflows/release.yaml's $CLAUDE_ENVOY_VERSION_ARGS carries the build inputs [1.70ms]
 2026-12-05T09:54:38.8245301Z 
 2026-12-05T09:54:38.8245612Z ##[endgroup]
 2026-12-05T09:54:38.8245887Z 
-2026-12-05T09:54:38.8246366Z ##[group]tests/channel-topics.test.ts:
+2026-12-05T09:54:38.8246366Z ##[group]tests/channel-topics.test.ts
 2026-12-05T09:54:38.8256261Z (pass) keeps each valid dedupe identity when a sibling identity field is empty [0.52ms]
 2026-12-05T09:54:38.8301063Z (pass) subscribes nothing for a followed topic, and closes the connection at shutdown [4.43ms]
 2026-12-05T09:54:38.8319644Z (pass) unfollow drops a topic from topics() at once [1.89ms]
 2026-12-05T09:54:38.8319888Z 
 2026-12-05T09:54:38.8320217Z ##[endgroup]
 2026-12-05T09:54:38.8320316Z 
-2026-12-05T09:54:38.8320590Z ##[group]tests/envoy-channel-tools.test.ts:
+2026-12-05T09:54:38.8320590Z ##[group]tests/envoy-channel-tools.test.ts
 2026-12-05T09:54:38.8366585Z (pass) declares exactly the shared Envoy tools, each with its shared description, the bounded inbox included [2.58ms]
 2026-12-05T09:54:38.8375067Z (pass) sends Envoy messages through the shared transport [0.91ms]
 2026-12-05T09:54:38.8393302Z (pass) envoy_send's schema offers exactly the expects_reply values the call takes [1.77ms]
@@ -1836,7 +1836,7 @@
 2026-12-05T09:54:39.1360633Z 
 2026-12-05T09:54:39.1361410Z ##[endgroup]
 2026-12-05T09:54:39.1372949Z 
-2026-12-05T09:54:39.1373343Z ##[group]tests/agent-stream-control.test.ts:
+2026-12-05T09:54:39.1373343Z ##[group]tests/agent-stream-control.test.ts
 2026-12-05T09:54:39.1378184Z (pass) the session takes its control subject as it starts [0.39ms]
 2026-12-05T09:54:39.1393123Z (pass) a replay before any viewer attached answers an empty history [1.13ms]
 2026-12-05T09:54:39.1395391Z (pass) a watch arms the session, and the replay after it holds the conversation [0.59ms]
@@ -1858,7 +1858,7 @@
 2026-12-05T09:54:43.3507188Z 
 2026-12-05T09:54:43.3507512Z ##[endgroup]
 2026-12-05T09:54:43.3507614Z 
-2026-12-05T09:54:43.3507833Z ##[group]tests/user-turn-router.test.ts:
+2026-12-05T09:54:43.3507833Z ##[group]tests/user-turn-router.test.ts
 2026-12-05T09:54:43.3564173Z (pass) a Send becomes the person's own message only once Dispatch has accepted that attempt [3.08ms]
 2026-12-05T09:54:43.3599719Z (pass) an accept that answers 404, throws, or times out leaves the card and puts nothing in the session [3.56ms]
 2026-12-05T09:54:43.3616171Z (pass) a frame naming an attempt Dispatch does not confirm never becomes a message, a command or a pick [1.62ms]
@@ -1894,7 +1894,7 @@
 2026-12-05T09:54:43.6235846Z 
 2026-12-05T09:54:43.6236158Z ##[endgroup]
 2026-12-05T09:54:43.6240207Z 
-2026-12-05T09:54:43.6240650Z ##[group]tests/channel-startup-flush.test.ts:
+2026-12-05T09:54:43.6240650Z ##[group]tests/channel-startup-flush.test.ts
 2026-12-05T09:54:44.1344084Z (pass) a startup flush the redial rejects is asked again, and the session registers [509.80ms]
 2026-12-05T09:54:44.1431360Z (pass) a startup flush on a connection closed for good still fails the start [8.17ms]
 2026-12-05T09:54:44.1506713Z (pass) a start whose process is already stopping registers nothing [8.10ms]
@@ -1908,7 +1908,7 @@
 2026-12-05T09:54:44.9534002Z 
 2026-12-05T09:54:44.9534820Z ##[endgroup]
 2026-12-05T09:54:44.9540382Z 
-2026-12-05T09:54:44.9541288Z ##[group]tests/user-turn-state.test.ts:
+2026-12-05T09:54:44.9541288Z ##[group]tests/user-turn-state.test.ts
 2026-12-05T09:54:44.9541973Z (pass) the record is kept per session id, and a session id that is not a path segment is encoded [0.07ms]
 2026-12-05T09:54:44.9556318Z (pass) a handled attempt is on disk before the write resolves, and a new reader finds it [1.75ms]
 2026-12-05T09:54:44.9567882Z (pass) a record nothing has touched for a month is swept, and a current one is kept [1.17ms]

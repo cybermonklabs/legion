@@ -515,7 +515,7 @@
 2026-12-05T10:00:00.1142910Z ##[endgroup]
 2026-12-05T10:00:00.1523715Z bun test v1.4.4 (38afee6c8)
 2026-12-05T10:00:00.1755657Z 
-2026-12-05T10:00:00.1756526Z ##[group]scripts/third-party-notices.test.ts:
+2026-12-05T10:00:00.1756526Z ##[group]scripts/third-party-notices.test.ts
 2026-12-05T10:00:00.2209415Z (pass) rejects a bundled package whose declared license is not an SPDX expression [5.08ms]
 2026-12-05T10:00:00.2224064Z (pass) rejects a package that declares no license and ships only a NOTICE file [1.48ms]
 2026-12-05T10:00:00.2236678Z (pass) rejects a LicenseRef license whose terms the package does not ship [1.28ms]
@@ -542,7 +542,7 @@
 2026-12-05T10:00:00.3047945Z ##[endgroup]
 2026-12-05T10:00:00.3446278Z bun test v1.4.4 (38afee6c8)
 2026-12-05T10:00:00.3653678Z 
-2026-12-05T10:00:00.3654505Z ##[group]scripts/semantic-line-breaks.test.ts:
+2026-12-05T10:00:00.3654505Z ##[group]scripts/semantic-line-breaks.test.ts
 2026-12-05T10:00:00.3924349Z (pass) R1 finds a second sentence that starts with a lowercase identifier [20.98ms]
 2026-12-05T10:00:00.4097942Z (pass) a paragraph that starts with inline HTML is checked for R2 like any other [17.50ms]
 2026-12-05T10:00:00.4790627Z (pass) a paragraph that opens a <kbd> element is verbatim: check reports nothing and --write leaves it [69.25ms]
@@ -679,14 +679,14 @@
 2026-12-05T10:00:06.0983281Z ##[endgroup]
 2026-12-05T10:00:06.1391340Z bun test v1.4.4 (38afee6c8)
 2026-12-05T10:00:06.1673890Z 
-2026-12-05T10:00:06.1674822Z ##[group]scripts/dispatch/__tests__/ask-census-window.test.ts:
+2026-12-05T10:00:06.1674822Z ##[group]scripts/dispatch/__tests__/ask-census-window.test.ts
 2026-12-05T10:00:06.2955907Z (pass) ask census since #1671 > counts in-window hand-backs of an approval request opened before the window [114.38ms]
 2026-12-05T10:00:06.4446328Z (pass) ask census since #1671 > refuses while only the OpenCode-era user file is there, naming the move and sending nothing [148.98ms]
 2026-12-05T10:00:06.6001733Z (pass) ask census since #1671 > names a checkout's unread .opencode/envoy.json on stderr and uses the user file's server [155.48ms]
 2026-12-05T10:00:06.6002724Z 
 2026-12-05T10:00:06.6003264Z ##[endgroup]
 2026-12-05T10:00:06.6003590Z 
-2026-12-05T10:00:06.6004215Z ##[group]scripts/dispatch/__tests__/moved-approval-production-check.test.ts:
+2026-12-05T10:00:06.6004215Z ##[group]scripts/dispatch/__tests__/moved-approval-production-check.test.ts
 2026-12-05T10:00:06.7819200Z (pass) the report of a write that moved the request > a report naming the moved document passes and prints both versions of each [2.22ms]
 2026-12-05T10:00:06.7820866Z (pass) the report of a write that moved the request > a report whose documents all stand at the version asked about fails [0.13ms]
 2026-12-05T10:00:06.7821754Z (pass) the report of a write that moved the request > an answer with no report at all fails and names no document [0.05ms]
@@ -711,14 +711,14 @@
 2026-12-05T10:00:06.8473521Z 
 2026-12-05T10:00:06.8473921Z ##[endgroup]
 2026-12-05T10:00:06.8474028Z 
-2026-12-05T10:00:06.8474376Z ##[group]scripts/dispatch/__tests__/ask-census-json.test.ts:
+2026-12-05T10:00:06.8474376Z ##[group]scripts/dispatch/__tests__/ask-census-json.test.ts
 2026-12-05T10:00:07.0839661Z (pass) ask census --json > carries the numbers the helpers count for the same asks, issues, and events [234.40ms]
 2026-12-05T10:00:07.2023085Z (pass) ask census --json > prints one JSON object on stdout and nothing else [118.32ms]
 2026-12-05T10:00:07.5789364Z (pass) ask census --json > refuses a value for --json, and keeps every other flag's refusal [376.54ms]
 2026-12-05T10:00:07.5790279Z 
 2026-12-05T10:00:07.5791052Z ##[endgroup]
 2026-12-05T10:00:07.5791182Z 
-2026-12-05T10:00:07.5791470Z ##[group]scripts/dispatch/__tests__/ask-census.test.ts:
+2026-12-05T10:00:07.5791470Z ##[group]scripts/dispatch/__tests__/ask-census.test.ts
 2026-12-05T10:00:07.5811986Z (pass) ask census > keeps the half-open window and separates blocks, standalone questions, and approvals [0.07ms]
 2026-12-05T10:00:07.5814236Z (pass) ask census > reproduces the live census's approval rounds from the recorded events [0.22ms]
 2026-12-05T10:00:07.5814906Z (pass) ask census > counts the opening request and each hand-back since #1671, but no rewording [0.05ms]
@@ -733,7 +733,7 @@
 2026-12-05T10:00:07.9613051Z 
 2026-12-05T10:00:07.9613435Z ##[endgroup]
 2026-12-05T10:00:07.9613536Z 
-2026-12-05T10:00:07.9613842Z ##[group]scripts/dispatch/__tests__/meaning-search-check.test.ts:
+2026-12-05T10:00:07.9613842Z ##[group]scripts/dispatch/__tests__/meaning-search-check.test.ts
 2026-12-05T10:00:07.9706562Z (pass) build > prints the commit and schema of a 503 body and counts as available [0.96ms]
 2026-12-05T10:00:07.9709719Z (pass) build > a commit that is not a hex sha is malformed and unavailable [0.37ms]
 2026-12-05T10:00:07.9713944Z (pass) A1 > degraded present fails [0.21ms]
@@ -798,7 +798,7 @@
 2026-12-05T10:00:07.9909922Z 
 2026-12-05T10:00:07.9910310Z ##[endgroup]
 2026-12-05T10:00:07.9910410Z 
-2026-12-05T10:00:07.9910712Z ##[group]scripts/dispatch/__tests__/comment-delivery.test.ts:
+2026-12-05T10:00:07.9910712Z ##[group]scripts/dispatch/__tests__/comment-delivery.test.ts
 2026-12-05T10:00:08.0000882Z (pass) the pairs and the comments > a person's reply in a thread they started, owed to the claimant, not addressed and not received, is not-addressed:claimant [0.14ms]
 2026-12-05T10:00:08.0001758Z (pass) the pairs and the comments > the control comment, addressed and received, is delivered [0.03ms]
 2026-12-05T10:00:08.0002447Z (pass) the pairs and the comments > an unlisted receipt makes the comment delivered; its pair alone keeps its cause [0.06ms]
@@ -843,7 +843,7 @@
 2026-12-05T10:00:09.0500009Z 
 2026-12-05T10:00:09.0500741Z ##[endgroup]
 2026-12-05T10:00:09.0500879Z 
-2026-12-05T10:00:09.0501237Z ##[group]scripts/dispatch/__tests__/display-read-census.test.ts:
+2026-12-05T10:00:09.0501237Z ##[group]scripts/dispatch/__tests__/display-read-census.test.ts
 2026-12-05T10:00:09.0561718Z (pass) the display read census classes a text > the two agree: a-heading-and-a-paragraph [0.25ms]
 2026-12-05T10:00:09.0563212Z (pass) the display read census classes a text > the two agree: a-table-whose-body-row-is-short [0.47ms]
 2026-12-05T10:00:09.0574392Z (pass) the display read census classes a text > the two agree: an-answered-ask-read-as-a-version [0.05ms]

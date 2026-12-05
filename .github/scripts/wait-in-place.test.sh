@@ -662,19 +662,19 @@ browser_run() {
   case $consumer in
     shard)
       c_consumer=$ID_SHARD c_minutes=35 c_job_minutes=75
-      scen "job consumer $ID_SHARD '$caller / shard (1)' fixture=jobs-47131170834-browser.json#$ID_SHARD"
+      scen "job consumer $ID_SHARD '$caller / shard (1)' fixture=jobs-47131170834-browser.json@$ID_SHARD"
       c_args=(--caller "$caller" --producer binaries --artifact "$caller-binaries" --producer dashboard --artifact "$caller-dashboard")
       ;;
     multiprocess)
       c_consumer=$ID_MP c_minutes=31 c_job_minutes=53
-      scen "job consumer $ID_MP '$caller / multiprocess' fixture=jobs-47131170834-browser.json#$ID_MP"
+      scen "job consumer $ID_MP '$caller / multiprocess' fixture=jobs-47131170834-browser.json@$ID_MP"
       c_args=(--caller "$caller" --producer dashboard --artifact "$caller-dashboard")
       ;;
   esac
   scen "set consumer -100000 status=in_progress conclusion=null started_at=-30 completed_at=null"
-  scen "job binaries $ID_BIN '$caller / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN"
+  scen "job binaries $ID_BIN '$caller / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN"
   scen "set binaries -100000 status=in_progress conclusion=null started_at=-40 completed_at=null"
-  scen "job dashboard $ID_DASH '$caller / dashboard' fixture=jobs-47131170834-browser.json#$ID_DASH"
+  scen "job dashboard $ID_DASH '$caller / dashboard' fixture=jobs-47131170834-browser.json@$ID_DASH"
   scen "set dashboard -100000 status=in_progress conclusion=null started_at=-40 completed_at=null"
 }
 # ends <key> <T> <conclusion>: the job completes with that conclusion at T (`>T`: seen only by a
@@ -695,17 +695,17 @@ fallback_run() {
   local consumer=$1
   c_run=$RUN_FALLBACK c_producers=ci-images c_minutes=50 c_args=(--step "$FILL")
   scen "run $RUN_FALLBACK"
-  scen "job changes $ID_CHANGES changes fixture=jobs-47226227529-skipped-ci-images.json#$ID_CHANGES"
+  scen "job changes $ID_CHANGES changes fixture=jobs-47226227529-skipped-ci-images.json@$ID_CHANGES"
   if [ "${2:-}" = skipped ]; then
-    scen "job ciskip $ID_CISKIP ci-images fixture=jobs-47226227529-skipped-ci-images.json#$ID_CISKIP"
-    scen "job apskip 144691449970 'approval / ci-images' fixture=jobs-47226227529-skipped-ci-images.json#$ID_CISKIP"
+    scen "job ciskip $ID_CISKIP ci-images fixture=jobs-47226227529-skipped-ci-images.json@$ID_CISKIP"
+    scen "job apskip 144691449970 'approval / ci-images' fixture=jobs-47226227529-skipped-ci-images.json@$ID_CISKIP"
   else
     scen "job ci $ID_CI 'ci-images / ci-images' fixture=job-ci-images-in-progress-fill-success.json start=-60"
     scen "step ci -100000 '$FILL' status=in_progress conclusion=null completed_at=null"
     scen "step ci -100000 '$REPORT_STEP' status=pending conclusion=null started_at=null completed_at=null"
   fi
-  scen "job tf $ID_TF 'tool-fallback / tool-fallback' fixture=jobs-47226227529-skipped-ci-images.json#$ID_TF"
-  scen "job tfa $ID_TFA 'tool-fallback-arm / tool-fallback-arm' fixture=jobs-47226227529-skipped-ci-images.json#$ID_TFA"
+  scen "job tf $ID_TF 'tool-fallback / tool-fallback' fixture=jobs-47226227529-skipped-ci-images.json@$ID_TF"
+  scen "job tfa $ID_TFA 'tool-fallback-arm / tool-fallback-arm' fixture=jobs-47226227529-skipped-ci-images.json@$ID_TFA"
   local key=tf
   c_consumer=$ID_TF c_job_minutes=72
   if [ "$consumer" = tool-fallback-arm ]; then
@@ -740,8 +740,8 @@ selftest_script() { # selftest_script <body>: writes the script the case runs in
 api() { printf 'repos/cybermonklabs/legion/actions/jobs/%s' "$1"; }
 selftest_jobs() {
   scen "run $RUN_BROWSER"
-  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN"
-  scen "job dashboard $ID_DASH 'dispatch-browser / dashboard' fixture=jobs-47131170834-browser.json#$ID_DASH"
+  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN"
+  scen "job dashboard $ID_DASH 'dispatch-browser / dashboard' fixture=jobs-47131170834-browser.json@$ID_DASH"
 }
 line() { sed -n "${2}p" "$case_dir/$1"; }
 rel() { awk -v t="$1" -v e="$ENTRY" 'BEGIN { printf "%.3f", t - e }'; }
@@ -1033,7 +1033,7 @@ case_S3() {
   for key in binaries dashboard; do
     id=$ID_BIN
     [ "$key" = binaries ] || id=$ID_DASH
-    scen "job $key $((id + 7000000)) 'dispatch-browser / $key' fixture=jobs-42468236584-attempt6-carried.json#128737742824 end=-120"
+    scen "job $key $((id + 7000000)) 'dispatch-browser / $key' fixture=jobs-42468236584-attempt6-carried.json@128737742824 end=-120"
     scen "set $key -100000 created_at=-30 run_attempt=2 status=completed conclusion=success"
   done
   scen "artifact $ART_BIN dispatch-browser-binaries -130 fixture=artifacts-47131170834-browser.json"
@@ -1122,14 +1122,14 @@ row_S6() {
   ready binaries
   ends dashboard 20 success
   scen "artifact $ART_DASH dispatch-browser-pr-dashboard 18 fixture=artifacts-47131170834-browser.json"
-  scen "job rbin 144345990001 'dispatch-references / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN"
+  scen "job rbin 144345990001 'dispatch-references / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN"
   scen "set rbin -100000 status=completed conclusion=failure started_at=-100 completed_at=-50"
-  scen "job rdash 144345990002 'dispatch-references / dashboard' fixture=jobs-47131170834-browser.json#$ID_DASH"
+  scen "job rdash 144345990002 'dispatch-references / dashboard' fixture=jobs-47131170834-browser.json@$ID_DASH"
   scen "set rdash -100000 status=in_progress conclusion=null started_at=-40 completed_at=null"
   ends rdash 5 cancelled
-  scen "job abin 144345990003 'approval / dispatch-browser / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN"
+  scen "job abin 144345990003 'approval / dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN"
   scen "set abin -100000 status=completed conclusion=failure started_at=-100 completed_at=-45"
-  scen "job adash 144345990004 'approval / dispatch-browser / dashboard' fixture=jobs-47131170834-browser.json#$ID_DASH"
+  scen "job adash 144345990004 'approval / dispatch-browser / dashboard' fixture=jobs-47131170834-browser.json@$ID_DASH"
   scen "set adash -100000 status=in_progress conclusion=null started_at=-40 completed_at=null"
   scen "artifact 15800000001 dispatch-references-binaries -30" "artifact 15800000002 dispatch-references-dashboard 2"
   scen "artifact 15800000003 dispatch-browser-binaries -20" "artifact 15800000004 dispatch-browser-dashboard 10"
@@ -1469,7 +1469,7 @@ row_S20() {
   new_case "S20 (a) (shard, pull_request: binaries listed from the +10 tick)"
   browser_run shard
   ready dashboard
-  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN listed=10"
+  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN listed=10"
   scen "set binaries -100000 status=in_progress conclusion=null started_at=-40 completed_at=null"
   ends binaries 20 success
   scen "artifact $ART_BIN dispatch-browser-binaries 18 fixture=artifacts-47131170834-browser.json"
@@ -1481,7 +1481,7 @@ row_S20() {
   browser_run shard
   ready dashboard
   c_minutes=2 c_job_minutes=42
-  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN listed=never"
+  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN listed=never"
   run_case
   expect_failure "dispatch-browser / binaries" 'unlisted|not listed'
   expect "returns between the wait limit +110 and +117 (returned at +$xt)" \
@@ -1492,7 +1492,7 @@ row_S20() {
   s20_pages
   browser_run shard
   ready dashboard
-  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN listed=2"
+  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN listed=2"
   ends binaries -100000 cancelled
   scen "set binaries -100000 completed_at=2"
   scen "rule list from=10 page=1 cost=11" "rule list from=10 cost=1"
@@ -1512,11 +1512,11 @@ row_S20() {
     browser_run shard
     ready dashboard
     if [ "$which" = d ]; then
-      scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN listed=2"
+      scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN listed=2"
       scen "set binaries -100000 status=completed conclusion=cancelled completed_at=2"
       scen "rule list from=10 page=1 cost=never"
     else
-      scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN listed=18"
+      scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN listed=18"
       scen "set binaries -100000 status=completed conclusion=cancelled completed_at=18"
       scen "rule list from=10 until=11 page=1 cost=never" "rule list from=20 cost=11"
     fi
@@ -1533,7 +1533,7 @@ row_S20() {
   new_case "S20 (f) (shard, pull_request: the first discovery answers at +11 without binaries, which failed at +2)"
   browser_run shard
   ready dashboard
-  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN listed=2"
+  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN listed=2"
   scen "set binaries -100000 status=completed conclusion=failure completed_at=2"
   scen "rule list until=1 cost=11" "rule list cost=13"
   run_case
@@ -1545,7 +1545,7 @@ row_S20() {
   new_case "S20 (g) (shard, pull_request: the first discovery answers at +20 without binaries, which failed at +2)"
   browser_run shard
   ready dashboard
-  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN listed=2"
+  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN listed=2"
   scen "set binaries -100000 status=completed conclusion=failure completed_at=2"
   scen "rule list until=1 cost=20" "rule list cost=13"
   run_case
@@ -1559,7 +1559,7 @@ row_S20() {
   new_case "S20 (h) (shard, pull_request: binaries listed from +18 and read by the re-discovery started at +20)"
   browser_run shard
   ready dashboard
-  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN listed=18"
+  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN listed=18"
   scen "set binaries -100000 status=in_progress conclusion=null started_at=15 completed_at=null"
   ends binaries 40 success
   scen "artifact $ART_BIN dispatch-browser-binaries 38 fixture=artifacts-47131170834-browser.json"
@@ -2215,7 +2215,7 @@ row_S36() {
   s20_pages
   browser_run shard
   ready dashboard
-  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json#$ID_BIN listed=never"
+  scen "job binaries $ID_BIN 'dispatch-browser / binaries' fixture=jobs-47131170834-browser.json@$ID_BIN listed=never"
   scen "rule list from=2080 until=2081 page=1 cost=8" "rule list from=2088 cost=never"
   run_case
   expect_failure "dispatch-browser / binaries" 'unlisted|not listed'
