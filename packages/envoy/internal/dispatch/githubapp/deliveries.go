@@ -40,13 +40,13 @@ type Delivery struct {
 // days of attempts; nothing older is listed whatever since says. A rate-limited answer is a
 // *RateLimitError. before, when set, runs ahead of each page's request, and its error ends the
 // listing: the sweep uses it to check a shared rate limit before every request. Its reads are never
-// conditional on an answer the client kept (unconditional): it pages by the Link header, which a
+// conditional on an answer the client kept (Unconditional): it pages by the Link header, which a
 // 304 does not carry.
 func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() error) ([]Delivery, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
-	ctx = unconditional(ctx)
+	ctx = Unconditional(ctx)
 	var listed []Delivery
 	target := c.base + "/app/hook/deliveries?per_page=100"
 	for target != "" {

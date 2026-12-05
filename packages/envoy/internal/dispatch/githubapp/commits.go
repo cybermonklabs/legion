@@ -62,7 +62,7 @@ const objectsPerPage = 100
 // full, never by GitHub's Link header, so a kept answer serves them. That is why it does not read
 // through ReadConditionalWithin, whose reads are never conditional on a kept answer.
 func (c *Client) readConditionalRepositoryJSON(ctx context.Context, token, path, repoFull, etag string) ([]byte, int, string, error) {
-	body, status, header, err := c.request(ctx, c.TokenScope(token), http.MethodGet, c.base+path, "Bearer "+token, mediaTypeJSON, etag, nil, PollResponseLimit)
+	body, status, header, err := c.get(ctx, token, path, etag, PollResponseLimit)
 	if err != nil {
 		return nil, status, "", err
 	}

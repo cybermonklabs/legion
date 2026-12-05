@@ -13,15 +13,12 @@ import (
 )
 
 // deliverEvery records an OK attempt every gap from window ago up to now, oldest first, as GitHub
-// records the attempts of an App webhook the receiver takes, and answers how many it recorded.
-func (h *harness) deliverEvery(gap, window time.Duration) int {
-	recorded := 0
+// records the attempts of an App webhook the receiver takes.
+func (h *harness) deliverEvery(gap, window time.Duration) {
 	for ago := window; ago > 0; ago -= gap {
 		h.webhook.Record(githubapptest.Attempt{GUID: fmt.Sprintf("guid-ok-%d", h.clock.Now().Add(-ago).UnixNano()), Event: "check_run", Payload: []byte(`{}`)},
 			"completed", 7, http.StatusOK, h.clock.Now().Add(-ago))
-		recorded++
 	}
-	return recorded
 }
 
 // attemptsSince counts the attempts GitHub's log holds that were made at or after since.

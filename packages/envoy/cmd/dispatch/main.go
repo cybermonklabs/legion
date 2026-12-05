@@ -848,33 +848,31 @@ func main() {
 	// (textversions.Run, below) pauses on them, so the two share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
-		SigningKey:     signingKey,
-		WebDistDir:     webDistDir,
-		AssetStore:     dashboard.NewStore(database.Pool),
-		DashboardEntry: dashboardBuild.Entry,
-		BuildCommit:    buildCommit,
-		People:         people,
-		Sessions:       sessions,
-		Identity:       requestIdentity,
-		SignIn:         signIn,
-		Store:          database,
-		ServerURL:      serverURL,
-		Docs:           documentService,
-		SpecForm:       &specForm,
-		Embedder:       embedder,
-		Events:         broker,
-		Renames:        renames,
-		App:            appCfg,
-		GitHubRate:     gitHubCalls,
-		AgentStream:    agentStream,
-		AgentPublisher: agentPublisher,
-		Files:          fileStore,
-		Lifetime:       ctx,
-		AnswersLatency: answersLatency,
+		SigningKey:        signingKey,
+		WebDistDir:        webDistDir,
+		AssetStore:        dashboard.NewStore(database.Pool),
+		DashboardEntry:    dashboardBuild.Entry,
+		BuildCommit:       buildCommit,
+		People:            people,
+		Sessions:          sessions,
+		Identity:          requestIdentity,
+		SignIn:            signIn,
+		Store:             database,
+		ServerURL:         serverURL,
+		Docs:              documentService,
+		SpecForm:          &specForm,
+		Embedder:          embedder,
+		Events:            broker,
+		Renames:           renames,
+		App:               appCfg,
+		GitHubRate:        gitHubCalls,
+		GitHubConditional: gitHubConditional,
+		AgentStream:       agentStream,
+		AgentPublisher:    agentPublisher,
+		Files:             fileStore,
+		Lifetime:          ctx,
+		AnswersLatency:    answersLatency,
 	}
-	// The API's GitHub client keeps its conditional reads in the process's one store, beside the
-	// CI reconcile's and the redelivery sweep's (gitHubConditional).
-	built.GitHubConditional = gitHubConditional
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow).
 	built.MergeWindowRepos = mergeWindow
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a

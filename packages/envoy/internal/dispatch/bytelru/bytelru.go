@@ -48,10 +48,10 @@ type Cache[K comparable, V ~[]byte] struct {
 	held  int64
 	items map[K]*list.Element
 	order *list.List // of *entry[K, V], the most recently used at the front
-	// evicted is how many entries the cache has dropped from items since items was last made
+	// dropped is how many entries the cache has dropped from items since items was last made
 	// (renewItems): each one evicted, taken away (Delete), or replaced by a value charged past the
 	// limit (Replace). A value replaced in place keeps its slot, so it counts nothing.
-	evicted int
+	dropped int
 }
 
 // New is an empty cache charging at most limit bytes of entries.
@@ -169,13 +169,13 @@ func (c *Cache[K, V]) drop(element *list.Element) {
 	dropped := c.order.Remove(element).(*entry[K, V])
 	delete(c.items, dropped.key)
 	c.held -= dropped.size
-	c.evicted++
+	c.dropped++
 }
 
 // renewIfDue makes items afresh once the cache has dropped half as many entries as it holds since
 // it was last made (renewItems). The caller holds the cache's lock.
 func (c *Cache[K, V]) renewIfDue() {
-	if c.evicted > 0 && 2*c.evicted >= len(c.items) {
+	if c.dropped > 0 && 2*c.dropped >= len(c.items) {
 		c.renewItems()
 	}
 }
@@ -195,7 +195,7 @@ func (c *Cache[K, V]) renewItems() {
 		items[key] = element
 	}
 	c.items = items
-	c.evicted = 0
+	c.dropped = 0
 }
 
 // Held is the bytes the cache's entries are charged now, which is what its limit bounds.

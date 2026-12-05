@@ -20,7 +20,7 @@ func TestTheConditionalCacheDropsTheLeastRecentlyUsedAtItsBound(t *testing.T) {
 	github.padding = padding
 	github.mu.Unlock()
 	read(t, client, 1, path("1"))
-	one := measure.KeptBytes()
+	one := measure.kept.Held()
 	if one <= padding {
 		t.Fatalf("one kept answer of more than %d bytes is charged %d bytes", padding, one)
 	}
@@ -34,7 +34,7 @@ func TestTheConditionalCacheDropsTheLeastRecentlyUsedAtItsBound(t *testing.T) {
 	sent := func(number string) bool {
 		t.Helper()
 		read(t, client, 1, path(number))
-		if held := reads.KeptBytes(); held > bound {
+		if held := reads.kept.Held(); held > bound {
 			t.Fatalf("after a read of %s the cache holds %d bytes, past its bound of %d", path(number), held, bound)
 		}
 		seen := github.requests()

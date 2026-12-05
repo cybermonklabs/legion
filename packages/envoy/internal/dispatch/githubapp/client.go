@@ -997,10 +997,7 @@ func (c *Client) Read(ctx context.Context, token, path string) ([]byte, int, htt
 // ReadWithin is Read with the caller's own body limit, for a caller that keeps only part of a
 // large answer; a body past limit is a *ResponseTooLargeError. It is conditional as Read is.
 func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64) ([]byte, int, http.Header, error) {
-	if c == nil {
-		return nil, 0, nil, ErrNoAppKey
-	}
-	return c.request(ctx, c.TokenScope(token), http.MethodGet, c.base+path, "Bearer "+token, mediaTypeJSON, "", nil, limit)
+	return c.get(ctx, token, path, "", limit)
 }
 
 // ReadConditionalWithin is the GET ReadWithin makes, for a caller that keeps its own validators
@@ -1010,14 +1007,21 @@ func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64
 // If-None-Match, so GitHub answers 304 Not Modified when nothing changed, which costs none of the
 // rate limit; a 304 is a status the caller reads, with an empty body, never an error. An empty
 // etag sends none, and the read is unconditional. The client's conditional reads leave its
-// requests alone whatever etag it passes (unconditional): they add no ETag of an answer they kept
+// requests alone whatever etag it passes (Unconditional): they add no ETag of an answer they kept
 // and keep none of its answers, since a 304 carries no Link, and a kept answer's Link can be out
 // of date for a page whose body has not changed (ConditionalReads).
 func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag string, limit int64) ([]byte, int, http.Header, error) {
+	return c.get(Unconditional(ctx), token, path, etag, limit)
+}
+
+// get performs GET path (an API path with its query, under the API origin) with an installation
+// token, within limit, sending a non-empty etag as If-None-Match (request). It is the one GET of
+// ReadWithin, ReadConditionalWithin and the commit listings (readConditionalRepositoryJSON).
+func (c *Client) get(ctx context.Context, token, path, etag string, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
-	return c.request(unconditional(ctx), c.TokenScope(token), http.MethodGet, c.base+path, "Bearer "+token, mediaTypeJSON, etag, nil, limit)
+	return c.request(ctx, c.TokenScope(token), http.MethodGet, c.base+path, "Bearer "+token, mediaTypeJSON, etag, nil, limit)
 }
 
 // GraphQL posts query/variables to the API origin's /graphql endpoint with an installation token,
@@ -1385,7 +1389,7 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 // with the ETag of the last answer the client kept for it, and a 304 to that comes back as the
 // kept answer, status 200 and all (ConditionalReads), so such a caller never sees a 304. A read
 // whose ctx is marked unconditional, as each reader that pages by GitHub's Link header marks its
-// own (unconditional), is sent as it is, whatever ifNoneMatch says.
+// own (Unconditional), is sent as it is, whatever ifNoneMatch says.
 //
 // It is send with GitHub's own REST limit read, once (keepAnsweredLimit), through the client's
 // http (requestVia). Every REST call of this package goes through here but ReadPastHold's, which

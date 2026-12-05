@@ -19,7 +19,9 @@ import (
 // (ConditionalReads): 64 MiB, the bound the same process holds its display trees and its list
 // answers to (pmdoc.DisplayCacheBytes, api's listAnswerCacheBytes), a bound a server carries beside
 // its pools rather than a target to fill. An answer is kept only within responseLimit, so the
-// cache holds at least 64 of the largest.
+// cache holds at least 63 of the largest, since each is charged a little past 1 MiB: its array's
+// size class rounds its body and its header's encoding up by as much as 8 KiB, and its key and
+// conditionalEntryBytes are charged beside it.
 const ConditionalReadsLimit = 64 << 20
 
 // conditionalEntryBytes is what one kept answer costs beyond its array and its key's bytes:
@@ -55,10 +57,12 @@ const conditionalReadsLogEvery = time.Minute
 // and every X-RateLimit-* field, and no Link, where the 200 carried a Link naming the next page.
 // The ETag covers the body alone, so a page whose body has not changed can since have gained a
 // next page, and the kept answer's Link would not say so. So a reader that pages by GitHub's Link
-// header reads unconditionally (unconditional): Deliveries, NewestIssueCloseEventSince,
+// header reads unconditionally (Unconditional): Deliveries, NewestIssueCloseEventSince,
 // ListIssueCommentsSince and ReadConditionalWithin, whose callers read the Link and keep their own
-// validators. Every other GET is conditional, the reads that page by whether a page came back
-// full among them (the commit listings, which the CI reconcile and the results read page by).
+// validators. So does a GET whose URL never repeats, which its caller marks so (the delivery
+// reconcile's listing of the runs created since its last pass). Every other GET is conditional,
+// the reads that page by whether a page came back full among them (the commit listings, which the
+// CI reconcile and the results read page by).
 //
 // It sits in the client's transport above the request observer and the rate counter, so each of
 // them sees GitHub's own answer: the request observer counts a 304 as the 304 it was, and
@@ -83,8 +87,6 @@ type ConditionalReads struct {
 	kept *bytelru.Cache[string, []byte]
 
 	mu sync.Mutex
-	// now is the clock the log line is paced on: time.Now.
-	now func() time.Time
 	// notModified is how many 304s it has turned into kept answers since it was made.
 	notModified int64
 	// logged is when the last log line was written, the zero time before the first, and
@@ -97,12 +99,7 @@ type ConditionalReads struct {
 // charged its whole entry (conditionalEntrySize). A process builds one, at ConditionalReadsLimit,
 // and hands it to every App client it builds (WithConditionalReads).
 func NewConditionalReads(limit int64) *ConditionalReads {
-	return &ConditionalReads{kept: bytelru.New[string, []byte](limit), now: time.Now}
-}
-
-// KeptBytes is what the kept answers are charged now, which is what the limit bounds.
-func (r *ConditionalReads) KeptBytes() int64 {
-	return r.kept.Held()
+	return &ConditionalReads{kept: bytelru.New[string, []byte](limit)}
 }
 
 // WithConditionalReads makes the client keep its answers in reads, which every client of the
@@ -110,11 +107,7 @@ func (r *ConditionalReads) KeptBytes() int64 {
 // validates another's read of the same request under the same scope. A nil reads keeps the
 // client's default, a store of its own at ConditionalReadsLimit.
 func WithConditionalReads(reads *ConditionalReads) Option {
-	return func(c *Client) {
-		if reads != nil {
-			c.conditional = reads
-		}
-	}
+	return func(c *Client) { c.conditional = reads }
 }
 
 // conditionalScopeKey is the context key send puts the call's scope under on every request it
@@ -135,8 +128,11 @@ type conditionalScopeKey struct{}
 // their own and read the Link of each answer.
 type unconditionalKey struct{}
 
-// unconditional is ctx with its GETs left unconditional (unconditionalKey).
-func unconditional(ctx context.Context) context.Context {
+// Unconditional is ctx with its GETs left unconditional (unconditionalKey). A caller outside the
+// package reads under it a GET whose URL never repeats, such as a listing whose window ends at the
+// caller's own moment: no later GET sends that URL, so a kept answer to it could never be sent as
+// a validator and would only push out answers that do repeat.
+func Unconditional(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unconditionalKey{}, true)
 }
 
@@ -277,7 +273,10 @@ func (r *ConditionalReads) keep(key string, response *http.Response) *http.Respo
 		if err != nil {
 			rest = failedRead{err: err}
 		}
-		response.Body = partReadBody{Reader: io.MultiReader(bytes.NewReader(body), rest), github: response.Body}
+		response.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(body), rest), response.Body}
 		return response
 	}
 	response.Body.Close()
@@ -313,7 +312,7 @@ func (r *ConditionalReads) note(notModified bool) {
 		r.notModified++
 	}
 	count, kept := r.notModified, r.kept.Held()
-	now := r.now()
+	now := time.Now()
 	if count == r.loggedNotModified && kept == r.loggedKept ||
 		!r.logged.IsZero() && now.Sub(r.logged) < conditionalReadsLogEvery {
 		r.mu.Unlock()
@@ -322,17 +321,6 @@ func (r *ConditionalReads) note(notModified bool) {
 	r.logged, r.loggedNotModified, r.loggedKept = now, count, kept
 	r.mu.Unlock()
 	slog.Info("github conditional reads", "not_modified", count, "kept_bytes", kept)
-}
-
-// partReadBody is GitHub's body after keep read part of it: the bytes read, then what follows
-// them. Close closes GitHub's body.
-type partReadBody struct {
-	io.Reader
-	github io.Closer
-}
-
-func (b partReadBody) Close() error {
-	return b.github.Close()
 }
 
 // failedRead answers every read with err, the error GitHub's body met.

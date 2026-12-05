@@ -23,8 +23,6 @@ import (
 // (`commits/{ref}`) is answered as GitHub answers it under Accept: application/vnd.github.sha, the
 // SHA alone.
 type etagGitHub struct {
-	t *testing.T
-
 	mu sync.Mutex
 	// noETag answers with no ETag at all, as GitHub answers some reads.
 	noETag bool
@@ -33,18 +31,17 @@ type etagGitHub struct {
 	seen    []etagRequest
 }
 
-// etagRequest is one GET the stand-in answered: its path, the installation whose token asked, the
-// If-None-Match it carried, the ETag it served (none where it serves none) and the status it
-// answered.
+// etagRequest is one GET the stand-in answered: the If-None-Match it carried, the ETag it served
+// (none where it serves none) and the status it answered.
 type etagRequest struct {
-	path, installation, ifNoneMatch, etag string
-	status                                int
+	ifNoneMatch, etag string
+	status            int
 }
 
 // newETagGitHub is the stand-in and an App client pointed at it, built with options.
 func newETagGitHub(t *testing.T, options ...Option) (*Client, *etagGitHub) {
 	t.Helper()
-	f := &etagGitHub{t: t}
+	f := &etagGitHub{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app/installations/{id}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"id":%s,"permissions":{"contents":"read","metadata":"read"}}`, r.PathValue("id"))
@@ -82,7 +79,7 @@ func (f *etagGitHub) answer(w http.ResponseWriter, r *http.Request, body string)
 	body += strings.Repeat(" ", f.padding)
 	digest := sha256.Sum256([]byte(installation + "\n" + body))
 	etag := `"` + hex.EncodeToString(digest[:8]) + `"`
-	request := etagRequest{path: r.URL.RequestURI(), installation: installation, ifNoneMatch: r.Header.Get("If-None-Match"), status: http.StatusOK}
+	request := etagRequest{ifNoneMatch: r.Header.Get("If-None-Match"), status: http.StatusOK}
 	w.Header().Set("Link", `<`+r.URL.RequestURI()+`&page=2>; rel="next"`)
 	if !f.noETag {
 		request.etag = etag
