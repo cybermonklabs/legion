@@ -3,13 +3,12 @@ package workspace
 //ci:reads packages/contracts/fixtures/daemon-api/task-dirs.json TestTheTaskDirFixture reads the task directory answers checked by both plugins
 
 import (
-	"bytes"
-	"encoding/json"
 	"flag"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
 var updateTaskDirs = flag.Bool("update", false, "rewrite the TaskDir fixture that the plugins read")
@@ -74,23 +73,6 @@ func TestTheTaskDirFixture(t *testing.T) {
 	if refused == 0 || refused == len(fixture.Cases) {
 		t.Fatalf("TaskDir refused %d of %d cases; want both answers and refusals", refused, len(fixture.Cases))
 	}
-	encoded, err := json.MarshalIndent(fixture, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded = append(encoded, '\n')
-	path := filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-api", "task-dirs.json")
-	if *updateTaskDirs {
-		if err := os.WriteFile(path, encoded, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(encoded, want) {
-		t.Fatalf("task-dirs.json is stale: TaskDir now answers\n%s\nwant\n%s", encoded, want)
-	}
+	testgolden.Check(t, filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-api", "task-dirs.json"), fixture, *updateTaskDirs,
+		"go test ./internal/workspace/ -run '^TestTheTaskDirFixture$' -update")
 }
