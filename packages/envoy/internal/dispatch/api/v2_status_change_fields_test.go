@@ -34,7 +34,15 @@ func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testi
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create target: status=%d body=%s", created.Code, created.Body.String())
 	}
-	target := decodeBody[model.Issue](t, created)
+	// The create answers the sequence its write phase committed, issue.created's; its fill then
+	// appends the artifact.digest of version 1 of the spec and of the decisions query (R14's hash
+	// gate), so the issue each refusal must leave unchanged is the one a read after the create
+	// answers.
+	settled := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+decodeBody[model.Issue](t, created).Key, nil, "alice")
+	if settled.Code != http.StatusOK {
+		t.Fatalf("read target after create: status=%d body=%s", settled.Code, settled.Body.String())
+	}
+	target := decodeBody[model.Issue](t, settled)
 
 	allowed := map[string]bool{
 		"status":            true,

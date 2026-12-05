@@ -233,7 +233,14 @@ func TestARefusedDueDateChangesNothingAndWritesNoEvent(t *testing.T) {
 		t.Fatalf("create: status=%d body=%s", created.Code, created.Body.String())
 	}
 	issue := decodeBody[model.Issue](t, created)
-	beforeSeq := issue.LastSeq
+	// The create answers the sequence its write phase committed, issue.created's; its fill then
+	// appends the artifact.digest of version 1 of the spec and of the decisions query (R14's hash
+	// gate), so the sequence a refusal leaves standing is the one a read after the create answers.
+	settled := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
+	if settled.Code != http.StatusOK {
+		t.Fatalf("read after create: status=%d body=%s", settled.Code, settled.Body.String())
+	}
+	beforeSeq := decodeBody[model.Issue](t, settled).LastSeq
 	beforeEvents := len(readDueDateEvents(t, handler, issue.Key))
 
 	badDays := []string{"2026-13-01", "2026-2-01", "12/03/2026", "0000-01-01"}

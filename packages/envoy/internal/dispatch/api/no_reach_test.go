@@ -1451,15 +1451,17 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // block read's read of its document (docs.ArtifactColumns) probes by its primary key, the
 // retirement read of this child (migration 20261117002045_artifact_retirements).
 //
-// Beside the tables each read read before this child, the issue tree's branch adds three by its
+// Beside the tables each read read before this child, the issue tree's branch adds four by its
 // design: every issue is born converted, so a document's live text is read out of its issue room
 // (document_rooms resolves the document to the room, docs' roomOf), whose history is that room's
-// updates and its checkpoints (doc_checkpoints, beside doc_updates); and a document's role is read
+// updates and its checkpoints (doc_checkpoints, beside doc_updates); a document's role is read
 // beside the query node it may be (graph_nodes, graphstore.ArtifactQueryRoleSQL), which the
-// document read's columns carry.
+// document read's columns carry; and those columns answer an issue's tree artifact, stored as a
+// file, as kind tree by the issue_trees row that marks it (model.ArtifactKindSQL), a probe of that
+// table's unique key on artifact_id.
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"comment_deliveries", "comment_mentions", "comments", "doc_checkpoints", "doc_updates", "document_rooms"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_retirements", "artifacts", "asks", "comments", "doc_checkpoints", "doc_updates", "document_rooms", "embeddings", "graph_nodes"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_retirements", "artifacts", "asks", "comments", "doc_checkpoints", "doc_updates", "document_rooms", "embeddings", "graph_nodes", "issue_trees"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

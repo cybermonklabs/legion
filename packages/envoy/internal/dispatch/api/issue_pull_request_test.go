@@ -15,16 +15,19 @@ import (
 )
 
 // issueReadKeysWithoutPullRequest is every key GET /api/v1/issues/{key} answers for
-// buildFullIssueRead's issue while no pull request is attributed to it, sorted.
+// buildFullIssueRead's issue while no pull request is attributed to it, sorted. needs,
+// duplicate_of and filed_from are the issue's own relations (R9 and R10 of the issue-tree spec),
+// each written whether or not the issue holds one, and queries the issue's Spec, Verification,
+// Plan and Decisions, each the artifact that reads it (issueQuery).
 var issueReadKeysWithoutPullRequest = []string{
 	"advances", "advances_revision", "artifacts", "assignee", "blocked_by", "blocks", "children",
 	"claim", "closed_at", "comment_count", "components", "created_at", "created_by",
-	"decisions_artifact_id", "design_gates", "due_date", "external_links", "holder_state", "key", "labels",
-	"last_seen", "last_seq", "number", "open_asks", "parent", "plan_artifact_id",
-	"primary_artifact_id", "priority", "priority_from", "progress", "project", "rank",
-	"referenced_by_count", "repo", "resolved_priority", "resolved_repo", "route", "route_holder",
-	"route_status", "route_status_reason", "status", "takeable_at", "title", "updated_at",
-	"verification_artifact_id",
+	"decisions_artifact_id", "design_gates", "due_date", "duplicate_of", "external_links", "filed_from",
+	"holder_state", "key", "labels", "last_seen", "last_seq", "needs", "number", "open_asks", "parent",
+	"plan_artifact_id", "primary_artifact_id", "priority", "priority_from", "progress", "project",
+	"queries", "rank", "referenced_by_count", "repo", "resolved_priority", "resolved_repo", "route",
+	"route_holder", "route_status", "route_status_reason", "status", "takeable_at", "title",
+	"updated_at", "verification_artifact_id",
 }
 
 // pullRequestHead is one pull_request_heads row a case writes straight into the table, as

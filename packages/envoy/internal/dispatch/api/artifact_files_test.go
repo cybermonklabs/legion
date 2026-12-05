@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // clientClosingFileStore is a file store whose Put and Get close the request's client while they
@@ -94,8 +95,11 @@ func TestAnUploadItsClientClosedIsLoggedAs499(t *testing.T) {
 	handler.ServeHTTP(response, request)
 
 	requireClosedByClient(t, logged, response, http.MethodPost, "/api/v1/issues/{key}/artifacts")
+	// The issue is born converted, so it holds its tree artifact, a file its issue_trees row marks
+	// (model.IssueTreeSQL), which is no upload's.
 	var artifacts int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from artifacts where issue_key = $1 and kind <> 'doc'`, issue).Scan(&artifacts); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from artifacts where issue_key = $1 and kind <> 'doc' and not `+
+		model.IssueTreeSQL("artifacts"), issue).Scan(&artifacts); err != nil {
 		t.Fatalf("count artifacts: %v", err)
 	}
 	if artifacts != 0 {

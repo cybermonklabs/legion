@@ -575,7 +575,7 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 	}{
 		{"dispatch_issue", map[string]any{"project": "ACME", "title": "A new issue"}},
 		{"dispatch_claim", map[string]any{"issue": "ACME-1042", "release": true}},
-		{"dispatch_follow", map[string]any{"ask": "01234567-0000-4000-8000-000000000001", "action": "follow"}},
+		{"dispatch_follow", map[string]any{"ask": "01234567-0000-4000-8000-000000000001"}},
 	} {
 		if _, err := caller.Do(context.Background(), call.action, call.arguments); err != nil {
 			t.Fatalf("perform %s: %v", call.action, err)

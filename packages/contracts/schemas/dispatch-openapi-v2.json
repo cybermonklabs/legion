@@ -25268,6 +25268,9 @@
           "created_by": {
             "$ref": "#/components/schemas/Actor"
           },
+          "fragment": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -25328,6 +25331,9 @@
             "type": "string"
           },
           "role": {
+            "type": "string"
+          },
+          "room": {
             "type": "string"
           },
           "session_id": {

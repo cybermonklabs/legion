@@ -907,7 +907,10 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	if len(plan) == 0 {
 		t.Fatal("the advice answered without checking its session-write count's plan")
 	}
-	requireIssueScopedAdviceCount(t, plan, seededEvents+1) // The human issue creation is also in range.
+	// The human issue creation is also in range, and so are the artifact.digest of version 1 of
+	// the spec and of the decisions query, which the create's fill appends after it (R14's hash
+	// gate).
+	requireIssueScopedAdviceCount(t, plan, seededEvents+3)
 }
 
 // adviceCountProbe records the first statement the count hook's connection sends after the

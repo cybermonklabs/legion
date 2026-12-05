@@ -700,12 +700,15 @@ func openAPITaggedRequired(goType reflect.Type) []string {
 // an answer is required exactly when its json tag carries neither omitempty nor omitzero and no
 // embedded pointer carries it, a pointer among them required and nullable and a value that is no
 // pointer, slice, map or interface never null; every other field is optional; and the object holds
-// no member its type does not declare. So every schema the committed document declares for an
-// answer's Go type, but one whose type writes its own JSON, is walked against that type's fields as
-// encoding/json reads them, and a document that marks one required field optional, or that drifts
-// from its types any other way, fails here naming the schema and the field. In the same document
-// opened_event_id is required on every ask shape, and each transition body (PUT …/state) is a
-// union keyed by state.
+// no member its type does not declare. A member this release added to a shape a server of the
+// release before already answers is tagged `required:"false"` (openAPIOlderServersOmit): this
+// build always writes it, so it is nullable where it is a pointer, and it is optional, because
+// during a roll the server of the release before answers without it. So every schema the
+// committed document declares for an answer's Go type, but one whose type writes its own JSON, is
+// walked against that type's fields as encoding/json reads them, and a document that marks one
+// required field optional, or that drifts from its types any other way, fails here naming the
+// schema and the field. In the same document opened_event_id is required on every ask shape, and
+// each transition body (PUT …/state) is a union keyed by state.
 func TestTheV2DocumentRequiresWhatTheStructsTag(t *testing.T) {
 	t.Parallel()
 	documents, err := openAPIDocuments()
@@ -810,9 +813,10 @@ func embedsAsk(goType reflect.Type) bool {
 
 // holdV2SchemaToFields holds one answer schema of the /api/v2 document to its Go type's fields as
 // encoding/json writes them (openAPIJSONFields): each a property, required exactly when its tag
-// carries neither omitempty nor omitzero and no embedded pointer carries it, nullable where it is
-// a pointer the marshaller always writes and never null where it is a value; and no other
-// property, the schema closed.
+// carries neither omitempty nor omitzero, no embedded pointer carries it and it is not tagged
+// `required:"false"`, a member a server of the release before answers without during a roll
+// (openAPIOlderServersOmit); nullable where it is a pointer the marshaller always writes and
+// never null where it is a value; and no other property, the schema closed.
 func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema map[string]any) {
 	t.Helper()
 	if open, isBool := schema["additionalProperties"].(bool); !isBool || open {
@@ -833,7 +837,15 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 		// A field an embedded pointer carries is left out while that pointer is nil, so it is
 		// optional however it is tagged.
 		always := !openAPIOmitsEmpty(field.field.Tag.Get("json")) && !field.throughPointer
-		if always != slices.Contains(required, any(field.name)) {
+		// A field tagged `required:"false"` is one this build always writes and a server of the
+		// release before leaves out during a roll, so it is optional, and nullable as any field
+		// this build always writes.
+		olderServersOmit := always && openAPIOlderServersOmit(field.field)
+		switch requires := slices.Contains(required, any(field.name)); {
+		case olderServersOmit && requires:
+			t.Errorf("%s: %s.%s is tagged `required:\"false\"`, so %s is optional (a server of the release before answers without it), and the document requires it",
+				name, openAPIGoTypeName(goType), field.field.Name, field.name)
+		case !olderServersOmit && always != requires:
 			t.Errorf("%s: %s.%s is tagged %q, so %s is %s, and the document says otherwise", name,
 				openAPIGoTypeName(goType), field.field.Name, field.field.Tag.Get("json"), field.name,
 				map[bool]string{true: "required (the marshaller always writes it)", false: "optional (the marshaller leaves it out when empty)"}[always])

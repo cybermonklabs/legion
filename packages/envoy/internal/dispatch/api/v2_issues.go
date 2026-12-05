@@ -333,13 +333,16 @@ func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
 }
 
 // statusChangeInput rejects other PATCH fields before any step runs; they would otherwise
-// disappear from a write whose plan governs status and parent moves alone.
+// disappear from a write whose plan governs status and parent moves alone. The issue's relations
+// are such fields under both spellings of its waits, needs and blocked_by, and duplicate_of and
+// filed_from beside them (R9 and R10 of the issue-tree spec).
 func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	fields := body.updateIssueInput
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
-		fields.BlockedBy != nil || fields.Advances != nil || fields.AdvancesRevision != nil ||
+		fields.Needs != nil || fields.BlockedBy != nil || fields.DuplicateOf != nil || fields.FiledFrom != nil ||
+		fields.Advances != nil || fields.AdvancesRevision != nil ||
 		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}

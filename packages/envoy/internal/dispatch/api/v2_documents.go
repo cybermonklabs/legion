@@ -214,6 +214,11 @@ type artifactV2 struct {
 	Role      string      `json:"role,omitempty"`
 	CreatedBy model.Actor `json:"created_by"`
 	CreatedAt time.Time   `json:"created_at"`
+	// Room and Fragment are model.Artifact's: the room the document is edited in and the fragment
+	// of that room's Yjs document that holds it, as the /api/v1 reads answer them (R5 of the
+	// issue-tree spec), optional on the wire for the reason model.Artifact gives.
+	Room     string `json:"room,omitempty"`
+	Fragment string `json:"fragment,omitempty"`
 	// LatestVersion, LatestVersionAt and LatestVersionSize are the number of the artifact's newest
 	// version, when it was written and how many bytes it stores (model.Version's Size), each null
 	// for an artifact with none and the size null for a version that records none; VersionCount
@@ -268,7 +273,7 @@ func newArtifactV2(artifact model.Artifact) artifactV2 {
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
 		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
 		Primary: artifact.Primary, Role: artifact.Role, CreatedBy: artifact.CreatedBy, CreatedAt: artifact.CreatedAt,
-		VersionCount: len(artifact.Versions),
+		Room: artifact.Room, Fragment: artifact.Fragment, VersionCount: len(artifact.Versions),
 	}
 	for index := range artifact.Versions {
 		version := &artifact.Versions[index]
@@ -382,11 +387,12 @@ func (list *artifactList) where(condition string) {
 
 // bySlugOrStanding keeps the artifacts at slug and the documents whose file name it is, the
 // steps a /api/v1 read by slug resolves (resolveDocumentReference) as one filter, and with no
-// slug the artifacts that stand: a retired document is in no list of its owner's documents, as
-// the /api/v1 lists leave it out (issueArtifactsStatement), while its slug still reads it.
+// slug the artifacts the /api/v1 lists hold (issueArtifactsListed): a retired document, an issue's
+// tree artifact and its decisions query are in no list of their owner's documents, while the slug
+// of each still reads it.
 func (list *artifactList) bySlugOrStanding(slug string) {
 	if slug == "" {
-		list.where("not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)")
+		list.where(issueArtifactsListed("artifacts"))
 		return
 	}
 	placeholder := list.argument(slug)

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `schemas/dispatch-openapi-v2.json`'s `ArtifactV2` declares `room` and `fragment`, optional, as
+  the `/api/v1` `Artifact` does: an `/api/v2` artifact row answers the room its document is edited
+  in and that room's fragment, as the `/api/v1` read of the same document does.
+time: 2026-12-05T13:59:18Z
+custom:
+    Issue: INFRA-1253

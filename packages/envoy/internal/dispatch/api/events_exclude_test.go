@@ -143,9 +143,13 @@ func TestTheEventFeedExcludesTypesBeforeItCountsThePage(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	key := createPlainIssue(t, handler, "EXCLP")
 	feed := "/api/v1/issues/" + key + "/events"
+	// A new issue's feed holds its issue.created and the artifact.digest of version 1 of its spec
+	// and of its decisions query, which the create's fill appends after the COMMIT (R14's hash
+	// gate); the rows below leave the digests out with the other types they exclude.
 	opened := readFeed(t, handler, feed)
-	if len(opened) != 1 || opened[0].Type != "issue.created" {
-		t.Fatalf("a new issue's feed is %+v; this case needs its issue.created alone", opened)
+	if len(opened) != 3 || opened[0].Type != "issue.created" ||
+		opened[1].Type != model.ArtifactDigestEventType || opened[2].Type != model.ArtifactDigestEventType {
+		t.Fatalf("a new issue's feed is %+v; this case needs its issue.created and the create's two artifact.digest events alone", opened)
 	}
 
 	seeded := appendFeedEvents(t, database, model.Event{IssueKey: new(key)},
@@ -162,22 +166,22 @@ func TestTheEventFeedExcludesTypesBeforeItCountsThePage(t *testing.T) {
 		}
 	}
 
-	const both = "&exclude_types=comment.created,issue.created"
+	const excluded = "&exclude_types=comment.created,issue.created," + model.ArtifactDigestEventType
 	for _, row := range []struct {
 		query string
 		want  []model.Event
 	}{
-		{"?order=desc&limit=5" + both, []model.Event{third, second, first}},
-		{"?order=desc&limit=2" + both, []model.Event{third, second}},
-		{fmt.Sprintf("?before=%d&limit=2", newest.Seq+1) + both, []model.Event{third, second}},
-		{fmt.Sprintf("?before=%d&limit=1", third.Seq) + both, []model.Event{second}},
-		{fmt.Sprintf("?before=%d&limit=2", second.Seq) + both, []model.Event{first}},
-		{"?order=asc&limit=2" + both, []model.Event{first, second}},
-		{fmt.Sprintf("?after=%d&limit=1", first.Seq) + both, []model.Event{second}},
-		{fmt.Sprintf("?after=%d", second.Seq) + both, []model.Event{third}},
-		{fmt.Sprintf("?after=%d", third.Seq) + both, []model.Event{}},
-		{fmt.Sprintf("?ids=%d,%d,%d,%d", newest.ID, third.ID, seeded[1].ID, first.ID) + both, []model.Event{first, third}},
-		{"?limit=4&exclude_types=comment.created", []model.Event{{ID: opened[0].ID, Seq: opened[0].Seq, Type: opened[0].Type}, first, second, third}},
+		{"?order=desc&limit=5" + excluded, []model.Event{third, second, first}},
+		{"?order=desc&limit=2" + excluded, []model.Event{third, second}},
+		{fmt.Sprintf("?before=%d&limit=2", newest.Seq+1) + excluded, []model.Event{third, second}},
+		{fmt.Sprintf("?before=%d&limit=1", third.Seq) + excluded, []model.Event{second}},
+		{fmt.Sprintf("?before=%d&limit=2", second.Seq) + excluded, []model.Event{first}},
+		{"?order=asc&limit=2" + excluded, []model.Event{first, second}},
+		{fmt.Sprintf("?after=%d&limit=1", first.Seq) + excluded, []model.Event{second}},
+		{fmt.Sprintf("?after=%d", second.Seq) + excluded, []model.Event{third}},
+		{fmt.Sprintf("?after=%d", third.Seq) + excluded, []model.Event{}},
+		{fmt.Sprintf("?ids=%d,%d,%d,%d", newest.ID, third.ID, seeded[1].ID, first.ID) + excluded, []model.Event{first, third}},
+		{"?limit=4&exclude_types=comment.created," + model.ArtifactDigestEventType, []model.Event{{ID: opened[0].ID, Seq: opened[0].Seq, Type: opened[0].Type}, first, second, third}},
 	} {
 		target := feed + row.query
 		if got, want := readFeed(t, handler, target), pagedEventsOf(row.want...); !slices.Equal(got, want) {
