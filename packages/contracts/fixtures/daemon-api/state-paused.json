@@ -1139,6 +1139,7 @@
           "branch": "legion/LEGION-240",
           "position": 2,
           "role": "checker",
+          "agent": "checker",
           "counts": {
             "pass": 0,
             "rounds": 0
@@ -1217,6 +1218,7 @@
           "branch": "legion/LEGION-241",
           "position": 2,
           "role": "checker",
+          "agent": "checker",
           "counts": {
             "pass": 0,
             "rounds": 0
