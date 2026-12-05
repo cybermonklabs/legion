@@ -120,6 +120,9 @@ type tasksRig struct {
 	joinRepaired string
 	// tested is each file of the working copy the tester of e read, by path.
 	tested map[string]string
+	// retroBy is the claim the retro's task went to, whose completion of it, with a rating of the
+	// plan, the daemon took (retroOf); "" before the retro.
+	retroBy claim.Token
 	// done is whether the issue reached done.
 	done bool
 }
@@ -985,15 +988,17 @@ func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-// retroOf is the retro of the task that merges, rating the plan at the head of its branch.
+// retroOf is the retro of the task that merges, rating the plan at the head of its branch, by c,
+// the agent the retro's task went to, which it keeps (retroBy) once the daemon took the completion.
 func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
 	req := r.retroCompletion(&record.PlanRating{Rating: 4, Reason: "The plan fit the work."})
 	req.Commit = r.repo.Head(t, step.branch)
 	if status, body := r.complete(c, req); status != http.StatusOK {
-		t.Fatalf("the retro of task %s = %d %s, want 200", step.task, status, body)
+		t.Fatalf("the retro of task %s by %s = %d %s, want 200", step.task, c.token, status, body)
 	}
+	r.retroBy = c.token
 	c.endTurn()
 }
 

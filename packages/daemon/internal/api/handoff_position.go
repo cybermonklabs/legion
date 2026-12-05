@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -89,6 +90,24 @@ func (p completionPosition) stepClaim(role claim.Role) claim.Token {
 		return row.Claim
 	}
 	return ""
+}
+
+// stepRole is the role whose step a claim of role works where the position stands, as the
+// completion route and the owed route read it: role itself, but for the issue's own architect while
+// its task stands in a retro its owner does (record.StandsAt, held or not; record.OwnersRetro: the
+// task has no step of the type implementation), whose role is the retro's (phase.RoleFor), the
+// implementer. That retro's entry raised the implementer's row of the task's retro and wrote the
+// owner's claim on it (the workflow's enter), so the owner's completion is judged on that row, as
+// the retro's, by the same fences as an implementer's, its claim held to the row's
+// (intake.StepWorkerFence), and is recorded and moves the task as the retro's completion. Every
+// other completion of the architect, its acceptance's and one at a retro its task's implementer
+// does among them, keeps its role, which the workflow refuses (ACCEPTANCE_IS_SIGN_OFF). p holds an
+// issue.
+func (p completionPosition) stepRole(role claim.Role) claim.Role {
+	if role == claim.RoleArchitect && p.task != "" && record.StandsAt(*p.issue) == phase.Retro && record.OwnersRetro(p.steps) {
+		return phase.RoleFor(phase.Retro)
+	}
+	return role
 }
 
 // handoffPosition reads key's position (completionPosition) for the claim completing, the

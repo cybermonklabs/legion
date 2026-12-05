@@ -372,8 +372,13 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 }
 
 // agentOf is the name of the agent that works place on w (record.PlaceAgent, over the plan step
-// stepOf finds for it, where claims go by task on w the agent the plan names for it).
+// stepOf finds for it, where claims go by task on w the agent the plan names for it), and none for
+// the retro its owner does (ownersRetro), as for a step of the key owner: the owner runs it on the
+// issue's own architect's claim, and the record of what it took of the design is the issue's own.
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
+	if place.Kind == record.PlaceRetro && ownersRetro(w) {
+		return ""
+	}
 	step, planned := stepOf(w, place)
 	return record.PlaceAgent(step, planned, w.ClaimsByTask, record.PhaseAt(w.Line, place, record.TaskRunning))
 }
@@ -401,7 +406,8 @@ func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
 // planStepAt is the plan step of steps, one task's, whose agent works place, and whether steps
 // hold one: the step at the place of a step (record.StepAt), and for the retro the task's last step
 // of the type implementation, which runs it, as the read of an issue's running steps finds it
-// (pods.RunningColumn). The merge has none.
+// (pods.RunningColumn). The merge has none, and neither has the retro of a task with no step of the
+// type implementation, which its owner does (ownersRetro).
 func planStepAt(steps []record.PlanStep, place record.TaskPlace) (record.PlanStep, bool) {
 	switch place.Kind {
 	case record.PlaceStep:
@@ -416,10 +422,24 @@ func planStepAt(steps []record.PlanStep, place record.TaskPlace) (record.PlanSte
 	return record.PlanStep{}, false
 }
 
+// ownersRetro is whether the retro of w's task is its owner's (record.OwnersRetro): w holds the
+// task's stored steps and none of them is of the type implementation. The owner, the issue's own
+// architect (record.OwnerClaim), does that retro on its claim, as a step of the key owner runs on
+// it: the retro's entry records that claim (enter), its start reaches it (started's workerNamed,
+// over the row the entry wrote), and the retro after a close keeps it (retroAgent). A run with no
+// plan rows, and a task with a step of that type, keep the implementer's retro.
+func ownersRetro(w Walk) bool {
+	return w.Stored && record.OwnersRetro(w.Steps)
+}
+
 // stepToken resolves the claim of the plan step that works place (record.StepToken, where claims go
-// by task as w says, Walk.ClaimsByTask), or the role's own claim when the walk has no step for that
-// place (including a merge or an unstored walk).
+// by task as w says, Walk.ClaimsByTask), the owner's claim (record.OwnerClaim) for the retro its
+// owner does (ownersRetro), or the role's own claim when the walk has no step for that place
+// (including a merge or an unstored walk).
 func stepToken(issue record.Issue, w Walk, place record.TaskPlace, role claim.Role) (claim.Token, error) {
+	if place.Kind == record.PlaceRetro && ownersRetro(w) {
+		return record.OwnerClaim(issue)
+	}
 	if step, ok := stepOf(w, place); ok {
 		project, err := claim.ProjectToken(issue.Project)
 		if err != nil {

@@ -132,6 +132,32 @@ func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 	r.inOnePod()
 }
 
+// The retro of task e, which merges and has no implementation step, is its owner's
+// (dispatch://INFRA-3570/spec, "The retro and the merge": where the task has no implementation
+// step, the owner of the task does it; the architect's decision,
+// dispatch://INFRA-4113/comment/a4aa5ab4-42a4-46e1-b90d-af9a4ef0ff8c). The example plan runs to
+// its merge: the retro's task goes to the claim of the issue's own architect, which completes it
+// with a rating of the plan, the daemon takes that completion (retroOf holds it to 200), and the
+// issue goes on to its merge and reaches done.
+//
+// Its control, the rule before this release: in enter (internal/workflow/effects.go)
+// `place.Kind == record.PlaceRetro && ownersRetro(s.walk)` read as
+// `place.Kind == record.PlaceRetro && false`, under which the retro's entry records, and its start
+// reaches, the implementer's own claim, A's implementer (`implementer`), which never worked e, and
+// the assertion of the retro's claim fails.
+func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.walk()
+
+	if owner := r.token(claim.RoleArchitect); r.retroBy != owner {
+		t.Fatalf("the retro of task e went to %q, want the issue's own architect %s", r.retroBy, owner)
+	}
+	if !r.done {
+		t.Fatalf("%s did not reach done after its owner's retro", r.key)
+	}
+}
+
 // startedAfter fails the test unless, at the first moment the walk saw task running or done
 // (firstRunning), each of needs was done.
 func (r *tasksRig) startedAfter(task string, needs ...string) {
