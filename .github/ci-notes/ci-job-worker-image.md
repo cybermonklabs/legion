@@ -112,7 +112,7 @@ This workflow has no `pull_request` or `merge_group` trigger of its own.
 No pull request calls it, and a merge group's run is `ci.yaml`'s call on `merge_group`, which gets this same token.
 The legion version tag and the release note run in `release.yaml`'s own `worker_image_release` job.
 The release note needs `contents: write`.
-The attestation's `id-token` and `attestations: write` belong to the `attest` job below alone, which a merge group's run skips.
+The attestation's `id-token` and `attestations: write` belong to the `.github/workflows/worker-image.yaml#attest` job alone, which a merge group's run skips.
 
 A merge group whose change drops that `if:` gets those scopes too.
 Its attestation is still refused because its certificate names the queue's branch (`refs/heads/gh-readonly-queue/main/…`), never `refs/heads/main`.
@@ -305,24 +305,37 @@ The last case of .github/scripts/select-e2e-proofs.test.sh holds that list to wh
 No pull request builds that image now.
 The router's job runs on merge groups alone ([its section](#why-the-job-runs-on-merge-groups-only)), and a merge group's build pushes nothing ([its section](#why-a-merge-group-pushes-and-attests-nothing)).
 A branch commit may have no published `sha-` tag.
-The e2e run of a kind proof always dispatches the build first, whether or not the tag exists.
-When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which dispatches worker-image.yaml on the run's branch (`github.ref_name`) and waits for that run to complete.
+The e2e run of a kind proof makes sure a build of its own commit runs, whether or not the tag exists: it waits on a dispatched build of that commit that is queued, in progress or has succeeded, and dispatches one when there is none.
+When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which reads worker-image.yaml's dispatched runs of the run's commit (`github.sha`), dispatches worker-image.yaml on the run's branch (`github.ref_name`) when none of them can be reused, and waits for the run it took to complete.
 The proof job's `if:` is `!cancelled() && needs.select.result == 'success' && (needs.head-worker-image.result == 'success' || needs.head-worker-image.result == 'skipped')`.
 Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful run of its commit built.
 
 Only a row that is `dispatch_only` may carry the key, and the selector refuses it on any other row.
 A label run checks out a pull request's merge commit and the nightly main's head, and neither is a branch to dispatch the build on.
 
+Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
+It waits on the first of them that is queued, in progress or completed with success, and dispatches nothing.
+A run of `$SHA` that ended any other way is not reused, since the proof starts only on an image a successful run built, and the script dispatches a new build once, as below.
+It prints which case it took, the reused run's id and URL or the dispatched run's, so the e2e log names the build the proof waited on.
+When GitHub refuses every read of that list, the script cannot tell whether a build of `$SHA` already runs, and exits 1 without dispatching.
+
+Only a run of `$SHA` itself can stand in for the build.
+A build pushes the `sha-` tag of the commit it checked out, and the proof reads the tag of its own commit, so a run of any other commit, an older head of the branch or main's, builds an image the proof never reads.
+The list names `$SHA` as its `head_sha`, and the run's `head_sha` check below holds a reused run to `$SHA` as it holds a dispatched one.
+
+Two proofs at one head dispatched within the same few seconds can both find no run and both dispatch a build.
+`scripts/e2e/README.md` therefore dispatches the second proof at a head only once the first e2e run's `head-worker-image` job has printed its build run, which the second then finds and waits on.
+
 The dispatch is one POST to the workflow's dispatches route with `return_run_details=true`.
-GitHub answers it with the id of the run it started (GitHub's changelog, "Workflow dispatch API now returns run IDs", 2026-02-19), so the script reads that run and searches no list of runs, where another dispatch at the same moment could stand in for it.
+GitHub answers it with the id of the run it started (GitHub's changelog, "Workflow dispatch API now returns run IDs", 2026-02-19), so after a dispatch the script reads the run it started rather than look for it in a list.
 The POST goes through `.github/scripts/gh-read.sh#gh_wait_reset` once, as the dispatch of ci.yaml in `.github/workflows/main-bypass-check.yaml#bypass-check` does.
 That helper waits out a spent API budget and never repeats a call GitHub answered.
 A retry ladder would send the POST again after a refusal, and a dispatch GitHub took but whose answer was lost would then start a second build.
 So when the POST fails, the script cannot confirm the dispatch: GitHub may have taken it and lost its answer.
 The script passes gh's error on, says that it cannot confirm the dispatch, and exits 1.
-Each read of the run goes through `.github/scripts/gh-read.sh#gh_read`, whose ladder reads it again after a refusal such as a 502.
+Each read of the run, like each read of the list, goes through `.github/scripts/gh-read.sh#gh_read`, whose ladder reads it again after a refusal such as a 502.
 
-The run's `head_sha` is checked at its first read.
+The run's `head_sha` is checked at its first read, the reused run's as the dispatched run's.
 The dispatch builds the branch's head at the moment GitHub takes it, and a push to the branch after the e2e run started makes that another commit than the proof checks out (`github.sha`).
 The script then fails, naming both commits, and the remedy is a new dispatch of e2e.yaml at the new head.
 The dispatched run is left to build the new head.
@@ -334,6 +347,7 @@ That script reads nothing of the tree outside `.github/scripts`, so a sparse che
 The proof job runs the branch's scripts, the binaries it builds and a kind cluster, so it keeps the workflow's `contents: read`, names no token in any step, and its checkout persists none.
 
 The step's limit is 42 minutes: worker-image.yaml's build job allows 30 and its attest job 10, which leaves 2 for runners when both jobs run to their limits.
+A reused run was dispatched before the step started, so waiting on it takes no longer than waiting on a run the step dispatches.
 The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 47550988866, had completed when it was read 19 minutes after it was dispatched (17:59Z and 18:18Z on 2026-12-05).
 The job's 45 minutes add the checkout's 3.
 The job runs on ubuntu-24.04-arm, as the select job does, since it builds nothing and waits on GitHub's API.

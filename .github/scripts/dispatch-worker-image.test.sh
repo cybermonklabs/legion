@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for `dispatch-worker-image.sh`, the step of e2e.yaml's head-worker-image job that builds
-# the worker image of the branch's head before a kind proof reads it: it dispatches
-# worker-image.yaml on REF, refuses a run of a commit other than SHA, waits for the run to
-# complete, and passes only on a run that succeeded.
+# the worker image of the branch's head before a kind proof reads it: it reads worker-image.yaml's
+# dispatched runs of SHA and waits on one that is queued, in progress or a success, and otherwise
+# dispatches worker-image.yaml on REF; it refuses a run of a commit other than SHA, waits for the
+# run to complete, and passes only on a run that succeeded.
 #
 # Each case runs the real script with a stand-in `gh` first on PATH, which answers from GitHub's
 # own answers kept in testdata/dispatch-worker-image (its README gives the command that captured
@@ -12,9 +13,14 @@
 # return_run_details=true gets GitHub's 204 (exit 0 and no output), and one of any other ref is
 # refused and recorded as a call the case did not expect. A case whose dispatch answer is refused
 # or empty gets it whatever the fields. So the success case, which exits 0 and makes no other
-# call, proves that the script sends both fields. The stand-in also answers the read of the run
-# that dispatch named, `repos/cybermonklabs/legion/actions/runs/47550988866`: the n-th read gets
-# the n-th run answer the case gives, and the last one answers every read after it.
+# call, proves that the script sends both fields. The stand-in answers the read of
+# worker-image.yaml's runs, `repos/cybermonklabs/legion/actions/workflows/worker-image.yaml/runs`,
+# with the list the case gives (runs-list-none.json, the empty list, where it gives none), and
+# only to a read whose query names the case's SHA as head_sha, since GitHub lists only that
+# commit's runs then; a read of another head, or of every head, is refused and recorded. The
+# stand-in also answers the read of the run that dispatch or list named,
+# `repos/cybermonklabs/legion/actions/runs/47550988866`: the n-th read gets the n-th run answer
+# the case gives, and the last one answers every read after it.
 # A read of any other run is GitHub's 404, and any other call is refused and recorded, so a case
 # can say the script made none. A call's --jq filter is applied to the answer with jq, as gh
 # applies it, and a refused dispatch prints what gh printed: the error body on stdout, gh's words
@@ -24,13 +30,20 @@
 # gh_read's ladder would show three dispatches.
 #
 # The cases:
-#   1. a run that goes from queued through in_progress to completed/success: exit 0, the run's
-#      html_url printed, one dispatch, and the run it named read until it completed;
-#   2. a first read of the run refused with a 502 is read again (each read goes through gh_read);
-#   3. a run whose head_sha is not SHA: exit 1 naming both, at the first read, without waiting;
-#   4. completed/failure and completed/cancelled: exit 1 naming the run and its conclusion;
-#   5. a dispatch GitHub refuses with HTTP 422: exit 1 naming it, one attempt, and no run read;
-#   6. an answer with no workflow_run_id (an empty answer, or one without the key): exit 1.
+#   1. no run of SHA listed, and a dispatched run that goes from queued through in_progress to
+#      completed/success: exit 0, the dispatched run's id and its html_url printed, one list
+#      read, one dispatch, and the run it named read until it completed;
+#   2. a first read of the list and a first read of the run, each refused with a 502, are read
+#      again (each read goes through gh_read); a list whose every read is refused: exit 1 naming
+#      it, and no dispatch;
+#   3. a listed run of SHA in progress: no dispatch, the reuse printed with the run's id, and
+#      the run read until it completed: exit 0;
+#   4. a listed run of SHA that succeeded: no dispatch, exit 0;
+#   5. a listed run of SHA that failed: one dispatch, exit 0 on the dispatched run's success;
+#   6. a run whose head_sha is not SHA: exit 1 naming both, at the first read, without waiting;
+#   7. completed/failure and completed/cancelled: exit 1 naming the run and its conclusion;
+#   8. a dispatch GitHub refuses with HTTP 422: exit 1 naming it, one attempt, and no run read;
+#   9. an answer with no workflow_run_id (an empty answer, or one without the key): exit 1.
 # WAIT_SECONDS is 0 and GH_RETRY_SECONDS is 0 in every case, and every case runs under
 # `timeout`, so a script that waits for ever fails its case rather than hanging the job.
 #
@@ -66,15 +79,17 @@ cat > "$work/bin/gh" <<GH
 # The stand-in GitHub. <work>/stage/dispatch says how it answers the dispatch: accepted
 # (dispatch.json), no-run-id (dispatch-no-run-id.hand-made.json), empty (no answer at all) or
 # refused (dispatch-refused.*), and <work>/stage/ref is the ref an accepted or no-run-id dispatch
-# must name. <work>/stage/runs lists the run answers, one fixture a line, and <work>/stage/refuse
-# how many of the first reads of the run it refuses with GitHub's 502 first.
+# must name. <work>/stage/list is the list of runs it answers a read of <work>/stage/sha's runs
+# with, and <work>/stage/refuse-list how many of the first such reads it refuses with GitHub's 502
+# first. <work>/stage/runs lists the run answers, one fixture a line, and <work>/stage/refuse how
+# many of the first reads of the run it refuses with GitHub's 502 first.
 set -euo pipefail
 if [ "\${1:-}" = api ] && [ "\${2:-}" = rate_limit ]; then
   printf '%s\n' "\$*" >> "$work/rate-calls"
   echo 0
   exit 0
 fi
-filter='' previous='' route='' sent_ref='' run_details=''
+filter='' previous='' route='' query='' sent_ref='' run_details=''
 for argument in "\$@"; do
   [ "\$previous" != --jq ] || filter=\$argument
   if [ "\$previous" = -f ] || [ "\$previous" = -F ]; then
@@ -84,7 +99,12 @@ for argument in "\$@"; do
     esac
   fi
   case \$argument in
-    repos/*) [ -n "\$route" ] || route=\${argument%%\?*} ;;
+    repos/*)
+      if [ -z "\$route" ]; then
+        route=\${argument%%\?*}
+        query=\${argument#"\$route"}
+      fi
+      ;;
   esac
   previous=\$argument
 done
@@ -124,6 +144,23 @@ case \$route in
         ;;
     esac
     ;;
+  repos/$repo/actions/workflows/worker-image.yaml/runs)
+    # GitHub lists the runs of the commit the query names as head_sha; a read of another head, or
+    # of every head, would get runs of other commits, which no case stages.
+    sha=\$(cat "$work/stage/sha")
+    case "\$query&" in
+      *"?head_sha=\$sha&"* | *"&head_sha=\$sha&"*) ;;
+      *) refuse "\$@" ;;
+    esac
+    refused=\$(wc -l < "$work/refused-list-calls")
+    if [ "\$refused" -lt "\$(cat "$work/stage/refuse-list")" ]; then
+      printf '%s\n' "\$*" >> "$work/refused-list-calls"
+      echo "gh: Server Error (HTTP 502)" >&2
+      exit 1
+    fi
+    printf '%s\n' "\$*" >> "$work/list-calls"
+    answer "$fixtures/\$(cat "$work/stage/list")"
+    ;;
   repos/$repo/actions/runs/$run_id)
     refused=\$(wc -l < "$work/refused-run-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse")" ]; then
@@ -149,18 +186,24 @@ esac
 GH
 chmod +x "$work/bin/gh"
 
-# drive <ref> <sha> <dispatch answer> <run answer>...: stages the ref and the stand-in's answers,
-# and runs the real script with the stand-in first on PATH, in the environment e2e.yaml's
-# head-worker-image step gives it (its job's and its step's limits for gh-read.sh). REFUSE_READS,
-# 0 unless the case sets it, is how many of the first reads of the run GitHub refuses. Sets out
-# and status.
+# drive <ref> <sha> <dispatch answer> <run answer>...: stages the ref, the SHA and the stand-in's
+# answers, and runs the real script with the stand-in first on PATH, in the environment e2e.yaml's
+# head-worker-image step gives it (its job's and its step's limits for gh-read.sh). RUNS_LIST,
+# runs-list-none.json unless the case sets it, is the list of the SHA's runs GitHub answers;
+# REFUSE_LIST_READS and REFUSE_READS, 0 unless the case sets them, are how many of the first reads
+# of that list and of the run GitHub refuses. Sets out and status.
 drive() {
   local ref=$1 sha=$2
   printf '%s\n' "$ref" > "$work/stage/ref"
+  printf '%s\n' "$sha" > "$work/stage/sha"
   printf '%s\n' "$3" > "$work/stage/dispatch"
   shift 3
   printf '%s\n' "$@" > "$work/stage/runs"
+  echo "${RUNS_LIST:-runs-list-none.json}" > "$work/stage/list"
+  echo "${REFUSE_LIST_READS:-0}" > "$work/stage/refuse-list"
   echo "${REFUSE_READS:-0}" > "$work/stage/refuse"
+  : > "$work/list-calls"
+  : > "$work/refused-list-calls"
   : > "$work/dispatch-calls"
   : > "$work/run-calls"
   : > "$work/refused-run-calls"
@@ -186,22 +229,59 @@ print("true" if any(line.startswith("::error::") and sys.argv[2] in line and sys
                     for line in sys.argv[1].splitlines()) else "false")' "$out" "$1" "$2"
 }
 
-echo "case: a dispatch whose run goes from queued through in_progress to success"
+echo "case: no run of SHA listed, and a dispatch whose run goes from queued through in_progress to success"
 drive legion/INFRA-7989 "$head_sha" accepted run-queued.json run-in-progress.json run-success.json
 check "exits 0" "$(is "$status" 0)"
 check "prints the run's html_url" "$(contains "$out" "$run_url")"
 check "prints no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
+check "reads the list of SHA's runs once" "$(is "$(count list-calls)" 1)"
 check "dispatches once" "$(is "$(count dispatch-calls)" 1)"
+check "prints the dispatched run's id" "$(contains "$out" "^dispatched worker-image.yaml on legion/INFRA-7989: run $run_id")"
 check "reads the run the dispatch named until it completed, past queued and in_progress" \
   "$([ "$(count run-calls)" -ge 3 ] && echo true || echo false)"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
-echo "case: a read of the run GitHub refuses once is read again"
-REFUSE_READS=1 drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json run-success.json
+echo "case: a read of the list of runs and a read of the run, each refused once, are read again"
+REFUSE_LIST_READS=1 REFUSE_READS=1 drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json run-success.json
 check "exits 0" "$(is "$status" 0)"
-check "the refused read was made" "$(is "$(count refused-run-calls)" 1)"
+check "the refused list read was made" "$(is "$(count refused-list-calls)" 1)"
+check "and the list was read again" "$(is "$(count list-calls)" 1)"
+check "the refused read of the run was made" "$(is "$(count refused-run-calls)" 1)"
 check "and the run was read again, to its success" "$(contains "$out" "$run_url")"
 check "dispatches once all the same" "$(is "$(count dispatch-calls)" 1)"
+
+echo "case: a list of runs GitHub refuses at every read"
+REFUSE_LIST_READS=3 drive legion/INFRA-7989 "$head_sha" accepted run-success.json
+check "exits 1" "$(is "$status" 1)"
+check "names the list of SHA's runs it could not read" "$(error_names worker-image.yaml "$head_sha")"
+check "dispatches nothing, since a build of SHA may already run" "$(is "$(count dispatch-calls)" 0)"
+check "reads no run" "$(is "$(count run-calls)" 0)"
+
+echo "case: a listed run of SHA in progress is waited on, and nothing is dispatched"
+RUNS_LIST=runs-list-in-progress.json drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json run-success.json
+check "exits 0" "$(is "$status" 0)"
+check "dispatches nothing" "$(is "$(count dispatch-calls)" 0)"
+check "prints the reuse, naming the run's id" "$(contains "$out" "^reusing worker-image.yaml run $run_id")"
+check "reads the run until it completed" "$([ "$(count run-calls)" -ge 2 ] && echo true || echo false)"
+check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+
+echo "case: a listed run of SHA that succeeded is taken, and nothing is dispatched"
+RUNS_LIST=runs-list-success.json drive legion/INFRA-7989 "$head_sha" accepted run-success.json
+check "exits 0" "$(is "$status" 0)"
+check "dispatches nothing" "$(is "$(count dispatch-calls)" 0)"
+check "prints the reuse, naming the run's id" "$(contains "$out" "^reusing worker-image.yaml run $run_id")"
+check "prints the run's html_url" "$(contains "$out" "$run_url")"
+check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+
+# The listed run and the dispatched one carry one id: runs-list-failure.json is the captured list
+# with run-failure.json's status and conclusion, and dispatch.json names the same run.
+echo "case: a listed run of SHA that failed is not taken: a new build is dispatched"
+RUNS_LIST=runs-list-failure.json drive legion/INFRA-7989 "$head_sha" accepted run-queued.json run-success.json
+check "exits 0, on the dispatched run's success" "$(is "$status" 0)"
+check "dispatches once" "$(is "$(count dispatch-calls)" 1)"
+check "prints the dispatched run's id" "$(contains "$out" "^dispatched worker-image.yaml on legion/INFRA-7989: run $run_id")"
+check "reads the dispatched run until it completed" "$([ "$(count run-calls)" -ge 2 ] && echo true || echo false)"
+check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 echo "case: a run whose head_sha is not SHA"
 drive legion/INFRA-7989 "$head_sha" accepted run-success-other-sha.json
