@@ -394,12 +394,12 @@ packages/envoy:
       - clitest                                 # 16 s
       - internal/pglisten                       # 14 s
       - internal/dispatch/asof                  # 10 s (run 46107251772)
+      - tlstimeout                              # 9 s (run 47450597182, the unlisted leg)
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
       - internal/dispatch/mergewindow/conflicts/conflictstest
       - internal/nettimeout
       - legiontasks
-      - tlstimeout
       - tlstimeout/tlstimeouttest
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
