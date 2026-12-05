@@ -9,8 +9,6 @@ DISPATCH_UI_FILE = job_file("dispatch-ui")
 DISPATCH_UI_HARNESS = at("dispatch-ui-harness", "Test dispatch harness", DISPATCH_UI_FILE)
 DISPATCH_UI_TYPECHECK = at("dispatch-ui-harness", "Typecheck dispatch dashboard", DISPATCH_UI_FILE)
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
-    # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
-    (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
     ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
@@ -70,6 +68,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                      "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
                      "(check-ts-filters.sh measures it)")
   + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui")
+  + install_noble_packages("zsh", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE))
   + bun_test_run("dispatch-ui", "Test dispatch dashboard"))
 GATE = with_reads(GATE, [
     Read('packages/envoy-client/test/**', "filter dispatch_ui held packages/envoy-client/test/** by hand before the filters were computed: it selected 10 file(s) no other read of this gate declares"),

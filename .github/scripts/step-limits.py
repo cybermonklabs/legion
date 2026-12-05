@@ -260,7 +260,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "kind": "action",
         "bound_seconds": 2 * 22,
         "case": "other work",
-        "note": "#6900's install-zsh: two 22-s capped package fetches + dpkg",
+        "note": "install-noble-packages.sh zsh: two package fetches, each capped at 22 s (#6900's cap), + dpkg",
     },
     # ci_tools_curl's ladder: curl 8.14.1 under `--retry 7 --retry-all-errors --retry-max-time
     # 120` started its last attempt at about 127 s against a local server that refused at once
@@ -271,6 +271,15 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "bound_seconds": 130 + 60,
         "case": "other work",
         "note": "install-omp.sh (ci_tools_curl): 130 s of new attempts + 60 s last attempt + sha256/tar unpack",
+    },
+    # install-noble-packages.sh tmux: three packages for the runner's architecture (libevent-core,
+    # libutempter0, tmux), each on ci_tools_curl's whole ladder with 10 s per attempt.
+    "install-tmux": {
+        "kind": "action",
+        "bound_seconds": 3 * (130 + 10),
+        "case": "other work",
+        "note": ("install-noble-packages.sh tmux (ci_tools_curl): 3 packages x (130 s of new attempts + 10 s last "
+                 "attempt) + dpkg"),
     },
     "install-pgdg-key.sh": {
         "kind": "command",
@@ -289,6 +298,14 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "bound_seconds": 120,
         "case": "other work",
         "note": "registry read (120 s ladder window) + surrounding step work",
+    },
+    # pull-test-images.sh pulls an image again after waits of 5, 10, 20, 40, then 40 s while a
+    # wait still ends within 120 s of that image's first pull, so its last pull starts before 120 s.
+    "pull-test-images": {
+        "kind": "action",
+        "bound_seconds": 120,
+        "case": "other work",
+        "note": "pull-test-images.sh: waits of 5, 10, 20, 40 s within 120 s of an image's first pull + the pulls",
     },
 }
 
@@ -418,8 +435,6 @@ FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
      "ci_tools_registry_head HEAD probe in ci-tools.sh"),
     (".github/scripts/ci-tools.sh", r"^\s*status=\$\(curl\s+-sS\s+--proto\b", "read:impl:ci_tools_registry_head",
      "ci_tools_registry_head redirected HEAD probe in ci-tools.sh"),
-    (".github/actions/pull-test-images/action.yml", r"^\s*docker\s+pull\s+\"\$image\"", "read:impl:pull-test-images",
-     "pull-test-images action retry loop (section 4.2)"),
     (".github/scripts/pull-test-images.sh", r"^\s*docker\s+pull\b", "read:impl:pull-test-images",
      "pull-test-images.sh retry loop (section 4.2)"),
     (".github/scripts/release-push.sh", r"^\s*code=\$\(curl\s+--silent\s+--show-error\s+--location\s+--retry\b",
@@ -482,10 +497,10 @@ FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
      "install-elan/install.sh prerequisite check for curl on PATH"),
     (".github/actions/install-model-tools/install.sh", r"^\s*for\s+command_name\s+in\b", "no-fetch:tool-check",
      "install-model-tools/install.sh prerequisite check for curl on PATH"),
-    (".github/actions/install-zsh/action.yml", r"^\s*export\s+-f\s+ci_tools_curl\b", "no-fetch:shell-export",
-     "install-zsh exports ci_tools_curl function to bash -c subshell"),
-    (".github/actions/pull-test-images/action.yml", r"^\s*sed\s+-e\b.*docker pull:", "no-fetch:message",
-     "pull-test-images prefixes stderr lines with 'docker pull: '"),
+    (".github/scripts/install-noble-packages.sh", r"^\s*export\s+-f\s+ci_tools_curl\b", "no-fetch:shell-export",
+     "install-noble-packages.sh exports ci_tools_curl to the bash -c that runs each capped zsh fetch"),
+    (".github/scripts/pull-test-images.sh", r"^\s*sed\s+-e\b.*docker pull:", "no-fetch:message",
+     "pull-test-images.sh prefixes stderr lines with 'docker pull: '"),
     (".github/workflows/ci-job-tool-fallback.yaml", r"^\s*CI_TOOLS_PROOF_FULL_LADDER:", "no-fetch:env-value",
      "ci-job-tool-fallback.yaml names crane-head case"),
     (".github/workflows/ci-job-tool-fallback.yaml", r"\.github/scripts/ci-tools-proof\.sh\s+(?:corrupt|report)\b",
@@ -2830,8 +2845,22 @@ _LOG_TIME_RE = re.compile(r"^\ufeff?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z ")
 _TMUX_APT = "run:sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux"
 _ZSH_APT = "run:sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh"
 _NATS_IMAGE = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
-_NATS_PULL = ("uses:./.github/actions/pull-test-images|with="
-              + json.dumps({"images": _NATS_IMAGE}, separators=(",", ":")))
+_STACK_PG_IMAGE = "ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+_PLAYWRIGHT_IMAGE = "ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f"
+
+
+def _pull(image: str) -> str:
+    """The identity of a step that pulls one image through pull-test-images."""
+    return "uses:./.github/actions/pull-test-images|with=" + json.dumps({"images": image}, separators=(",", ":"))
+
+
+_NATS_PULL = _pull(_NATS_IMAGE)
+_PULL_AGAIN = "INFRA-7846 put the pull behind pull-test-images, which pulls again within 120 s"
+_E2E_APT_OLD = ("run:sudo apt-get update # Each word is one package name of .github/e2e-scripts.json. "
+                "# shellcheck disable=SC2086 sudo apt-get install -y --no-install-recommends $PACKAGES")
+_E2E_APT_NEW = ('run:packages=() # Each word is one package name of .github/e2e-scripts.json. for package in '
+                '$PACKAGES; do [ "$package" = tmux ] || packages+=("$package") done sudo apt-get update '
+                'sudo apt-get install -y --no-install-recommends "${packages[@]}"')
 
 # ALIASES: an identity a step had in the window, mapped to the head's identity of the same step, with the reason it
 # changed: (leaf file, job id, the identity in the window, the identity at the head, the reason). The ordinal stays.
@@ -2856,6 +2885,18 @@ ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
      "#6900 put the pull behind pull-test-images, which pulls again"),
     ("ci-job-envoy-client.yaml", "envoy-client", f"run:docker pull {_NATS_IMAGE}", _NATS_PULL,
      "#6900 put the pull behind pull-test-images, which pulls again"),
+    ("dispatch-browser.yaml", "multiprocess", f"run:docker pull {_STACK_PG_IMAGE}", _pull(_STACK_PG_IMAGE),
+     _PULL_AGAIN),
+    ("dispatch-browser.yaml", "embedder", f"run:docker pull {_STACK_PG_IMAGE}", _pull(_STACK_PG_IMAGE),
+     _PULL_AGAIN),
+    ("dispatch-browser.yaml", "visual", f"run:docker pull {_PLAYWRIGHT_IMAGE}", _pull(_PLAYWRIGHT_IMAGE),
+     _PULL_AGAIN),
+    ("dispatch-browser.yaml", "visual", f"run:docker pull {_STACK_PG_IMAGE}", _pull(_STACK_PG_IMAGE),
+     _PULL_AGAIN),
+    ("dispatch-unit-repeat.yaml", "repeat", _ZSH_APT, "uses:./.github/actions/install-zsh",
+     "INFRA-7846 moved the apt install of zsh into install-zsh"),
+    ("e2e.yaml", "proof", _E2E_APT_OLD, _E2E_APT_NEW,
+     "INFRA-7846 moved tmux out of the apt step into install-tmux"),
 )
 _ALIAS_MAP = {(f".github/workflows/{file}", job, old): (new, why) for file, job, old, new, why in ALIASES}
 

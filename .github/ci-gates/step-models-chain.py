@@ -32,12 +32,12 @@ GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
     (".github/actions/install-claude-code/**", at(STEP_MODELS_CHAIN_JOB, "./.github/actions/install-claude-code")),
     (".claude-code-pin", "`.github/actions/install-claude-code/action.yml#pin=$(<.claude-code-pin)`, the release "
                          "the chain's tester panes run"),
-    (".github/actions/pull-test-images/**", at(STEP_MODELS_CHAIN_JOB, "Pull the NATS test container images")),
     (f"{DAEMON}/internal/testnats/nats.go", f"{at(STEP_MODELS_CHAIN_JOB, 'Pull the NATS test container images')} "
                                             f"const Image, the image of the package's own broker"),
 ) + ceiling_reads(STEP_MODELS_CHAIN_JOB) + service_settings_reads(STEP_MODELS_CHAIN_JOB) + install_jj(STEP_MODELS_CHAIN_JOB)
   + install_omp(STEP_MODELS_CHAIN_JOB)
-  + setup_go(STEP_MODELS_CHAIN_JOB, f"{DAEMON}/go.mod") + bun_job(STEP_MODELS_CHAIN_JOB))
+  + setup_go(STEP_MODELS_CHAIN_JOB, f"{DAEMON}/go.mod") + bun_job(STEP_MODELS_CHAIN_JOB)
+  + pull_test_images(at(STEP_MODELS_CHAIN_JOB, "Pull the NATS test container images")))
 # The chain's step joins -tags e2e with -run, so it runs the two tagged tests of internal/daemon
 # alone. That package's untagged tests are the race step's, in the legs of daemon-go-race-legs,
 # whose results ci-ok reads through ci.yaml's daemon-go. It is the one run of them

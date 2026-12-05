@@ -416,6 +416,26 @@ def install_omp(job, workflow=""):
     )
 
 
+def pull_test_images(where):
+    """The reads of a step that uses .github/actions/pull-test-images: the action, and the script
+    its one step runs."""
+    return reads(
+        (".github/actions/pull-test-images/**", where),
+        (".github/scripts/pull-test-images.sh", "`.github/actions/pull-test-images/action.yml#pull-test-images.sh` runs it"),
+    )
+
+
+def install_noble_packages(tool, where):
+    """The reads of a step that uses .github/actions/install-zsh or install-tmux (`tool` names
+    which): the action, the script it runs, and ci-tools.sh, which that script fetches through."""
+    return reads(
+        (f".github/actions/install-{tool}/**", where),
+        (".github/scripts/install-noble-packages.sh", f".github/actions/install-{tool} runs it for {where}"),
+        (".github/scripts/ci-tools.sh", "`.github/scripts/install-noble-packages.sh#ci-tools.sh` sources it for ci_tools_curl and "
+                                        "ci_tools__seamed_url"),
+    )
+
+
 def setup_go(job, gomod, workflow=""):
     return reads((gomod, f"{at(job, 'actions/setup-go', workflow)} go-version-file"))
 
@@ -2741,6 +2761,14 @@ BROWSER_SUITE_STEPS = (
     f"{at_browser(BROWSER_EMBEDDER_SPECS, BROWSER_EMBEDDER)} and "
     f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)}"
 )
+# The steps that pull the stacks' Postgres image and the pinned Playwright copy through
+# .github/actions/pull-test-images, before the browser steps whose budgets would pay for the pulls.
+BROWSER_PULL_STEPS = ", ".join(at_browser(step, job) for step, job in (
+    ("Pull the multiprocess stack's Postgres image", BROWSER_MP),
+    ("Pull the embedder stack's Postgres image", BROWSER_EMBEDDER),
+    ("Pull the pinned Playwright copy", BROWSER_VISUAL),
+    ("Pull the stack's Postgres image", BROWSER_VISUAL),
+))
 STALL = "envoy-session-stall"
 STALL_CLIENT = "Stall test of envoy-client's NATS connection options"
 CI_RESULTS_STEP = "A CI job's result through the real broker and a real Dispatch"
@@ -3068,6 +3096,7 @@ def browser_gate(filter, job):
                          "`packages/dispatch/e2e/inbox-cli.e2e.ts#runDispatch` runs")
       + setup_go(BROWSER_BINARIES, f"{ENVOY}/go.mod", BROWSER_SITE)
       + setup_go(BROWSER_MP, f"{ENVOY}/go.mod", BROWSER_SITE) + bun_job(BROWSER_SHARD, BROWSER_SITE)
+      + pull_test_images(BROWSER_PULL_STEPS)
       + CI_SELF + BROWSER_SITE_SELF, workflow=CI)
     # Three package trees the suite's filter named by hand before the filters were computed,
     # beyond what the gate's reads above select: both callers' filters keep them, each tree's

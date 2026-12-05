@@ -167,10 +167,13 @@ runs:
   using: composite
   steps:
     - shell: bash
-      run: |
-        image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
-        docker pull "$image"
+      run: '"$GITHUB_ACTION_PATH/../../scripts/pull-test-images.sh"'
 YAML
+  cat > "$root/.github/scripts/pull-test-images.sh" <<'SH'
+#!/usr/bin/env bash
+image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
+docker pull "$image"
+SH
   # The Dockerfile a `built:` row names. Every fixture holds it, because CI's reach names it
   # and the check fails on a reach file that is gone; the row itself is the business of the
   # cases that call browser_row below.
@@ -824,7 +827,7 @@ check "says what to do with it" "$(contains "$out" 'add the variable that holds 
 
 echo "case: an IMAGE_FROM entry no docker command uses"
 root=$(fixture image-from-stale)
-rm -r "$root/.github/actions/pull-test-images"
+printf '#!/usr/bin/env bash\n' > "$root/.github/scripts/pull-test-images.sh"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "names the variable" "$(contains "$out" 'IMAGE_FROM names image here')"

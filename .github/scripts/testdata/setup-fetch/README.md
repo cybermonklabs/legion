@@ -1,6 +1,7 @@
 # Captured registry stderr fixtures for setup-fetch tests
 
-Each `.stderr` file in this directory is the verbatim stderr of the named tool captured on a GitHub `ubuntu-24.04` runner (Ubuntu 24.04.5, Docker 28.0.4, skopeo 1.13.3, crane 0.22.1 from `.github/actions/install-crane`, buildx v0.39.1) on 2026-12-04 in scratch pull request cybermonklabs/legion#7139.
+Each `.stderr` file in this directory but the `docker-pull-job-*` ones is the verbatim stderr of the named tool captured on a GitHub `ubuntu-24.04` runner (Ubuntu 24.04.5, Docker 28.0.4, skopeo 1.13.3, crane 0.22.1 from `.github/actions/install-crane`, buildx v0.39.1) on 2026-12-04 in scratch pull request cybermonklabs/legion#7139.
+The `docker-pull-job-*` ones come from the logs of CI jobs (the last section).
 
 In the commands below, `<zero>` is `sha256:0000000000000000000000000000000000000000000000000000000000000000`, `<ci>` is `ghcr.io/cybermonklabs/legion/ci`, and `<nopkg>` is `ghcr.io/cybermonklabs/no-such-package-infra-7846`.
 The 502 stand-in is a Python `http.server` listening on `127.0.0.1:5502` that answers every request with `502 Bad Gateway`.
@@ -31,3 +32,18 @@ Each command below exited 1.
 | `buildx-badlogin.stderr` | `docker buildx imagetools inspect --raw <ci>@<zero>`, after `docker login ghcr.io -u x` with a wrong password |
 | `buildx-502-default.stderr` | `docker buildx imagetools inspect --raw 127.0.0.1:5502/x@<zero>` |
 | `buildx-502-insecure.stderr` | the same read through a `docker-container` builder named `ins`, whose `buildkitd.toml` marks `127.0.0.1:5502` `http` and `insecure` |
+| `docker-pull-manifest-unknown.stderr` | `docker pull <ci>@<zero>` |
+| `docker-pull-no-package.stderr` | `docker pull <nopkg>@<zero>` (a denial) |
+
+## Docker's answer to a digest that does not match
+
+Each command below exited 1, on the same kind of runner (Docker 28.0.4), against a local `registry:2` on `127.0.0.1:5000` whose blob of the pulled digest was changed on its disk after the push.
+
+| File | Run, job | Command |
+| --- | --- | --- |
+| `docker-pull-manifest-mismatch.stderr` | 47369527190, 145168345014 (`mismatch`), 16:06Z | `docker pull 127.0.0.1:5000/y@<manifest digest>` of an image built `FROM scratch` with 2 MB of random bytes, pushed, removed from the daemon, and its manifest blob given a newline and a space at its end |
+| `docker-pull-layer-mismatch.stderr` | 47373701722, 145183091376 (`layer`), 16:35Z | `docker pull 127.0.0.1:5000/z@<manifest digest>` of an image `crane append --insecure` made of a 3 MB random layer the daemon never held, that layer's blob with one byte flipped |
+
+## The daemon's faults of the network in the window's job logs
+
+Each `docker-pull-job-<id>.stderr` is the one `Error response from daemon:` line of a failed pull of `<ci>` in job `<id>`'s log, without the runner's timestamp, read with `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/<id>/logs` on 2026-12-04: a client timeout in jobs 141735185798 and 144549154697, an EOF in jobs 143629030822 and 143639235624.

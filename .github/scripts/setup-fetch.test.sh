@@ -8,6 +8,12 @@
 #     with captured skopeo stderr
 #   - the two index steps' own `run:` text (`.github/workflows/release-envoy-listener.yaml#image_index`
 #     and its `merge_window_index`) with captured buildx stderr
+#   - pull-test-images.sh (an EOF pulled again, a 60-s outage outlasted, a fault that never ends
+#     stopped within 120 s, manifest unknown, a denial and a digest mismatch one pull) with
+#     captured Docker stderr, under a stand-in docker and clock
+#   - install-noble-packages.sh (zsh and tmux on amd64 and arm64 from a local pool with no index
+#     read, a changed pin refused before dpkg, a tool that runs not fetched) through ci-tools.sh's
+#     CI_TOOLS_URL_BASE seam, under stand-in dpkg, sudo, apt-get, zsh and tmux
 #
 # The two 60-s real-curl cases (install-omp and the PostgreSQL key) run at the same time so the
 # harness completes in about 65 s rather than 130 s.
@@ -211,6 +217,7 @@ setup_step_harness() {
   : > "$sdir/state/inspect.log"
   : > "$sdir/state/copy.log"
   : > "$sdir/state/create.log"
+  : > "$sdir/state/pull.log"
   {
     printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\n' "$sdir/state"
     cat <<'SH'
@@ -288,6 +295,29 @@ if [ "${1:-} ${2:-} ${3:-}" = "buildx imagetools inspect" ]; then
   case $line in
     ok) printf 'Name: %s\nDigest: sha256:%s\n' "${@: -1}" "$index_hex" ;;
     err\ *) cat "${line#err }" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = pull ]; then
+  now=$(date +%s)
+  printf '%s %s\n' "$now" "$*" >> "$state/pull.log"
+  line=$(head -n 1 "$state/pull.plan")
+  if [ "$(wc -l < "$state/pull.plan")" -gt 1 ]; then
+    tail -n +2 "$state/pull.plan" > "$state/pull.plan.next"
+    mv "$state/pull.plan.next" "$state/pull.plan"
+  fi
+  case $line in
+    ok) printf 'Status: Downloaded newer image for %s\n' "$2" ;;
+    err\ *) cat "${line#err }" >&2; exit 1 ;;
+    outage\ *)
+      read -r _ secs fixture <<<"$line"
+      [ -f "$state/pull-outage-from" ] || echo "$now" > "$state/pull-outage-from"
+      if [ $((now - $(<"$state/pull-outage-from"))) -lt "$secs" ]; then
+        cat "$fixture" >&2
+        exit 1
+      fi
+      printf 'Status: Downloaded newer image for %s\n' "$2"
+      ;;
   esac
   exit 0
 fi
@@ -424,6 +454,207 @@ for label in image_index merge_window_index; do
   set -e
   check "$label succeeds on second inspect read after 502 without recreating index" \
     "$(is "$rc|$(wc -l < "$d/state/inspect.log" | tr -d ' ')|$(wc -l < "$d/state/create.log" | tr -d ' ')" '0|2|1')"
+done
+
+# pull-test-images.sh under the stand-in docker and clock above: each pull is logged at the
+# stand-in second it starts, and the lines of state/pull.plan answer the pulls in turn, the last
+# line every later one: `ok`, `err <stderr fixture>`, or `outage <seconds> <stderr fixture>`
+# (that stderr until <seconds> after the first pull, then the image).
+pull_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+run_pull() {
+  local sdir=$1
+  set +e
+  out=$(cd "$sdir" && PATH="$sdir/bin:$PATH" CONSTS='' IMAGES="$pull_image" \
+    "$script_dir/pull-test-images.sh" 2>&1)
+  rc=$?
+  set -e
+}
+pulls() { wc -l < "$1/state/pull.log" | tr -d ' '; }
+pull_span() { awk 'NR == 1 { a = $1 } { b = $1 } END { print b - a }' "$1/state/pull.log"; }
+
+# The daemon's EOF answers of jobs 143629030822 and 143639235624.
+echo "case: a pull that fails once with unexpected EOF passes with 2 pulls"
+for job in 143629030822 143639235624; do
+  d="$work/pull-eof-$job"
+  setup_step_harness "$d"
+  printf 'err %s\nok\n' "$fixtures/docker-pull-job-$job.stderr" > "$d/state/pull.plan"
+  run_pull "$d"
+  check "job $job's EOF: passes on its second pull" "$(is "$rc|$(pulls "$d")" '0|2')"
+  check "job $job's EOF: logs the daemon's answer" \
+    "$(contains "$out" '^docker pull: Error response from daemon: .*: EOF$')"
+done
+
+# The daemon's client timeouts of jobs 141735185798 and 144549154697, for 60 stand-in seconds.
+echo "case: a registry that fails for 60 s and then serves the image passes"
+for job in 141735185798 144549154697; do
+  d="$work/pull-60s-$job"
+  setup_step_harness "$d"
+  printf 'outage 60 %s\n' "$fixtures/docker-pull-job-$job.stderr" > "$d/state/pull.plan"
+  run_pull "$d"
+  check "job $job's timeout: passes on its fifth pull, 75 stand-in seconds after its first" \
+    "$(is "$rc|$(pulls "$d")|$(pull_span "$d")|$(tr '\n' ' ' < "$d/state/pauses")" '0|5|75|5 10 20 40 ')"
+done
+
+echo "case: a registry that never serves the image stops within 2 minutes"
+d="$work/pull-never"
+setup_step_harness "$d"
+printf 'outage 100000 %s\n' "$fixtures/docker-pull-job-143639235624.stderr" > "$d/state/pull.plan"
+run_pull "$d"
+check "fails after its sixth pull, 115 stand-in seconds after its first" \
+  "$(is "$rc|$(pulls "$d")|$(pull_span "$d")|$(tr '\n' ' ' < "$d/state/pauses")" '1|6|115|5 10 20 40 40 ')"
+
+echo "case: manifest unknown makes 1 pull"
+d="$work/pull-unknown"
+setup_step_harness "$d"
+printf 'err %s\n' "$fixtures/docker-pull-manifest-unknown.stderr" > "$d/state/pull.plan"
+run_pull "$d"
+check "fails after one pull with no wait" "$(is "$rc|$(pulls "$d")|$(cat "$d/state/pauses")" '1|1|')"
+
+echo "case: a denial makes 1 pull"
+d="$work/pull-denied"
+setup_step_harness "$d"
+printf 'err %s\n' "$fixtures/docker-pull-no-package.stderr" > "$d/state/pull.plan"
+run_pull "$d"
+check "fails after one pull with no wait" "$(is "$rc|$(pulls "$d")|$(cat "$d/state/pauses")" '1|1|')"
+
+echo "case: a digest that does not match makes 1 pull"
+for answer in manifest-mismatch layer-mismatch; do
+  d="$work/pull-$answer"
+  setup_step_harness "$d"
+  printf 'err %s\n' "$fixtures/docker-pull-$answer.stderr" > "$d/state/pull.plan"
+  run_pull "$d"
+  check "$answer: fails after one pull with no wait" \
+    "$(is "$rc|$(pulls "$d")|$(cat "$d/state/pauses")" '1|1|')"
+done
+
+# install-noble-packages.sh against a local pool reached through ci-tools.sh's CI_TOOLS_URL_BASE
+# seam, with stand-in dpkg, sudo, apt-get, zsh and tmux first on PATH. The real packages' bytes
+# are not in this repository, so the pool serves a stand-in file at each pinned path under both
+# mirrors' paths, and the script runs as a copy, beside ci-tools.sh, whose pins are those files'
+# digests: every other byte of the copy is the script's own.
+noble="$work/noble"
+mkdir -p "$noble/pool" "$noble/scripts"
+ln -s "$script_dir/ci-tools.sh" "$noble/scripts/ci-tools.sh"
+cp "$script_dir/install-noble-packages.sh" "$noble/scripts/install-noble-packages.sh"
+noble_routes='{'
+while read -r _ pin path; do
+  file="$noble/pool/${path##*/}"
+  printf 'stand-in for %s\n' "${path##*/}" > "$file"
+  served=$(sha256sum "$file")
+  sed -i "s/$pin/${served%% *}/" "$noble/scripts/install-noble-packages.sh"
+  for mirror in ubuntu ubuntu-ports; do
+    noble_routes+="\"/$mirror/$path\": {\"mode\": \"file\", \"path\": \"$file\"}, "
+  done
+done < <(grep -E '^(zsh|tmux) [0-9a-f]{64} pool/' "$script_dir/install-noble-packages.sh")
+noble_routes="${noble_routes%, }}"
+
+# noble_run <dir> <tool> <arch> [<script>]: runs the script (the copy above by default) for <tool>
+# on a runner whose dpkg answers <arch>. The stand-in dpkg logs each call and marks <tool> installed
+# when it installs that tool's own package; the stand-in zsh and tmux run once marked so.
+noble_run() {
+  local d=$1 tool=$2 arch=$3 script=${4:-$noble/scripts/install-noble-packages.sh} name
+  mkdir -p "$d/bin" "$d/state" "$d/rt"
+  : > "$d/state/dpkg.log"
+  : > "$d/state/sudo.log"
+  : > "$d/state/apt.log"
+  {
+    printf '#!/usr/bin/env bash\nstate=%q\narch=%q\n' "$d/state" "$arch"
+    cat <<'SH'
+printf '%s\n' "$*" >> "$state/dpkg.log"
+if [ "$1" = --print-architecture ]; then
+  echo "$arch"
+  exit 0
+fi
+for arg in "$@"; do
+  case ${arg##*/} in
+    zsh_*) : > "$state/zsh-installed" ;;
+    tmux_*) : > "$state/tmux-installed" ;;
+  esac
+done
+SH
+  } > "$d/bin/dpkg"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\nexec "$@"\n' "$d/state/sudo.log" > "$d/bin/sudo"
+  for name in apt-get apt; do
+    printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >> %q\nexit 1\n' "$name" "$d/state/apt.log" > "$d/bin/$name"
+  done
+  printf '#!/usr/bin/env bash\n[ -e %q ] || exit 127\necho "zsh 5.9 (stand-in)"\n' "$d/state/zsh-installed" > "$d/bin/zsh"
+  printf '#!/usr/bin/env bash\n[ -e %q ] || exit 127\necho "tmux 3.4 (stand-in)"\n' "$d/state/tmux-installed" > "$d/bin/tmux"
+  chmod +x "$d/bin/"*
+  start_server "$d/srv"
+  write_routes "$d/srv" "$noble_routes"
+  set +e
+  out=$(PATH="$d/bin:$PATH" CI_TOOLS_URL_BASE="http://127.0.0.1:$server_port" RUNNER_TEMP="$d/rt" \
+    "$script" "$tool" 2>&1)
+  rc=$?
+  set -e
+}
+noble_requests() { awk '{ print $3 }' "$1/srv/log" | tr '\n' ' '; }
+noble_installs() { sed -n 's/^-G -i //p' "$1/state/dpkg.log" | tr ' ' '\n' | sed 's|.*/||' | tr '\n' ' '; }
+# The dpkg -i call goes through sudo where the harness does not run as root, as on a runner.
+noble_sudo() { if [ "$(id -u)" -eq 0 ]; then is "$(cat "$1/state/sudo.log")" ''; else contains "$(cat "$1/state/sudo.log")" '^dpkg -G -i '; fi; }
+
+# noble_installs_case <tool> <arch> <mirror path> <pool path>...: the case's checks.
+noble_installs_case() {
+  local tool=$1 arch=$2 mirror=$3 path want_requests='' want_installs=''
+  shift 3
+  for path in "$@"; do
+    want_requests+="/$mirror/$path "
+    want_installs+="${path##*/} "
+  done
+  d="$work/noble-$tool-$arch"
+  noble_run "$d" "$tool" "$arch"
+  check "$tool on $arch: succeeds and runs the installed $tool" \
+    "$(is "$rc|$(contains "$out" "^$tool [0-9.]* (stand-in)$")" '0|true')"
+  check "$tool on $arch: requests the pinned packages from the $mirror pool, and nothing else" \
+    "$(is "$(noble_requests "$d")" "$want_requests")"
+  check "$tool on $arch: runs no apt-get or apt" "$(is "$(cat "$d/state/apt.log")" '')"
+  check "$tool on $arch: installs those packages in one dpkg call" "$(is "$(noble_installs "$d")" "$want_installs")"
+  check "$tool on $arch: installs them through sudo" "$(noble_sudo "$d")"
+}
+
+echo "case: zsh on amd64 installs the pinned packages and reads no index"
+noble_installs_case zsh amd64 ubuntu \
+  pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb pool/main/z/zsh/zsh_5.9-6ubuntu2_amd64.deb
+
+echo "case: zsh on arm64 installs the pinned packages and reads no index"
+noble_installs_case zsh arm64 ubuntu-ports \
+  pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb pool/main/z/zsh/zsh_5.9-6ubuntu2_arm64.deb
+
+echo "case: tmux on amd64 installs the pinned packages and reads no index"
+noble_installs_case tmux amd64 ubuntu \
+  pool/main/libe/libevent/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2_amd64.deb \
+  pool/main/libu/libutempter/libutempter0_1.2.1-3build1_amd64.deb pool/main/t/tmux/tmux_3.4-1build1_amd64.deb
+
+echo "case: tmux on arm64 installs the pinned packages and reads no index"
+noble_installs_case tmux arm64 ubuntu-ports \
+  pool/main/libe/libevent/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2_arm64.deb \
+  pool/main/libu/libutempter/libutempter0_1.2.1-3build1_arm64.deb pool/main/t/tmux/tmux_3.4-1build1_arm64.deb
+
+# One hex digit of one pin changed, as a pin that no longer names the bytes the pool serves.
+echo "case: a changed pin fails before dpkg"
+for changed in zsh:amd64:zsh_5.9-6ubuntu2_amd64.deb tmux:arm64:tmux_3.4-1build1_arm64.deb; do
+  IFS=: read -r tool arch package <<<"$changed"
+  d="$work/noble-changed-$tool"
+  mkdir -p "$d/scripts"
+  ln -s "$script_dir/ci-tools.sh" "$d/scripts/ci-tools.sh"
+  pin=$(sed -n "s|^$tool \([0-9a-f]\{64\}\) pool/.*/$package\$|\1|p" "$noble/scripts/install-noble-packages.sh")
+  case $pin in 0*) other=1 ;; *) other=0 ;; esac
+  sed "s/$pin/$other${pin:1}/" "$noble/scripts/install-noble-packages.sh" > "$d/scripts/install-noble-packages.sh"
+  chmod +x "$d/scripts/install-noble-packages.sh"
+  noble_run "$d" "$tool" "$arch" "$d/scripts/install-noble-packages.sh"
+  check "$tool on $arch: fails naming $package, and dpkg installs nothing" \
+    "$(is "$rc|$(contains "$out" "$package is not the package its pin $other${pin:1} names")|$(noble_installs "$d")" '1|true|')"
+  check "$tool on $arch: $tool is not installed" "$(is "$(ls "$d/state/$tool-installed" 2>/dev/null)" '')"
+done
+
+echo "case: a tool that runs is not fetched"
+for tool in zsh tmux; do
+  d="$work/noble-runs-$tool"
+  mkdir -p "$d/state"
+  : > "$d/state/$tool-installed"
+  noble_run "$d" "$tool" amd64
+  check "$tool: uses the runner's $tool with no request and no dpkg call" \
+    "$(is "$rc|$(contains "$out" "^Using the runner's $tool: ")|$(noble_requests "$d")|$(cat "$d/state/dpkg.log")" '0|true||')"
 done
 
 # Collect the two parallel 60-s real-curl cases.

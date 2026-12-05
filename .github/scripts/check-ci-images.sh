@@ -352,6 +352,7 @@ REACH = (
     "packages/envoy/internal/tests3/seaweedfs.go",
     "packages/envoy-client/test/nats-server.ts",
     ".github/scripts/dispatch-browser-visual-suite.sh",
+    ".github/scripts/pull-test-images.sh",
     "packages/dispatch/e2e/visual-run.sh",
     "packages/pi-legion/scripts/skill-scenarios/rig.sh",
     "scripts/e2e/stage1-skeleton.sh",
@@ -368,12 +369,13 @@ REACH = (
 # Each key is (file, variable name or expression). Its value gives the image's
 # source and why this check does not need to read the image here.
 IMAGE_FROM = {
-    (".github/actions/pull-test-images/action.yml", "image"): (
+    (".github/scripts/pull-test-images.sh", "image"): (
         "each image is read from a Go string constant the caller's `consts:` input names "
         "(packages/daemon/internal/testnats/nats.go, packages/daemon/internal/ompsessions/searchpath_test.go, "
         "packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
         "packages/envoy/internal/tests3/seaweedfs.go), "
-        "or comes from the `images:` input, which this check reads in the calling step."
+        "or comes from the `images:` input, which this check reads in each step that uses "
+        ".github/actions/pull-test-images, the action that runs this script."
     ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "
