@@ -175,8 +175,7 @@ func CloseOpenResumes(ctx context.Context, tx pgx.Tx, project, issue string) err
 // of the issue when role is empty. A wake resumes one role, and it is that role's backstop alone
 // that has nothing left to do: another role of the same pod may be waiting on a deploy run with
 // nothing but its own backstop to bring it back, and a pod woken for one role may be held again
-// before it ever reaches that other role's work. The claim-keyed take-over of one claim
-// (CancelPodBackstopsOf) cancels no backstop by role.
+// before it ever reaches that other role's work.
 func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) error {
 	_, err := tx.Exec(ctx, `delete from pod_wake_backstops
 		where project = $1 and issue = $2 and not fired and ($3 = '' or role = $3)`,
@@ -187,16 +186,27 @@ func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, r
 	return nil
 }
 
-// WorkerClaimReader reads the claim that works role's step of issue now, in tx: the one rule the
-// cancel of a role's backstop reads to drop it for the step's worker alone, which the wake
-// (PodRecords.TakePodWake), the take-over (CancelPodBackstopsOf) and the pause stop's arm
-// (internal/daemon's projectPause.stopTx) share with the daemon's arm (armBackstops) and the
-// workflow's fire (podBackstopDue).
+// OwnsBackstop is whether token owns the one backstop of its role: it is the claim that works the
+// role's step (record.WorkerClaim, the worker). A role's one backstop belongs to that worker, and
+// the four places that act on a role's backstop each act on it alone — the daemon's release arm
+// (armBackstop), the pause stop's arm (internal/daemon's projectPause.stopTx), the store's wake
+// (TakePodWake) and the store's take-over (CancelPodBackstopsOf). A second claim of the role — the
+// role's own claim beside a numbered agent on its step — owns no backstop of its own, so a wake, a
+// take-over or a stop of that claim leaves the worker's backstop. This is the one statement of
+// that rule; every backstop comment points here.
+func OwnsBackstop(token, worker claim.Token) bool {
+	return token == worker
+}
+
+// WorkerClaimReader reads the claim that works role's step of issue now, in tx: the reader the
+// store's wake (PodRecords.TakePodWake) and take-over (CancelPodBackstopsOf) read the step's
+// worker through, so each cancels a role's backstop for that worker alone (OwnsBackstop). The
+// daemon's release arm (armBackstop), the pause stop's arm (internal/daemon's projectPause.stopTx)
+// and the workflow's fire (podBackstopDue) hold a record handle of their own and read the worker
+// through record.ReadWorkerClaim or record.WorkerClaim directly, not through this reader.
 //
-// A role's one backstop belongs to the claim that works its step. A second claim of the role —
-// record.WorkerClaim, a numbered agent of it beside the role's own claim — holds no backstop of
-// its own, so a wake, a take-over or a pause stop of that claim leaves the worker's backstop; the
-// close of an issue or of its tree names no claim and drops every backstop of the pod.
+// Which backstop a wake, a take-over or a stop acts on is OwnsBackstop's one rule; the close of an
+// issue or of its tree names no claim and drops every backstop of the pod.
 //
 // The store reads no phases rule itself (IdleRecords says why record it cannot); its one
 // implementation is record.ReadWorkerClaim, which the daemon hands in (ReadWorkerClaimWith). Until
@@ -223,7 +233,7 @@ func (s *Store) workerClaimTx(ctx context.Context, tx pgx.Tx, project, issue str
 
 // CancelPodBackstopsOf cancels, in a transaction of its own, the backstop of the role whose step
 // the claim token works, and every open backstop of the issue when token is empty (the whole
-// released pod), for a caller outside one. Which backstop a take-over drops is WorkerClaimReader's
+// released pod), for a caller outside one. Which backstop a take-over drops is OwnsBackstop's
 // one rule, read here per open backstop: a take-over of the step's worker drops that role's
 // backstop, a take-over of a second claim of the role or of another role leaves it, and a close
 // that names no claim drops them all. Dropping the backstop is the whole of what taking a released
@@ -634,7 +644,7 @@ func openPodResume(ctx context.Context, tx pgx.Tx, project, issue string, token 
 
 // CloseRoleOpenResumeTx closes, at at, the open resume that names token, whatever role the claim
 // held at its wake — the one no first turn has stamped and nothing has closed — and answers
-// whether one was open: the stop transaction of a pause closes it (decision 6), since the claim it
+// whether one was open: the stop transaction of a pause closes it, since the claim it
 // waited for has stopped again before it took a turn. Another claim of the role (record.WorkerClaim) keeps its resume.
 // project is the project token, as pod_resumes holds it.
 func CloseRoleOpenResumeTx(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token, at time.Time) (bool, error) {
@@ -649,7 +659,7 @@ func CloseRoleOpenResumeTx(ctx context.Context, tx pgx.Tx, project, issue string
 
 // SetResumeClock moves the stuck clock (pod_resumes.clock_at) of the open resume that names
 // token, whatever role the claim held at its wake, to at, the moment that claim's launch stopped
-// waiting for the wake pacing (decision 14), and starts a clock that wait had stopped
+// waiting for the wake pacing, and starts a clock that wait had stopped
 // (pod_resumes.queued, SetResumeQueued). It answers whether the claim had an open resume. Two
 // claims can hold one role (record.WorkerClaim), and the let-out is one claim's, so another claim's resume keeps its
 // clock. It never moves a clock backwards (greatest): a clock a resume of the project already
@@ -672,7 +682,7 @@ func (s *Store) SetResumeClock(ctx context.Context, project, issue string, token
 // SetResumeQueued stops the stuck clock of the open resume that names token, whatever role the
 // claim held at its wake (pod_resumes.queued): that claim's launch has begun to wait in the wake
 // pacing's queue, where it has no moment until the pacer lets it out, so there is none to move the
-// clock to (dispatch://INFRA-5682 R1). Two claims can hold one role (record.WorkerClaim), and the wait is one claim's,
+// clock to. Two claims can hold one role (record.WorkerClaim), and the wait is one claim's,
 // so another claim's resume keeps its clock running. The stuck warning and the stranded report
 // pass over a resume whose clock is stopped (podResumesWithoutAFirstTurn), and the end of the wait
 // starts it again (SetResumeClock). project is the project token, as pod_resumes holds it.
@@ -814,7 +824,7 @@ func (p *PodRecords) RecordListenerReady(ctx context.Context, tx pgx.Tx, at time
 
 // ReleasedClaimOfToken is the released claim of issue whose token is token, and whether there is
 // one. The backstop fire reads the released claim of the role's step worker by its token
-// (WorkerClaimReader, the one rule of whose backstop it is; workflow's podBackstopDue), since a
+// (OwnsBackstop, the one rule of whose backstop it is; workflow's podBackstopDue), since a
 // second claim of the role, which the released set holds too, is no backstop's to wake.
 func (p *PodRecords) ReleasedClaimOfToken(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (supervise.Claim, bool, error) {
 	claims, err := ReleasedClaimsOf(ctx, tx, p.project, issue)

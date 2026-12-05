@@ -433,9 +433,8 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	}
 	if place, ok := w.PlaceOf(at); ok {
-		if step, planned := stepOf(w, place); planned && !step.PlanAgent().Owner() {
-			return stepTokenOf(issue, step)
-		}
+		step, planned := stepOf(w, place)
+		return stepRunsOn(issue, issue.WorkerAt(at), step, planned)
 	}
 	return stepClaim(issue, issue.Key, issue.WorkerAt(at))
 }
@@ -447,32 +446,36 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	return record.PlaceAgent(step, planned, record.PhaseAt(w.Line, place, record.TaskRunning))
 }
 
+// stepRunsOn is the claim the step a role enters runs on, the one rule startAgent and entryClaim
+// share (PlanStep.RunsAsAgent): the step's own token where the step is planned and not the key
+// owner's (stepTokenOf — a second agent of a role on its own numbered claim, a keyed agent of
+// another role on that role's own claim), and the role's own token (stepClaim) otherwise. step and
+// planned are stepOf's read of the place the role stands at.
+func stepRunsOn(issue record.Issue, role claim.Role, step record.PlanStep, planned bool) (claim.Token, error) {
+	if planned && !step.PlanAgent().Owner() {
+		return stepTokenOf(issue, step)
+	}
+	return stepClaim(issue, issue.Key, role)
+}
+
 // entryClaim is the claim role's row names and the agent of the step role enters on w, the walk of
 // issue's run, for an issue that records steps: it reads the step at the place the issue stands in
-// once. token is the claim the step runs on — the step's own where PlanStep.RunsAsAgent gives it a
-// numbered or keyed name (stepTokenOf), the role's own token otherwise (stepClaim) — and agent the
-// name that works the place (record.PlaceAgent), which tells a planned step from the key owner's by
-// step.PlanAgent().Owner(). enter names token on the row (claimNamed yields "" for the role's own),
-// so a claim an earlier step or version left never stays on a row whose step the role's own claim
-// works.
+// once. token is the claim the step runs on (stepRunsOn, the one rule PlanStep.RunsAsAgent states,
+// shared with startAgent), and agent the name that works the place (agentOf, record.PlaceAgent).
+// enter names token on the row (claimNamed yields "" for the role's own), so a claim an earlier
+// step or version left never stays on a row whose step the role's own claim works.
 func entryClaim(issue record.Issue, w Walk, role claim.Role) (claim.Token, claim.Agent, error) {
-	token, err := stepClaim(issue, issue.Key, role)
+	place, placed := w.PlaceOf(record.StandsAt(issue))
+	if !placed {
+		token, err := stepClaim(issue, issue.Key, role)
+		return token, claim.RoleAgentName(role), err
+	}
+	step, planned := stepOf(w, place)
+	token, err := stepRunsOn(issue, role, step, planned)
 	if err != nil {
 		return "", "", err
 	}
-	agent := claim.Agent(role)
-	place, placed := w.PlaceOf(record.StandsAt(issue))
-	if !placed {
-		return token, agent, nil
-	}
-	step, planned := stepOf(w, place)
-	agent = record.PlaceAgent(step, planned, record.PhaseAt(w.Line, place, record.TaskRunning))
-	if planned && !step.PlanAgent().Owner() {
-		if token, err = stepTokenOf(issue, step); err != nil {
-			return "", "", err
-		}
-	}
-	return token, agent, nil
+	return token, agentOf(w, place), nil
 }
 
 // stepOf is the plan step whose agent works place on w, and whether the walk holds one: the step
@@ -572,17 +575,17 @@ func stepClaim(issue record.Issue, key string, role claim.Role) (claim.Token, er
 	return claim.NewToken(project, key, role)
 }
 
-// stepTokenOf is the claim token the start of step, a step of issue, runs that step on
-// (record.StepToken under issue's project token): the token of the step's agent's name, the issue's
-// own architect's for a step of the key owner. The claim a step runs on is the one rule
-// PlanStep.RunsAsAgent states (record.StepToken reads it), so a second agent of a role runs on a
-// claim and in a session of its own.
+// stepTokenOf is the claim token the start of step, a planned step of issue that is not the key
+// owner's, runs that step on (record.StepToken under issue's project token): the token of the name
+// its claim runs on. The claim a step runs on is the one rule PlanStep.RunsAsAgent states
+// (record.StepToken reads it), so a second agent of a role runs on a claim and in a session of its
+// own.
 func stepTokenOf(issue record.Issue, step record.PlanStep) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
 	}
-	return record.StepToken(project, issue.Key, issue.Tree, step)
+	return record.StepToken(project, issue.Key, step)
 }
 
 // stepWrite is the identity of one run of a step of issue, the fields every write of its record

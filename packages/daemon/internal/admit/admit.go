@@ -1106,7 +1106,7 @@ type phaseWorker struct {
 // roots are read from and which the slot repair walks its slots and its issues in accepting,
 // retro or merging through. entries is the caller's one batched read of the phases rows of its
 // candidates (record.Store.PhaseEntries), which the claim of each step's worker is read from
-// (record.WorkerClaimOf): a keyed agent on a step of another role is that step's worker.
+// (record.WorkerClaimOf, the claim record.WorkerClaim names).
 //
 // Its two callers are the repairs over phase workers: the tick's silent list (silentWorkers,
 // through phaseWorkers) and the selection of the roles behind the entry their phases row names
@@ -4078,7 +4078,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// off the member's phases rows: the claim the promotion's start names
 		// (workflow.Engine.StartPromotedWorker), which may hold no claims row of its own yet, so it
 		// is taken here rather than only from IssueClaims below. Its token's refusal stays the
-		// fact's, as it was: the phase's own role is the member's work rather than a session brought
+		// fact's: the phase's own role is the member's work rather than a session brought
 		// back.
 		ownerClaims := map[claim.Token]bool{}
 		if len(owners) > 0 {
@@ -4908,8 +4908,8 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		return finished, nil
 	}
 	// The claim each kept row would start is the claim of its role's worker
-	// (record.WorkerClaimOf), read from the rows' phases rows in one statement: a keyed agent on a
-	// step of another role is that step's worker. A row whose issue and role yield no claim token
+	// (record.WorkerClaimOf), read from the rows' phases rows in one statement (the claim
+	// record.WorkerClaim names). A row whose issue and role yield no claim token
 	// has no run to read, as the slot repair's holders have none (resumeSlottedWorkers): it stays
 	// owed and the rule passes over it rather than failing the whole fact.
 	owedIssues := make([]string, 0, len(kept))

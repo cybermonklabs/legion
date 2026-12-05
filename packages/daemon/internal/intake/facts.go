@@ -1889,8 +1889,7 @@ type ClaimFailed struct {
 	Issue string
 	Role  claim.Role
 	// Claim is the claim that failed, where it is not Role's own token (NamedClaim). Two claims of
-	// one issue can hold one role — the agent of a key on a step of another role, beside that
-	// role's own claim — so the role does not name the claim: only the failure of the claim that
+	// one issue can hold one role (record.WorkerClaim), so the role does not name the claim: only the failure of the claim that
 	// works the role's step holds the issue, and only the failure of a look's claim ends that look
 	// (workflow's claimFailed). A fact that names none stands for Role's own token
 	// (record.ClaimOrOwn), as a fact from a daemon before the claim was carried does.
@@ -2717,8 +2716,9 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 }
 
 // StepWorkerFence is the 409 HANDOFF_NOT_THE_STEPS_WORKER refusal of a completion from token, a
-// claim of role on issue, whose step another claim, worker, works (PhaseRow.Claim of a row that
-// runs a step, "" otherwise), and nil when the completion goes on. Two judges ask it, as they ask
+// claim of role on issue, whose step another claim, worker, works (the claim record.WorkerClaim
+// gives — the row's claim where a row that runs a step names one, the role's own token where it
+// names none, and "" where the role runs no step), and nil when the completion goes on. Two judges ask it, as they ask
 // EntryFence: the completion route, before it records the pull request GitHub shows (api's
 // answerCompletion), whose refusal wrote nothing, and the workflow's handoff in the fact's
 // transaction, for a step that moved since. A refusal there leaves that pull request recorded,

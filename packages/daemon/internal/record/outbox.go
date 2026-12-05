@@ -455,7 +455,7 @@ type Notice struct {
 	Role claim.Role `json:"role,omitempty"`
 	// Claim is the claim a controller notice of a kind that stands per claim speaks for
 	// (NoticePerClaim), where it is not Role's own token (SuperviseClaimNamed): the
-	// provider-errors notice of a keyed agent's claim on a step of Role. A notice that names none
+	// provider-errors notice of a numbered agent of Role on its step (WorkerClaim). A notice that names none
 	// speaks for Role's own claim, as every row the release before wrote does. Every other kind
 	// names none, and so does every architect's notice, which is refused with one. A release
 	// before this field refuses a row that carries it (DisallowUnknownFields).
@@ -2804,7 +2804,7 @@ func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 type UpdateAsk struct {
 	Role claim.Role `json:"role"`
 	// Claim is the claim the round's sweep asked, which records the round, where it is not Role's
-	// own token (SuperviseClaimNamed): a keyed agent on a step of Role. A row that names none asks
+	// own token (SuperviseClaimNamed): a numbered agent of Role on its step (WorkerClaim). A row that names none asks
 	// Role's own claim (ClaimOrOwn), as a row the release before wrote does. A release before this
 	// field refuses a row that carries it (DisallowUnknownFields).
 	Claim claim.Token `json:"claim,omitempty"`

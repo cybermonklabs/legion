@@ -20,7 +20,7 @@ import (
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that the walk this package owns
 // over an issue's claims reaches a second claim of one role, not the role's own token alone: two
-// claims of one issue can hold one role (record.WorkerClaim), a keyed agent `…-implementer-2` beside
+// claims of one issue can hold one role (record.WorkerClaim), a numbered agent `…-implementer-2` beside
 // the role's own claim. The row stores a member's role's own claim and a second agent's and asserts
 // the walk starts the second claim.
 //
@@ -40,28 +40,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}
-}
-
-// putKeyedClaimRow records a claim of key in root's tree at generation in state by its token, the
-// durable record that the agent of the token has run, unless the token already has a row.
-func putKeyedClaimRow(t *testing.T, pool *pgxpool.Pool, root, key string, token claim.Token, role claim.Role, generation int, state string) {
-	t.Helper()
-	project, err := claim.ProjectToken(testProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	suspendedBy := ""
-	if state == "suspended" {
-		suspendedBy = "daemon"
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := tx.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-			values ($1, $2, $3, $4, $5, $6, 'ses', '/sessions/ses.jsonl', $7, $6, 0, 0, 0, 0, $8) on conflict (token) do nothing`,
-			string(token), project, root, key, string(role), generation, state, suspendedBy); err != nil {
-			t.Fatalf("seed the keyed claim %s of %s: %v", token, key, err)
-		}
-	})
 }
 
 // memberStartRequests is each `start` row queued for member (record.SuperviseRequest with Op start).
@@ -140,7 +118,7 @@ func admissionStartsSecondClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second := keyedToken(t, member, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
+	second := agentToken(t, member, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
 	roles := record.BuiltinDeployment.Roles
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
@@ -164,9 +142,9 @@ func admissionStartsSecondClaim(t *testing.T) {
 		}
 	})
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-		putClaimRow(t, pool, rmRoot, member, role, 1, "suspended")
+		putClaimRow(t, pool, rmRoot, member, "", role, 1, "suspended")
 	}
-	putKeyedClaimRow(t, pool, rmRoot, member, second, claim.RoleImplementer, 1, "suspended")
+	putClaimRow(t, pool, rmRoot, member, second, claim.RoleImplementer, 1, "suspended")
 	root := issue(t, pool, rmRoot)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)

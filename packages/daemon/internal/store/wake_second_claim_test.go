@@ -100,8 +100,10 @@ func TestTheClaimKeyedTakeOverCancelsTheBackstopOfTheStepsWorkerAlone(t *testing
 	own := rootToken(claim.RoleImplementer)
 	numbered := secondAgentClaimToken(t, claim.RoleImplementer)
 	// The implementer's step is worked by the numbered agent: its phases row now names that claim.
-	if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
-		values ($1, 'implementer', $2, '', 0, '', 'a', 1, 1)`, rootIssue, string(numbered)); err != nil {
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer,
+			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
+	}); err != nil {
 		t.Fatalf("seed the implementer's step for the numbered agent: %v", err)
 	}
 	arm := func() {
@@ -161,8 +163,10 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 		}
 	}
 	// The implementer's step is worked by the numbered agent: its phases row now names that claim.
-	if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
-		values ($1, 'implementer', $2, '', 0, '', 'a', 1, 1)`, rootIssue, string(numbered)); err != nil {
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer,
+			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
+	}); err != nil {
 		t.Fatalf("seed the implementer's step for the numbered agent: %v", err)
 	}
 	at := time.Now().UTC()

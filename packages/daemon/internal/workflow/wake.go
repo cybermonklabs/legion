@@ -50,8 +50,8 @@ import (
 // one project and reaches Postgres through an interface here as it does through record.Store.
 //
 // A wake is taken whole by TakePodWake: the resume recorded against the release the wake ends,
-// or against the pause that holds it, which the role's one open resume refuses a second of, and
-// the woken role's backstop cancelled. The store owns that order, and this package never writes a
+// or against the pause that holds it, which the claim's one open resume refuses a second of, and
+// the woken role's backstop cancelled where the woken claim is its worker (store.OwnsBackstop). The store owns that order, and this package never writes a
 // part of it.
 type Pods interface {
 	// RecordListenerReady stamps when the Envoy listener last said it is alive and reporting,
@@ -851,7 +851,7 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	// The role's one backstop belongs to the claim that works its step (store.WorkerClaimReader,
+	// The role's one backstop belongs to the claim that works its step (store.OwnsBackstop,
 	// the one rule of which backstop belongs to which claim), so the fire wakes that claim, read
 	// here: a second claim of the role, which the released set holds too, is no backstop's to wake.
 	worker, err := e.workerClaim(ctx, tx, *issue, fact.Role)
@@ -939,7 +939,7 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 //
 // A wake of a role whose resume is already open wakes nothing a second time: that pod is coming
 // back, and the start row of the wake that took it carries the task. A wake that takes it records
-// itself against the release it ends and cancels the woken role's backstop (Pods.TakePodWake), and
+// itself against the release it ends and cancels the woken role's backstop where the woken claim is its worker (Pods.TakePodWake, store.OwnsBackstop), and
 // writes the one outbox row that resumes the role and gives it the task naming the wake. Both are
 // this transaction's, so a wake this daemon took is a wake whose start row is queued: a take that
 // committed without one is what wedges a role, which is why the outbox's own delivery wake, which

@@ -2076,15 +2076,17 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 // turn times, the queued time of the task it holds or else of its handshake's first queue,
 // whether it holds a task, when it stopped — failed_at for a failed claim, stopped_at, which the
 // claim store writes on the move into suspended or retired, for the other two — and what of its
-// role is on its way: the oldest start of the role the outbox holds, and the wake of a released
-// pod coming back for it. For every role of such an issue that the outbox holds a start of and
-// the project holds no claim of, it reads the issue, the role and the oldest of those starts.
+// claim is on its way: the oldest start that names the claim the outbox holds, and the wake of a
+// released pod coming back for it, both keyed by the claim so a second claim of a role reads its
+// own. For every claim a start names that the project holds no claims row of, it reads the issue,
+// the role and the oldest of those starts.
 //
-// A start is a supervise row of op `start` keyed by the issue that names the role, read whatever
+// A start is a supervise row of op `start` keyed by the issue that names the claim it starts
+// (payload->>'claim', the role's own token where it names none), read whatever
 // its lease, its due time or the pause that holds it, since each is on its way
 // (HolderClaim.StartQueuedAt). A row is the project's where its key's project is
-// (claim.KeyOfProject), which project, a project token, spells lowercased. The wake is the role's
-// one open resume (pod_resumes_one_open_per_role: no first turn and no close) that no stuck pass
+// (claim.KeyOfProject), which project, a project token, spells lowercased. The wake is the claim's
+// one open resume (pod_resumes_one_open_per_claim: no first turn and no close) that no stuck pass
 // has marked (HolderClaim.WakeAt).
 //
 // Every time column is nullable and reads back as the zero time, a time the record does not
@@ -2097,23 +2099,25 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 // converts to (the interface's own doc).
 func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error) {
 	rows, err := tx.Query(ctx, `with starts as (
-			select o.issue, coalesce(o.payload->>'role', '') as role, min(o.created_at) as queued_at
+			select o.issue,
+				coalesce(o.payload->>'claim', 'legion-' || lower(split_part(o.issue, '-', 1)) || '-' || lower(o.issue) || '-' || coalesce(o.payload->>'role', '')) as token,
+				coalesce(o.payload->>'role', '') as role, min(o.created_at) as queued_at
 			from outbox o
 			where o.kind = $2 and o.payload->>'op' = 'start' and lower(split_part(o.issue, '-', 1)) = $1
 				and o.issue in (select issue from slots)
-			group by 1, 2)
+			group by 1, 2, 3)
 		select c.token, c.issue, c.role, c.tree, c.state, c.suspended_by, c.last_turn_start, c.last_turn_end,
 			coalesce(d.queued_at, c.handshake_queued_at), s.queued_at, r.at, d.claim_token is not null,
 			case when c.state = 'failed' then c.failed_at else c.stopped_at end
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
-		left join starts s on s.issue = c.issue and s.role = c.role
-		left join pod_resumes r on r.project = c.project and r.issue = c.issue and r.role = c.role
+		left join starts s on s.token = c.token
+		left join pod_resumes r on r.project = c.project and r.issue = c.issue and r.claim = c.token
 			and r.first_turn_at is null and r.closed_at is null and not r.stuck
 		where c.project = $1 and c.issue in (select issue from slots)
 		union all
 		select '', s.issue, s.role, '', '', '', null, null, null, s.queued_at, null, false, null
 		from starts s
-		where not exists (select 1 from claims c where c.project = $1 and c.issue = s.issue and c.role = s.role)`,
+		where not exists (select 1 from claims c where c.project = $1 and c.token = s.token)`,
 		project, string(OutboxKindSupervise))
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
@@ -4525,7 +4529,7 @@ type RoleHolder struct {
 	WorksStep bool
 }
 
-// RoleHolders is the session of each claim of issue that holds its role, by role: a claim whose
+// RoleHolders is the session of each claim of issue that holds its role, one for each claim: a claim whose
 // state and suspension source hold it (supervise.HoldsRole, roleHoldingStates) and that records a
 // session it holds. It is what a role-holder publication sends. A claim the idle release suspended
 // is in it, so the release of an idle pod and the wake that brings it back leave Dispatch's set as

@@ -13,7 +13,7 @@ import (
 )
 
 // The publication of an issue's role sessions to Dispatch is an outbox row the daemon's board lane
-// runs (record.RoleHoldersPublish, PUT /api/v1/issues/{key}/role-holders), and it reads from the
+// runs (record.RoleHoldersPublish, PUT /api/v2/issues/{key}/role-holder-session-set), and it reads from the
 // claims when it runs the set of sessions whose claims hold their roles (supervise.HoldsRole): a
 // claim the idle release suspended is in it. Once the daemon has turned the publication on
 // (PublishRoleHolders), the claim write that changes the session holding a role queues it in that

@@ -178,9 +178,7 @@ type DeliveryWake struct {
 // pause's hold on to the role's let-out (PausePodHoldsSince), and the release records leave the
 // wait out.
 //
-// project is the project token the claim-keyed tables hold, as it is for TakePodWake. role is the
-// role the wake wakes, read from the caller rather than from token.Slot(), which gives `<role>-2`
-// for a numbered agent (claim.Token.Slot reads no role).
+// project is the project token the claim-keyed tables hold, as it is for TakePodWake.
 func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64, at time.Time, mark int64) (DeliveryWake, error) {
 	records := &PodRecords{store: s, project: project}
 	var wake DeliveryWake
@@ -254,8 +252,8 @@ const wakeStartRow = resumeStartRow + ` and coalesce(outbox.payload->>'wakeKind'
 
 // ownTokenSQL is the role's own token (record.ClaimOrOwn, claim.NewToken), as an SQL expression
 // over the row that holds the issue, the project token and the role: a reader that cannot name the
-// token in Go (its role is a column) builds it the way the claims table holds it, as
-// internal/store/idle.go and update_asks.go do. project is already a project token.
+// token in Go (its role is a column) builds it the way the claims table holds it. project is
+// already a project token.
 func ownTokenSQL(project, issue, role string) string {
 	return `'legion-' || ` + project + ` || '-' || lower(` + issue + `) || '-' || ` + role
 }
@@ -270,22 +268,21 @@ func ownTokenSQL(project, issue, role string) string {
 // token from a row of its own rather than the start's would read a no-claim start of one role as
 // another's.
 func startNamesClaim(token string) string {
-	return `(outbox.payload->>'claim' = ` + token + ` or (coalesce(outbox.payload->>'claim', '') = '' and ` + token + ` = ` + startOwnTokenSQL() + `))`
+	return `(outbox.payload->>'claim' = ` + token + ` or (coalesce(outbox.payload->>'claim', '') = '' and ` + token + ` = ` + startOwnTokenSQL + `))`
 }
 
 // startOwnTokenSQL is the own token of an outbox start's own role (ClaimOf), built from the start's
-// own row the way the claims table holds it (ownTokenSQL): the claim a start that names none is
-// read by, which startNamesClaim and startNamesClaimIn share so the two read one token.
-func startOwnTokenSQL() string {
-	return ownTokenSQL(`lower(split_part(outbox.issue, '-', 1))`, "outbox.issue", `coalesce(outbox.payload->>'role', '')`)
-}
+// own row `outbox` the way the claims table holds it (ownTokenSQL over the start's issue, project
+// and role columns): the claim a start that names none is read by, which startNamesClaim and
+// startNamesClaimIn share so the two read one token. It is one fixed string, so it is a const.
+const startOwnTokenSQL = `'legion-' || lower(split_part(outbox.issue, '-', 1)) || '-' || lower(outbox.issue) || '-' || coalesce(outbox.payload->>'role', '')`
 
 // startNamesClaimIn is startNamesClaim for any claim of tokens, an SQL expression of a text[]: a
 // start that names no claim is read by the role's own claim among tokens, and only it (ClaimOf),
 // its own token built from the start's own row (startOwnTokenSQL), not from a correlated claims row.
 func startNamesClaimIn(tokens string) string {
 	return `(outbox.payload->>'claim' = any(` + tokens + `) or (coalesce(outbox.payload->>'claim', '') = ''
-		and ` + startOwnTokenSQL() + ` = any(` + tokens + `)))`
+		and ` + startOwnTokenSQL + ` = any(` + tokens + `)))`
 }
 
 // StartQueued is whether the outbox holds a `start` that brings issue's role back at generation:
@@ -354,12 +351,12 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 
 // TakePodWake takes one wake of issue's role inside the caller's transaction, and is the whole
 // of what taking a wake is: the mark under the wake's own key, the resume recorded against the
-// release that wake ends, and the role's own backstop cancelled. It answers whether this call
+// release that wake ends, and the role's backstop cancelled where the woken claim is its worker (OwnsBackstop). It answers whether this call
 // took the wake; false is a wake another pass already took, and then the caller resumes nothing,
 // because the first wake is already bringing the pod back.
 //
-// A role is woken once while its pod is coming back, whatever else reaches it: at most one
-// resume of a role has no first turn stamped on it (pod_resumes_one_open_per_role), so the
+// A claim is woken once while its pod is coming back, whatever else reaches it: at most one
+// resume of a claim has no first turn stamped on it (pod_resumes_one_open_per_claim), so the
 // insert that records this wake is also what takes it. A CI settlement wakes the pod and, in the
 // same transaction, sends that worker a role message, whose listener report then arrives while
 // the claim is still released; both are the same pod coming back for the same role, and the
@@ -472,14 +469,14 @@ func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, r
 	if err != nil || !taken {
 		return false, err
 	}
-	// The role's one backstop belongs to the claim that works its step (WorkerClaimReader), so a
+	// The role's one backstop belongs to the claim that works its step (OwnsBackstop), so a
 	// wake of a second claim of the role leaves it: that claim is no backstop's to cancel, and the
 	// worker it is armed for stays released.
 	worker, err := p.store.workerClaimTx(ctx, tx, p.project, issue, role)
 	if err != nil {
 		return false, err
 	}
-	if token != worker {
+	if !OwnsBackstop(token, worker) {
 		return true, nil
 	}
 	return true, CancelPodBackstops(ctx, tx, p.project, issue, role)

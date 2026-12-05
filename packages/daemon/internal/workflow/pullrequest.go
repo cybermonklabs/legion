@@ -1072,7 +1072,7 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil {
 		return intake.Result{}, err
 	}
-	worker, err := record.WorkerClaim(project, issue.Key, claim.RoleImplementer, []record.PhaseRow{row})
+	worker, err := record.WorkerClaimOfRow(project, issue.Key, claim.RoleImplementer, row)
 	if err != nil {
 		return intake.Result{}, err
 	}

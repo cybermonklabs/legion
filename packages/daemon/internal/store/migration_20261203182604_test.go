@@ -58,10 +58,10 @@ func TestThePodResumeClaimBackfillsFromTheRoleAndTheWayBackClosesTheOlderOpenRes
 		t.Fatalf("the backfilled claims = %v, want the role's own token for each resume", got)
 	}
 
-	// A second claim of the implementer role, a keyed agent on its step (record.WorkerClaim), takes
+	// A second claim of the implementer role, a numbered agent on its step (record.WorkerClaim), takes
 	// a wake of its own: a second open resume of the role, which the one-open-per-claim index now
 	// allows. The way back closes the older open resume of the role (the role's own, the lower id)
-	// and keeps the newest (the keyed agent's), so its re-creation of the one-open-per-role index
+	// and keeps the newest (the numbered agent's), so its re-creation of the one-open-per-role index
 	// finds one open resume per role.
 	const second = "legion-legion-legion-208-implementer-2"
 	if _, err := store.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)

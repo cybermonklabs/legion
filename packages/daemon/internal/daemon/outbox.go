@@ -4133,7 +4133,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A linger, a park, a hand-over, a close and a stopped task all stop a claim through this
 		// one body, and each takes a released claim over: the machine re-stamps the suspension's
 		// source and this drops the backstop the release left for that claim, where it works the
-		// role's step (store.WorkerClaimReader, the one rule of which backstop a cancel drops), so no
+		// role's step (store.OwnsBackstop, the one rule of which backstop a cancel drops), so no
 		// later backstop acts on a claim this suspension now owns. A second claim of the role keeps
 		// the backstop, which is the step's worker's. The decline of an idle release stays: the
 		// issue comes back.

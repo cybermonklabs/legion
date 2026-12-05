@@ -334,8 +334,10 @@ func TestAPauseStopOfANonWorkerClaimOfTheRoleArmsNoBackstop(t *testing.T) {
 	held := r.pauseLegion()
 	// The implementer's step is worked by a numbered agent `…-implementer-2`: its phases row names it.
 	numbered := secondAgentToken(t, pauseIssue, claim.RoleImplementer)
-	if _, err := r.pool.Exec(r.ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
-		values ($1, 'implementer', $2, '', 0, '', 'a', 1, 1)`, pauseIssue, string(numbered)); err != nil {
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleImplementer,
+			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
+	}); err != nil {
 		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
 	}
 	// A stop of the role's own claim, which is not the step's worker, arms no backstop.

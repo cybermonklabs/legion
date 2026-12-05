@@ -4610,7 +4610,17 @@ func rowAbove(row, than *PhaseRow) bool {
 // refuses only a name claim.IsRole refuses (the controller's, the sub-owner's or a name outside the
 // role grammar), and WorkerClaim yields that refusal.
 func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim.Token, error) {
-	if row := PhaseRowOf(rows, role); row.StepTask != "" && row.Claim != "" {
+	return WorkerClaimOfRow(project, issue, role, PhaseRowOf(rows, role))
+}
+
+// WorkerClaimOfRow is WorkerClaim read from the one row given, row, the role's row now as its
+// caller already holds it (handoff and backward pass phaseRowOn, handoffPosition and WorkerClaim
+// pass PhaseRowOf): row.Claim where that row runs a step of the plan (StepTask set) and names a
+// claim of project (claim.Token.Project), the role's own token (claim.NewToken) otherwise. Every
+// reader that holds the role's one row reads the worker through here rather than build a one-row
+// slice for WorkerClaim.
+func WorkerClaimOfRow(project, issue string, role claim.Role, row PhaseRow) (claim.Token, error) {
+	if row.StepTask != "" && row.Claim != "" {
 		if of, ok := row.Claim.Project(); ok && of == project {
 			return row.Claim, nil
 		}
@@ -4623,7 +4633,7 @@ func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim
 // their rows in one statement.
 func WorkerClaimOf(project, issue string, role claim.Role, entries map[PhaseRole]PhaseEntry) (claim.Token, error) {
 	entry := entries[PhaseRole{Issue: issue, Role: role}]
-	return WorkerClaim(project, issue, role, []PhaseRow{{Issue: issue, Role: role, Claim: entry.Claim, StepTask: entry.StepTask}})
+	return WorkerClaimOfRow(project, issue, role, PhaseRow{Issue: issue, Role: role, Claim: entry.Claim, StepTask: entry.StepTask})
 }
 
 // PhaseReader reads an issue's phases rows (Store.Phases), what ReadWorkerClaim needs of a store.

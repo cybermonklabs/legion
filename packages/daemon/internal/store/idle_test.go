@@ -1070,7 +1070,7 @@ func TestAKeptRowNamingNoClaimIsDecidedByItsRolesOwnClaim(t *testing.T) {
 // A hook prompt or a phase-ended message that names its claim (record.HookPrompt.Claim,
 // record.PhaseEnded.Claim) is for that claim, which the daemon delivers it to, not the claim that
 // works the step of its role when the idle rule reads it. Here the implementer's phases row names
-// the claim of one keyed agent, `…-implementer-2`, on its step, and the row names another's,
+// the claim of one numbered agent, `…-implementer-2`, on its step, and the row names another's,
 // `…-implementer-3`, the worker of the round the move opened or of the phase the move ended; the
 // two stand in opposite states. The row holds the pod, and cancels a release at its boundary, only
 // while the claim it names is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
@@ -1615,8 +1615,9 @@ func TestTheIdleViewReadsAnImplementersRowNowIntoPhases(t *testing.T) {
 			for i, r := range tc.rows {
 				rows[i] = record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer, Claim: r.claim,
 					StepTask: r.stepTask, StepPlace: r.stepPlace, Entry: r.entry}
-				if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
-					values ($1, 'implementer', $2, '', 0, '', $3, $4, $5)`, rootIssue, string(r.claim), r.stepTask, r.stepPlace, r.entry); err != nil {
+				if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().PutPhase(ctx, tx, rows[i])
+				}); err != nil {
 					t.Fatal(err)
 				}
 			}

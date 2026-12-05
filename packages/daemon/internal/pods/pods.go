@@ -364,8 +364,7 @@ type IdleView struct {
 	// role: the claim the row names and the task of the plan's step it runs, nil where the issue
 	// has none. The worker of a role's step is read from it as every reader of a role's worker
 	// reads it, through record.WorkerClaim with Project: two claims of one issue can hold one role
-	// (the agent of a key on a step of another role, beside that role's own claim of an earlier
-	// version of the plan), and only one of them works the role's step. This package sits below
+	// (record.WorkerClaim), and only one of them works the role's step. This package sits below
 	// record, so the view carries the row's fields rather than the rule.
 	Phases map[claim.Role]IdlePhase
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a

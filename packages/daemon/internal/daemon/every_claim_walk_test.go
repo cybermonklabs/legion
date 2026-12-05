@@ -35,18 +35,14 @@ import (
 // stops, suspends, retires or releases it, names it in the row it builds, or, for the workspace
 // removal, waits while it is not retired.
 //
-// The walks are split by the package that owns each, and a test of this name holds the rows of its
-// package's walks; the acceptance runs all four:
+// The walks are split by the package that owns each, and this test holds the rows of this
+// package's walks:
 //
 //   - this package (daemon): stopElsewhere, removeWorkspace's guard (daemon/outbox.go), the idle
 //     release's role stops and the left pod close's stops (idleReleaseRows, leftPodStopRows,
 //     daemon/idle.go), the whole idle release through the executor (release), the pause's stop
 //     (pause.StopRow) and the production check's look retirement (retireLook, driven through the
 //     exported RetireOpenLook).
-//   - internal/store: the cancel and the wake of a release (the resume per claim).
-//   - internal/workflow: Engine.suspend, the admission pass's retire_task (StopForChildren) and
-//     step_stop.
-//   - internal/admit: admission's start of every stored claim.
 //
 // Each row's control narrows that walk's read of the claim to the role's own token (claim.NewToken
 // of the role, in place of the row's ClaimOf), which leaves the second claim untouched, so that row
@@ -208,7 +204,7 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 // (claim.NumberedAgentName), a second claim of the role beside its own token (record.WorkerClaim).
 func secondAgentClaim(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
-	token := agentClaimToken(t, issue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
+	token := secondAgentToken(t, issue, role)
 	machine, _, err := sup.Create(context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "")

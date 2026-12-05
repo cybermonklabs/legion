@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,9 +21,13 @@ import (
 // walk acts on the second claim.
 //
 // This package's rows are the cancel of a release that did not finish (CancelIssueRelease resumes
-// every claim it suspended that is still released, stillReleasedClaims) and the wake that brings one
-// claim back (TakePodWake records a resume naming the claim). A row's control narrows that walk's
-// read of the claim to the role's own token, which leaves the second claim untouched.
+// every claim it suspended that is still released, stillReleasedClaims), the wake that brings one
+// claim back (TakePodWake records a resume naming the claim), the cancel's read of a release row
+// that names no claim (unrecordedStops reads it as the role's own token, not every claim of the
+// role), and the slot holders' read (HolderClaims keys a start and a wake by claim). A row's
+// control reads the claim by role — the role's own token alone where the walk must reach a second
+// claim, or every claim of the role where it must leave one alone — under which the walk acts on
+// the wrong set of claims.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -30,6 +36,8 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	}{
 		{"the cancel resumes the second claim of a role it suspended", cancelResumesSecondClaim},
 		{"the wake names the second claim of a role it brings back", wakeNamesSecondClaim},
+		{"the cancel leaves a second claim an earlier release left released", cancelLeavesASecondClaimAnEarlierReleaseLeft},
+		{"the slot holders' read gives each claim its own start and wake", holderClaimsReadEachClaimsOwnStartAndWake},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}
@@ -172,5 +180,97 @@ func wakeNamesSecondClaim(t *testing.T) {
 	}
 	if resumes != 1 {
 		t.Fatalf("resumes naming the second claim %s = %d, want 1: the wake must name the claim it brings back", second, resumes)
+	}
+}
+
+// queueNoClaimReleaseRow queues the outbox `release` row of a role that names no claim, one stop of
+// the role's own claim (record.SuperviseRequest.ClaimOf), with id in the release mark's range so
+// unrecordedStops reads it.
+func queueNoClaimReleaseRow(t *testing.T, st *Store, id int64) {
+	t.Helper()
+	if _, err := st.Pool().Exec(context.Background(), `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error)
+		values ($1, 'supervise', $2, '{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}', 0, now(), '')`,
+		id, rootIssue); err != nil {
+		t.Fatalf("queue the release row of %s: %v", rootIssue, err)
+	}
+}
+
+// cancelLeavesASecondClaimAnEarlierReleaseLeft seeds a second claim of the implementer role that an
+// earlier release left `released`, and a later release whose mark records the role's own claim and
+// whose stop row — one stop of the role naming no claim — is still in the outbox. The cancel of the
+// later release must queue no resume for the second claim: unrecordedStops reads a release row that
+// names no claim as the role's own token, not every claim of the role. The claims join reads the
+// second claim too, and the cancel resumes a claim nobody asked for.
+func cancelLeavesASecondClaimAnEarlierReleaseLeft(t *testing.T) {
+	t.Parallel()
+	const first, boundary, last = 18, 20, 22
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	own := rootToken(claim.RoleImplementer)
+	second := secondAgentClaimToken(t, claim.RoleImplementer)
+	releasedClaimOf(t, st, second, claim.RoleImplementer)
+	markReleaseTokens(t, st, first, boundary, last, own)
+	queueNoClaimReleaseRow(t, st, boundary)
+
+	if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue, keyedResumeRow, record.OutOfWorkflow,
+		ReleaseCancelPause{At: time.Now()}); err != nil {
+		t.Fatalf("cancel the release: %v", err)
+	}
+	if resumeNamesClaim(t, st, second) {
+		t.Fatalf("a resume names the second claim %s: the cancel must not resume a claim an earlier release left released; a release row that names no claim is one stop of the role's own claim", second)
+	}
+}
+
+// holderClaimsReadEachClaimsOwnStartAndWake seeds two claims of the implementer role — the role's
+// own and a numbered agent's — on a slot-holding issue, with a start queued for the role's own
+// claim (named by no claim, read as the own token) and an open resume of the second claim.
+// HolderClaims keys a start and a wake by claim, so the own claim reads its start and no wake and
+// the second reads its wake and no start. The role join puts the start and the wake on both, so a
+// start queued for one claim is read on the other and a stranded issue could keep its slot.
+func holderClaimsReadEachClaimsOwnStartAndWake(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	own := rootToken(claim.RoleImplementer)
+	second := secondAgentClaimToken(t, claim.RoleImplementer)
+	for _, token := range []claim.Token{own, second} {
+		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
+			t.Fatalf("seed claim %s: %v", token, err)
+		}
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: rootIssue, AdmittedAt: time.Now().UTC()})
+	}); err != nil {
+		t.Fatalf("record %s holding a slot: %v", rootIssue, err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', $1, '{"op":"start","tree":"LEGION-208","role":"implementer","generation":1}', 0, now(), '')`, rootIssue); err != nil {
+		t.Fatalf("queue the start of %s's own implementer: %v", rootIssue, err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
+		values (0, 'legion', $1, 'implementer', $2, 'checks', now())`, rootIssue, string(second)); err != nil {
+		t.Fatalf("open the resume of the second claim: %v", err)
+	}
+
+	var claims []record.HolderClaim
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		claims, err = record.NewStore().HolderClaims(ctx, tx, "legion")
+		return err
+	}); err != nil {
+		t.Fatalf("read the slot holders of %s: %v", rootIssue, err)
+	}
+	by := map[claim.Token]record.HolderClaim{}
+	for _, c := range claims {
+		by[c.Token] = c
+	}
+	if a, ok := by[own]; !ok || a.StartQueuedAt.IsZero() || !a.WakeAt.IsZero() {
+		t.Fatalf("the role's own claim read %+v (found %t), want its own start queued and no wake: HolderClaims keys a start and a wake by claim, not role", a, ok)
+	}
+	if b, ok := by[second]; !ok || b.WakeAt.IsZero() || !b.StartQueuedAt.IsZero() {
+		t.Fatalf("the second claim read %+v (found %t), want its own wake and no start: HolderClaims keys a start and a wake by claim, not role", b, ok)
 	}
 }

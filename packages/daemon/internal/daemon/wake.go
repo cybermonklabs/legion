@@ -725,7 +725,7 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 }
 
 // armBackstop arms the backstop of c, a released claim of the worker of one of issue's steps that
-// take work, where c works the role's step (store.WorkerClaimReader: a second released claim of
+// take work, where c works the role's step (store.OwnsBackstop: a second released claim of
 // the role, the role's own claim beside a numbered agent on its step, is no backstop's to arm, so
 // a take-over of it leaves the worker's), where it gets one (getsBackstop) and no wake is bringing
 // it back already (armBackstops says why each). It opens no transaction per released claim beyond
@@ -743,7 +743,7 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 		if worker, err = record.ReadWorkerClaim(ctx, r.records, tx, r.project, issue.Key, c.Role); err != nil {
 			return err
 		}
-		if c.Token != worker {
+		if !store.OwnsBackstop(c.Token, worker) {
 			return nil
 		}
 		whole, err := store.ClaimTx(ctx, tx, c.Token)
@@ -755,7 +755,7 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 	}); err != nil {
 		return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, c.Role, err)
 	}
-	if c.Token != worker {
+	if !store.OwnsBackstop(c.Token, worker) {
 		return nil
 	}
 	if !gets {
@@ -952,7 +952,7 @@ func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, ge
 // takeOverRelease is what every path that suspends, stops or closes a claim does to a pod that
 // was released: it drops the open backstop the path has taken over, so no later backstop acts on
 // a claim this path owns. A `suspend` row names the claim it takes over, and drops the role's one
-// backstop only where that claim works the role's step (store.WorkerClaimReader, the one rule of
+// backstop only where that claim works the role's step (store.OwnsBackstop, the one rule of
 // which backstop a cancel drops): a second claim of the role, or another role of the pod waiting on
 // a deploy with nothing but its own backstop, keeps it. An
 // issue's close and a tree's close name no claim (forgetIdleRelease), and drop every backstop of

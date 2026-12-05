@@ -1141,6 +1141,32 @@ func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
 	own.owes(t, "the testing phase of "+key)
 }
 
+// The implementer's row of LEGION-208 runs a step of the plan with Claim "", as enter writes it
+// until the first handoff: its worker is the role's own claim (record.WorkerClaim), which owes the
+// implementing phase, while a numbered agent of the role, `…-implementer-2`, owes nothing there.
+// The twin: a route that read the row's raw Claim ("") would find no worker, so the numbered agent
+// would owe the phase too.
+func TestClaimOwedWhenTheStepRowNamesNoClaimIsThePhaseOfTheRolesOwn(t *testing.T) {
+	const key = "LEGION-208"
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, key, phase.Implementing)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer,
+			StepTask: "a", StepPlace: 1, Entry: 2, EntryTask: "Implement the change."})
+	}); err != nil {
+		t.Fatalf("seed the implementer's row of %s: %v", key, err)
+	}
+	own := newLiveClaim(t, h, key, claim.RoleImplementer)
+	numbered, err := claim.AgentToken(testProject, key, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := liveClaimOnRole(t, h, key, numbered, claim.RoleImplementer)
+
+	own.owes(t, "the implementing phase of "+key)
+	second.owesNothing(t)
+}
+
 // liveClaimOnRole is newLiveClaim for the claim token on issue, which holds role though its agent
 // is named for another: the claim of a key's agent on role's step. The issue's tree lifecycle is
 // open already (newLiveClaim's launch opens it).

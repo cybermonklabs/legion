@@ -1322,8 +1322,8 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // connection, within Options.SlowCommandTimeout. The claim must be one whose process runs in the
 // issue's own running pod (runningClaimConn), since its shim reads the workspace it already works
 // in, so a claim with no locator, one whose pod is not the recorded one, and one with no
-// connection are each a refusal rather than an answer of no work. A role does not name the claim of
-// a keyed agent working that role's step, so the caller names the claim (the outbox reads it from
+// connection are each a refusal rather than an answer of no work. A role does not name a numbered
+// agent's claim on its step (record.WorkerClaim), so the caller names the claim (the outbox reads it from
 // record.IssueWorkspaceCheck.Claim).
 //
 // The reviewer is the one role whose shim does not work in the issue workspace: its

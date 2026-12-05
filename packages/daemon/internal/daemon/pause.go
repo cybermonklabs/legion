@@ -154,7 +154,7 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // role's unpushed work; and, for a stop that ends after its pause ended, only where no role of the
 // pod is live then (store.IssueHasLiveRoleTx, decision 6) — and its role's open resume closed
 // (store.CloseRoleOpenResumeTx); and either the launch it is owed — a held wake of the pause
-// (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's own backstop)
+// (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's backstop where the woken claim is its worker, store.OwnsBackstop)
 // with its start row (workflow.PauseWakeRow) — or, owed none as the worker of one of the issue's
 // steps that take work (workflow.OpenWorkers), its backstop, where it gets one by the rule a
 // release's backstop reads (getsBackstop,
@@ -194,7 +194,7 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // again with its next claim write. store.RecordPauseStopTx answers false for a stop already
 // recorded, and then nothing of the first run is written twice: no second hold, no second
 // backstop, and the role's open resume — the first run's held wake — is left open, so the held
-// wake taken again conflicts with it (one open resume per role) and queues no second start. A
+// wake taken again conflicts with it (one open resume per claim) and queues no second start. A
 // second resume by rule of a claim the first already launched finds it running and does nothing.
 // What the first run's commit owes once it lands — the lanes of the rows it queued or made due
 // woken, the released row's line and the owed spawn's resume (stopCommitted) — is that commit's
@@ -294,7 +294,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			return made, pauseStopRefused(err)
 		}
 		if !owed && issue != nil && p.backstop > 0 && slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
-			// The role's one backstop belongs to the claim that works its step (store.WorkerClaimReader,
+			// The role's one backstop belongs to the claim that works its step (store.OwnsBackstop,
 			// the one rule the release's arm and the backstop's cancel read too), so the stop arms it
 			// only for that worker: a second claim of the role takes the role's one row before the
 			// worker otherwise, and the worker waits with no backstop.
@@ -302,7 +302,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			if err != nil {
 				return made, err
 			}
-			if c.Token == worker {
+			if store.OwnsBackstop(c.Token, worker) {
 				_, gets, err := getsBackstop(ctx, p.records, tx, issue.Phase, issue.Generation, c)
 				if err != nil {
 					return made, err

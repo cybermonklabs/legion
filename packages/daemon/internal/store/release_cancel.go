@@ -281,7 +281,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		// is queued (below). takenOver are the claims of either set that are not suspended as
 		// `released`: another path took it over, or the claim's stop has not run yet. The reads
 		// write nothing, so they come before the locks below.
-		unrecorded, err := unrecordedStops(ctx, tx, project, issue, first, last, suspended)
+		unrecorded, err := unrecordedStops(ctx, tx, issue, first, last, suspended)
 		if err != nil {
 			return err
 		}
@@ -523,7 +523,7 @@ func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string,
 }
 
 // holdWakesUnderPause makes each wake that a paused cancel keeps a held wake of pause
-// (CancelIssueRelease): each resume of one of roles above wake, the mark's wake_row, that no pause
+// (CancelIssueRelease): each resume of one of claims above wake, the mark's wake_row, that no pause
 // holds. Such a wake was taken while the project ran. Its resume names the newest release
 // recorded before the wake (LatestPodRelease), and that release is not the release the wake
 // waited for, so the records would count a pod's return for a release that did not take that
@@ -553,16 +553,17 @@ func holdWakesUnderPause(ctx context.Context, tx pgx.Tx, project, issue string, 
 // mark (ReleaseSuspendedClaim), since that record is the row's last act and its error fails the
 // row. So a claim whose stop suspended it as `released` and whose record failed, or did not run
 // before the daemon stopped, is here, and so is a claim whose stop has not run yet, that is still
-// live and has no wake to tell again. A claim an earlier release left `released` is not: this
-// release queued no stop for a claim that was not live.
-func unrecordedStops(ctx context.Context, tx pgx.Tx, project, issue string, first, last int64, suspended []string) ([]string, error) {
+// live and has no wake to tell again. A `release` row that names no claim is one stop of the
+// role's own claim (record.SuperviseRequest.ClaimOf), read as the role's own token (ownTokenSQL),
+// not as every claim the role holds: a second claim an earlier release left `released` is no stop
+// of this release's, and this release queued no stop for a claim that was not live.
+func unrecordedStops(ctx context.Context, tx pgx.Tx, issue string, first, last int64, suspended []string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select distinct t.token from outbox o
 		cross join lateral (select o.payload->>'claim' as token where coalesce(o.payload->>'claim', '') <> ''
-			union all select c.token from claims c where coalesce(o.payload->>'claim', '') = ''
-				and c.project = $5 and c.issue = o.issue and c.role = o.payload->>'role') t
+			union all select `+ownTokenSQL(`lower(split_part(o.issue, '-', 1))`, "o.issue", `coalesce(o.payload->>'role', '')`)+` where coalesce(o.payload->>'claim', '') = '') t
 		where o.issue = $1 and o.id between $2 and $3 and o.kind = 'supervise' and o.payload->>'op' = 'release'
 			and not (t.token = any(coalesce($4::text[], '{}')))
-		order by 1`, issue, first, last, suspended, project)
+		order by 1`, issue, first, last, suspended)
 	if err != nil {
 		return nil, fmt.Errorf("read the stops of the release of %s that its mark does not record: %w", issue, err)
 	}
@@ -748,7 +749,7 @@ func dropTakenOverWakes(ctx context.Context, tx pgx.Tx, project, issue string, t
 // pairUnrecordedWakesWithNoRelease makes each resume of one of paired above wake, the mark's
 // wake_row, that no pause holds pair with release 0. paired are the claims of this release's stops
 // that its mark does not record (unrecordedStops) and whose claim is still suspended as
-// `released` (CancelIssueRelease). A wake of such a role was taken while the release stood, so
+// `released` (CancelIssueRelease). A wake of such a claim was taken while the release stood, so
 // its resume names the newest release recorded before the wake (LatestPodRelease). This release
 // took no pod, so the wake is no release's return. Left as it is, the records would count a pod
 // return for a release that did not take that pod. Unlike dropTakenOverWakes, this keeps the
@@ -762,8 +763,8 @@ func dropTakenOverWakes(ctx context.Context, tx pgx.Tx, project, issue string, t
 //
 // A role whose stop the mark does not record and whose claim a close, a linger or an operator
 // took over is not one of paired. Its wake's start finishes without acting, or waits for an
-// operator's resume, so the role takes no first turn from it. A kept resume would then be warned
-// and recorded stuck, and it would refuse the role's next wake. The cancel deletes that resume
+// operator's resume, so the claim takes no first turn from it. A kept resume would then be warned
+// and recorded stuck, and it would refuse the claim's next wake. The cancel deletes that resume
 // instead (dropTakenOverWakes).
 func pairUnrecordedWakesWithNoRelease(ctx context.Context, tx pgx.Tx, project, issue string, paired []string, wake int64) error {
 	if len(paired) == 0 {

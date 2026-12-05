@@ -413,7 +413,7 @@ func TestAStepWithNoKeyTakesANameWhereItsPlacesRowHoldsNone(t *testing.T) {
 				t.Fatalf("the names = %q, want %q", agentNames(got), tc.want)
 			}
 			for _, step := range got {
-				if _, err := StepToken("legion", "LEGION-209", "LEGION-208", step); err != nil {
+				if _, err := StepToken("legion", "LEGION-209", step); err != nil {
 					t.Errorf("step %d, %s, has no claim token: %v", step.Position, step.Role, err)
 				}
 			}
@@ -528,12 +528,13 @@ func TestTheOwnersEarlierRowsNameNoAgent(t *testing.T) {
 	}
 }
 
-// A step's token is the tree's architect's for a step of the key owner; the token of the name its
-// claim runs on otherwise (RunsAsAgent): the agent's own name where it is of the step's role — the
-// role's own name or a numbered name of it — and the step's role's own name where the agent is of
-// another role (a keyed agent's step of another role) or a name outside the agent grammar, so a
-// keyed agent's steps of two roles are two claims and a second agent of a role is one of its own.
-func TestStepTokenIsTheTreeArchitectsForTheOwnerAndItsAgentsOtherwise(t *testing.T) {
+// A step's token is the token of the name its claim runs on (RunsAsAgent): the agent's own name
+// where it is of the step's role — the role's own name or a numbered name of it — and the step's
+// role's own name where the agent is of another role (a keyed agent's step of another role) or a
+// name outside the agent grammar, so a keyed agent's steps of two roles are two claims and a
+// second agent of a role is one of its own. StepToken is never asked for the owner's step, which
+// runs on the issue's own architect's claim (record.OwnerClaim).
+func TestStepTokenIsTheTokenOfTheNameItsClaimRunsOn(t *testing.T) {
 	for _, tc := range []struct {
 		step PlanStep
 		want claim.Token
@@ -542,16 +543,15 @@ func TestStepTokenIsTheTreeArchitectsForTheOwnerAndItsAgentsOtherwise(t *testing
 		{PlanStep{Task: "t", Position: 2, Role: "tester", AgentKey: "a", Agent: "implementer"}, "legion-legion-legion-209-tester"},
 		{PlanStep{Task: "t", Position: 3, Role: "implementer", Agent: "implementer-2"}, "legion-legion-legion-209-implementer-2"},
 		{PlanStep{Task: "t", Position: 4, Role: "reviewer", Agent: "reviewer"}, "legion-legion-legion-209-reviewer"},
-		{PlanStep{Task: "t", Position: 5, Role: "acceptance", AgentKey: "owner"}, "legion-legion-legion-208-architect"},
 	} {
-		got, err := StepToken("legion", "LEGION-209", "LEGION-208", tc.step)
+		got, err := StepToken("legion", "LEGION-209", tc.step)
 		if err != nil || got != tc.want {
 			t.Errorf("StepToken(step %d) = %q, %v; want %q", tc.step.Position, got, err, tc.want)
 		}
 	}
 	// A name outside the agent grammar is of no role (claim.AgentOfRole), so the step runs on its
 	// role's own claim, as a keyed agent of another role does, and the step's token is well-formed.
-	if got, err := StepToken("legion", "LEGION-209", "LEGION-208", PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}); err != nil || got != "legion-legion-legion-209-implementer" {
+	if got, err := StepToken("legion", "LEGION-209", PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}); err != nil || got != "legion-legion-legion-209-implementer" {
 		t.Errorf("StepToken of a step named outside the agent grammar = %q, %v; want the role's own token, as an agent of no role", got, err)
 	}
 }

@@ -464,8 +464,7 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 }
 
 // suspend stops every claim role holds on issue, for reason, which each suspended claim logs: a
-// role can hold two claims — a keyed agent on a step beside the role's own claim
-// (record.WorkerClaim) — and each gets a suspend row naming it (claimTargets,
+// role can hold two claims (record.WorkerClaim) — and each gets a suspend row naming it (claimTargets,
 // record.SuperviseRequest.Claim), which the executor reads to suspend that claim
 // (record.SuperviseRequest.ClaimOf). A role with no claim enqueues the role's own suspend, which
 // the executor finds no claim for and finishes.
@@ -1313,14 +1312,16 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	// it (record.WorkerClaim), and a completion from another claim of the role is refused as the
 	// step's worker's from the start (intake.StepWorkerFence), not only once the first handoff has
 	// written the claim. The claim a step runs on is the one rule PlanStep.RunsAsAgent states
-	// (entryClaim, which reads the entered step once): a step whose agent runs on its own claim — a
-	// numbered agent of the role, or a keyed agent of another role — runs on a claim and in a
-	// session of its own, named on the row (claimNamed), and every other step runs on the role's
-	// own, whose claim the row names none of (claimNamed yields ""). The row names the entered
-	// step's claim for every entered step, so a claim an earlier step or version left never stays
-	// on a row whose step the role's own claim works.
+	// (entryClaim, which reads the entered step once): a second agent of a role runs its step on its
+	// own numbered claim, and a keyed agent that works a step of another role runs it on that role's
+	// own claim; the row names such a claim (claimNamed), and every other step runs on the role's
+	// own, whose claim the row names none of (claimNamed yields ""). The row's claim is set only
+	// where the walk is stored (w.Stored, below): an unstored walk reads no plan step (stepOf
+	// answers none), so the entry leaves the claim the row already holds rather than name one from a
+	// plan it cannot read, and a claim an earlier step or version left never stays on a row whose
+	// step the role's own claim works.
 	var token claim.Token
-	agent := claim.Agent(role)
+	agent := claim.RoleAgentName(role)
 	if worker && recordsSteps(issue) {
 		if token, agent, err = entryClaim(issue, *w, role); err != nil {
 			return 0, "", err
@@ -1342,6 +1343,22 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	}
 	if !worker {
 		return row.Entry, row.EntryTask, nil
+	}
+	// A phase worker's entry that moves the step's worker to a different claim republishes the
+	// issue's role holders, so Dispatch's fold, which picks the holder by works_step, reaches the
+	// claim that now works the step: the publication putClaim queues on a role holder's change
+	// (store's roleHolder) does not see a works_step that this phases write alone moved
+	// (record.WorkerClaim).
+	project, projErr := claim.ProjectToken(issue.Project)
+	if projErr != nil {
+		return 0, "", projErr
+	}
+	before, beforeErr := record.WorkerClaim(project, issue.Key, role, rows)
+	after, afterErr := record.WorkerClaimOfRow(project, issue.Key, role, row)
+	if beforeErr == nil && afterErr == nil && before != after {
+		if _, err := store.EnqueueRoleHolders(ctx, tx, project, issue.Key, e.now()); err != nil {
+			return 0, "", err
+		}
 	}
 	if err := e.baselineTold(ctx, tx, issue, *w, agent, token); err != nil {
 		return 0, "", err

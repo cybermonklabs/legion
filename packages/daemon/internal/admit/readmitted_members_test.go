@@ -38,18 +38,20 @@ const (
 // first run brings back.
 var rmMembers = []string{rmImplementing, rmMerging, rmAccepting, rmReopened}
 
-// putClaimRow records role's claim of key in root's tree at generation in state, the daemon's own
-// suspend standing for a suspended one (the durable record that the role has run), unless the
-// claim already has a row. midPhaseChild seeds its phase role's claim through it.
-func putClaimRow(t *testing.T, pool *pgxpool.Pool, root, key string, role claim.Role, generation int, state string) {
+// putClaimRow records token, a claim of key in root's tree at generation in state — role's own
+// token (claim.NewToken) where token is empty — the daemon's own suspend standing for a suspended
+// one (the durable record that the claim has run), unless the claim already has a row.
+// midPhaseChild seeds its phase role's claim through it.
+func putClaimRow(t *testing.T, pool *pgxpool.Pool, root, key string, token claim.Token, role claim.Role, generation int, state string) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := claim.NewToken(project, key, role)
-	if err != nil {
-		t.Fatal(err)
+	if token == "" {
+		if token, err = claim.NewToken(project, key, role); err != nil {
+			t.Fatal(err)
+		}
 	}
 	suspendedBy := ""
 	if state == "suspended" {
@@ -118,7 +120,7 @@ func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
 	midPhaseChild(t, pool, rmRoot, rmImplementing, phase.Implementing, "in_progress")
 	midPhaseChild(t, pool, rmRoot, rmMerging, phase.Merging, "in_progress")
 	midPhaseChild(t, pool, rmRoot, rmAccepting, phase.Accepting, "needs_review")
-	putClaimRow(t, pool, rmRoot, rmAccepting, claim.RoleImplementer, 1, "suspended")
+	putClaimRow(t, pool, rmRoot, rmAccepting, "", claim.RoleImplementer, 1, "suspended")
 	parent := rmRoot
 	putIssue(t, pool, record.Issue{Key: rmReopened, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: rmReopened, Tree: rmRoot, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B4", LastDispatchSeq: 1})
@@ -141,7 +143,7 @@ func openRootGate(t *testing.T, pool *pgxpool.Pool) {
 // through): the claim stands ready at the root's new generation when its architect registers.
 func registerApprovedSpec(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
-	putClaimRow(t, pool, rmRoot, rmRoot, claim.RoleArchitect, 2, "ready")
+	putClaimRow(t, pool, rmRoot, rmRoot, "", claim.RoleArchitect, 2, "ready")
 	if states := claimStates(t, pool); states[string(architectToken(t, rmRoot))] != "ready" {
 		t.Fatalf("the claims = %v, want %s's architect started before it registers its spec", states, rmRoot)
 	}
