@@ -98,7 +98,7 @@ func (r *Runner) topBuffers(t testing.TB, name string, statement Statement) Buff
 // values and under the generic plan, so a caller prints its own line for each plan beside what
 // else it records (the commit, the place, the other side's reading). name says which statement it
 // is, in a failure.
-func (r *Runner) ReadBuffers(t *testing.T, name string, statement Statement) Buffers {
+func (r *Runner) ReadBuffers(t testing.TB, name string, statement Statement) Buffers {
 	t.Helper()
 	return r.topBuffers(t, name, statement)
 }

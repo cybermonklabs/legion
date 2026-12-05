@@ -25,8 +25,8 @@
 // docs and for refs' two backlink counts, it is the text the release before migration
 // 20261101182419 ran, except that api's readings named "over main's document arm" take this
 // release's statement with that release's document arm in its place, and that the newest event
-// under each priority (api) and the agents' answers read (sessionanswers) take the text main sent
-// at the commit each oracle names.
+// under each priority (api), the agents' answers read (sessionanswers) and the four reads of
+// ReadIssues (legion/metrics) take the text main sent at the commit each oracle names.
 //
 // Report is that same two-sided reading with no bound, for a statement whose gain is real but
 // smaller than the run-to-run spread of the parts it shares a statement with: the gate then
@@ -60,12 +60,13 @@
 // twin in that lane, where the row's readings of the clock are held to their figures; the row
 // every run makes holds them to none (Lane).
 //
-// It is an ordinary package rather than a _test.go file because all four statement-owning
-// packages (api, refs, docs and sessionanswers) run it and Go cannot share test-only code across
-// packages, which is why store/storetest is one too. Every entry point skips while
-// DISPATCH_BENCH_DATABASE_URL is unset, the gate api/search_bench_test.go and
+// It is an ordinary package rather than a _test.go file because all five packages that hold a
+// statement timing (api, refs, docs, sessionanswers and legion/metrics) run it and Go cannot share
+// test-only code across packages, which is why store/storetest is one too. Every entry point skips
+// while DISPATCH_BENCH_DATABASE_URL is unset, the gate api/search_bench_test.go and
 // api/related_recall_test.go already use, so it runs only where that variable names a seeded
-// database: each package's BenchmarkStatementTimings, a tool its author runs.
+// database: each package's BenchmarkStatementTimings and the other tools that open it, refs'
+// BenchmarkExcerptStatementPlans among them, each a tool its author runs.
 //
 // RunOnce (runonce.go) is the one helper here that measures nothing of its own: it runs a
 // benchmark's body once, as a test of its own, for the measurement tools of other packages whose
@@ -187,7 +188,7 @@ type Runner struct {
 // internal/textcheck's TestNoReaderBypassesTheSettingsTable holds, so each _test.go caller passes
 // os.Getenv(benchtime.DatabaseURLEnv) in. The gate itself stays here: an empty URL skips t,
 // which is how every run but one that names a seeded database leaves the measurements out, and
-// the four callers share that one sentence rather than each keeping a copy of it.
+// every caller shares that one sentence rather than keeping a copy of it.
 func Open(t testing.TB, databaseURL string) *Runner {
 	t.Helper()
 	if databaseURL == "" {
@@ -350,10 +351,12 @@ func (r *Runner) Report(t testing.TB, name string, before, after Statement) {
 }
 
 // Run runs f under name as a subtest of t, with go test's own Run for either kind of caller: a
-// test or a benchmark. Each pair and each side is measured by a BenchmarkStatementTimings, of
-// internal/dispatch/api, docs, refs or sessionanswers, a tool, and a caller that groups several
-// measurements under one name of its own runs them through this too. Either way -v prints each
-// measurement by name.
+// test or a benchmark. Pair, PairSeries, PairWithin, Report, Before, After and AfterSeries each
+// measure under a Run of their own, and their callers are tools: each package's
+// BenchmarkStatementTimings, of internal/dispatch/api, docs, refs, sessionanswers and
+// legion/metrics, and refs' BenchmarkExcerptStatementPlans. A caller that groups several
+// measurements under one name of its own runs them through this too, as api's and
+// sessionanswers' BenchmarkStatementTimings do. Either way -v prints each measurement by name.
 func Run(t testing.TB, name string, f func(testing.TB)) {
 	t.Helper()
 	switch caller := t.(type) {

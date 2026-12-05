@@ -11,10 +11,10 @@
 # cites an issue, so it changes that one mention's excerpt. For each of the two it reads the
 # document's mention rows of refs the version wrote (each row whose xmin moved) and how far
 # n_tup_upd, n_tup_hot_upd and n_dead_tup of refs moved (pg_stat_user_tables). After each server
-# it runs TestExcerptStatementPlans (internal/dispatch/refs) from the head commit's tree on the same
-# database, which prints the plan of each excerpt statement the change alters: the before side
-# after the base server, since the database is still at the base schema, and the after side after
-# the head server.
+# it runs BenchmarkExcerptStatementPlans (internal/dispatch/refs) from the head commit's tree on
+# the same database, which prints the plan of each excerpt statement the change alters: the before
+# side after the base server, since the database is still at the base schema, and the after side
+# after the head server.
 #
 #   scripts/excerpt-writes.sh --base <commit> --head <commit> [--scale <f>]
 #
@@ -29,7 +29,7 @@
 #
 # EXCERPT_WRITES_SCRATCH (default /scratch) is the Job's scratch disk: the server's data directory
 # (LEGION_TESTPG_DIR), GOCACHE, GOTMPDIR, GOMODCACHE, the two commits' trees (git archive) and
-# binaries, the seed's, Postgres's and the two servers' logs, each run of the test's output
+# binaries, the seed's, Postgres's and the two servers' logs, each run of the benchmark's output
 # (plans-before.log, plans-after.log) and the result file (excerpt-writes.tsv) go under it.
 #
 # Postgres. `legion-testpg ensure` makes the cluster, its role and `vector` in template1; the script
@@ -92,8 +92,8 @@
 #
 # Every step prints what it does as an `excerpt-writes:` line. At the end the script prints the
 # result table again, under a line naming its columns, and exits 0 only when every step ran. A
-# failure of any step, a test failure among them, exits non-zero after printing the table as far
-# as it got and naming the step that failed; the logs stay under the scratch disk.
+# failure of any step, a benchmark failure among them, exits non-zero after printing the table as
+# far as it got and naming the step that failed; the logs stay under the scratch disk.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -521,20 +521,21 @@ measure() {
   write_version 3 "$commit" "$dir"
 }
 
-# plans runs TestExcerptStatementPlans from the head tree on the database, its output to a file
-# and to the log, and fails unless it passed and printed a row of the side the schema holds.
+# plans runs BenchmarkExcerptStatementPlans from the head tree on the database, its output to a
+# file and to the log, and fails unless it passed and printed a row of the side the schema holds.
 plans() {
   local side=$1 output="$scratch/plans-$1.log" status
-  step "run TestExcerptStatementPlans from the head tree on the database, the $side side"
-  # The test's own status, read from PIPESTATUS: tee's would say only that the file was written.
+  step "run BenchmarkExcerptStatementPlans from the head tree on the database, the $side side"
+  # The benchmark's own status, read from PIPESTATUS: tee's would say only that the file was
+  # written.
   set +e
   (cd "$head_tree/packages/envoy" && DISPATCH_BENCH_DATABASE_URL="$database_url" \
-    go test -count=1 -v -timeout 2h -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"
+    go test -count=1 -v -timeout 2h -run '^$' -bench '^BenchmarkExcerptStatementPlans$' -benchtime 1x ./internal/dispatch/refs/) 2>&1 | tee "$output"
   status=${PIPESTATUS[0]}
   set -e
-  ((status == 0)) || fail "TestExcerptStatementPlans failed (status $status); $output holds its output"
+  ((status == 0)) || fail "BenchmarkExcerptStatementPlans failed (status $status); $output holds its output"
   grep -q "reference excerpts: .*: the $side text, " "$output" ||
-    fail "TestExcerptStatementPlans printed no row of the $side side; $output holds its output"
+    fail "BenchmarkExcerptStatementPlans printed no row of the $side side; $output holds its output"
 }
 
 # 4. The base side.

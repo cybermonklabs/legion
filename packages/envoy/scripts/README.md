@@ -1537,11 +1537,37 @@ cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
   ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs ./internal/dispatch/sessionanswers
 ```
 
+`internal/dispatch/legion/metrics` is not in that command, because its `BenchmarkStatementTimings` migrates the database it reads.
+It takes a database that `cmd/dispatch-seed --scale 1` of `main` at 6fe28d84 migrated and seeded, and fails before it measures where the database already holds `issue_sessions`, `issue_sessions_fill`, `events_issue_ask_turns` or `events_issue_status_marks`.
+It reads `main`'s four texts there, applies this head's migrations one at a time and runs the `issue_sessions` fill, timing each, and then reads the head's four texts, so each run needs a database seeded again.
+`BenchmarkEventInsertCost`, in the same package, then measures what the `issue_sessions` trigger adds to a write of `events`, on the database `BenchmarkStatementTimings` leaves or any other at this head's schema.
+It needs a server whose `shared_preload_libraries` holds `pg_stat_statements` and whose `pg_stat_statements.track` is `all`, and it deletes the events it writes and puts back the row of the issue it writes them on.
+Both fail unless `DISPATCH_BENCH_COMMIT` names the commit measured, which each reading and each summary table names.
+Both need `-v`: their readings are log lines, which `go test` prints whole for a passing benchmark only under `-v`.
+
+```bash
+cd packages/envoy
+DISPATCH_BENCH_DATABASE_URL=<database main's seeder filled> DISPATCH_BENCH_COMMIT=<commit> \
+  go test -count=1 -v -run '^$' -bench '^BenchmarkStatementTimings$' -benchtime 1x -timeout 90m ./internal/dispatch/legion/metrics
+DISPATCH_BENCH_DATABASE_URL=<the same database> DISPATCH_BENCH_COMMIT=<commit> \
+  go test -count=1 -v -run '^$' -bench '^BenchmarkEventInsertCost$' -benchtime 1x -timeout 90m ./internal/dispatch/legion/metrics
+```
+
 A statement whose gain needs a table a migration of this release adds has no such pair, because one schema cannot hold both sides of it.
 `Before` and `After` measure one side of such a statement alone, with its plan and no bound, each line naming the side it read: the after side on a database at this release's schema, the before side on one migrated from the release before it.
 Running this same test against each of the two databases is what puts the two sides together.
 A statement whose gain needs only an index is a pair all the same, as `benchtime`'s package comment says: its before side's `Setup` drops that index, or puts back the one the release before read through, in the measuring transaction, which the run rolls back, so one database holds both sides.
 Each test file says which statement is under which protocol and why.
+
+`BenchmarkExcerptStatementPlans`, in `internal/dispatch/refs`, measures one side a run with `Before` and `After`: it prints the plans and times of the reference-excerpt statements, whose after side reads a table its migration adds, and bounds nothing.
+On a database without `reference_excerpt_freshness`, which is at the base schema, it reads the before side, and on one with that table it reads the after side.
+`excerpt-writes.sh` seeds one database with the base commit's `cmd/dispatch-seed` (`--scale 1` by default) and runs it there twice: after the base commit's server, and again after the head commit's server has migrated the database.
+The script's header says what the Job that runs it needs.
+
+```bash
+cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
+  go test -count=1 -v -timeout 2h -run '^$' -bench '^BenchmarkExcerptStatementPlans$' -benchtime 1x ./internal/dispatch/refs/
+```
 
 `BenchmarkRelatedTermsRefreshTiming`, in `internal/dispatch/api`, measures the related-terms refresh,
 which has no statement pair: it times one whole pass of the release before this one, one whole

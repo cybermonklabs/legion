@@ -1,5 +1,7 @@
 package refs
 
+// legion: tool - prints the plans and times of the reference-excerpt statements against the texts they replaced, one side a run (EXPLAIN (ANALYZE, BUFFERS) on one connection, the median of runs 2 to 12 with that run's plan, no bound): the before side on a cmd/dispatch-seed database at the base schema, which holds no reference_excerpt_freshness, and the after side once this build's migrations have added that table; scripts/excerpt-writes.sh runs it on both, for the author of a change to those statements; run with DISPATCH_BENCH_DATABASE_URL=<seeded database> go test -count=1 -v -timeout 2h -run '^$' -bench '^BenchmarkExcerptStatementPlans$' -benchtime 1x ./internal/dispatch/refs/
+
 import (
 	"context"
 	"os"
@@ -11,13 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestExcerptStatementPlans prints the plans of the excerpt statements dispatch://INFRA-7790
+// BenchmarkExcerptStatementPlans prints the plans of the excerpt statements dispatch://INFRA-7790
 // changes, on the seeded measurement database DISPATCH_BENCH_DATABASE_URL names (benchtime): each
 // under EXPLAIN (ANALYZE, BUFFERS), its median of runs 2 to 12 with that run's plan, and no bound.
-// CI never sets the variable, so CI never runs it. The change's statements read
-// reference_excerpt_freshness, a table its migration adds, so no one schema holds both sides, and
-// each row is one side alone (benchtime.Before, After): the side the database's schema holds, read
-// from to_regclass('reference_excerpt_freshness') on the runner's connection.
+// It skips without the variable: a tool, whose command is the file's tool line, and no CI step
+// passes -bench. The change's statements read reference_excerpt_freshness, a table its migration
+// adds, so no one schema holds both sides, and each row is one side alone (benchtime.Before,
+// After): the side the database's schema holds, read from
+// to_regclass('reference_excerpt_freshness') on the runner's connection.
 // scripts/excerpt-writes.sh runs it twice on one database: at the base commit's schema, and again
 // once the head's server has migrated it.
 //
@@ -37,9 +40,14 @@ import (
 // (model.Actor{}) reads it, the reader every other measurement of this package binds
 // VisibilityArg(model.Actor{}) for. Every row, and each subject's line, carries
 // "reference excerpts: ", so one grep reads them out of a run's log.
-func TestExcerptStatementPlans(t *testing.T) {
-	// Not parallel: it times statements under EXPLAIN (ANALYZE, BUFFERS), and a reading taken
-	// beside another test's work is that test's reading too.
+func BenchmarkExcerptStatementPlans(b *testing.B) {
+	excerptStatementPlans(b)
+}
+
+// excerptStatementPlans is BenchmarkExcerptStatementPlans' body: each row is a sub-benchmark of its
+// own (benchtime.Runner.Before, After), named as it is reported. It times statements under EXPLAIN
+// (ANALYZE, BUFFERS), and a reading taken beside another test's work is that test's reading too.
+func excerptStatementPlans(t testing.TB) {
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	ctx := context.Background()
 	var freshness bool
@@ -86,7 +94,7 @@ func TestExcerptStatementPlans(t *testing.T) {
 // storedExcerptsRead is the statement read, StoredExcerpts or main's, sends for the mentions of the
 // issue key as somebody who proves no author reads them, recorded as it sent it, text and
 // arguments. The read runs once on the runner's connection, which only reads.
-func storedExcerptsRead(t *testing.T, runner *benchtime.Runner, name string,
+func storedExcerptsRead(t testing.TB, runner *benchtime.Runner, name string,
 	read func(context.Context, Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error), issue string,
 ) benchtime.Statement {
 	t.Helper()
