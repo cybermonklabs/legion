@@ -613,3 +613,96 @@ func TestCensusJudgesTheTablesOnlyTheKeysOrTheCodeRevealAgainstTheFirstLock(t *t
 		})
 	}
 }
+
+// A TOAST-only autovacuum can block a storage-option change even when nothing holds the heap.
+// The real catalog supplies both OIDs; the spy supplies only the nondeterministic vacuum.
+func TestCensusChecksToastLocksForAlterTableStorageOptions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, `
+		create table schema_migrations (version bigint primary key);
+		insert into schema_migrations values (1);
+		create table issues (id integer, body text);
+		insert into issues values (1, 'payload');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	var toastOID uint32
+	var toast string
+	var bytes int64
+	if err := conn.QueryRow(ctx, `
+		select reltoastrelid, reltoastrelid::regclass::text, pg_total_relation_size(oid)
+		from pg_class where oid = 'public.issues'::regclass
+	`).Scan(&toastOID, &toast, &bytes); err != nil {
+		t.Fatal(err)
+	}
+	if toastOID == 0 {
+		t.Fatal("the issues fixture has no attached TOAST relation")
+	}
+	const wraparound = `select 798, '', '', 'active', interval '5 seconds', true, true`
+	for _, row := range []struct {
+		name, sql, holder, refusal string
+	}{
+		{"set twice through the same parent OID",
+			"alter table public.issues set (fillfactor = 80); alter table issues set (fillfactor = 90);",
+			wraparound, "anti-wraparound autovacuum"},
+		{"reset under the statements' timeout",
+			"alter table public.issues reset (fillfactor);",
+			routineAutovacuumHolder, "the migration's lock_timeout of 500ms"},
+		{"unrelated ALTER TABLE on the same parent",
+			"alter table public.issues add column note integer;",
+			wraparound, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			migration := Migration{Version: 2, Name: "0002_issues.up.sql", SQL: "set local lock_timeout = '500ms';\n" + row.sql}
+			spy := &toastHolderTx{oid: toastOID, holder: row.holder}
+			options := CensusOptions{readThrough: func(tx pgx.Tx) pgx.Tx {
+				spy.Tx = tx
+				return spy
+			}}
+			report, err := Census(ctx, conn, []Migration{migration}, "schema_migrations", options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Pending) != 1 {
+				t.Fatalf("census read %d pending migrations, want 1", len(report.Pending))
+			}
+			entry := report.Pending[0]
+			if len(entry.Tables) != 1 {
+				t.Fatalf("census reported %+v, want only the issues heap", entry.Tables)
+			}
+			if table := entry.Tables[0]; table.Name != "issues" || !table.Exists || table.Rows != 1 || table.Bytes != bytes || len(table.Holders) != 0 {
+				t.Errorf("census reported %+v, want issues, 1 row, %d bytes and no heap holders", table, bytes)
+			}
+			if row.refusal == "" {
+				if spy.lookups != 0 || report.Refused() {
+					t.Fatalf("unrelated ALTER TABLE made %d TOAST lookups and refused with %q", spy.lookups, entry.Refusals)
+				}
+				return
+			}
+			if spy.lookups != 1 || len(entry.Refusals) != 1 ||
+				!refusalSays(entry, "TOAST relation "+toast+" (parent issues)", row.refusal, "diagnosis of pid") {
+				t.Errorf("census made %d TOAST lookups and refused with %q, want one refusal on %s with parent issues and %q",
+					spy.lookups, entry.Refusals, toast, row.refusal)
+			}
+		})
+	}
+}
+
+type toastHolderTx struct {
+	pgx.Tx
+	oid     uint32
+	holder  string
+	lookups int
+}
+
+func (s *toastHolderTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if sql == toastRelationsQuery {
+		s.lookups++
+	}
+	if sql == toastLockHoldersQuery && len(args) == 1 && args[0] == s.oid {
+		return s.Tx.Query(ctx, s.holder)
+	}
+	return s.Tx.Query(ctx, sql, args...)
+}
