@@ -318,6 +318,8 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/phase/retry":                            rolesOwn,
 		"POST /legion/v1/signoff":                                rolesOwn,
 		"POST /legion/v1/roots/close":                            rolesOwn,
+		"POST /legion/v1/defects/report":                         rolesOwn,
+		"POST /legion/v1/defects/withdraw":                       rolesOwn,
 		"POST /legion/v1/children/park":                          "the removed route, which refuses every request",
 		"POST /legion/v1/children/rerun":                         rolesOwn,
 		"POST /legion/v1/intake/replay":                          fact,
