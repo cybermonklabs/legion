@@ -115,7 +115,9 @@ const HeadTable = "eval_days"
 // observed root waiting for its slot (legionseed.Spec's Unobserved and Queued), finished issues
 // that waited in `icebox` and in `backlog`, a merged pull request for each issue the merger
 // closes and filings of all four classes (InBacklogOrIcebox, Merged and Filings, what k6 reads),
-// numbered after the offset issue numbers the project has already.
+// and every observed root waiting in `verifying` for its checks before its close (Verifying), the
+// phase whose hours legion-phase-time puts on the no-role bar, numbered after the offset issue
+// numbers the project has already.
 func LegionSpec(project string, issues int, now time.Time, offset int) legionseed.Spec {
 	if issues <= 0 {
 		issues = DefaultIssues
@@ -124,7 +126,7 @@ func LegionSpec(project string, issues int, now time.Time, offset int) legionsee
 	return legionseed.Spec{
 		Project: project, Trees: trees, Now: now.UTC(),
 		Spacing: treeSpacing, Unobserved: trees / 2, Queued: true, IssueOffset: offset,
-		InBacklogOrIcebox: true, Merged: true, Filings: true,
+		InBacklogOrIcebox: true, Merged: true, Filings: true, Verifying: true,
 	}
 }
 
