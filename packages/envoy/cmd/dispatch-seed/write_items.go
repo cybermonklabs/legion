@@ -44,7 +44,10 @@ const askQuestionBlock = "b1"
 // (api/asks.go), because its payload carries the question the row was written with. Every read
 // of an ask resolves that event (events.OpenedEventIDs, through api.attachOpenedEventIDs) and
 // fails the whole request when the ask has none, so an ask written without one answers 500 on
-// every route that lists or reads it.
+// every route that lists or reads it. It is also the cause of everything the ask's node states
+// (askStoreWrite), as the create route's ask.opened is: the batch states the nodes before its rows
+// and copies the events after them, which graph_tuples and graph_nodes allow, since neither names
+// its source_event by a foreign key.
 //
 // Each asks row and each ask_followers row names its ask's node (node_kind and node_address), as
 // the server's create and follow mark theirs (api's createAskFor, asks' queueFollow), and the node
@@ -75,11 +78,11 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			}
 		}
 		// Each ask's node and what it states go in before any row of the batch, in its project,
-		// as the server's ask create writes them; the seed records no event of it here, so it
-		// takes the sentinel. The owner lock of every ask of the batch comes first, in owner key
-		// order, as the store's lock order has it: the window write below takes each ask's owner
-		// lock (refs.WriteItemWindows), which a batch holding the asks' nodes would otherwise take
-		// after them.
+		// as the server's ask create writes them, under the ask's opening event, which the batch
+		// copies after its rows (askStoreWrite). The owner lock of every ask of the batch comes
+		// first, in owner key order, as the store's lock order has it: the window write below
+		// takes each ask's owner lock (refs.WriteItemWindows), which a batch holding the asks'
+		// nodes would otherwise take after them.
 		if err := store.LockOwners(ctx, tx, owners...); err != nil {
 			return fmt.Errorf("the asks' owners: %w", err)
 		}
@@ -185,9 +188,10 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			}
 			// The event is owned by the ask's own owner and dated at the ask, as one appended
 			// with the ask is, and it is published (`notify` false, `published_at` set) like
-			// every other event the seed writes.
+			// every other event the seed writes. Its id is the one askStoreWrite stated the ask's
+			// node and facts under.
 			opened = append(opened, []any{
-				r.askEventIDBase() + int64(index) + 1, issueKey, artifactID, nil, seqs[index],
+				r.askOpenedEventID(index), issueKey, artifactID, nil, seqs[index],
 				"ask.opened", seedActor, payload, false, ask.CreatedAt, ask.CreatedAt,
 			})
 		}
@@ -203,6 +207,13 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		}
 		return mentions.write(ctx, tx)
 	})
+}
+
+// askOpenedEventID is the id of the opening event (`ask.opened`) of the ask at index of the plan,
+// which writeAsks copies at the end of the ask's batch: the opening events take the ids past the
+// filler events (askEventIDBase), one for each ask in plan order.
+func (r *seedRun) askOpenedEventID(index int) int64 {
+	return r.askEventIDBase() + int64(index) + 1
 }
 
 // askRow is one ask of a batch as writeAsks draws it before the batch writes anything: the plan's
@@ -290,12 +301,24 @@ func (r *seedRun) drawAsk(index int) (askRow, error) {
 // the boot step's backfill states a row's answer state with (asks.AnswerFacts): its answer state,
 // the answer's words, selection and time and the person who gave it, or the resolution. That
 // answer and that resolution are the seed's person's at the ask's own time (drawAsk, askAnswer),
-// so each is stated by that person then. All of it takes the sentinel, as every write of the
-// seed's does.
+// so each is stated by that person then.
+//
+// All of it is stated under the ask's opening event (askOpenedEventID), which the batch copies
+// after its rows, as the server's own writers name the event that recorded what they state: the
+// create states the ask's node and facts under its ask.opened (api's openAsk, through
+// graphstore.QueueCaused), and the boot step's backfill states a row's create facts under its
+// ask.opened and its answer state under the newest event that wrote it (graphcensus.BackfillAsks'
+// writeAskBatch), which for a seeded ask is its opening: the seed writes no other event of an ask
+// it writes answered or resolved. The decisions step's catch-up (docs.DecisionStep: caughtUpRead,
+// applyCaughtUpEvent) settles an ask to the state each of its events records where no tuple of its
+// node names that event as its source_event, unless the node's newest answer_state names a newer
+// one. An ask.opened records the ask open, so facts at the sentinel would have a server's first
+// tick reopen every ask the seed writes answered or resolved.
 //
 // The person who asked and the person who answered are one node, the seed's author's, which every
-// batch writes again: it goes among the batch's nodes once, and it restates the person
-// (graphstore.Node's Restates), as commentStoreWrite writes the comments' author.
+// batch writes again: it goes among the batch's nodes once, under the opening event of the first
+// ask that names it, and it restates the person (graphstore.Node's Restates), as commentStoreWrite
+// writes the comments' author and as the backfill's ask batch writes each person once.
 func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore.Tuple, []bool, error) {
 	nodes := make([]graphstore.Node, 0, len(batch)+1)
 	tuples := make([]graphstore.Tuple, 0, 4*len(batch))
@@ -315,7 +338,7 @@ func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore
 	for position, row := range batch {
 		ask := row.plan
 		made, facts, fits := graphstore.AskFacts(ask.ID, r.itemProject(ask.Issue, ask.Document), nil, seedAuthor,
-			ask.CreatedAt, graphstore.NoEvent, r.askPlaces(ask))
+			ask.CreatedAt, r.askOpenedEventID(row.index), r.askPlaces(ask))
 		nodes = append(nodes, made[0])
 		addPeople(made[1:])
 		tuples = append(tuples, facts...)
@@ -324,7 +347,7 @@ func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore
 			continue
 		}
 		answerers, answerFacts, err := asks.AnswerFacts(ask.ID, ask.State, row.answer, row.resolution, seedAuthor,
-			ask.CreatedAt, graphstore.NoEvent)
+			ask.CreatedAt, r.askOpenedEventID(row.index))
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("ask %s: %w", ask.ID, err)
 		}
@@ -387,16 +410,18 @@ func (r *seedRun) askOwner(ask askPlan) *store.Owner {
 // the followed_by of each follower row's ask to its session. A session that follows an ask is a
 // node of the store from the write that adds it (asks.Follow), and the batch's copy of the
 // follower rows reaches no asks.Follow: so the batch writes each follower's node and the relation
-// its row projects before that copy, at the sentinel, as every write of the seed's is. A follower
-// an earlier batch wrote is written again, so each node restates its session (graphstore.Node's
-// Restates): the seed owns no session's state or visibility, so a node written again keeps the
-// ones the store holds, and a node the store does not hold yet is made as graphstore.SessionNode
-// states it. Without it a seeded ask's followed_by edges would answer no node in any read, and the
-// census would report every follower. The nodes and the relations go in one graphstore.Write,
-// which takes the node rows in ascending (kind, id) and appends their base attributes and the
-// relations after them. A follower row names its ask's node, which the batch wrote before its
-// asks rows (askStoreWrite), and no session's, so where the copy falls beside this moves no lock of
-// the store's order.
+// its row projects before that copy, at the sentinel, as graphcensus' follower pass states a row
+// it finds no event for (backfillAskFollowers): the seed writes no follower event, which is all
+// the decisions step's catch-up reads of a follower (applyCaughtUpEvent). A follower an earlier
+// batch wrote is written again, so each node restates its session (graphstore.Node's Restates):
+// the seed owns no session's state or visibility, so a node written again keeps the ones the store
+// holds, and a node the store does not hold yet is made as graphstore.SessionNode states it.
+// Without it a seeded ask's followed_by edges would answer no node in any read, and the census
+// would report every follower. The nodes and the relations go in one graphstore.Write, which takes
+// the node rows in ascending (kind, id) and appends their base attributes and the relations after
+// them. A follower row names its ask's node, which the batch wrote before its asks rows
+// (askStoreWrite), and no session's, so where the copy falls beside this moves no lock of the
+// store's order.
 func writeFollowerNodes(ctx context.Context, tx pgx.Tx, nodes []graphstore.Node, relations []graphstore.Tuple) error {
 	for index := range nodes {
 		nodes[index].Restates = true

@@ -10,7 +10,9 @@ body: |-
   answers and declines are written through `asks.Settle`, so each node states what its row holds.
   The seed writes no open ask on an issue it writes closed: an ask its cycle leaves open there is
   withdrawn, as a close withdraws it, and its settle step refuses a data set holding an issue
-  whose asks `api.RepairIssueAsks` would withdraw or restore.
+  whose asks `api.RepairIssueAsks` would withdraw or restore. Each seeded ask's facts, and each
+  seeded answer and decline, are stated under the event that recorded them, so a server's
+  decisions step catches up nothing and moves no seeded ask.
 time: 2026-12-05T11:00:14Z
 custom:
     Issue: dispatch-seed-ask-nodes
