@@ -8369,7 +8369,10 @@
         "issue": "ALPHA-1100",
         "cause": "lost_role",
         "task": "task-vyv",
-        "step": 2
+        "step": 2,
+        "waiting": [
+          "wait-yot"
+        ]
       }
     },
     {
@@ -8388,7 +8391,11 @@
         "issue": "BRAVO-2100",
         "cause": "lost_role",
         "task": "task-rwm",
-        "step": 3
+        "step": 3,
+        "waiting": [
+          "wait-tve",
+          "wait-jlz"
+        ]
       }
     },
     {
@@ -8407,7 +8414,10 @@
         "issue": "ALPHA-1100",
         "cause": "no_return",
         "task": "task-vyv",
-        "step": 2
+        "step": 2,
+        "waiting": [
+          "wait-yot"
+        ]
       }
     },
     {
@@ -8426,7 +8436,11 @@
         "issue": "BRAVO-2100",
         "cause": "no_return",
         "task": "task-rwm",
-        "step": 3
+        "step": 3,
+        "waiting": [
+          "wait-tve",
+          "wait-jlz"
+        ]
       }
     },
     {

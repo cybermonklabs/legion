@@ -4183,7 +4183,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // again. s's copy stands where a hold can stand (stopRefusal answers nothing for it), so a refusal
 // of the stop is an error, as stopUnreturned's is.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
-	why, said, told := lostStop(s.issue, s.walk, lost)
+	why, said, told := lostStop(s, lost)
 	refusal, err := e.stopTask(ctx, tx, s, why, said, end)
 	if err != nil {
 		return err
@@ -4206,7 +4206,7 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 // the role. Nothing moved, so no movement is marked and no process is stopped: the stop that held
 // the issue stopped it.
 func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
-	why, said, told := lostStop(s.issue, s.walk, lost)
+	why, said, told := lostStop(s, lost)
 	if err := e.store.StopTask(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, why); err != nil {
 		return err
 	}
@@ -4223,15 +4223,17 @@ func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 	return e.notice(ctx, tx, s.issue.Key, told)
 }
 
-// lostStop is the stop of w's task of issue, the copy read for it, for its step at lost, whose role
-// the engine's deployment no longer defines: the task's reason, which names the step and the role,
-// the sentence for the supervise stop and the Dispatch status write, and the task-stopped notice
-// that tells the task's owner (LostRoleStoppedNotice).
-func lostStop(issue record.Issue, w Walk, lost record.TaskPlace) (why, said string, told texts.TaskStoppedRecord) {
+// lostStop is the stop of s's task, read on the copy of its issue read for it, for its step at
+// lost, whose role the engine's deployment no longer defines: the task's reason, which names the
+// step and the role, the sentence for the supervise stop and the Dispatch status write, and the
+// task-stopped notice that tells the task's owner, naming the tasks of s's plan that need the
+// stopped task and wait for it (LostRoleStoppedNotice, tasksWaitingOn).
+func lostStop(s TaskScope, lost record.TaskPlace) (why, said string, told texts.TaskStoppedRecord) {
+	issue, w := s.issue, s.walk
 	role := w.Steps[lost.Position-1].Role
 	why = fmt.Sprintf("step %d names the role %s, which the deployment no longer defines", lost.Position, role)
 	said = fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
-	return why, said, LostRoleStoppedNotice(issue.Key, w.Task, lost.Position, claim.Role(role), record.StandsAt(issue))
+	return why, said, LostRoleStoppedNotice(issue.Key, w.Task, lost.Position, claim.Role(role), record.StandsAt(issue), tasksWaitingOn(s.plan, w.Task))
 }
 
 // stopLostRoles stops, at the daemon's boot, each task of each issue of the project in the workflow

@@ -430,11 +430,12 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		b.notice(r, "owner-waiting", arch, workflow.OwnerStoppedNotice(issue.Key, task, at, phase.RoleFor(at), by, waiting),
 			goldenWant("issue", issue.Key, "role", phase.RoleFor(at), "phase", at, "task", task, "cause", texts.TaskStoppedByOwner, "stoppedBy", string(by), "waiting", waiting))
 		role := []claim.Role{claim.RoleTester, claim.RoleReviewer}[r.n-1]
-		b.notice(r, "no-return", arch, workflow.StopUnreturnedNotice(issue.Key, task, 1+r.n, role, at),
-			goldenWant("issue", issue.Key, "role", role, "phase", at, "task", task, "cause", texts.TaskStoppedNoReturn, "step", 1+r.n))
+		b.notice(r, "no-return", arch, workflow.StopUnreturnedNotice(issue.Key, task, 1+r.n, role, at, waiting),
+			goldenWant("issue", issue.Key, "role", role, "phase", at, "task", task, "cause", texts.TaskStoppedNoReturn, "step", 1+r.n, "waiting", waiting))
 		lostRole := []claim.Role{"checker", "linter"}[r.n-1]
-		b.notice(r, "lost-role", arch, workflow.LostRoleStoppedNotice(issue.Key, task, 1+r.n, lostRole, phase.Step),
-			goldenWant("issue", issue.Key, "role", lostRole, "phase", phase.Step, "task", task, "cause", texts.TaskStoppedLostRole, "step", 1+r.n))
+		b.notice(r, "lost-role", arch, workflow.LostRoleStoppedNotice(issue.Key, task, 1+r.n, lostRole, phase.Step, waiting),
+			goldenWant("issue", issue.Key, "role", lostRole, "phase", phase.Step, "task", task, "cause", texts.TaskStoppedLostRole, "step", 1+r.n,
+				"waiting", waiting))
 	}
 
 	// plan-not-taken: the first step passed over the plans of earlier owners (workflow's
