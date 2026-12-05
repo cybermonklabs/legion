@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,9 +23,9 @@ import (
 // disk, which the daemon does not reach: the row finishes without acting, as removeWorkspace does,
 // and the copy goes with that disk.
 //
-// A task of the plan the issue runs now that holds the branch (record.PlanTask.BranchOf) works in
-// that copy: a generation gives a name to one task, but a later generation gives the names of an
-// earlier one again, so a late row finishes without acting.
+// A task of the plan the issue runs now that holds the branch (record.StoredPlan.TaskOfBranch)
+// works in that copy: a generation gives a name to one task, but a later generation gives the
+// names of an earlier one again, so a late row finishes without acting.
 //
 // The process of the removed task's step may still work in the copy: the row waits while a
 // step_stop row queued before it, the stop of that step (workflow's stopTask), is still in the
@@ -64,9 +63,9 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 		return fmt.Errorf("read the plan of %s for the removal of task %s's working copy: %w", issue.Key, payload.Task, err)
 	}
 	if stored != nil {
-		if at := slices.IndexFunc(stored.Tasks, func(task record.PlanTask) bool { return task.BranchOf(issue.Key) == payload.Branch }); at >= 0 {
+		if holder, held := stored.TaskOfBranch(issue.Key, payload.Branch); held {
 			r.log.Info("outbox removal of a task's working copy whose branch a task of the plan holds; finished without acting", "row", row.ID,
-				"issue", issue.Key, "task", payload.Task, "branch", payload.Branch, "holder", stored.Tasks[at].Task, "generation", issue.Generation)
+				"issue", issue.Key, "task", payload.Task, "branch", payload.Branch, "holder", holder, "generation", issue.Generation)
 			return nil
 		}
 	}
