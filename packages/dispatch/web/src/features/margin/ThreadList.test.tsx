@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -9,6 +9,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { MarginProvider, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
 import type { Thread } from "./useMarginItems";
 
@@ -56,42 +57,45 @@ function thread(id: string, resolved = false): Thread {
     root: { comment: root, kind: "comment" },
   };
 }
-function list(overrides: Partial<ComponentProps<typeof ThreadList>> = {}) {
+function listProps(overrides: Partial<ComponentProps<typeof ThreadList>> = {}) {
   const open = thread("open");
-  const resolved = thread("resolved", true);
+  return {
+    editingCommentId: undefined,
+    savingCommentEditId: undefined,
+    onEditingChange: () => {},
+    actionFailure: undefined,
+    artifactSlug: "spec",
+    expandedThreadKey: open.key,
+    hoveredMarkId: "open-mark",
+    hoveredItemId: undefined,
+    isClosed: false,
+    owner: { key: "CORE-1", kind: "issue" },
+    blockPlacements: new Map(),
+    markPlacements: new Map([["open-mark", { pos: 5, top: 180 }]]),
+    onAction: () => {},
+    onEdit: async () => undefined,
+    onRetryAction: () => {},
+    onSelect: () => {},
+    onToggle: () => {},
+    onToggleResolved: () => {},
+    pendingActionIds: new Set<string>(),
+    resolvedThreads: [thread("resolved", true)],
+    foldedAskCount: 0,
+    showResolved: false,
+    threads: [open],
+    viewerLogin: "alice",
+    ...overrides,
+  } satisfies ComponentProps<typeof ThreadList>;
+}
+
+function list(overrides: Partial<ComponentProps<typeof ThreadList>> = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   return (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <ThreadList
-          editingCommentId={undefined}
-          savingCommentEditId={undefined}
-          onEditingChange={() => {}}
-          actionFailure={undefined}
-          artifactSlug="spec"
-          expandedThreadKey={open.key}
-          hoveredMarkId="open-mark"
-          hoveredItemId={undefined}
-          isClosed={false}
-          owner={{ key: "CORE-1", kind: "issue" }}
-          blockPlacements={new Map()}
-          markPlacements={new Map([["open-mark", { pos: 5, top: 180 }]])}
-          onAction={() => {}}
-          onEdit={async () => undefined}
-          onRetryAction={() => {}}
-          onSelect={() => {}}
-          onToggle={() => {}}
-          onToggleResolved={() => {}}
-          pendingActionIds={new Set()}
-          resolvedThreads={[resolved]}
-          foldedAskCount={0}
-          showResolved={false}
-          threads={[open]}
-          viewerLogin="alice"
-          {...overrides}
-        />
+        <ThreadList {...listProps(overrides)} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -103,6 +107,70 @@ function renderList(
 ) {
   return render(list(overrides), container === undefined ? undefined : { container });
 }
+
+test("a placement update moves card boxes without rendering their bodies", () => {
+  const cardReads = new Set<string>();
+  const threads = Array.from({ length: 100 }, (_, index) => {
+    const item = thread(String(index));
+    const replies = item.replies;
+    return {
+      ...item,
+      get replies() {
+        cardReads.add(item.key);
+        return replies;
+      },
+    };
+  });
+  const placements = (shift: number) =>
+    new Map(
+      threads.map(({ key }, index) => [
+        `${key}-mark`,
+        { pos: 600 * index + shift, top: 2400 * index + shift },
+      ])
+    );
+  const props = listProps({ expandedThreadKey: undefined, threads });
+  let margin: ReturnType<typeof useMargin> | undefined;
+  function Cards() {
+    const current = useMargin();
+    margin = current;
+    return (
+      <ThreadList
+        {...props}
+        blockPlacements={current.blockPlacements}
+        markPlacements={current.markPlacements}
+        onEdit={async () => undefined}
+        onSelect={() => {}}
+        onToggle={() => {}}
+      />
+    );
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <Cards />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect(cardReads.size).toBe(100);
+    act(() => {
+      margin?.setMarkPlacements(placements(0));
+    });
+    const card = screen.getByTestId("margin-comment-99");
+    expect(card.parentElement?.style.top).toBe("237600px");
+    cardReads.clear();
+    act(() => {
+      margin?.setMarkPlacements(placements(1));
+    });
+    expect(card.parentElement?.style.top).toBe("237601px");
+    expect(cardReads.size).toBe(0);
+  } finally {
+    view.unmount();
+  }
+});
 
 test("an anchored thread aligns to its mark and marks the hovered card", () => {
   const view = renderList();
@@ -290,36 +358,51 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
   // lower, the column grows, and the next correction scrolls further still - 5,721 px to 12,351
   // over eight arriving asks with the document motionless (LEGION-215).
   const regionOrigin = 100;
-  const markTop = 400;
+  const editorTop = 220;
+  const editor = document.createElement("article");
+  const decoy = document.createElement("span");
+  decoy.dataset.id = "open-mark";
+  document.body.append(decoy, editor);
+  let editorReads = 0;
+  const placements = (top: number) =>
+    Object.assign(new Map([["open-mark", { pos: 5, top }]]), { root: editor });
   const scrollport = document.createElement("div");
   document.body.append(scrollport);
   const mark = document.createElement("span");
   mark.setAttribute("data-id", "open-mark");
-  document.body.append(mark);
+  editor.lastElementChild?.append(mark);
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ): DOMRect {
+    if (this === editor) editorReads++;
+    if (this === mark || this === decoy)
+      throw new Error("the card read an individual mark rectangle");
     const top =
-      this === mark
-        ? markTop
+      this === editor
+        ? editorTop
         : this.getAttribute("aria-label") === "Anchored comments"
           ? regionOrigin - scrollport.scrollTop
           : 0;
     return { bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top } as DOMRect;
   });
 
-  const view = renderList({}, scrollport);
+  const view = renderList({ markPlacements: placements(180) }, scrollport);
   try {
     expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("300px");
 
     scrollport.scrollTop = 800;
-    view.rerender(list({ markPlacements: new Map([["open-mark", { pos: 5, top: 180 }]]) }));
+    const before = editorReads;
+    view.rerender(list({ markPlacements: placements(180) }));
 
     expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("300px");
+    expect(editorReads - before).toBe(1);
+    view.rerender(list({ markPlacements: placements(220) }));
+    expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("340px");
   } finally {
     view.unmount();
     rect.mockRestore();
-    mark.remove();
+    decoy.remove();
+    editor.remove();
     scrollport.remove();
   }
 });

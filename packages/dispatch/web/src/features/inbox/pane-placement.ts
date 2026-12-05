@@ -3,7 +3,7 @@
  * for: until its drawing has been quiet for `quietMs` with no diagram still waiting, and never
  * past `limitMs` after the first drawing pass.
  *
- * One scroll is never enough: the editor draws its blocks in pieces, a diagram or a picture
+ * One scroll is never enough: `DocumentView` draws its blocks in pieces, a diagram or a picture
  * draws later still, and every block landing above the heading pushes it down again, so the
  * placement is applied on every drawing pass rather than once. Both clocks start at the first of
  * those passes rather than at this call, because a column whose document has not drawn yet would

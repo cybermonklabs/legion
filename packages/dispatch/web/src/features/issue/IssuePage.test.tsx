@@ -8,7 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -17,10 +17,9 @@ import {
   type FakeDocumentRuntime,
   type FakeEditor,
   fakeDocumentRuntime,
-  markedText,
 } from "../../__tests__/document-runtime";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
@@ -344,11 +343,18 @@ function CurrentRoute() {
 
 function renderIssuePage(
   path = "/issues/CORE-1",
-  navigateTo?: string,
-  seedText?: string,
-  queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  })
+  {
+    navigateTo,
+    seedText,
+    queryClient = createQueryClient(),
+    onCommit,
+  }: {
+    navigateTo?: string;
+    seedText?: string;
+    queryClient?: QueryClient;
+    /** Called on each React commit of the page, for a row that counts them. */
+    onCommit?: () => void;
+  } = {}
 ) {
   const runtime = fakeDocumentRuntime({ text: seedText });
   // Each document connection is told once that it has synced: by the timer below if the page has
@@ -364,7 +370,7 @@ function renderIssuePage(
     }
   };
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const view = render(
+  const page: ReactNode = (
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
@@ -382,6 +388,15 @@ function renderIssuePage(
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
+  );
+  const view = render(
+    onCommit === undefined ? (
+      page
+    ) : (
+      <Profiler id="issue-page" onRender={onCommit}>
+        {page}
+      </Profiler>
+    )
   );
   window.setTimeout(syncOpenedDocuments);
   return { ...view, runtime, syncOpenedDocuments };
@@ -1598,7 +1613,7 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1", { queryClient });
 
   try {
     await openIssueDetails(userEvent.setup());
@@ -1949,7 +1964,7 @@ test("IssuePage keeps the Spec mounted across tabs", async () => {
     unsettled: false,
     token: "sha256:mounted-specification",
   });
-  const view = renderIssuePage("/issues/CORE-1/spec", undefined, "The mounted specification");
+  const view = renderIssuePage("/issues/CORE-1/spec", { seedText: "The mounted specification" });
 
   try {
     await screen.findByRole("tab", { name: "Spec", selected: true });
@@ -2201,7 +2216,7 @@ test("a coverage read that answers after one that failed takes the failure line 
   const restore = stubIssuePage(issue);
   answerCoverageReads(500, ANSWERED);
   const queryClient = createQueryClient();
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1", { queryClient });
 
   try {
     await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
@@ -2227,7 +2242,7 @@ test("a refetch keeps the marks while it is out, and once it fails every mark go
   const refetch = Promise.withResolvers<IssueCoverage | 500>();
   const reads = answerCoverageReads(ANSWERED, refetch.promise);
   const queryClient = createQueryClient();
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1", { queryClient });
 
   try {
     await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
@@ -2257,7 +2272,7 @@ test("a refetch keeps the marks while it is out, and once it fails every mark go
 test("a coverage read that finds no requirement says so once under the spec", async () => {
   const restore = stubIssuePage(issue);
   answerCoverageReads(coverageAnswer([]));
-  const view = renderIssuePage("/issues/CORE-1", undefined, "A spec with no requirement");
+  const view = renderIssuePage("/issues/CORE-1", { seedText: "A spec with no requirement" });
 
   try {
     await liveSpecEditor(view);
@@ -2278,9 +2293,11 @@ const FIRST_VERSION_WORDS = "The spec as its first version held it.";
 /** At the address of the spec's first version (`?v=1` on the spec's own document route, as the
  *  version picker writes it), with the coverage read answered with `answer`, the whole Spec panel
  *  draws nothing of the read, its hidden parts included, once that version's words are drawn and
- *  the read has settled. The live spec, which the panel keeps hidden behind the version, draws
- *  the requirements `r1` and `r2`. */
+ *  the read has settled. A page opened at a past version opens no room, so the row opens the live
+ *  spec first, which draws the requirements `r1` and `r2`, and then goes to the version on the
+ *  same page, where the panel keeps the live spec hidden behind it. */
 async function expectNothingDrawnAtTheFirstVersion(answer: CoverageAnswer): Promise<void> {
+  const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
     authors: [{ id: "alice", kind: "user" }],
@@ -2296,34 +2313,39 @@ async function expectNothingDrawnAtTheFirstVersion(answer: CoverageAnswer): Prom
   });
   const reads = answerCoverageReads(answer);
   const queryClient = createQueryClient();
-  const view = renderIssuePage(
-    "/issues/CORE-1/artifacts/spec?v=1",
-    undefined,
-    undefined,
-    queryClient
-  );
+  const view = renderIssuePage("/issues/CORE-1", {
+    navigateTo: "/issues/CORE-1/artifacts/spec?v=1",
+    queryClient,
+  });
 
   try {
-    const panel = await waitFor(() => specPanel(view.container));
-    const version = await within(panel).findByTestId("version-view");
-    await waitFor(() => expect(version).toHaveTextContent(FIRST_VERSION_WORDS));
-    expect(panel.hidden).toBe(false);
-    expect(version.closest("[hidden]")).toBeNull();
-    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
-    // The read has settled once the cache holds its answer or its failure. The cache tells the
-    // page on a later turn (TanStack Query's `notifyManager`), which the last wait gives it.
+    const live = await liveSpecEditor(view);
+    await drawRequirements(live, ["r1", "r2"]);
+    // The read has settled once the cache holds its answer or its failure.
     await waitFor(() => expect(reads()).toBe(1));
     await waitFor(() => {
       const state = queryClient.getQueryState(COVERAGE_KEY);
       expect(state?.fetchStatus).toBe("idle");
       expect(state?.status).not.toBe("pending");
     });
+
+    await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
+    const panel = await waitFor(() => specPanel(view.container));
+    const version = await within(panel).findByTestId("version-view");
+    await waitFor(() => expect(version).toHaveTextContent(FIRST_VERSION_WORDS));
+    expect(panel.hidden).toBe(false);
+    expect(version.closest("[hidden]")).toBeNull();
+    expect(live.destroyed).toBe(false);
+    expect(view.runtime.connections).toHaveLength(1);
+    // The cache tells the page on a later turn (TanStack Query's `notifyManager`), which this
+    // wait gives it.
     await act(async () => {
       const turn = Promise.withResolvers<void>();
       setTimeout(turn.resolve, 0);
       await turn.promise;
     });
 
+    expect(reads()).toBe(1);
     expect(coverageDrawn(panel)).toEqual(NOTHING_DRAWN);
   } finally {
     view.unmount();
@@ -2342,6 +2364,41 @@ test("at a past version of the spec, a coverage read that fails draws no failure
 
 test("at a past version of the spec, a coverage read that finds no requirement draws no empty state anywhere in the Spec panel", async () => {
   await expectNothingDrawnAtTheFirstVersion(coverageAnswer([]));
+});
+
+// The Spec panel draws only the requirements of the coverage read and whether it failed, so an
+// answer that changes only the read's other fields, such as the issue's own gaps, commits nothing.
+test("a coverage read that changes only the issue's own gaps commits nothing on the page", async () => {
+  const restore = stubIssuePage(issue);
+  answerCoverageReads(ANSWERED);
+  const queryClient = createQueryClient();
+  let commits = 0;
+  const view = renderIssuePage("/issues/CORE-1", {
+    queryClient,
+    onCommit: () => {
+      commits += 1;
+    },
+  });
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await waitFor(() => expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]));
+    await afterFrameAndTasks();
+    const settled = commits;
+    for (let i = 0; i < 20; i++) {
+      await act(async () => {
+        queryClient.setQueryData(COVERAGE_KEY, { ...ANSWERED, gaps: [`issue gap ${i}`] });
+        await frameAndTasks();
+      });
+    }
+
+    expect(commits - settled).toBeLessThanOrEqual(1);
+    expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]);
+  } finally {
+    view.unmount();
+    restore();
+  }
 });
 
 test("IssuePage preserves an in-progress Conversation composer draft across a tab round-trip", async () => {
@@ -2531,20 +2588,23 @@ test("IssuePage highlights a historical quote from its comment deep link", async
     },
   ]);
   const view = renderIssuePage("/issues/CORE-1/artifact/spec?v=1&comment=comment-1");
+  const scroll = spyOn(HTMLElement.prototype, "scrollIntoView");
 
   try {
-    await waitFor(() =>
-      expect(
-        view.runtime.editors.some((editor) =>
-          markedText(editor.documentJSON, "proofComment").includes("SQLit")
-        )
-      ).toBe(true)
-    );
-    expect(view.runtime.editors.some((editor) => editor.focused.includes("comment-1"))).toBe(true);
+    const mark = await waitFor(() => {
+      const element = view.container.querySelector(
+        '[data-testid="version-view"] span[data-id="comment-1"]'
+      );
+      expect(element).toHaveTextContent("SQLit");
+      return element;
+    });
+    expect(scroll.mock.contexts).toContain(mark);
+    expect(scroll).toHaveBeenCalledWith({ behavior: "auto", block: "center" });
     expect(
       within(within(view.container).getByRole("tabpanel", { name: "Spec" })).getAllByRole("article")
     ).toHaveLength(1);
   } finally {
+    scroll.mockRestore();
     view.unmount();
     getArtifact.mockRestore();
     getArtifactText.mockRestore();
@@ -2608,13 +2668,21 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
     },
   ]);
   const view = renderIssuePage("/issues/CORE-1/artifact/spec?v=1&comment=comment-1");
+  const scroll = spyOn(HTMLElement.prototype, "scrollIntoView");
 
   try {
     await within(view.container).findByText(
       "Text changed. The selected range no longer exists in this document."
     );
-    expect(view.container.querySelector("mark.dispatch-anchor-history")).toBeNull();
+    const version = within(view.container).getByTestId("version-view");
+    expect(version.querySelector('span[data-id="comment-1"], .dispatch-mark-pulse')).toBeNull();
+    expect(
+      scroll.mock.contexts.some(
+        (element) => element instanceof Element && version.contains(element)
+      )
+    ).toBe(false);
   } finally {
+    scroll.mockRestore();
     view.unmount();
     getArtifact.mockRestore();
     getArtifactText.mockRestore();
@@ -2697,7 +2765,9 @@ test("IssuePage does not mount an image as the hidden Spec document", async () =
     unsettled: false,
     token: "sha256:primary",
   });
-  const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/diagram-png");
+  const view = renderIssuePage("/issues/CORE-1/spec", {
+    navigateTo: "/issues/CORE-1/artifacts/diagram-png",
+  });
 
   try {
     await screen.findByRole("tab", { name: "Spec", selected: true });
@@ -3039,6 +3109,37 @@ test("IssuePage encodes primary-document version selection in the artifact route
   }
 });
 
+test("IssuePage opened at a past spec version opens a connection only on choosing Current", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "The original spec",
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const view = renderIssuePage("/issues/CORE-1/artifact/spec?v=1");
+  try {
+    const version = await screen.findByTestId("version-view");
+    expect(await within(version).findByText("The original spec")).toBeVisible();
+    expect(view.runtime.connections).toHaveLength(0);
+    expect(view.container.querySelector("[data-live-document]")).toBeNull();
+    await user.click(
+      await within(await screen.findByTestId("issue-tabs")).findByLabelText("Version")
+    );
+    await user.click(await screen.findByRole("option", { name: "Current version" }));
+    await waitFor(() => expect(view.runtime.connections).toHaveLength(1));
+    act(view.syncOpenedDocuments);
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeVisible();
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+    restore();
+  }
+});
+
 // INFRA-3135, R3, as the issue page's Spec tab draws it: the Spec's Version is a list of the
 // spec's versions, which grow as it is written. Opened, it holds a text box of its own, a word
 // typed into it leaves only the versions that match, and a pick opens that version with the
@@ -3259,7 +3360,9 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
     number: 1,
     summary: null,
   });
-  const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/spec?v=1");
+  const view = renderIssuePage("/issues/CORE-1/spec", {
+    navigateTo: "/issues/CORE-1/artifacts/spec?v=1",
+  });
 
   try {
     const keyButton = await screen.findByRole("button", { name: /^Copy issue key CORE-1 · / });
@@ -3306,7 +3409,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1", { queryClient });
 
   try {
     expect(await screen.findByText("Waiting on you (1)")).not.toBeNull();
@@ -3564,7 +3667,7 @@ test("IssuePage's pin refreshes the sidebar's pinned list once the pin is saved"
   });
   // The sidebar's read of the pinned issues, as it is cached beside the page.
   queryClient.setQueryData(["issues", "pinned"], []);
-  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1/conversation", { queryClient });
 
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
@@ -3935,7 +4038,7 @@ test("a refused write of the header's Status is reported in the pending changes 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1", { queryClient });
   // The shell's indicator, which reports a status pick's refusal (`statusPickOnly`).
   const indicator = render(
     <QueryClientProvider client={queryClient}>
@@ -4365,12 +4468,7 @@ test("IssuePage marks a match deleted, and another edited, once their correction
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const view = renderIssuePage(
-    `/issues/CORE-1/comments/${SHORT_ID}`,
-    undefined,
-    undefined,
-    queryClient
-  );
+  const view = renderIssuePage(`/issues/CORE-1/comments/${SHORT_ID}`, { queryClient });
   const row = (id: string) =>
     view.container.querySelector(`a[href="/issues/CORE-1/comments/${id}"]`)?.closest("li");
 

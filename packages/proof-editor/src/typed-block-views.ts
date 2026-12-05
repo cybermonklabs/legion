@@ -1,67 +1,29 @@
 /**
  * The node views and plugins a host installs over the document's typed blocks that need nothing of
  * the host's own: the node view a block with slots for React takes (`SlottedBlockView`) and each
- * of its slots (`portalSlot`), the slot under the block a thread is anchored to
- * (`AnchoredBlockView`), the mark on the decision block the caret is inside
+ * of its slots (`portalSlot`), the mark on the decision block the caret is inside
  * (`askBlockEditingPlugin`), and the refusal of a reading in an ask the server reads open
  * (`readingsInOpenAsksPlugin`). Dispatch installs them with its own decision-block, requirement and
  * typed-block views (`features/doc/ask-block.ts`).
  */
 
-import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 
+import { changedTopLevelBlocks } from "./changed-document-range";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-
-/** The next key a mounted anchored view's host is published under, for React keys. */
-let nextHostKey = 0;
-
-/**
- * A thread's host slot under the block it is anchored to: the element a React portal fills, and
- * which ProseMirror never reads back (`ignoreMutation`).
- */
-export interface AnchoredBlockHost {
-  readonly blockId: string;
-  /** Stable per mounted view in the editor, for React keys. */
-  readonly key: number;
-  readonly slot: HTMLElement;
-}
-
-/** Which block hosts a thread, and who to tell when its slot comes and goes. */
-export interface AnchoredBlock {
-  readonly blockId: string;
-  /** The live slot, or `undefined` once no view holds one: the block left the document, or the
-   *  editor was torn down. */
-  readonly onHostChange: (host: AnchoredBlockHost | undefined) => void;
-}
-
-/** Draws a node exactly as ProseMirror's own default view would: its schema's `toDOM`, which for
- * every block of the Proof schema is the one that stamps `data-block-id` (`withBlockIdSpec` in
- * `./editor/schema/block-ids.ts`). Reading the spec rather than writing a drawing of our own is
- * what keeps a plain paragraph or heading drawn the way the document draws it. */
-function renderBlockSpec(
-  node: ProseMirrorNode,
-  document: Document
-): { dom: HTMLElement; contentDOM: HTMLElement | undefined } {
-  const toDOM = node.type.spec.toDOM;
-  if (toDOM === undefined) {
-    throw new Error(`the ${node.type.name} block has no DOM spec of its own to draw`);
-  }
-  const { contentDOM, dom } = DOMSerializer.renderSpec(document, toDOM(node));
-  return { contentDOM, dom: dom as HTMLElement };
-}
 
 /**
  * A node view drawn by its block's spec, with slots a React portal fills and ProseMirror never
- * reads back: `AnchoredBlockView`, and Dispatch's requirement block's view. A slot needs a node
- * view, as Dispatch's decision block's does (`AskBlockView`): ProseMirror reads a DOM change inside
- * a spec-rendered node as a suspect edit and redraws the node from its state, which would wipe a
- * portal, so `ignoreMutation` excludes the slots and `stopEvent` keeps the keystrokes and clicks
- * in them out of the editor's keymaps. The slots stay mounted, and the portals in them with them,
- * while the block's own text changes; a changed id, type or attribute is another block, which
- * ProseMirror redraws (`update`).
+ * reads back: Dispatch's requirement block's view. A slot needs a node view, as Dispatch's
+ * decision block's does (`AskBlockView`): ProseMirror reads a DOM change inside a spec-rendered
+ * node as a suspect edit and redraws the node from its state, which would wipe a portal, so
+ * `ignoreMutation` excludes the slots and `stopEvent` keeps the keystrokes and clicks in them out
+ * of the editor's keymaps. The slots stay mounted, and the portals in them with them, while the
+ * block's own text changes; a changed id, type or attribute is another block, which ProseMirror
+ * redraws (`update`).
  */
 export abstract class SlottedBlockView implements NodeView {
   abstract readonly dom: HTMLElement;
@@ -106,56 +68,6 @@ export function portalSlot(document: Document, dataKey: string, value: string): 
   slot.contentEditable = "false";
   slot.dataset[dataKey] = value;
   return slot;
-}
-
-/**
- * The node view of a plain block - a paragraph, a heading, a quote - which has none today. It
- * draws the block by its own schema spec and, for the one block a thread is anchored to, wraps
- * that drawing beside a slot a React portal fills (`SlottedBlockView`), so the thread is drawn
- * inside the document column directly below its block without a line of DOM being injected into
- * the editor's own tree, and the composer's keystrokes stay out of the editor's keymaps.
- *
- * Every other block of the type draws its spec and nothing else, which is what the default view
- * does: one node view per type is installed, and only the anchored block takes a slot.
- */
-export class AnchoredBlockView extends SlottedBlockView {
-  readonly dom: HTMLElement;
-  readonly contentDOM: HTMLElement | undefined;
-  protected readonly slots: readonly HTMLElement[];
-  private readonly key = nextHostKey++;
-
-  constructor(
-    node: ProseMirrorNode,
-    document: Document,
-    blockId: string,
-    private readonly registry: Map<number, AnchoredBlockHost>,
-    private readonly publish: () => void
-  ) {
-    super(node);
-    const drawn = renderBlockSpec(node, document);
-    this.contentDOM = drawn.contentDOM;
-    if (node.attrs[BLOCK_ID_ATTR] !== blockId) {
-      this.dom = drawn.dom;
-      this.slots = [];
-      return;
-    }
-    const slot = portalSlot(document, "dispatchThreadSlot", blockId);
-    const frame = document.createElement("div");
-    frame.dataset.dispatchThreadAnchor = blockId;
-    frame.append(drawn.dom, slot);
-    this.dom = frame;
-    this.slots = [slot];
-    this.registry.set(this.key, { blockId, key: this.key, slot });
-    this.publish();
-  }
-
-  destroy(): void {
-    if (this.slots.length === 0) {
-      return;
-    }
-    this.registry.delete(this.key);
-    this.publish();
-  }
 }
 
 /** The document position of the `ask` node the selection head sits inside, or undefined when
@@ -210,8 +122,20 @@ export type AskStateOf = (blockId: string) => string | undefined;
 /** Each reading of `doc` that stands in an ask block whose ask `askStateOf` reads open, by the
  *  ask block's id and the reading's. */
 export function readingsInOpenAsks(doc: ProseMirrorNode, askStateOf: AskStateOf): Set<string> {
+  return readingsBetween(doc, askStateOf, 0, doc.content.size);
+}
+
+function readingsBetween(
+  doc: ProseMirrorNode,
+  askStateOf: AskStateOf,
+  from: number,
+  to: number,
+  visit?: () => void
+): Set<string> {
+  if (from === to) return new Set();
   const found = new Set<string>();
-  doc.descendants((node) => {
+  doc.nodesBetween(from, to, (node) => {
+    visit?.();
     if (node.type.name !== "ask") {
       return true;
     }
@@ -233,16 +157,41 @@ export function readingsInOpenAsks(doc: ProseMirrorNode, askStateOf: AskStateOf)
  *  it, which the server holds on the ask alone, so the editor reads the ask's state from the
  *  server (`askStateOf`) rather than from the block. A remote update (y-prosemirror's sync,
  *  `y-sync$`) is never refused: the server settles what another writer wrote. */
-export function readingsInOpenAsksPlugin(askStateOf: AskStateOf): Plugin {
+export function readingsInOpenAsksPlugin(askStateOf: AskStateOf, visit?: () => void): Plugin {
   return new Plugin({
     key: new PluginKey("dispatch-readings-in-open-asks"),
     filterTransaction: (transaction, state) => {
       if (!transaction.docChanged || transaction.getMeta(ySyncPluginKey) !== undefined) {
         return true;
       }
-      const before = readingsInOpenAsks(state.doc, askStateOf);
-      for (const reading of readingsInOpenAsks(transaction.doc, askStateOf)) {
-        if (!before.has(reading)) {
+      const change = changedTopLevelBlocks(state.doc, transaction.doc, [transaction]);
+      const newOrigin = transaction.doc.resolve(0);
+      const next = readingsBetween(
+        transaction.doc,
+        askStateOf,
+        change ? newOrigin.posAtIndex(change.from) : 0,
+        change ? newOrigin.posAtIndex(change.newEnd) : transaction.doc.content.size,
+        visit
+      );
+      if (next.size === 0) return true;
+      const oldOrigin = state.doc.resolve(0);
+      const before = readingsBetween(
+        state.doc,
+        askStateOf,
+        change ? oldOrigin.posAtIndex(change.from) : 0,
+        change ? oldOrigin.posAtIndex(change.oldEnd) : state.doc.content.size,
+        visit
+      );
+      // A reading the old document's changed blocks do not hold may stand outside them: a pasted
+      // copy of an open ask keeps its block ids until `appendTransaction` mints new ones. The
+      // blocks outside the range are the same on both sides, so the whole old document decides.
+      let whole: Set<string> | undefined;
+      for (const reading of next) {
+        if (before.has(reading)) continue;
+        whole ??= change
+          ? readingsBetween(state.doc, askStateOf, 0, state.doc.content.size, visit)
+          : before;
+        if (!whole.has(reading)) {
           return false;
         }
       }

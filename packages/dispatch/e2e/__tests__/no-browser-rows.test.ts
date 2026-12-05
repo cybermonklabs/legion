@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-import { busProjectNames, clockProjectNames, type Listing, rowsOfListing } from "../configurations";
+import { type Listing, nonDefaultProjectNames, rowsOfListing } from "../configurations";
 import {
   type Exemption,
   exemptions,
@@ -26,19 +26,17 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // build B of its own, which this one does; and only DISPATCH_E2E_SIGNIN=oidc with
 // DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers sign people in through the dev
 // OIDC issuer alone (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40).
-// The fourth names the
-// three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and the bus project
-// (`busProjectNames`, the same module): they carry `default: false`. A listing that names no
-// project holds none of their rows, so only this listing adds the wall-clock and bus rows to
-// the union below.
+// The fourth names every project that carries `default: false` (`nonDefaultProjectNames`,
+// e2e/configurations.ts). A listing that names no project holds none of their rows, so only
+// this listing adds their rows to the union below.
 //
 // Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN and
 // DISPATCH_E2E_WEB_DIST_B and never the ambient ones, so this file reads the same suite wherever it
 // runs. That is also what lets the fourth be taken unconditionally: it names no process count, so
 // it is a one-process run, and two-process mode - whose project list declares the multiprocess
-// project alone - would refuse it. Measured at this head, that listing under
-// DISPATCH_E2E_PROCESSES=2 exits 1 with `Error: Project(s) "chromium-alone", "firefox-alone",
-// "webkit-alone", "chromium-bus" not found. Available projects: "chromium"`.
+// project alone - would refuse it. Measured with the wall-clock and bus projects, that
+// listing under DISPATCH_E2E_PROCESSES=2 exited 1 with `Error: Project(s) "chromium-alone",
+// "firefox-alone", "webkit-alone", "chromium-bus" not found. Available projects: "chromium"`.
 //
 // The B the two-process listing names is A's own dist, as a path from packages/envoy, which is how
 // e2e/harness-processes.ts's `webDistOf` reads it. A listing reads no dist, so any path would list
@@ -57,13 +55,8 @@ const signInListing = retained(
     DISPATCH_E2E_SIGNIN: "oidc",
   })
 );
-const clockListing = retained(
-  listing(
-    import.meta.url,
-    "e2e/playwright.config.ts",
-    {},
-    projectArguments([...clockProjectNames, ...busProjectNames])
-  )
+const outOfDefaultListing = retained(
+  listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(nonDefaultProjectNames))
 );
 
 const scannedFiles = specFiles(e2eDirectory);
@@ -136,28 +129,28 @@ test("no exemption names a row the suite lost or a row that drives a browser", (
 test(
   "the scanned files are exactly the files the four Playwright listings run",
   async () => {
-    const [plain, multiprocess, signIn, clock] = await Promise.all([
+    const [plain, multiprocess, signIn, outOfDefault] = await Promise.all([
       defaultListing,
       multiprocessListing,
       signInListing,
-      clockListing,
+      outOfDefaultListing,
     ]);
     const filesOf = (report: Listing): string[] =>
       [...new Set(rowsOfListing(report).map((row) => row.file))].sort();
     const plainFiles = filesOf(plain);
     const multiprocessFiles = filesOf(multiprocess);
     const signInFiles = filesOf(signIn);
-    const clockFiles = filesOf(clock);
+    const outOfDefaultFiles = filesOf(outOfDefault);
 
     // A listing that collected nothing would leave the union to the other three and hide that
     // this run reads a different suite from the one Playwright runs.
     expect(plainFiles.length).toBeGreaterThan(0);
     expect(multiprocessFiles.length).toBeGreaterThan(0);
     expect(signInFiles.length).toBeGreaterThan(0);
-    expect(clockFiles.length).toBeGreaterThan(0);
+    expect(outOfDefaultFiles.length).toBeGreaterThan(0);
 
     const listed = [
-      ...new Set([...plainFiles, ...multiprocessFiles, ...signInFiles, ...clockFiles]),
+      ...new Set([...plainFiles, ...multiprocessFiles, ...signInFiles, ...outOfDefaultFiles]),
     ].sort();
     expect(listed).toEqual(scannedFiles);
 
@@ -166,9 +159,9 @@ test(
     if (realUnexplained.length === 0 && realStale.length === 0) {
       console.log(
         "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WEB_DIST_B, " +
-          "DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 and wall-clock- and bus-project " +
+          "DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 and out-of-default project " +
           `listings (${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length} and ` +
-          `${clockFiles.length} files, ${listed.length} together); scanned ` +
+          `${outOfDefaultFiles.length} files, ${listed.length} together); scanned ` +
           `${scannedFiles.length} files and ${realRows.length} rows; found no unexplained ` +
           "no-browser row and no stale exemption."
       );

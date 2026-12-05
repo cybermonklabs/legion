@@ -32,6 +32,7 @@ import {
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { paths as V2Paths } from "@legion/contracts/dispatch-api-v2";
 
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
@@ -1931,9 +1932,10 @@ export class DispatchApiClient {
 
   /** `GET /api/v1/artifacts/{id}/text`: the document's live markdown, token, version and asks.
    *  The page reads each ask's state and answer from `asks`, so it sends `Dispatch-Asks: 1`
-   *  (`readsAsks`) and is served markdown with none of an ask block's server-owned attributes. */
-  getArtifactText(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
+   *  (`readsAsks`) and is served markdown with none of an ask block's server-owned attributes.
+   *  `blocks: true` also asks for block counts and ranges, for the read-only pane's rail. */
+  getArtifactText(id: string, options?: { blocks: true }) {
+    return this.read("/api/v1/artifacts/{id}/text", { id }, options, readsAsks);
   }
 
   /** `GET …/artifacts/{slug}/text`: the markdown, version and whole-document token of the
@@ -1969,6 +1971,15 @@ export class DispatchApiClient {
 
   getArtifactBlocks(id: string) {
     return this.read("/api/v1/artifacts/{id}/blocks", { id });
+  }
+
+  /** `GET /api/v2/artifacts/{id}/blocks/{block_id}`: a live block's path from its top-level
+   *  ancestor, so a display pane can place a thread on a nested anchor (`placeThread`). */
+  getArtifactBlockPath(id: string, blockId: string) {
+    const route = "/api/v2/artifacts/{id}/blocks/{block_id}";
+    type Read = V2Paths[typeof route]["get"];
+    const params: PathParams<Read> = { id, block_id: blockId };
+    return this.json<Json200<Read>>(routeUrl(route, params));
   }
 
   /** An issue's decision records: its decisions.md, the open questions its spec holds, and each

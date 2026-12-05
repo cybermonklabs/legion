@@ -8,6 +8,7 @@ import type {
 import { reconnectDelayMs } from "../../api/live-socket";
 import { readColorToken } from "../../theme/color-tokens";
 import { importWhenOnline } from "../shell/DeploymentResilience";
+import { countDocumentWork } from "./document-counters";
 
 const PRESENCE_COLOR_TOKENS = [
   "--color-presence-1",
@@ -96,5 +97,11 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
     () => import("@legion/proof-editor/transport")
   );
   return (artifactId, callbacks) =>
-    createDocumentConnection({ artifactId, callbacks, reconnectDelayMs, url: wsUrl(artifactId) });
+    createDocumentConnection({
+      artifactId,
+      callbacks,
+      countConstruction: countDocumentWork,
+      reconnectDelayMs,
+      url: wsUrl(artifactId),
+    });
 }

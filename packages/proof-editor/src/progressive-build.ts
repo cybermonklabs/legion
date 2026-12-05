@@ -659,10 +659,9 @@ export async function buildTheDocumentInBatches({
       const content = convert(batch);
       // The frontier moves before the dispatch that puts the batch on the screen, never after
       // it. `place` is where the editor's own plugins first see those blocks, and one of them
-      // writes in that same call: Milkdown's `syncHeadingIdPlugin` is a plugin view, so
-      // ProseMirror runs its `update` inside `place`'s `view.dispatch` and it dispatches an
-      // `id` for each heading the batch brought (`@milkdown/preset-commonmark`'s
-      // `sync-heading-id-plugin`). That dispatch is a reader's edit as far as the write path
+      // writes in that same call: the heading-id plugin is a plugin view, so ProseMirror runs
+      // its `update` inside `place`'s `view.dispatch`, and it dispatches an `id` for each new
+      // heading that needs one. That dispatch is a reader's edit as far as the write path
       // above can tell, and the window it writes through is `built` blocks wide
       // (`writableWindowOnto`), so a frontier still naming the batch before meant the window
       // and the editor disagreed by exactly this batch: `updateYFragment` wrote the

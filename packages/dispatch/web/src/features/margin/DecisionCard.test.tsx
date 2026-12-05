@@ -2,13 +2,14 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
 import { settle } from "../../__tests__/fake-clock";
+import { frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
@@ -346,6 +347,103 @@ test("the decisions' region follows its card's height when the card resizes, wit
   } finally {
     view.unmount();
     resize.restore();
+  }
+});
+
+test("moving decision cards alongside 10,000 blocks does not render their bodies", () => {
+  const cardReads = new Set<string>();
+  const decisions = Array.from({ length: 100 }, (_, index) => {
+    const id = `d-${index}`;
+    const entry = item({ block_id: id, heading: `Decision ${index}` });
+    return {
+      ...entry,
+      blockId: `p-${index * 100}`,
+      decision: {
+        ...entry.decision,
+        get waiting_review() {
+          cardReads.add(id);
+          return false;
+        },
+      },
+    };
+  });
+  const placements = (shift: number) =>
+    new Map(
+      Array.from({ length: 10_000 }, (_, i) => [
+        `p-${i}`,
+        { pos: 6 * i + shift, top: 24 * i + shift },
+      ])
+    );
+  const draw = (shift: number) => (
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={placements(shift)}
+        decisions={decisions}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </MemoryRouter>
+  );
+  const view = render(draw(0));
+  try {
+    expect(cardReads.size).toBe(100);
+    const region = screen.getByRole("region", { name: "Decisions" });
+    expect(region.lastElementChild).toHaveStyle({ top: "237600px" });
+    cardReads.clear();
+    view.rerender(draw(1));
+    expect(region.lastElementChild).toHaveStyle({ top: "237601px" });
+    expect(cardReads.size).toBe(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("issue metadata does not commit an empty margin decisions list", async () => {
+  const client = new QueryClient();
+  const issueKey = "CORE-1";
+  const key = ["issue", issueKey];
+  client.setQueryData(key, { artifacts: [], key: issueKey });
+  let commits = 0;
+  const view = render(
+    <MemoryRouter>
+      <Profiler id="margin-decisions" onRender={() => commits++}>
+        <DecisionList
+          blockPlacements={NO_PLACEMENTS}
+          decisions={[]}
+          hoveredItemId={undefined}
+          isClosed={false}
+          issueKey={issueKey}
+          onSelect={() => {}}
+          selectedItemId={undefined}
+        />
+      </Profiler>
+    </MemoryRouter>,
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    expect(screen.queryByRole("region", { name: "Decisions" })).toBeNull();
+    const mounted = commits;
+    for (let i = 0; i < 20; i++) {
+      await act(async () => {
+        client.setQueryData(key, {
+          artifacts: [{ id: `artifact-${i}`, slug: `document-${i}` }],
+          key: issueKey,
+          title: `Title ${i}`,
+        });
+        await frameAndTasks();
+      });
+    }
+    expect(commits - mounted).toBe(0);
+  } finally {
+    view.unmount();
+    client.clear();
   }
 });
 

@@ -271,7 +271,7 @@ const TAB_STOPS = [
 const ACTION_BAR = ".dispatch-action-bar";
 
 /** The mark of the button a document draws for each block with comments or asks on it, which
- *  names that block's id (`doc/ProofDocument.tsx`'s "Block references"): the buttons stand in an
+ *  names that block's id (`doc/panels/BlockReferenceRail.tsx`): the buttons stand in an
  *  aside of their own beside the editor, inside the editor's box, outside every block. */
 const BLOCK_REFERENCES_ATTRIBUTE = "data-block-references";
 

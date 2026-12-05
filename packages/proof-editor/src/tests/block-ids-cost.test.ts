@@ -1,4 +1,4 @@
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
 import { BLOCK_ID_ATTR, blockIdOf, setBlockIdGenerator } from "../editor/schema/block-ids.js";
 import { createBlockIdsPlugin, setBlockIdVisitCounter } from "../editor/schema/block-ids-plugin.js";
@@ -77,5 +77,40 @@ await test("one character into a 10,000-block document reads only what it change
   } finally {
     setBlockIdVisitCounter(null);
     setBlockIdGenerator(null);
+  }
+});
+
+await test("block id scans skip the untouched prefix when the edit's positions are resolved", async () => {
+  const { schema } = await createHeadlessProof();
+  const paragraph = schema.node("paragraph", { blockId: "shared" }, schema.text("Word"));
+  const blocks = Array.from({ length: BLOCKS }, (_, i) =>
+    paragraph.type.create({ blockId: `b-${i}` }, paragraph.content)
+  );
+  const base = EditorState.create({
+    doc: schema.node("doc", null, blocks),
+    plugins: [createBlockIdsPlugin()],
+  });
+  const index = 8_999;
+  const pos = blocks[index].nodeSize * index + 1;
+  const edit = base.tr.insertText("x", pos);
+  base.doc.resolve(pos);
+  edit.doc.resolve(pos);
+  const descriptor = Object.getOwnPropertyDescriptor(ProseMirrorNode.prototype, "nodeSize");
+  const size = descriptor?.get;
+  assert(descriptor !== undefined && size !== undefined, "expected a node-size accessor");
+  let sizes = 0;
+  Object.defineProperty(ProseMirrorNode.prototype, "nodeSize", {
+    ...descriptor,
+    get(this: ProseMirrorNode) {
+      if (this.type === paragraph.type) sizes += 1;
+      return size.call(this);
+    },
+  });
+  try {
+    const next = base.apply(edit);
+    assert(next.doc.child(index).textContent === "xWord", "the edit did not reach its paragraph");
+    assert(sizes <= 8, `paragraph sizes read = ${sizes}, expected at most 8`);
+  } finally {
+    Object.defineProperty(ProseMirrorNode.prototype, "nodeSize", descriptor);
   }
 });

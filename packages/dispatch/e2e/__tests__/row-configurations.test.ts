@@ -9,7 +9,9 @@ import {
   clockSpecNames,
   duplicateRows,
   type ListedRow,
+  largeDocumentCostProject,
   listedProjects,
+  nonDefaultProjectNames,
   projectConfigurations,
   projectsOnCommandLine,
   rowsOfListing,
@@ -38,11 +40,11 @@ const ambientProcessCount: Record<string, string> =
 // the second and third collect while the first does, which is most of this file's cost on a
 // two-core runner.
 //
-// The third names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
-// which carry `default: false` since dispatch://INFRA-1280, and the bus project beside them
-// (`busProjectNames`, the same module), which carries it too. A listing that names no project
-// holds none of their rows. This listing includes the wall-clock and bus rows in one subprocess
-// rather than one subprocess for each group. A listing of the full config uses 300 to 500 MiB
+// The third names every project that carries `default: false` (`nonDefaultProjectNames`,
+// e2e/configurations.ts): the wall-clock projects since dispatch://INFRA-1280, and the others
+// that list joins to them. A listing that names no project holds none of their rows. This
+// listing includes all of them in one subprocess rather than one subprocess for each group. A
+// listing of the full config uses 300 to 500 MiB
 // (e2e/__tests__/shard-split.test.ts).
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
@@ -51,8 +53,7 @@ const ambientProcessCount: Record<string, string> =
 // --project=chromium-bus --list` under DISPATCH_E2E_PROCESSES=2 exits 1 with `Error: Project(s)
 // "chromium-alone", "firefox-alone", "webkit-alone", "chromium-bus" not found. Available
 // projects: "chromium"`. Each test that reads it holds in that mode without it: the one project
-// that mode declares owns rows of the real listing, it declares no wall-clock or bus project to
-// hold to its settings, and the real listing holds no row of a bus file.
+// that mode declares owns rows of the real listing and has no out-of-default projects.
 const realListing = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", ambientProcessCount)
 );
@@ -66,7 +67,7 @@ const outOfDefaultListing =
           import.meta.url,
           "e2e/playwright.config.ts",
           ambientProcessCount,
-          projectArguments([...clockProjectNames, ...busProjectNames])
+          projectArguments(nonDefaultProjectNames)
         )
       )
     : undefined;
@@ -149,8 +150,8 @@ test(
       "These projects of the configuration own no row of the listings this file reads, so " +
         "nothing here accounts for what they run. A project out of the default selection " +
         "(`default: false`) is listed only where a command names it, and the names this file " +
-        "passes are `clockProjectNames`' and `busProjectNames`' (e2e/configurations.ts): write " +
-        "the project's name in the one its rows belong to. Otherwise its selectors match no file."
+        "passes are `nonDefaultProjectNames` (e2e/configurations.ts). Otherwise its selectors " +
+        "match no file."
     ).toEqual([]);
 
     // The config as it stands has no repeat - that is what this run found when it was first
@@ -248,6 +249,37 @@ test("the wall-clock projects are the one list, in its order, and run their rows
     ).toEqual([]);
   }
 });
+
+test(
+  "only the dedicated cost project runs the large-document row, and it runs nothing else",
+  async () => {
+    const project = realConfig.projects?.find(({ name }) => name === largeDocumentCostProject);
+    if (outOfDefaultListing === undefined) {
+      expect(project).toBeUndefined();
+      return;
+    }
+    expect(project).toMatchObject({
+      default: false,
+      workers: 1,
+      retries: 0,
+      use: { defaultBrowserType: "chromium" },
+    });
+    expect(project?.dependencies ?? []).toEqual([]);
+    const defaultRows = rowsOfListing(await realListing);
+    const nonDefaultRows = rowsOfListing(await outOfDefaultListing);
+    const file = "large-document-cost.e2e.ts";
+    expect(defaultRows.filter((row) => row.file === file)).toEqual([]);
+    expect(nonDefaultRows.filter((row) => row.file === file).map((row) => row.project)).toEqual([
+      largeDocumentCostProject,
+    ]);
+    expect(
+      nonDefaultRows
+        .filter((row) => row.project === largeDocumentCostProject)
+        .map((row) => row.file)
+    ).toEqual([file]);
+  },
+  rowLimit({ atOnce: ["listing", "listing"] })
+);
 
 /** The projects the packages/dispatch/package.json script `name` names on its command line, read
  *  with the config's own reader of `--project` (`projectsOnCommandLine`, e2e/configurations.ts). */

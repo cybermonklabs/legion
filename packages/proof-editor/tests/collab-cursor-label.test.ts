@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { EditorState } from "@milkdown/kit/prose/state";
 import { type DecorationSet, EditorView } from "@milkdown/kit/prose/view";
 import type { Window } from "happy-dom";
@@ -94,7 +94,12 @@ test("a caret label that would pass the end of its box hangs back from the caret
   const ydoc = new Y.Doc();
   const fragment = ydoc.getXmlFragment("prosemirror");
   prosemirrorToYXmlFragment(
-    parseMarkdown("A plain statement whose line runs to the end of its box.\n"),
+    parseMarkdown(
+      [
+        "A plain statement whose line runs to the end of its box.",
+        ...Array(9_999).fill("A paragraph."),
+      ].join("\n\n")
+    ),
     fragment
   );
   const awareness = new Awareness(ydoc);
@@ -245,6 +250,23 @@ test("a caret label that would pass the end of its box hangs back from the caret
             inward(view, "bob"),
             "bob's label still hangs back after the box widened to 700 px around his caret"
           ).toBe(false);
+
+          // One changed paragraph must not search the whole editor for its peer labels.
+          expect(view.state.doc.childCount).toBe(10_000);
+          barAt.bob = 2 * BOX_WIDTH - 20;
+          const queries = spyOn(view.dom, "querySelectorAll");
+          try {
+            const pos = view.state.doc.resolve(0).posAtIndex(4_999) + 1;
+            view.dispatch(view.state.tr.insertText("x", pos));
+            await nextFrame();
+            expect(view.state.doc.child(4_999).textContent).toBe("xA paragraph.");
+            expect(
+              queries.mock.calls.filter(([selector]) => selector === ".proof-collab-cursor__label")
+            ).toHaveLength(0);
+          } finally {
+            queries.mockRestore();
+          }
+          expect(inward(view, "bob")).toBe(true);
         } finally {
           // y-prosemirror hands each awareness change it hears to the view in a 0 ms timeout it
           // queues (`setMeta`), and runs it on a view even once that view is destroyed. In CI one
@@ -263,4 +285,4 @@ test("a caret label that would pass the end of its box hangs back from the caret
     bob.destroy();
     carol.destroy();
   }
-});
+}, 90_000);

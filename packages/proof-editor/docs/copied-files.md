@@ -190,9 +190,25 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 63. What Dispatch's editor widget module and its node views take from the editing entry (`.`), so that the web app imports no editor library itself.
     `src/lib.ts` re-exports `DOMSerializer` and `ProseMirrorNode` from `./display`, `TextSelection` from `@milkdown/kit/prose/state`, `EditorView`, `NodeView`, `NodeViewConstructor` and `ViewMutationRecord` from `@milkdown/kit/prose/view`, and Yjs's `Doc` as `YDoc`.
-    It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `AnchoredBlockView`, `askBlockEditingPlugin`, `editingAskBlockPos`, `portalSlot`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `SlottedBlockView`, `AnchoredBlock`, `AnchoredBlockHost` and `AskStateOf` from `./typed-block-views`.
+    It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `askBlockEditingPlugin`, `editingAskBlockPos`, `portalSlot`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `SlottedBlockView` and `AskStateOf` from `./typed-block-views`.
 
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
+
+65. `src/lib.ts` installs the transaction observer of `./editor-placements` (`createPlacementReader`, legion's own) and the handle's new `readPlacements` answers what it read (`EditorPlacements`), in place of the handle's whole-document `markOffsets`.
+    It reads geometry and mark ranges in changed top-level blocks, and shifts untouched placements below their changed heights.
+    The margin reads each placement from the published snapshot and measures the editor's origin once per layout pass.
+    An unchanged layout identity lets it keep its published snapshot when an edit changes absolute positions but leaves card order and offsets the same.
+
+66. `src/lib.ts` installs `indexedMarkDecorations` from `./indexed-mark-decorations`, legion's own, in place of the SDK's `marksPlugins`.
+    The SDK still stores metadata and provides commands; the local decoration prop reads a mark-range index that walks only the changed blocks.
+    Untouched decorations map through the edit instead of being built again.
+
+67. `src/lib.ts`'s `commonmarkPreset` puts `indexedHeadingIds` from `./heading-ids`, legion's own, in the place of the CommonMark preset's `syncHeadingIdPlugin`, with a comment saying why.
+    The replacement indexes headings by top-level block and renumbers only the affected duplicate names in document order.
+
+68. A saved version's answers.
+    `src/lib-headless.ts`'s `parseMarkdown` takes `keepServerAttributes` (false by default) after `rawHtml`: in read-only mode it keeps the block schema's `server` attributes of each typed block kept typed, for Markdown the document service stored, through the `keepServerAttributes` of the parse list's typed-block step in its `'readOnly'` mode (59).
+    A parser is built and kept for each set of the three policies (`buildParser`), and the comments on `parseMarkdown`, `readOnly` and `buildParser` say so.
 
 ## The two micromark copies
 

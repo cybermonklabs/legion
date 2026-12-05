@@ -49,7 +49,7 @@ export function inboxAt(item: string): string {
 // The documents these rows open.
 // ---------------------------------------------------------------------------
 
-/** A diagram the editor draws after its text, through the renderer's own worker: a placement
+/** A diagram the document draws after its text, through the renderer's own worker: a placement
  *  that waits on the diagrams is in what these rows decide. */
 const DIAGRAM = [
   "```mermaid",
@@ -611,7 +611,7 @@ export interface DocumentTextRead {
 
 /** The page's read of one document's text, which a row can make fail and then succeed again. */
 export function documentTextRead(page: Page, artifactId: string): DocumentTextRead {
-  const read = `**/api/v1/artifacts/${artifactId}/text`;
+  const read = (url: URL) => url.pathname === `/api/v1/artifacts/${artifactId}/text`;
   return {
     refuse: async () => {
       await page.route(read, (route) =>
@@ -681,9 +681,9 @@ export interface ColumnPlace {
  * Where the column stands once it has stood still: the block at its top and its position, read
  * every frame until ten frames running say the same.
  *
- * A column an editor rebuilt under the reader empties in the frame it is rebuilt in, and a
- * placement writes it a frame or two after the drawing pass that woke it, so a reading taken the
- * moment a drive lands could be read before that drive had done anything.
+ * A document painted again under the reader can land its blocks across frames, and a
+ * placement writes the column a frame or two after the drawing pass that woke it, so a reading
+ * taken the moment a drive lands could be read before that drive had done anything.
  */
 export function restingColumn(page: Page): Promise<ColumnPlace> {
   return page.evaluate(() => {

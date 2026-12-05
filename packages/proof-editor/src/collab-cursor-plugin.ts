@@ -27,8 +27,14 @@ const INWARD_LABEL_CLASS = "proof-collab-cursor__label--inward";
  * y-prosemirror's own plugin.
  */
 export function collabCursorPlugin(awareness: Awareness): Plugin {
+  const labels = new Set<HTMLElement>();
   const peerCursors: Plugin = yCursorPlugin(awareness, {
-    cursorBuilder: collabCursorBuilder,
+    cursorBuilder: (user) => {
+      const caret = collabCursorBuilder(user);
+      const label = caret.querySelector<HTMLElement>(".proof-collab-cursor__label");
+      if (label !== null) labels.add(label);
+      return caret;
+    },
     selectionBuilder: collabSelectionBuilder,
   });
   const peerCursorsView = peerCursors.spec.view;
@@ -44,14 +50,14 @@ export function collabCursorPlugin(awareness: Awareness): Plugin {
     view: (view) => {
       editor = view;
       const peers = peerCursorsView(view);
-      const labels = labelPlacement(view);
+      const placement = labelPlacement(view, labels);
       return {
         update: (updated, previous) => {
           peers.update?.(updated, previous);
-          labels.schedule();
+          placement.schedule();
         },
         destroy: () => {
-          labels.destroy();
+          placement.destroy();
           peers.destroy?.();
         },
       };
@@ -86,7 +92,10 @@ function peerDecorationsAwayFromCaret(state: EditorState): DecorationSet | undef
  * frame needs anyway, then every class write. An editor no peer's caret is in reads nothing.
  * prosemirror-view ignores what changes inside a widget, so the class is no edit.
  */
-function labelPlacement(view: EditorView): { schedule(): void; destroy(): void } {
+function labelPlacement(
+  view: EditorView,
+  labels: Set<HTMLElement>
+): { schedule(): void; destroy(): void } {
   const editorWindow = view.dom.ownerDocument.defaultView;
   if (editorWindow === null) return { destroy: () => {}, schedule: () => {} };
   let frame: number | undefined;
@@ -94,8 +103,11 @@ function labelPlacement(view: EditorView): { schedule(): void; destroy(): void }
   const place = () => {
     frame = undefined;
     if (view.isDestroyed) return;
-    const labels = view.dom.querySelectorAll<HTMLElement>(".proof-collab-cursor__label");
-    const placed = Array.from(labels, (label) => ({ label, ...labelFit(label, editorWindow) }));
+    const placed: Array<{ label: HTMLElement; box: Element | null; inward: boolean }> = [];
+    for (const label of labels) {
+      if (view.dom.contains(label)) placed.push({ label, ...labelFit(label, editorWindow) });
+      else labels.delete(label);
+    }
     for (const { inward, label } of placed) label.classList.toggle(INWARD_LABEL_CLASS, inward);
     const boxes = new Set<Element>();
     for (const { box } of placed) if (box !== null && box !== view.dom) boxes.add(box);
@@ -105,8 +117,7 @@ function labelPlacement(view: EditorView): { schedule(): void; destroy(): void }
   };
   const schedule = () => {
     if (frame !== undefined || view.isDestroyed) return;
-    const peers: DecorationSet | undefined = yCursorPluginKey.getState(view.state);
-    if (peers === undefined || peers.find().length === 0) return;
+    if (labels.size === 0 && watched.size === 0) return;
     frame = editorWindow.requestAnimationFrame(place);
   };
   const resizes = new editorWindow.ResizeObserver(schedule);

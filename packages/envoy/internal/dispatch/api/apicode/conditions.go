@@ -362,6 +362,17 @@ var (
 	// SuggestionMarkGone is an accept or a reject of a suggestion whose mark is no longer in its
 	// document.
 	SuggestionMarkGone = Condition{"suggestion mark gone"}
+	// QuotePlaceMissing is a quoted comment's anchor whose quote stands at no place of the current
+	// text that it names: its blocks, its prefix and its suffix.
+	QuotePlaceMissing = Condition{"quote place missing"}
+	// QuotePlaceNotUnique is a quoted comment's anchor whose quote stands at more than one place it
+	// names, in the current text or in the version it was read from, or a block of that version
+	// whose whole text two blocks of the current text hold.
+	QuotePlaceNotUnique = Condition{"quote place not unique"}
+	// VersionLacksQuote is a quoted comment's anchor whose stored version does not hold its quote
+	// where it says: no match at its occurrence, none at its place, or a place naming an id that
+	// version proves for no block holding the quote.
+	VersionLacksQuote = Condition{"version lacks the quote"}
 )
 
 // The conditions of what a write puts into a document, or of the document it writes into.

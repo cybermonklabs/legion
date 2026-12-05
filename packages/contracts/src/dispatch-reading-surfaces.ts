@@ -87,6 +87,7 @@ export type DispatchReadingSurface =
   | "compose-earlier-send"
   | "document-body"
   | "document-version-body"
+  | "document-pane-body"
   | "document-open-decision"
   | "check-text"
   | "check-negative-control"
@@ -266,7 +267,7 @@ const ONE_LINE_FIELD_REASON =
   "It is a one-line field its writer fills in, which the reference framework leaves out, as it leaves a title: it is stored and shown as the characters its writer gave it.";
 
 /** Why the Proof editor's own drawing of a document is no mount of the renderer, which is what
- *  the live document and a past version of one both say. */
+ *  the live document and a priority's description both say. */
 const EDITOR_REASON =
   "The Proof editor paints a document's body itself, from the document it edits, and draws each reference the body holds as a decoration over the stored text (`doc/document-references.tsx`, `@legion/proof-editor`'s `src/reference-decorations.ts`) - the renderer draws a read-only copy and the editor cannot be one. The references are read by the one reader every rendered body is read by (`refs/text-references.ts`), so a bare key, a `#id`, an address and a mention resolve by the same rules there.";
 
@@ -957,12 +958,12 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     files: [
       "packages/dispatch/web/src/features/doc/ChangeView.tsx",
       "packages/dispatch/web/src/features/artifacts/ArtifactDetails.tsx",
-      "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
+      "packages/dispatch/web/src/features/doc/panels/DocumentVersionPanel.tsx",
       "packages/dispatch/web/src/features/ask-body/EarlierApproval.tsx",
     ],
     reach: "/projects/<PROJECT>/documents/<SLUG>, Compare between two versions",
     reason:
-      "A diff shows the exact characters a change swaps, the removed beside the added, so it is drawn as the characters each version holds rather than rendered (R6): a rendered `**` or `[` would hide the change it is. Each version itself is drawn by the document's editor (`document-body`, `document-version-body`).",
+      "A diff shows the exact characters a change swaps, the removed beside the added, so it is drawn as the characters each version holds rather than rendered (R6): a rendered `**` or `[` would hide the change it is. The current text is drawn by the editor (`document-body`); a past version is drawn by the renderer (`document-version-body`).",
     record: false,
     rendered: false,
     surface: "change-view-diff",
@@ -1093,15 +1094,30 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "document-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/doc/VersionView.tsx"],
-    reach: "/projects/<PROJECT>/documents/<SLUG>?v=<N>, a past version's body",
-    reason: `${EDITOR_REASON} A past version is drawn by the same editor, read-only.`,
+    files: [
+      "packages/dispatch/web/src/features/doc/DocumentView.tsx",
+      "packages/dispatch/web/src/features/doc/VersionView.tsx",
+    ],
+    reach: "/projects/<PROJECT>/documents/<SLUG>?version=<N>, a past version's body",
     record: true,
-    rendered: false,
+    rendered: true,
     surface: "document-version-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/doc/ProofDocument.tsx"],
+    files: [
+      "packages/dispatch/web/src/features/doc/DocumentView.tsx",
+      "packages/dispatch/web/src/features/inbox/PaneDocument.tsx",
+    ],
+    reach: "/inbox, the reading pane's document",
+    record: true,
+    rendered: true,
+    surface: "document-pane-body",
+  },
+  {
+    files: [
+      "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
+      "packages/dispatch/web/src/features/doc/panels/OpenDecisionsBar.tsx",
+    ],
     proof: {
       file: "packages/dispatch/web/src/features/doc/ProofDocument.decisions.test.tsx",
       test: "the open-decision link reads its question's plain-text projection",

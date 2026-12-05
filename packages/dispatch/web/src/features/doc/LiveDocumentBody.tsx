@@ -1,0 +1,447 @@
+import type { BlockMark } from "@legion/proof-editor";
+import { quoteAnchor } from "@legion/proof-editor/display";
+import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
+import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { holdVersionReadsWhileLive, type LiveRoomHold } from "../../api/event-feed";
+import { artifactBlocksQuery } from "../../api/queries";
+import type { ArtifactBlock, AskWithTrees, RequirementCoverage } from "../../api/types";
+import { useMargin } from "../margin/margin-context";
+import type { MarginOwner } from "../margin/useMarginItems";
+import { watchPicturePath } from "../refs/reference-target";
+import type { TextSource } from "../refs/text-references";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { AskBlockCard } from "./AskBlockCard";
+import type { RequirementBlockHost } from "./ask-block";
+import { type ConnectionState, colorForLogin } from "./connection";
+import { DocumentRefPicker } from "./DocumentRefPicker";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
+import { DocumentReferences, useReferenceClick } from "./document-references";
+import type { EditorHandle, EditorOptions } from "./editor";
+import { composerKindFor, selectionBarKindFor } from "./marks";
+import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
+import { createPendingWaiter } from "./pending-waiter";
+import { RequirementMarks } from "./requirement-marks";
+import type { AskBlockHost, ServedAsk } from "./typed-block-drawing";
+import { type AdmissionBlock, type LiveEditorOptions, useLiveDocument } from "./useLiveDocument";
+
+interface SearchHighlightSupport {
+  readonly CSS?: {
+    readonly highlights?: {
+      set(name: string, highlight: unknown): void;
+    };
+  };
+  readonly Highlight?: new (...ranges: Range[]) => unknown;
+}
+
+function setSearchHighlights(root: HTMLElement, query: string): void {
+  const { CSS, Highlight } = window as unknown as SearchHighlightSupport;
+  if (CSS?.highlights === undefined || Highlight === undefined) {
+    return;
+  }
+  const ranges: Range[] = [];
+  if (query !== "") {
+    const lowerQuery = query.toLowerCase();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const text = node.nodeValue ?? "";
+      const lowerText = text.toLowerCase();
+      for (let start = lowerText.indexOf(lowerQuery); start !== -1; ) {
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + query.length);
+        ranges.push(range);
+        start = lowerText.indexOf(lowerQuery, start + query.length);
+      }
+    }
+  }
+  CSS.highlights.set("dispatch-search", new Highlight(...ranges));
+}
+
+// The query retains the full block listing for its other readers. This observer draws only the
+// count beside each referenced block, not the positions and tokens that change on ordinary edits.
+function referencedBlocks(
+  blocks: readonly ArtifactBlock[]
+): Pick<BlockReferenceRailItem, "id" | "count">[] {
+  return blocks.flatMap(({ id, references }) => {
+    const count = references.comments + references.asks;
+    return count > 0 ? [{ id, count }] : [];
+  });
+}
+
+/** Live work the page needs to show in its status lines and toolbar. */
+export interface LiveDocumentStatus {
+  readonly connection: ConnectionState;
+  readonly pending: PendingState | undefined;
+  readonly admission: AdmissionBlock | undefined;
+  readonly loadError: string | undefined;
+  readonly schemaReadOnly: boolean;
+  /** The room is drawing the current body and there is no ask card waiting for served text. */
+  readonly roomSuppliesText: boolean;
+}
+
+interface LiveDocumentBodyProps {
+  artifactId: string;
+  blockAsks: readonly AskWithTrees[];
+  blockMarks: readonly BlockMark[];
+  cancelEditorFocus(): void;
+  documentRef: string;
+  focusInEditor(focus: () => void, refocus?: () => void): void;
+  highlightTerm: string;
+  isClosed: boolean;
+  login: string;
+  onAskAnswered(askId: string): void;
+  onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
+  onEditorHandle(editor: EditorHandle | undefined): void;
+  onFollowBlockHash(editor: EditorHandle): void;
+  onLiveState(state: LiveDocumentStatus): void;
+  onQuoteRefused(message: string | undefined): void;
+  owner: MarginOwner;
+  pastVersion: boolean;
+  /** The live spec's coverage read (`ProofDocumentProps.requirementCoverage`). Passing it gives
+   *  the editor's requirement blocks their slots, so it is fixed for the life of a mount. */
+  requirementCoverage?: {
+    readonly requirements: readonly RequirementCoverage[] | undefined;
+  };
+  servedAsk(blockId: string): ServedAsk | undefined;
+  textSource: TextSource | undefined;
+}
+
+export function LiveDocumentBody({
+  artifactId,
+  blockAsks,
+  blockMarks,
+  cancelEditorFocus,
+  documentRef,
+  focusInEditor,
+  highlightTerm,
+  isClosed,
+  login,
+  onAskAnswered,
+  onEditorConstructed,
+  onEditorHandle,
+  onFollowBlockHash,
+  onLiveState,
+  onQuoteRefused,
+  owner,
+  pastVersion,
+  requirementCoverage,
+  servedAsk,
+  textSource,
+}: LiveDocumentBodyProps): ReactNode {
+  const article = useRef<HTMLElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<EditorHandle | undefined>(undefined);
+  // The room's hold on this document's version reads while it draws the current text, which
+  // each edit in the room extends (`holdVersionReadsWhileLive`).
+  const versionHold = useRef<LiveRoomHold | undefined>(undefined);
+  const queryClient = useQueryClient();
+  const margin = useMargin();
+  const marginRef = useRef(margin);
+  marginRef.current = margin;
+  const followReference = useReferenceClick();
+  const blockReferencesQuery = useQuery({
+    ...artifactBlocksQuery(artifactId),
+    enabled: !pastVersion,
+    select: referencedBlocks,
+  });
+  const pendingWaiter = useMemo(() => createPendingWaiter(), []);
+  const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
+  const servedAsks = new Map(
+    askBlockHosts.map((host) => {
+      const blockId = String(host.node.attrs.blockId);
+      return [blockId, servedAsk(blockId)] as const;
+    })
+  );
+  // The requirement blocks' slots the coverage marks are drawn in, as the editor's node views
+  // publish them. Whether its blocks have slots is the one thing the editor's options read of the
+  // coverage, so a new read redraws the marks and rebuilds nothing.
+  const [requirementHosts, setRequirementHosts] = useState<readonly RequirementBlockHost[]>([]);
+  const hasRequirementSlots = requirementCoverage !== undefined;
+  // The editor reads current answer states while handling an edit, without rebuilding when the
+  // asks, login, or callbacks change.
+  const askStates = useRef<ReadonlyMap<string, string>>(new Map());
+  askStates.current = new Map(
+    [...servedAsks].flatMap(([blockId, served]) =>
+      served === undefined
+        ? []
+        : [[blockId, "ask" in served ? served.ask.state : served.rendered.state] as const]
+    )
+  );
+  const latest = useRef({ highlightTerm, login, onQuoteRefused });
+  latest.current = { highlightTerm, login, onQuoteRefused };
+
+  // A closed issue takes comments by quote. On an open issue a read-only admission takes
+  // neither edits nor comments until a reload.
+  const editorAccess = useCallback(
+    (schemaReadOnly: boolean): NonNullable<EditorOptions["access"]> => {
+      if (isClosed) return "comment";
+      return schemaReadOnly ? "read" : "edit";
+    },
+    [isClosed]
+  );
+
+  const editorOptions = useCallback(
+    (connection: DocumentConnection): LiveEditorOptions => ({
+      // At the compact layout's width the labels sit outside the bar and yCursor's edge
+      // widget disrupts the mobile browser's post-update text selection.
+      awareness:
+        document.documentElement.clientWidth > 0 &&
+        window.matchMedia(COMPACT_VIEWPORT_QUERY).matches
+          ? null
+          : connection.awareness,
+      askStateOf: (blockId) => askStates.current.get(blockId),
+      heatMapMode: "hidden",
+      onAskBlockHosts: setAskBlockHosts,
+      onMarkAction: (action) => {
+        switch (action.kind) {
+          case "comment":
+          case "suggest":
+          case "ask":
+            // The margin owns the mark from here: it removes it when the composer ends unsaved
+            // and retypes it when the composer's kind changes.
+            return marginRef.current.composeForMark({
+              anchor: {
+                artifact: artifactId,
+                mark_id: action.markId,
+                placement: action.placement ?? undefined,
+                quote: action.quote,
+              },
+              kind: composerKindFor(action.kind),
+            });
+          case "quote-comment": {
+            // A closed issue's document takes no mark: the server writes it from the quote.
+            const doc = editorRef.current?.view.state.doc;
+            const anchor = doc === undefined ? undefined : quoteAnchor(doc, action.from, action.to);
+            if (anchor === undefined) {
+              latest.current.onQuoteRefused(
+                "This selection holds no text to quote. Select text to comment on it."
+              );
+              return;
+            }
+            latest.current.onQuoteRefused(undefined);
+            return marginRef.current.composeForMark({
+              anchor: { artifact: artifactId, ...anchor },
+              kind: "comment",
+            });
+          }
+          default:
+            throw new Error(
+              `Dispatch renders mark threads in the margin; popover action ${action.kind} cannot fire`
+            );
+        }
+      },
+      onMarkClick: (markId) => marginRef.current.focusItemForMark(markId),
+      onMarkHover: (markId) => marginRef.current.hoverItemForMark(markId),
+      user: {
+        color: colorForLogin(latest.current.login),
+        name: latest.current.login,
+      },
+      watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
+      // The requirement blocks' slots, which the Spec panel's live spec draws the coverage marks
+      // in. Every other document passes none.
+      requirementSlots: hasRequirementSlots ? { onHostsChange: setRequirementHosts } : undefined,
+      documentRef,
+    }),
+    [artifactId, documentRef, hasRequirementSlots, queryClient]
+  );
+
+  // Bind the drawn editor for as long as it is this article's editor. The library installs the
+  // typed-block node views earlier, when it constructs the view.
+  const bindEditor = (handle: EditorHandle, connection: DocumentConnection) => {
+    editorRef.current = handle;
+    onEditorHandle(handle);
+    handle.setBlockMarks(blockMarks);
+    // False once this editor unbinds, so a queued focus cannot reach the destroyed view.
+    let bound = true;
+    onFollowBlockHash(handle);
+    setSearchHighlights(handle.view.dom, latest.current.highlightTerm);
+    marginRef.current.registerDocument({
+      artifactId,
+      focusBlock: (blockId) => {
+        requestAnimationFrame(() => {
+          if (bound) focusInEditor(() => handle.focusBlock(blockId));
+        });
+      },
+      focusMark: (markId) => focusInEditor(() => handle.focusMark(markId)),
+      removeMark: (markId) => handle.removeMark(markId),
+      // The composer keeps the placement it opened over. The editor reads an absent one as null.
+      remarkMark: (markId, kind, quote, placement) =>
+        handle.remarkMark(markId, selectionBarKindFor(kind), quote, placement ?? null),
+      retypeMark: (markId, kind) => handle.retypeMark(markId, selectionBarKindFor(kind)),
+      setActiveBlocks: (blockIds) => handle.setActiveBlocks(blockIds),
+      setActiveMarks: (markIds) => handle.setActiveMarks(markIds),
+      // Wait for a pending report after the edit that marked the comment's words.
+      whenSent: (timeoutMs) => pendingWaiter.whenSent(artifactId, timeoutMs),
+    });
+    const unbindRemoteMarks = bindRemoteMarks(connection.doc, handle);
+    const fragment = connection.doc.getXmlFragment(FRAGMENT_NAME);
+    let searchFrame = 0;
+    const refreshSearchHighlights = () => {
+      cancelAnimationFrame(searchFrame);
+      searchFrame = requestAnimationFrame(() => {
+        setSearchHighlights(handle.view.dom, latest.current.highlightTerm);
+      });
+    };
+    refreshSearchHighlights();
+    fragment.observeDeep(refreshSearchHighlights);
+    let frame = 0;
+    let lastLayout: object | undefined;
+    const publishPlacements = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        // A hidden editor has no layout. Its zero offsets would give a false landing to a link
+        // the reader presses after the panel is shown again.
+        if (handle.view.dom.getClientRects().length === 0) {
+          if (lastLayout === undefined) return;
+          lastLayout = undefined;
+          marginRef.current.withdrawPlacements();
+          return;
+        }
+        const { marks, blocks, layout } = handle.readPlacements();
+        // The margin uses order and geometry. Offsets that only advance with the text do not
+        // change what it draws, so keep the previous pair of maps (whose order is still valid).
+        if (layout === lastLayout) return;
+        lastLayout = layout;
+        marginRef.current.setMarkPlacements(marks);
+        marginRef.current.setBlockPlacements(blocks);
+      });
+    };
+    const resizeObserver = new ResizeObserver(publishPlacements);
+    resizeObserver.observe(handle.view.dom);
+    publishPlacements();
+    fragment.observeDeep(publishPlacements);
+    // Every edit in the room, the reader's or a peer's, keeps the version reads held.
+    const noteEdit = () => versionHold.current?.edited();
+    fragment.observeDeep(noteEdit);
+    return () => {
+      bound = false;
+      cancelEditorFocus();
+      cancelAnimationFrame(frame);
+      cancelAnimationFrame(searchFrame);
+      resizeObserver.disconnect();
+      unbindRemoteMarks();
+      fragment.unobserveDeep(publishPlacements);
+      fragment.unobserveDeep(noteEdit);
+      fragment.unobserveDeep(refreshSearchHighlights);
+      marginRef.current.registerDocument(undefined);
+    };
+  };
+
+  const {
+    admission,
+    connection,
+    editor,
+    editorConnected,
+    loadError,
+    pending,
+    readmit,
+    schemaReadOnly,
+  } = useLiveDocument({
+    access: editorAccess,
+    artifactId,
+    editorOptions,
+    onBuilt: bindEditor,
+    onConstructed: onEditorConstructed,
+    onPending: pendingWaiter.report,
+    onTorndown: () => {
+      editorRef.current = undefined;
+      onEditorHandle(undefined);
+    },
+    root,
+  });
+  const roomSuppliesText = editorConnected && askBlockHosts.length === 0;
+  useEffect(() => {
+    onLiveState({ admission, connection, loadError, pending, roomSuppliesText, schemaReadOnly });
+  }, [admission, connection, loadError, onLiveState, pending, roomSuppliesText, schemaReadOnly]);
+  // While the room draws the current text, the feed asks for the reads this document's versions
+  // start once the document has been still for a while, not at each version
+  // (`holdVersionReadsWhileLive`). A past version on screen, and a room that is not connected,
+  // read at each version as before.
+  const roomDrawsCurrentText = editorConnected && !pastVersion;
+  useEffect(() => {
+    if (!roomDrawsCurrentText) return;
+    const hold = holdVersionReadsWhileLive(queryClient, artifactId);
+    versionHold.current = hold;
+    return () => {
+      versionHold.current = undefined;
+      hold.release();
+    };
+  }, [artifactId, queryClient, roomDrawsCurrentText]);
+
+  // The server decides admission once per socket. Reopen asks it again, including for sockets
+  // the server's own close did not reach.
+  const wasClosed = useRef(isClosed);
+  useEffect(() => {
+    if (wasClosed.current && !isClosed) readmit();
+    wasClosed.current = isClosed;
+  }, [isClosed, readmit]);
+  useEffect(() => {
+    editorRef.current?.setBlockMarks(blockMarks);
+  }, [blockMarks]);
+  useEffect(() => {
+    const handle = editorRef.current;
+    if (handle !== undefined) setSearchHighlights(handle.view.dom, highlightTerm);
+  }, [highlightTerm]);
+
+  const admissionHidesEditor = admission !== undefined && admission.kind !== "failed";
+  // When the rail is drawn, leave 3rem for its 2.75rem button and a gap.
+  const referenceItems =
+    blockReferencesQuery.data?.map(({ id, count }) => ({
+      id,
+      count,
+      top: margin.blockPlacements.get(id)?.top ?? 0,
+    })) ?? [];
+
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the editor handles keyboard activation.
+    <article
+      aria-label="Document"
+      className={`dispatch-doc relative${referenceItems.length > 0 ? " pr-12" : ""}`}
+      data-live-document
+      data-read-only={isClosed || schemaReadOnly}
+      hidden={pastVersion || admissionHidesEditor}
+      onClick={followReference}
+      {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editor !== undefined || undefined }}
+      ref={article}
+    >
+      <div ref={root} />
+      {pastVersion || requirementCoverage === undefined ? null : (
+        <RequirementMarks
+          hosts={requirementHosts}
+          requirements={requirementCoverage.requirements}
+        />
+      )}
+      <DocumentReferences editor={editor} source={textSource} />
+      <DocumentRefPicker
+        editor={editor}
+        enabled={editorAccess(schemaReadOnly) === "edit"}
+        issueKey={owner.kind === "issue" ? owner.key : undefined}
+        project={owner.kind === "document" ? owner.project : undefined}
+      />
+      {askBlockHosts.map((host) => {
+        const blockId = String(host.node.attrs.blockId);
+        return (
+          <AskBlockCard
+            ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+            host={host}
+            inBody={false}
+            key={host.key}
+            onAnswered={onAskAnswered}
+            owner={owner.kind === "document" ? owner : undefined}
+            readOnly={isClosed || schemaReadOnly}
+            rowResolution={isClosed}
+            served={servedAsks.get(blockId)}
+          />
+        );
+      })}
+      <BlockReferenceRail
+        items={referenceItems}
+        onFilterBlock={(blockId) => marginRef.current.filterToBlock(blockId)}
+        onFocusBlock={(blockId) => focusInEditor(() => editorRef.current?.focusBlock(blockId))}
+      />
+    </article>
+  );
+}

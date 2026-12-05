@@ -6,6 +6,9 @@ import {
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
+  largeDocumentCostName,
+  largeDocumentCostProject,
+  largeDocumentCostSpec,
   multiprocessSpecs,
   stubProjectNames,
   stubSpecs,
@@ -74,10 +77,17 @@ const stub = stubSelection({
   projects: stubProjectNames,
 });
 
-// Fails at load when a wall-clock spec is filtered with no project, printing the `--workers=1`
-// command because `-alone` projects are non-default (e2e/README.md, "The Playwright configuration").
+// Fails at load when a wall-clock or large-document cost spec is filtered with no project,
+// printing the `--workers=1` command that names its project, because the `-alone` projects and
+// `chromium-large-document-cost` are non-default (e2e/README.md, "The Playwright configuration").
 const clockFile = clockFileOnCommandLine(process.argv);
 if (clockFile !== undefined) {
+  if (clockFile.includes(largeDocumentCostName)) {
+    throw new Error(
+      `bun run e2e -- --project=${largeDocumentCostProject} ${clockFile} --workers=1\n` +
+        `\n${clockFile} runs only in ${largeDocumentCostProject}; name that project explicitly.`
+    );
+  }
   throw new Error(
     `bun run e2e -- --project=chromium-alone ${clockFile} --workers=1\n` +
       `\nThat is how ${clockFile} is run, and this command named no project. The wall-clock ` +
@@ -137,6 +147,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       stubSpecs,
@@ -150,6 +161,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       stubSpecs,
@@ -165,6 +177,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       stubSpecs,
@@ -209,6 +222,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       stubSpecs,
@@ -276,6 +290,18 @@ const aloneProjects = [
     retries: 0,
   },
 ] satisfies Project[];
+
+/** Non-default project of the large-document cost row alone, with `workers: 1` and `retries: 0`,
+ * run by the nightly's `Large-document cost` job or a command that names it (e2e/README.md, "The
+ * Playwright configuration"). */
+const largeDocumentCost = {
+  name: largeDocumentCostProject,
+  default: false,
+  testMatch: largeDocumentCostSpec,
+  use: { ...devices["Desktop Chrome"] },
+  workers: 1,
+  retries: 0,
+} satisfies Project;
 
 /** Non-default NATS outbox project with `workers: 1` and `retries: 0` so each row reads its own
  * bus frames and lost deliveries fail red (e2e/README.md, "The Playwright configuration"). */
@@ -422,6 +448,7 @@ export default defineConfig({
           ...parallelProjects,
           ...aloneProjects,
           ...busProjects,
+          largeDocumentCost,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").
           ...visualProjects,

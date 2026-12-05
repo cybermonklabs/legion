@@ -9,12 +9,15 @@ import type { Mark, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import {
   AddMarkStep,
+  Mapping,
   RemoveMarkStep,
   ReplaceAroundStep,
   ReplaceStep,
+  StepMap,
 } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { changedTopLevelBlocks } from "./changed-document-range";
 
 /** One reference the host's reader finds in a run of the editor's own text: `start` is the index
  *  of its first character, `end` one past its last, and `key` what the host resolves it by
@@ -348,6 +351,28 @@ function nextCandidates(
   references: EditorReferences
 ): DecorationSet {
   const { doc } = transaction;
+  const step = transaction.steps.length === 1 ? transaction.steps[0] : undefined;
+  if (
+    step instanceof ReplaceStep &&
+    step.from === 0 &&
+    step.to === transaction.before.content.size
+  ) {
+    // The shared fragment arrives as a whole replacement, but unchanged blocks keep their
+    // nodes. Preserve the unaffected decorations under a map of the actual replacement.
+    const change = changedTopLevelBlocks(transaction.before, doc, [transaction]);
+    if (change) {
+      const previous = transaction.before.resolve(0);
+      const current = doc.resolve(0);
+      const from = current.posAtIndex(change.from);
+      const oldEnd = previous.posAtIndex(change.oldEnd);
+      const newEnd = current.posAtIndex(change.newEnd);
+      if (from === oldEnd && from === newEnd) return candidates;
+      const mapping = new Mapping([new StepMap([from, oldEnd - from, newEnd - from])]);
+      return candidates
+        .map(mapping, doc)
+        .add(doc, candidatesBetween(doc, from, newEnd, references));
+    }
+  }
   const ranges = changedRanges(transaction);
   if (ranges === undefined) {
     return allCandidates(doc, references);

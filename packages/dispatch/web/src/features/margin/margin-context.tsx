@@ -24,7 +24,7 @@ import type {
   RetypeRefusal,
 } from "../doc/editor";
 import { SendStoppedError } from "../writes/keyed-write";
-import type { MarkPlacement } from "./useMarginItems";
+import type { PlacementMap } from "./useMarginItems";
 
 export interface DocumentBridge {
   /** The artifact the registered document shows. The link hold compares it with the artifact
@@ -240,7 +240,7 @@ interface MarginContextValue {
    *  makes is given. A newer anchor leaves it behind. */
   anchorRefusal: AnchorRefusal | undefined;
   blockFilterId: string | undefined;
-  blockPlacements: ReadonlyMap<string, MarkPlacement>;
+  blockPlacements: PlacementMap;
   /** Ends the compose `seq` on the document `artifact`, unsaved, if it is still open there: its
    *  mark leaves the document and the editor's promise rejects. */
   cancelCompose(artifact: string, seq: number): void;
@@ -257,7 +257,7 @@ interface MarginContextValue {
   hoverItemForMark(markId: string | null): void;
   hoveredItemId: string | undefined;
   hoveredMarkId: string | undefined;
-  markPlacements: ReadonlyMap<string, MarkPlacement>;
+  markPlacements: PlacementMap;
   /** Whether the registered document has reported its layout: it says so by publishing
    *  placements, and the answer resets whenever a document registers or unregisters, or the
    *  registered document withdraws a hidden layout. An empty map is still an answer - a document
@@ -272,10 +272,10 @@ interface MarginContextValue {
   retypeCompose(artifact: string, kind: ComposerKind): string | undefined;
   selectItem(id: string): void;
   selectedItemId: string | undefined;
-  setBlockPlacements(placements: ReadonlyMap<string, MarkPlacement>): void;
+  setBlockPlacements(placements: PlacementMap): void;
   setHoveredItemId(id: string | undefined): void;
   setMarkItemIds(markItemIds: ReadonlyMap<string, string>): void;
-  setMarkPlacements(placements: ReadonlyMap<string, MarkPlacement>): void;
+  setMarkPlacements(placements: PlacementMap): void;
   shownCompose: ShownCompose | undefined;
   /** Takes back the registered document's layout while it is hidden and has no layout to report. */
   withdrawPlacements(): void;
@@ -315,6 +315,9 @@ const MarginContext = createContext<MarginContextValue>({
   shownCompose: undefined,
   withdrawPlacements: unavailableMargin,
 });
+
+// A thread card needs the focus command, not the document's frequently changing placements.
+const FocusMarginBlock = createContext<(blockId: string) => void>(unavailableMargin);
 
 /** Where a composer registers the draft it holds, apart from the margin's own value: the margin's
  *  changes with every hover, selection and placement report, while this never does. Every
@@ -356,16 +359,12 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   const store = heldSends(queryClient);
   const unsent = unsentDraftsOf(queryClient);
   const [blockFilterId, setBlockFilterId] = useState<string>();
-  const [blockPlacements, setBlockPlacements] = useState<ReadonlyMap<string, MarkPlacement>>(
-    () => new Map()
-  );
+  const [blockPlacements, setBlockPlacements] = useState<PlacementMap>(() => new Map());
   const [documentBridge, setDocumentBridge] = useState<DocumentBridge>();
   const [focusRequest, setFocusRequest] = useState<{ markId: string; seq: number }>();
   const [hoveredItemId, setHoveredItemId] = useState<string>();
   const [hoveredMarkId, setHoveredMarkId] = useState<string>();
-  const [markPlacements, setMarkPlacements] = useState<ReadonlyMap<string, MarkPlacement>>(
-    () => new Map()
-  );
+  const [markPlacements, setMarkPlacements] = useState<PlacementMap>(() => new Map());
   const [placementsReported, setPlacementsReported] = useState(false);
   const [composes, setComposes] = useState<ReadonlyMap<string, DocumentCompose>>(() => new Map());
   const [shownCompose, setShownCompose] = useState<ShownCompose>();
@@ -729,11 +728,11 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       if (composers.current.get(name) === composer) composers.current.delete(name);
     };
   }, []);
-  const publishBlockPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
+  const publishBlockPlacements = useCallback((placements: PlacementMap) => {
     setBlockPlacements(placements);
     setPlacementsReported(true);
   }, []);
-  const publishMarkPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
+  const publishMarkPlacements = useCallback((placements: PlacementMap) => {
     setMarkPlacements(placements);
     setPlacementsReported(true);
   }, []);
@@ -807,13 +806,19 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
 
   return (
     <ComposerRegistry.Provider value={registerComposer}>
-      <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+      <FocusMarginBlock.Provider value={focusBlock}>
+        <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+      </FocusMarginBlock.Provider>
     </ComposerRegistry.Provider>
   );
 }
 
 export function useMargin(): MarginContextValue {
   return useContext(MarginContext);
+}
+
+export function useFocusMarginBlock(): (blockId: string) => void {
+  return useContext(FocusMarginBlock);
 }
 
 /** Takes the composer that holds the draft of a held send, for as long as it is mounted, and

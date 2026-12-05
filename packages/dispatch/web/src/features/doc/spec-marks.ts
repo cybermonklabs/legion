@@ -75,11 +75,27 @@ export function changedSinceRead(
   readVersion: number | null
 ): ChangedSinceRead | undefined {
   if (readVersion === null) return undefined;
+  return changedInBlockOrder(specBlockOrder(blocks), parts, readVersion);
+}
+
+type OrderedSpecBlock = Pick<ArtifactBlock, "id" | "type">;
+
+function specBlockOrder(blocks: readonly ArtifactBlock[]): OrderedSpecBlock[] {
+  return [...blocks]
+    .sort((left, right) => left.from - right.from)
+    .map(({ id, type }) => ({ id, type }));
+}
+
+function changedInBlockOrder(
+  blocks: readonly OrderedSpecBlock[],
+  parts: readonly SpecBlockPart[],
+  readVersion: number
+): ChangedSinceRead | undefined {
   const partOf = new Map(parts.map((part) => [part.blockId, part]));
   const blockIds: string[] = [];
   const headings: string[] = [];
   let section: string | undefined;
-  for (const block of [...blocks].sort((left, right) => left.from - right.from)) {
+  for (const block of blocks) {
     const part = partOf.get(block.id);
     // A heading's words: its markdown without the leading `#`s.
     if (block.type === "heading") section = (part?.text ?? "").replace(/^#{1,6}\s+/u, "").trim();
@@ -131,15 +147,16 @@ export function useSpecMarks({
   const queryClient = useQueryClient();
   const decisions = useQuery(issueDecisionsQuery(issueKey, enabled));
   const readKey = ["document-read", artifact.id] as const;
+  // After the first answer, this visit keeps its original baseline. The read mark writes back
+  // every version it sees, but its success must not rerender the editor that already shows it.
+  const [opened, setOpened] = useState<{ artifactId: string; version: number | null }>();
+  const readAtOpen = opened?.artifactId === artifact.id ? opened : undefined;
   const read = useQuery({
     enabled,
+    notifyOnChangeProps: enabled && readAtOpen === undefined ? ["data"] : [],
     queryFn: () => api.getDocumentRead(artifact.id),
     queryKey: readKey,
   });
-  // The read version this visit opened on, set during render from the first answer (React's
-  // pattern for state derived from props) so the render that has it already marks the blocks.
-  const [opened, setOpened] = useState<{ artifactId: string; version: number | null }>();
-  const readAtOpen = opened?.artifactId === artifact.id ? opened : undefined;
   if (enabled && readAtOpen === undefined && read.data !== undefined) {
     setOpened({ artifactId: artifact.id, version: read.data.version });
   }
@@ -147,19 +164,23 @@ export function useSpecMarks({
   const specReference = `dispatch://${issueKey}/spec`;
   const parts = useQuery({
     enabled: enabled && readVersion !== null,
+    notifyOnChangeProps: enabled && readVersion !== null ? ["data"] : [],
     queryFn: () => api.getReferences(specReference, { kind: "part_of" }),
     queryKey: ["references", "to", specReference, "part_of"],
   });
   const blocks = useQuery({
     enabled: enabled && readVersion !== null,
+    notifyOnChangeProps: enabled && readVersion !== null ? ["data"] : [],
     queryFn: () => api.getArtifactBlocks(artifact.id),
     queryKey: ["artifact", artifact.id, "blocks"],
+    // Text edits move offsets even when the block order and the marks it draws stand.
+    select: specBlockOrder,
   });
   const changed = useMemo(
     () =>
-      parts.data === undefined || blocks.data === undefined
+      readVersion === null || parts.data === undefined || blocks.data === undefined
         ? undefined
-        : changedSinceRead(blocks.data, specBlockParts(parts.data), readVersion),
+        : changedInBlockOrder(blocks.data, specBlockParts(parts.data), readVersion),
     [blocks.data, parts.data, readVersion]
   );
   const marks = useMemo(() => {

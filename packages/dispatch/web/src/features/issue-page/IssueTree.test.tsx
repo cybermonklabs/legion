@@ -4258,7 +4258,7 @@ test("Tab from the row's editor goes past a control another block draws to the f
 // focus staying on the row. The document stays as it was. Shift+Tab steps back from the editable
 // to what stands before it in the page's order, never into the blocks it holds, so the control
 // it passes over here is drawn before the editable, inside the box: the references button of the
-// block above the node's (`doc/ProofDocument.tsx`'s "Block references"), in an aside the case
+// block above the node's (`doc/panels/BlockReferenceRail.tsx`), in an aside the case
 // draws there, as the references-button case below draws one after the editable.
 test("Shift+Tab from the row's editor goes to the row past a control another block draws, and ends the editing", async () => {
   setViewport(1440);
@@ -4424,7 +4424,7 @@ test("Tab from the row's editor stops at each control of the action bar its sele
 
 // A document draws a button for each block with comments or asks on it, which shows them and puts
 // the reader in that block, in an aside of its own beside the editor, outside every block
-// (`doc/ProofDocument.tsx`'s "Block references", each marked with its block's id). The node's own
+// (`doc/panels/BlockReferenceRail.tsx`, each marked with its block's id). The node's own
 // block's button is the node's: Tab from the row's editor stops at it, and the editing stays;
 // Shift+Tab from it goes back to the editable, and the next Tab from there to it again, and on to
 // the first tab stop after the box, which ends the editing. Another block's button, before the

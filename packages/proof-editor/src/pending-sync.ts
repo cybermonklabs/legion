@@ -59,6 +59,8 @@ export interface PendingSyncOptions {
   remoteOrigin: unknown;
   /** Opening IndexedDB must not delay constructing the provider. */
   store: Promise<PendingEdits | undefined>;
+  /** Reports each scratch Y.Doc constructed to judge restored edits. */
+  countConstruction?: (kind: "ydoc") => void;
 }
 
 function equals(left: Uint8Array, right: Uint8Array): boolean {
@@ -106,8 +108,9 @@ function addsPendingDeletes(before: Uint8Array | null, after: Uint8Array | null)
 }
 
 /** A copy of `doc` to test restored rows on, so the live document never takes a row that parks. */
-function scratchOf(doc: Y.Doc): Y.Doc {
+function scratchOf(doc: Y.Doc, countConstruction: PendingSyncOptions["countConstruction"]): Y.Doc {
   const scratch = new Y.Doc();
+  countConstruction?.("ydoc");
   Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
   return scratch;
 }
@@ -220,8 +223,12 @@ function readable(scratch: Y.Doc): string {
  * rather than risk dropping a person's unsent edit. Applying a row adds roots and never removes
  * one, so the roots after the rows cover those before.
  */
-function changesNothing(doc: Y.Doc, updates: readonly Uint8Array[]): boolean {
-  const scratch = scratchOf(doc);
+function changesNothing(
+  doc: Y.Doc,
+  updates: readonly Uint8Array[],
+  countConstruction: PendingSyncOptions["countConstruction"]
+): boolean {
+  const scratch = scratchOf(doc, countConstruction);
   const before = readable(scratch);
   return (
     updates.every((update) => !addsParking(scratch, update)) &&
@@ -235,6 +242,7 @@ export function startPendingSync({
   onChange,
   remoteOrigin,
   store,
+  countConstruction,
 }: PendingSyncOptions): PendingSync {
   let destroyed = false;
   // Whether the current socket's admission is read-only, from its authentication on.
@@ -408,7 +416,7 @@ export function startPendingSync({
         const redundant: PendingKey[] = [];
         for (const clientRows of byClient.values()) {
           const updates = clientRows.map((row) => row.update);
-          if (changesNothing(doc, updates)) {
+          if (changesNothing(doc, updates, countConstruction)) {
             redundant.push(...clientRows.map((row) => row.key));
           }
         }
@@ -559,14 +567,14 @@ export function startPendingSync({
       // live document's equal: it takes each row the live document takes, and is copied afresh
       // only after a row it refused, whose parked structs would otherwise hide the next stale
       // row from the same lost history. One document encode, plus one per refused row.
-      let scratch = scratchOf(doc);
+      let scratch = scratchOf(doc, countConstruction);
       const handled: PendingKey[] = [];
       const rerecorded: Promise<void>[] = [];
       for (const row of restored) {
         handled.push(row.key);
         if (addsParking(scratch, row.update)) {
           rebuiltAt = Math.min(rebuiltAt ?? row.at, row.at);
-          scratch = scratchOf(doc);
+          scratch = scratchOf(doc, countConstruction);
           continue;
         }
         const before = recorded.length;

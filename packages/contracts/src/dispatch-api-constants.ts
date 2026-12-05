@@ -785,6 +785,19 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
 
 /**
+ * Append this suffix to the document socket's URL path. Keep the same query and token.
+ * A refusal (no HTTP 101) means that process admits no follower.
+ * Do not write through a socket you opened to follow.
+ */
+export const DOCUMENT_FOLLOW_SOCKET_SUFFIX = "/follow";
+
+/** The scope Dispatch answers with when a follower presents its token. */
+export const DOCUMENT_FOLLOW_SOCKET_SCOPE = "readonly";
+
+/** The marks that anchor a comment, suggestion, or ask to document text. */
+export const ANCHOR_MARK_TYPES = ["proofComment", "proofSuggestion", "dispatchAsk"] as const;
+
+/**
  * The code of the `409` Dispatch answers an id written as a prefix two items or more carry: a
  * page address, a `dispatch://` reference or a dashboard address in text, or a route that takes
  * an id in its path (INFRA-869). `candidates` then lists the items it names, at most ten, in id

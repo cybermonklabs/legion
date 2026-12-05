@@ -50,7 +50,9 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 		},
 		{
 			name: "connected browser",
-			hold: func(_ *Service, state *roomState) { state.connected[1] = model.Actor{Kind: "user", ID: "alice"} },
+			hold: func(_ *Service, state *roomState) {
+				state.connected[1] = roomConnection{actor: model.Actor{Kind: "user", ID: "alice"}}
+			},
 		},
 		{
 			name: "persistence update",

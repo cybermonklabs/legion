@@ -538,7 +538,7 @@ func (d ValidDocument) DeleteTextblock(r Range) (*Node, bool, error) {
 	doc := d.doc
 	var textblockPath []int
 	walk(doc, func(node *Node, path []int, pos, end int) bool {
-		if !isTextblock(node.Type) || r.From != pos+1 || r.To != end-1 {
+		if !IsTextblock(node.Type) || r.From != pos+1 || r.To != end-1 {
 			return true
 		}
 		textblockPath = append([]int(nil), path...)

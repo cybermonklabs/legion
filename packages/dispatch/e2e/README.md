@@ -363,9 +363,10 @@ It exits 0 when both tests pass with their forced timeout fired, 1 when both fai
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
+The suite has seventeen projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
-takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
+takes (below), the one `chromium-large-document-cost` takes ("Large-document cost" below) and
+the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
 last two projects of the list run.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
@@ -378,7 +379,8 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
+same projects but the two stubbed ones, the three `-alone` ones, `chromium-bus` and
+`chromium-large-document-cost`, so its
 `iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
 names no project, and the three wall-clock projects are out of the default selection. A deployed
 run holds every row of its projects but the wall-clock ones, which are a run of their own, under
@@ -421,7 +423,7 @@ upstream once a page has closed. `chromium-plain-http-sign-out` runs the sign-ou
 `e2e/keyed-writes.e2e.ts` on that same origin, where the browser has no `navigator.locks`, so a
 tab holds the person's writes for another tab's sign-out on a renewed lease rather than on that
 tab's lock.
-The last three projects run the rows whose claim is a wall-clock time, with the machine to
+Three `-alone` projects run the rows whose claim is a wall-clock time, with the machine to
 themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
 (a card draws without holding the main thread for a second)
 and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes
@@ -457,6 +459,42 @@ server for every row of its stack, so the project sets `default: false`, `worker
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
 `bun run e2e:install` installs all three browsers.
+
+### Large-document cost
+
+`e2e/large-document-cost.e2e.ts` runs only in `chromium-large-document-cost`, with one worker and no retry.
+Its `Large-document cost` job in `dispatch-browser-nightly.yaml` runs daily at 13:41 UTC, outside the full lane.
+To measure a pull request's head, dispatch the job on the pushed branch:
+
+```sh
+gh workflow run dispatch-browser-nightly.yaml --ref <branch> -f cost-only=true -f cost-runs=5
+```
+
+`cost-runs` takes 1 to 5; a run of fewer than five measures and prints its figures but reads red, because a width needs five runs before its fourth smallest is read.
+The scheduled job uses the row's default of five runs each at 2× CPU slowdown and 1440×900, and at 4× and 390×844.
+For a local run, name `--project=chromium-large-document-cost` and set `LARGE_DOCUMENT_RUNS` to change that count.
+
+The row checks its generated Markdown against `e2e/large-document-census.json` before uploading it.
+It measures presses while typing, receiving remote edits and scrolling through the document at the server's element limit.
+It also measures two floors, each 50 presses typed into the same block sequence with no editor, Y.Doc or room: a bare `contenteditable` that holds every block, and a static page whose middle block alone is `contenteditable`.
+Each run measures both floors at its own setting, and in each 4× run the bare `contenteditable` also at 2× and 390×844.
+For each run, the row prints each phase's and floor's press count, slowest and second slowest press, long tasks, 75th percentile and median.
+Then, for each setting, phase and floor, it prints the five runs' slowest presses with their fourth smallest, and the five runs' second slowest presses with theirs, each fourth smallest marked within or above 200 ms (the fourth smallest of five stands for the 75th percentile).
+The second slowest of 50 presses is what Core Web Vitals' interaction measure reads, since it skips one slowest interaction in each 50.
+The row does not fail on those figures: the parent INFRA-7712's pull request makes it fail at the 200 ms bound.
+The row still fails on its non-timing checks:
+
+- The seed must match the census's block count, mix, bytes and hash, stay under the byte and element caps, and reach at least 99% of the element cap while under the byte cap.
+- Each stretch must have its own anchored block and comment mark, with the expected quote; every seeded mark must be drawn.
+- Both readers must open the complete, connected, editable document. Each restore must replace that same document.
+- Every phase must measure presses matching the keys sent. The caret and text must be right after every press, and every edited block must keep its final text.
+- Bob's distinct characters must all arrive in order, between the first measured keydown and the last measured paint.
+- Each scroll press must follow a rise in the scroll position, with the caret still in the editor; the last block must be on screen before the last press.
+- A run must name one worker and a valid run count, and each width must complete five runs. The server must finish indexing after the tabs close.
+
+Set `LARGE_DOCUMENT_PROFILE=<directory>` to save Chromium CPU profiles for the first run at each setting, in one directory per setting such as `4x-at-390x844`,
+with press timestamps, requests by method and URL path, and app React root commits.
+A dispatch with `-f cost-profile=true` sets it on the CI runner and uploads the directory as the artifact `large-document-profile-<attempt>`; a profiled run also times the profiler, so its figures are slower than an unprofiled run's and are not the measure.
 
 ## The Playwright configuration
 
@@ -542,9 +580,10 @@ start nothing. That module says why each question is asked and why the third tra
 workers in an environment variable.
 
 `clockFile`:
-A command that names a wall-clock spec file as a filter while naming no project
-(`clockFileOnCommandLine`, e2e/configurations.ts). The three wall-clock projects
-(`clockProjectNames`, e2e/configurations.ts) are out of the default selection, so no run that
+A command that names a wall-clock or large-document cost spec file as a filter while naming no
+project (`clockFileOnCommandLine`, e2e/configurations.ts). The three wall-clock projects
+(`clockProjectNames`, e2e/configurations.ts) and the large-document cost project
+(`largeDocumentCostProject`, the same module) are out of the default selection, so no run that
 names no project holds a row of the file such a command named, whatever Playwright then does
 with the rest of the line - for example, answer "No tests found", or run the whole default
 selection, which is what a filter dropped after a `--` leaves (e2e/configurations.ts). No such
@@ -552,6 +591,8 @@ answer names a cure; this says the command that does run the file. Throwing as t
 evaluates is what puts the message on standard error and the run's status above zero, and
 Playwright prints a config error with a stack after it, so the first line is the command and
 nothing else.
+For `e2e/large-document-cost.e2e.ts` that command names `--project=chromium-large-document-cost`,
+and for every other such file `--project=chromium-alone`.
 That line names its own worker count. The measurement a wall-clock row makes is a reading
 only in a run one worker wide, and `refuseASharedRun` (e2e/main-thread-hold.ts) fails a
 measuring row in any wider run, so the command printed here says `--workers=1` rather than
@@ -830,9 +871,10 @@ pressed button; and Outline pressed while its menu is open, the press taking no 
 Safari's takes none, so the sheet's Escape reads where this engine leaves the focus.
 Without a `testMatch` the project would see every spec in this directory, so it names the
 same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
-clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore
-keeps the clock-read files in `aloneProjects` in `e2e/playwright.config.ts`. The other
-parallel projects that name the ignore also leave these files out.
+clock-read, large-document cost or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone`
+alone. That ignore keeps the clock-read files in `aloneProjects` and the large-document cost file
+in `largeDocumentCost` in `e2e/playwright.config.ts`. The other parallel projects that name the
+ignore also leave these files out.
 
 `webkit-iphone`:
 The live view's phone layout (its keyboard cap, gutter and scroll locks), its model
@@ -1038,6 +1080,15 @@ from a second attempt, because a threshold that a regression misses half the tim
 the first attempt, pass the retry, be reported `flaky`, and leave the run green where it
 should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) sets the same value on a different argument.
 
+`largeDocumentCost`:
+The project of `e2e/large-document-cost.e2e.ts` alone (`largeDocumentCostProject` and
+`largeDocumentCostSpec`, e2e/configurations.ts). Only the `Large-document cost` job of
+`.github/workflows/dispatch-browser-nightly.yaml` or a command that names the project runs this
+measurement ("Large-document cost" under "Projects"): `default: false` keeps it out of a run
+that names no project, and the four parallel projects that name a `testIgnore` name
+`largeDocumentCostSpec` in it. `workers: 1` and `retries: 0`, for the reasons the paragraph of
+`aloneProjects` gives for a row whose claim is a time.
+
 `busProjects`:
 The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose
 claim is a delivery Dispatch's outbox makes, which runs only where the server has NATS.
@@ -1171,9 +1222,9 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the two
-stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
-paragraph gives.
+none of its own: the three `-alone` projects, `chromium-large-document-cost`, `chromium-bus`, the
+two `visual` ones, the two stubbed ones and the multiprocess one each set `retries: 0`, each for a
+reason its own paragraph gives.
 
 `reporter`:
 `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`

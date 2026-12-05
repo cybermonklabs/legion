@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -12,6 +13,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
+	gmtext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 )
 
@@ -125,7 +127,15 @@ const (
 // U+0000 is neither punctuation nor a symbol and U+FFFD is both, so the replacement ends a
 // directive's name where the raw character would have stood inside it (displayDirectiveName).
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
-	doc := displayDocument(nulAsReplacement(LineFeeds(markdown)), mode)
+	return readForDisplay(markdown, mode, nil)
+}
+
+func readForDisplay(markdown string, mode DisplayMode, sources *displaySourceReader) *Node {
+	normalized := nulAsReplacement(LineFeeds(markdown))
+	if sources != nil && normalized != markdown {
+		sources.normalize(markdown)
+	}
+	doc := displayDocument(normalized, mode, sources)
 	if mode != DisplayVersion {
 		StripServerOwnedAttrs(doc)
 	}
@@ -161,10 +171,13 @@ var displayReader = markdownReader{display: true, md: goldmark.New(
 // displayDocument is markdown's display tree in mode, with the fallbacks that keep the read from
 // refusing (ReadForDisplay). A panic anywhere in it is logged and answered with the document's
 // literal text, as recoverPanic answers one for a caller that may be refused.
-func displayDocument(markdown string, mode DisplayMode) (doc *Node) {
+func displayDocument(markdown string, mode DisplayMode, sources *displaySourceReader) (doc *Node) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Error("pmdoc: the display read panicked", "panic", recovered, "stack", string(debug.Stack()))
+			if sources != nil {
+				sources.literal = true
+			}
 			doc = literalDocument(markdown)
 		}
 	}()
@@ -173,12 +186,21 @@ func displayDocument(markdown string, mode DisplayMode) (doc *Node) {
 	body := source[rest:]
 	root, context, err := displayRoot(body, unclosedFrontmatter, NewWriteBudget())
 	if err != nil {
+		if sources != nil {
+			sources.literal = true
+		}
 		return literalDocument(markdown)
 	}
 	spans := displaySpans(body, root)
-	children, err := displayChildren(body, root, context, mode)
+	if sources != nil {
+		if front != nil {
+			sources.keepBlock(0, len(bytes.TrimRight(source[:rest], " \t\n")))
+		}
+		sources.base = rest
+	}
+	children, err := displayChildren(body, root, context, mode, spans, sources)
 	if err != nil {
-		children = displayBlockByBlock(body, spans, mode)
+		children = displayBlockByBlock(body, spans, mode, sources)
 	}
 	if front != nil {
 		children = append([]*Node{front}, children...)
@@ -206,18 +228,30 @@ func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (as
 // (displayBlockByBlock). The tables' padding and the list spacing are read before the drawing, so
 // both see the blocks goldmark opened; the drawing then puts the directives the schema refuses
 // back as their fence lines, and only the blocks left over are held to blockRefusal.
-func displayChildren(body []byte, root ast.Node, context parser.Context, mode DisplayMode) ([]*Node, error) {
+func displayChildren(body []byte, root ast.Node, context parser.Context, mode DisplayMode, spans []displaySpan, sources *displaySourceReader) (_ []*Node, err error) {
 	if padding, _ := context.Get(tablePaddingErrorKey).(error); padding != nil {
 		return nil, padding
 	}
 	if err := browserListSpacing(root, body); err != nil {
 		return nil, err
 	}
+	if sources != nil && spans == nil {
+		spans = displaySpans(body, root)
+	}
 	drawDisplayBlocks(root, body, mode)
 	if err := displayRefusals(root, body); err != nil {
 		return nil, err
 	}
-	doc, err := parseBlock(root, body, footnoteLabels(root), 0)
+	if sources != nil {
+		kept := len(sources.textblocks)
+		defer func() {
+			if err != nil {
+				clear(sources.textblocks[kept:])
+				sources.textblocks = sources.textblocks[:kept]
+			}
+		}()
+	}
+	doc, err := parseBlock(root, body, footnoteLabels(root), 0, sources)
 	if err != nil {
 		return nil, err
 	}
@@ -229,6 +263,9 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 		if err := child.Validate(); err != nil {
 			return nil, err
 		}
+	}
+	if sources != nil {
+		sources.keepBlocks(body, root, spans)
 	}
 	return doc.Children, nil
 }
@@ -269,11 +306,18 @@ func displaySpans(body []byte, root ast.Node) []displaySpan {
 // the paragraph of its literal text that answers a refusal named for one block (ReadForDisplay).
 // The spans share one budget, so the whole document still makes at most MaxDocumentElements
 // elements and its tables at most one write's padding cells, as the whole read would have.
-func displayBlockByBlock(body []byte, spans []displaySpan, mode DisplayMode) []*Node {
+func displayBlockByBlock(body []byte, spans []displaySpan, mode DisplayMode, sources *displaySourceReader) []*Node {
 	budget := NewWriteBudget()
 	children := make([]*Node, 0, len(spans))
+	base := 0
+	if sources != nil {
+		base = sources.base
+	}
 	for _, span := range spans {
-		children = append(children, displaySpanNodes(body[span.start:span.stop], budget, mode)...)
+		if sources != nil {
+			sources.base = base + span.start
+		}
+		children = append(children, displaySpanNodes(body[span.start:span.stop], budget, mode, sources)...)
 	}
 	return children
 }
@@ -282,17 +326,25 @@ func displayBlockByBlock(body []byte, spans []displaySpan, mode DisplayMode) []*
 // the display read still refuses is shown as. A span is read with no front matter: a `---` line
 // opens front matter only where the document does, and the document's own front matter was read
 // before the body (displayDocument).
-func displaySpanNodes(part []byte, budget *WriteBudget, mode DisplayMode) []*Node {
+func displaySpanNodes(part []byte, budget *WriteBudget, mode DisplayMode, sources *displaySourceReader) []*Node {
 	if root, context, err := displayRoot(part, false, budget); err == nil {
-		if children, err := displayChildren(part, root, context, mode); err == nil {
+		if children, err := displayChildren(part, root, context, mode, nil, sources); err == nil {
 			return children
 		}
 	}
-	text := strings.Trim(string(part), "\n")
+	from := len(part) - len(bytes.TrimLeft(part, "\n"))
+	text := string(bytes.TrimRight(part[from:], "\n"))
 	if strings.TrimLeft(text, " \t\n") == "" {
 		return nil
 	}
-	return []*Node{{Type: "paragraph", Children: displayLiteral(text)}}
+	node := &Node{Type: "paragraph", Children: displayLiteral(text)}
+	if sources != nil {
+		sources.keepBlock(from, from+len(text))
+		textSources := displayTextRecorder{source: sources}
+		textSources.literal(text, from)
+		sources.keepTextblock(node, textSources.runs)
+	}
+	return []*Node{node}
 }
 
 // literalDocument is markdown read as nothing but its own text: one paragraph of literal text per
@@ -370,7 +422,8 @@ var kindDisplayText = ast.NewNodeKind("DisplayText")
 // prefixes.
 type displayText struct {
 	ast.BaseBlock
-	text string
+	text  string
+	lines *gmtext.Segments
 }
 
 func (n *displayText) Dump(source []byte, level int) {
@@ -462,6 +515,8 @@ func drawDisplayDirective(parent ast.Node, directive *typedDirective, source []b
 			return
 		}
 	}
+	// The fences show syntax, not source characters of a live textblock.
+	// Their positions still give them separate top-level ranges.
 	opening := &displayText{text: displayOpeningLine(directive, source)}
 	opening.SetPos(startOf(directive))
 	parent.InsertBefore(parent, directive, opening)
@@ -509,7 +564,8 @@ func displayClosingFence(directive *typedDirective, source []byte) string {
 }
 
 func displayTextOf(block ast.Node, source []byte) *displayText {
-	node := &displayText{text: strings.TrimRight(segmentsText(block.Lines(), source), "\n")}
+	lines := block.Lines()
+	node := &displayText{text: strings.TrimRight(segmentsText(lines, source), "\n"), lines: lines}
 	node.SetPos(max(sourceStart(block), 0))
 	return node
 }

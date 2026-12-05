@@ -2069,7 +2069,7 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
 // as the editor draws one, 1 px inside the box's end, the label ran 195 px past it and the box's
 // scroll width went from 350 to 545 px. The editor now hangs such a label back from the caret
 // (`collab-cursor-plugin.ts`). The row runs at 1280 px with a real second reader, because below
-// 1280 px `ProofDocument.tsx` gives the editor no awareness and a phone draws no collaborator's
+// 1280 px `LiveDocumentBody.tsx` gives the editor no awareness and a phone draws no collaborator's
 // caret at all. The statement is one run with no space in it, which the box breaks at its width,
 // so its first line runs to within a character of the box's width, and bob's caret stands one
 // character before that line's end.
@@ -4228,7 +4228,7 @@ test("Enter puts the caret in a node, and Escape gives the row back", async ({ b
     // very spot of a focused editor's own is not drawn (`collab-cursor-plugin.ts`), so he comes
     // in after alice has typed, which moved hers past the start of the words his lands on. Both
     // pages are 1280 px wide, the narrowest at which an editor takes part in the room's carets
-    // (`ProofDocument.tsx`).
+    // (`LiveDocumentBody.tsx`).
     const bob = await asUser(browser, "bob");
     try {
       await withIssuePage(bob, "bob");
@@ -4981,7 +4981,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
 
 // A document draws a button for each block with comments or asks on it, which shows them and puts
 // the reader in that block, in an aside of its own beside the editor, outside every block
-// (`ProofDocument.tsx`'s "Block references"). The node's own block's button is the node's: Tab
+// (`panels/BlockReferenceRail.tsx`). The node's own block's button is the node's: Tab
 // from the row's editor stops at it, as the browser's own Tab did, and the editing stays; Tab from
 // it goes on past every other block's button to the first tab stop after the editor's box, and
 // ends the editing. The seed anchors a comment on the second statement, and the row anchors one on

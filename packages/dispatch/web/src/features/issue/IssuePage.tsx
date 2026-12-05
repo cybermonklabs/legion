@@ -13,7 +13,7 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import { issueCoverageQuery } from "../../api/queries";
-import type { Artifact, IssuePriority } from "../../api/types";
+import type { Artifact, IssueCoverage, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
@@ -236,6 +236,10 @@ function RoleDocumentPanel({
   );
 }
 
+// The Spec panel draws the requirements of the coverage read alone, so a read that changes only
+// its other fields (the issue's own gaps, whether it has a plan) re-renders nothing.
+const requirementsOf = (coverage: IssueCoverage) => coverage.requirements ?? [];
+
 /**
  * The Spec panel's document: the spec, with the coverage read of its requirements
  * (`GET /api/v1/issues/{key}/coverage`), read once for each mount of the panel. While the panel
@@ -250,14 +254,11 @@ function SpecDocument({
 }: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
   issueKey: string;
 }): ReactNode {
-  const coverage = useQuery(issueCoverageQuery(issueKey));
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey), select: requirementsOf });
   // The marks follow the state of the read and not its data alone: a refetch that fails keeps the
   // data of the answer before it, and an `artifact.version` event refetches this read
   // (`api/event-refresh.ts`).
-  const requirements =
-    coverage.isError || coverage.data === undefined
-      ? undefined
-      : (coverage.data.requirements ?? []);
+  const requirements = coverage.isError ? undefined : coverage.data;
   const live = documentProps.version === undefined;
   return (
     <div className="space-y-4">

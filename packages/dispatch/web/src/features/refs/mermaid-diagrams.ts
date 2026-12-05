@@ -106,6 +106,8 @@ const drawings = new Map<string, CachedDrawing>();
 /** Remember an opened disclosure by source so it draws open again on a later replacement.
  *  Bounded by `CACHE_LIMIT`, the drawings' limit: the oldest opening goes first. */
 const opened = new Map<string, true>();
+/** The same memory, of a closed disclosure, for bodies whose source starts open. */
+const closed = new Map<string, true>();
 /** Resolves each pending `mermaidDrawsSettled` promise; run once nothing waits for the worker. */
 const settledWaiters: (() => void)[] = [];
 /** `RENDER_TIME_LIMIT_MS`, unless a test shortened it through `resetMermaidDiagrams`. */
@@ -260,9 +262,15 @@ export function drawnMermaidSource(node: Node): HTMLPreElement | undefined {
 }
 
 /** Replaces `pre` with its drawn figure, moving `pre` itself into the source disclosure; with no
- *  renderer (`unavailable`) it leaves `pre` as code. `key` is the source's key, under which an
- *  opened disclosure is remembered and read back on a later paint of the same source. */
-function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): void {
+ *  renderer (`unavailable`) it leaves `pre` as code. `key` is the source's key, under which a
+ *  disclosure the reader moved from its default (`sourceStartsOpen`) is remembered and read back
+ *  on a later paint of the same source. */
+function drawBlock(
+  pre: HTMLPreElement,
+  drawn: MermaidDrawing,
+  key: string,
+  sourceStartsOpen: boolean
+): void {
   if ("unavailable" in drawn) return;
   const document = pre.ownerDocument;
   const figure = document.createElement("figure");
@@ -276,14 +284,16 @@ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): voi
     preview.className = "dispatch-mermaid-preview";
     showMermaidSvg(preview, drawn.svg, PREVIEW_STYLE);
     figure.append(preview);
-    details.open = opened.has(key);
-    // Both paths record through one step: on open the key is written only when it is absent,
-    // because `rememberUpTo` drops the oldest entry whenever the map is full and `Map.set` on a
-    // key already there does not move it, so a write on every open would cost another reader's
-    // source its place once per paint; on close the key goes.
+    const remembered = sourceStartsOpen ? closed : opened;
+    details.open = sourceStartsOpen !== remembered.has(key);
+    // An entry records a departure from the default, not each `toggle` after a paint. A key is
+    // written only when it is absent, because `rememberUpTo` drops the oldest entry whenever the
+    // map is full and `Map.set` on a key already there does not move it, so a write on every
+    // departure would cost another body's source its place once per paint; a return to the
+    // default removes the key.
     const remember = (open: boolean): void => {
-      if (!open) opened.delete(key);
-      else if (!opened.has(key)) rememberUpTo(opened, CACHE_LIMIT, key, true);
+      if (open === sourceStartsOpen) remembered.delete(key);
+      else if (!remembered.has(key)) rememberUpTo(remembered, CACHE_LIMIT, key, true);
     };
     // Record a reader's click before the browser queues `toggle`, in case the body goes away
     // and draws elsewhere before that task runs. `toggle` also covers programmatic changes.
@@ -335,6 +345,35 @@ export function requestMermaidDrawing(source: string, draw: LateDraw): () => voi
   );
 }
 
+/** The mark on an element the page drew inside a block that is no text of the block, such as a
+ *  replacement's new words: a diagram's source leaves it out. */
+export const DECORATION_ATTRIBUTE = "data-dispatch-decoration";
+
+/** A block's diagram source: its text, without the text of a decoration the page drew inside
+ *  it (`DECORATION_ATTRIBUTE`). */
+function diagramSource(pre: HTMLPreElement): string {
+  if (pre.querySelector(`[${DECORATION_ATTRIBUTE}]`) === null) return pre.textContent ?? "";
+  const walker = pre.ownerDocument.createTreeWalker(
+    pre,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    {
+      acceptNode(node) {
+        if (node instanceof Element) {
+          return node.hasAttribute(DECORATION_ATTRIBUTE)
+            ? NodeFilter.FILTER_REJECT
+            : NodeFilter.FILTER_SKIP;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    }
+  );
+  let source = "";
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    source += node.textContent ?? "";
+  }
+  return source;
+}
+
 function mermaidCodeBlocks(element: HTMLElement): HTMLPreElement[] {
   return Array.from(element.querySelectorAll<HTMLPreElement>("pre[data-language]")).filter((pre) =>
     isMermaidLanguage(pre.getAttribute("data-language"))
@@ -360,7 +399,8 @@ export function drawMermaidDiagrams(
   parsed: ProseMirrorNode,
   markdown: string,
   reparse: Reparse,
-  openFence?: boolean
+  openFence?: boolean,
+  { mermaidSourceOpen = false }: { mermaidSourceOpen?: boolean } = {}
 ): () => void {
   const blocks = mermaidCodeBlocks(element);
   if (blocks.length > 0 && (openFence ?? endsInOpenMermaidFence(parsed, markdown, reparse))) {
@@ -370,7 +410,9 @@ export function drawMermaidDiagrams(
   for (const pre of blocks) {
     if (drawnBlocks.has(pre)) continue;
     cancels.push(
-      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => drawBlock(pre, drawn, key))
+      requestMermaidDrawing(diagramSource(pre), (drawn, key) =>
+        drawBlock(pre, drawn, key, mermaidSourceOpen)
+      )
     );
   }
   return () => {
@@ -409,5 +451,6 @@ export function resetMermaidDiagrams(limitMs = RENDER_TIME_LIMIT_MS): void {
   window.removeEventListener("online", recover);
   drawings.clear();
   opened.clear();
+  closed.clear();
   timeLimitMs = limitMs;
 }

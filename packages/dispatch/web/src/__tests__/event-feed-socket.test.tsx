@@ -11,7 +11,12 @@ import {
 import type { ReactNode } from "react";
 
 import { api } from "../api/client";
-import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
+import {
+  holdVersionReadsWhileLive,
+  LIVE_ROOM_VERSION_QUIET_MS,
+  useEventFeed,
+  WHOLE_CACHE_REFRESH_MS,
+} from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { GITHUB } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
@@ -22,6 +27,7 @@ import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { quietConsoleError } from "./act-warnings";
 import { realClock, tick } from "./fake-clock";
 import {
+  documentVersion,
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
@@ -752,6 +758,91 @@ test("a child's status move refreshes its parent's detail and no other issue's",
     await waitFor(() => expect(fetches["CORE-1"]).toBe(2));
     await advance(1_200);
     expect(fetches).toEqual({ "CORE-1": 2, "CORE-2": 1, "CORE-3": 1 });
+  } finally {
+    realClock();
+    hook?.unmount();
+    for (const unsubscribe of unsubscribes) {
+      unsubscribe();
+    }
+  }
+});
+
+// R3 of dispatch://INFRA-7750: the reads a version of a document asks for wait, while a live room
+// draws that document on the page (`holdVersionReadsWhileLive`), until the document has had neither
+// a version nor an edit in its room for `LIVE_ROOM_VERSION_QUIET_MS`, and are asked for at once when
+// its last room leaves; the document's other events, and the versions of a document no room draws,
+// read as they arrive.
+test("a live room's document reads once it is still, and at once on its other events and when the room leaves", async () => {
+  jest.useFakeTimers();
+  const queryClient = newClient();
+  const reads: Record<string, number> = { "artifact-1": 0, "artifact-2": 0 };
+  const unsubscribes = Object.keys(reads).map((id) =>
+    new QueryObserver(queryClient, {
+      queryFn: async () => {
+        reads[id] += 1;
+        return { id };
+      },
+      queryKey: ["artifact", id],
+    }).subscribe(() => {})
+  );
+  let hook: { unmount: () => void } | undefined;
+  try {
+    await waitFor(() => expect(reads).toEqual({ "artifact-1": 1, "artifact-2": 1 }));
+    hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    const { socket, sub } = openFeed();
+    const hold = holdVersionReadsWhileLive(queryClient, "artifact-1");
+    receive(
+      socket,
+      eventFrame(sub, documentVersion(1, "artifact-1")),
+      eventFrame(sub, documentVersion(2, "artifact-2"))
+    );
+    await advance(1_200);
+    expect(reads).toEqual({ "artifact-1": 1, "artifact-2": 2 });
+
+    // An answer on the drawn document is no version: it reads the document as it arrives.
+    receive(
+      socket,
+      eventFrame(sub, {
+        actor: { id: "alice", kind: "user" },
+        artifact_id: null,
+        created_at: "2026-11-16T00:00:00Z",
+        id: 3,
+        issue_key: "CORE-1",
+        notify: true,
+        payload: { block_artifact: { id: "artifact-1" }, block_id: "q1", id: "ask-1" },
+        project: "CORE",
+        seq: 3,
+        type: "ask.answered",
+      } as unknown as DispatchEvent)
+    );
+    await advance(1_200);
+    expect(reads).toEqual({ "artifact-1": 2, "artifact-2": 2 });
+
+    // A version held again, and an edit in the room 3 s after it: the reads wait for the quiet
+    // time after the edit, not the one after the version.
+    receive(socket, eventFrame(sub, documentVersion(4, "artifact-1")));
+    await advance(3_000);
+    act(() => hold.edited());
+    await advance(LIVE_ROOM_VERSION_QUIET_MS - 1_000);
+    expect(reads["artifact-1"]).toBe(2);
+    await advance(1_200);
+    expect(reads["artifact-1"]).toBe(3);
+
+    // A version held again: the room's leaving asks for it at once, and the quiet time's end
+    // asks for nothing more.
+    receive(socket, eventFrame(sub, documentVersion(5, "artifact-1")));
+    await advance(1_200);
+    expect(reads["artifact-1"]).toBe(3);
+    act(() => hold.release());
+    await advance(1_200);
+    expect(reads["artifact-1"]).toBe(4);
+    await advance(LIVE_ROOM_VERSION_QUIET_MS);
+    expect(reads["artifact-1"]).toBe(4);
+
+    // With no room left, a version reads as it arrives.
+    receive(socket, eventFrame(sub, documentVersion(6, "artifact-1")));
+    await advance(1_200);
+    expect(reads).toEqual({ "artifact-1": 5, "artifact-2": 2 });
   } finally {
     realClock();
     hook?.unmount();

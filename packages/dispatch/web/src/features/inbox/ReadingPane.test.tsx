@@ -1,6 +1,4 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { ChangeDecorations } from "@legion/proof-editor";
-import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -10,8 +8,10 @@ import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { displayTree } from "../../__tests__/display-trees";
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { drawnDocument } from "../../__tests__/drawn-document";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -20,6 +20,7 @@ import type {
   Agent,
   Anchor,
   Artifact,
+  ArtifactText,
   ArtifactVersionText,
   Ask,
   AskAnchorArtifact,
@@ -34,19 +35,19 @@ import type {
   MyReplyThreadRow,
   Version,
 } from "../../api/types";
-import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
-import type { CreateEditor, EditorHandle } from "../doc/editor";
-import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
+import { CHANGED_BLOCK_CLASS, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/DocumentView";
+import { readDocumentCounts } from "../doc/document-counters";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { ATTACH_BATCH } from "../refs/useRenderedMarkdown";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
-import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
@@ -138,7 +139,8 @@ function createQueryClient(): QueryClient {
 function seedDocument(
   client: QueryClient,
   artifact: Artifact,
-  versions: Readonly<Record<number, string>> = {}
+  versions: Readonly<Record<number, string>> = {},
+  tree?: DisplayTree
 ): void {
   client.setQueryData(["artifact", artifact.id], artifact);
   client.setQueryData(["artifact", artifact.id, "text"], {
@@ -146,7 +148,15 @@ function seedDocument(
     version: null,
     unsettled: true,
   });
-  client.setQueryData(["artifact", artifact.id, "blocks"], []);
+  if (tree !== undefined) {
+    client.setQueryData(["artifact", artifact.id, "display-text"], {
+      markdown: "",
+      markdown_tree: tree,
+      token: "served",
+      unsettled: false,
+      version: 1,
+    });
+  }
   client.setQueryData(["artifact", artifact.id, "asks"], []);
   if (artifact.issue_key !== null) {
     client.setQueryData(["asks", artifact.issue_key], []);
@@ -159,145 +169,30 @@ function seedDocument(
   }
 }
 
-/** The document the headless engine builds for `markdown`: what the editor would hold, which is
- *  what the version marks its baseline against. */
-function renderedDocument(markdown: string): ProseMirrorNode {
-  const parsed = loadedEngine()?.parse(markdown);
-  if (parsed === undefined) throw new Error(`the engine rendered nothing for "${markdown}"`);
-  return parsed;
+async function drawnApprovalVersion(): Promise<HTMLElement> {
+  const version = await screen.findByRole("region", { name: "Document version 4" });
+  return drawnDocument(version);
 }
 
-/** The reading of `markdown` the server sends beside it, which is what the pane marks against
- *  and what the version view draws rather than parsing the markdown again. */
-function treeOf(markdown: string): DisplayTree {
-  return renderedDocument(markdown).toJSON() as DisplayTree;
+const servedBlock = (type: string, blockId: string, text: string, level?: number): DisplayTree => ({
+  type,
+  attrs: { blockId, level },
+  content: [{ type: "text", text }],
+});
+const heading = servedBlock("heading", "rollout", "Rollout", 2);
+function decisionTree(headingFirst = true): DisplayTree {
+  const ask =
+    (
+      displayTree(
+        ':::ask{#ship_it urgency="med"}\nShip behind a flag?\n:::'
+      ) as ArtifactText["markdown_tree"]
+    )?.content ?? [];
+  return { type: "doc", content: headingFirst ? [heading, ...ask] : [...ask, heading] };
 }
-
-/** The baseline the pane carries into the version it draws: the approved version's own stored
- *  text, with the reading the server sent of it. */
-function baselineOf(markdown: string): ChangeBaseline {
-  return { markdown, tree: treeOf(markdown) };
-}
-
-/** The same baseline as a pod of the build before this one answers it: the stored text, and no
- *  reading at all. */
-function baselineWithoutTree(markdown: string): ChangeBaseline {
-  return { markdown, tree: undefined };
-}
-
-/** The first question block of `markdown`, as the engine parses it: the node the editor's own
- *  `ask` node view is constructed from. */
-function askNodeOf(markdown: string): ProseMirrorNode {
-  let found: ProseMirrorNode | undefined;
-  renderedDocument(markdown).descendants((node) => {
-    if (found === undefined && node.type.name === "ask") {
-      found = node;
-    }
-    return found === undefined;
-  });
-  if (found === undefined) throw new Error(`the engine parsed no question block in "${markdown}"`);
-  return found;
-}
-
-/** Draws the question block of `markdown` in the version's editor, as the real editor draws one
- *  for every `ask` node of the text it holds: the fake editor installs the host's node views but
- *  constructs none itself, so the test constructs the one the version needs (`Inbox.test.tsx`
- *  does the same for a live document). The block is appended as the text lands, under whichever
- *  write puts it there: a version draws the reading the server sent (`setDocumentJSON`), and one
- *  that arrived with no reading writes its own markdown instead (`setMarkdown`), which is the
- *  fallback this change gives the version view. Either replaces everything in the editor's
- *  root. `serverAttrs` are the server-owned attributes the block's opening line holds in the
- *  version, which the server's reading carries and the read-only parse of the markdown drops. */
-function drawAskBlock(
-  markdown: string,
-  serverAttrs: Readonly<Record<string, unknown>> = {}
-): (inner: CreateEditor) => CreateEditor {
-  const drawnNode = (): ProseMirrorNode => {
-    const node = askNodeOf(markdown);
-    return node.type.create({ ...node.attrs, ...serverAttrs }, node.content, node.marks);
-  };
-  return (inner) => async (root, options) => {
-    const handle: EditorHandle = await inner(root, options);
-    const nodeViews = handle.view.props.nodeViews as Record<
-      string,
-      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-    >;
-    const construct = nodeViews.ask;
-    if (construct === undefined) throw new Error("the ask node view was not installed");
-    const writtenMarkdown = handle.setMarkdown;
-    handle.setMarkdown = (text: string) => {
-      writtenMarkdown(text);
-      root.append(construct(drawnNode()).dom);
-    };
-    const writtenDocument = handle.setDocumentJSON;
-    handle.setDocumentJSON = (json) => {
-      writtenDocument(json);
-      root.append(construct(drawnNode()).dom);
-    };
-    return handle;
-  };
-}
-
-/** Records what the version draws over its rendered document, and gives the fake handle the
- *  document the real editor would hold: the fake view's state carries none (`VersionView.test`).
- *  With `paintMarks`, it also puts a marked block into the editor's root where the version drew
- *  any, as the real editor's decorations would: the head reads the drawn document to decide
- *  whether there is a change to step to. */
-function recordMarks(
-  markdown: string,
-  drawn: ChangeDecorations[],
-  { paintMarks = false }: { paintMarks?: boolean } = {}
-): (inner: CreateEditor) => CreateEditor {
-  return (inner) => async (root, options) => {
-    const handle: EditorHandle = await inner(root, options);
-    const state = handle.view.state as unknown as { doc: ProseMirrorNode };
-    state.doc = renderedDocument(markdown);
-    handle.setChangeDecorations = (decorations) => {
-      drawn.push(decorations);
-      if (!paintMarks || decorations.text.length === 0) return;
-      const block = globalThis.document.createElement("p");
-      block.className = CHANGED_BLOCK_CLASS;
-      block.textContent = "The plan ships behind a canary today.";
-      root.append(block);
-    };
-    return handle;
-  };
-}
-
-/** Gives the fake editor the blocks a real one would draw, each stamped with its block id as
- *  `@legion/proof-editor` stamps them: the pane reads its section off the drawn document. */
-function drawBlocks(blocks: string): (inner: CreateEditor) => CreateEditor {
-  return (inner) => async (root, options) => {
-    const handle: EditorHandle = await inner(root, options);
-    root.innerHTML = blocks;
-    return handle;
-  };
-}
-
-/** The decision block `ship_it` under the heading `rollout`, as the editor draws them. */
-const SHIP_IT_UNDER_ROLLOUT =
-  '<h2 data-block-id="rollout">Rollout</h2>' +
-  '<section data-block-id="ship_it">Ship behind a flag?</section>';
-
-/** The decision block `ship_it` before any heading, as the editor draws it. */
-const SHIP_IT_BEFORE_ANY_HEADING =
-  '<p data-block-id="context">How it goes out.</p>' +
-  '<section data-block-id="ship_it">Ship behind a flag?</section>' +
-  '<h2 data-block-id="rollout">Rollout</h2>';
-
-/** The fake's runtime, with its editor wrapped in `createEditor` where a row gives one. */
-function runtimeWith(
-  fake: FakeDocumentRuntime,
-  createEditor: ((inner: CreateEditor) => CreateEditor) | undefined
-) {
-  return {
-    ...fake.runtime,
-    createEditor:
-      createEditor === undefined
-        ? fake.runtime.createEditor
-        : createEditor(fake.runtime.createEditor),
-  };
-}
+const budgetTree: DisplayTree = {
+  type: "doc",
+  content: [heading, servedBlock("paragraph", "b-1", "Three attempts, then stop.")],
+};
 
 /** Provides the Inbox's hand-on writes and reports each set of pending ask IDs to `onOut`. */
 function HandOnWrites({
@@ -346,28 +241,14 @@ function PhoneSlots({
 
 function renderPane({
   ask,
-  createEditor,
   seed = () => {},
   slots = false,
 }: {
   ask: InboxRow;
-  createEditor?: (inner: CreateEditor) => CreateEditor;
   seed?: (client: QueryClient) => void;
   slots?: boolean;
 }) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  /** Each document the column opened a room for, in the order it opened them. */
-  const opened: string[] = [];
-  const runtime = {
-    ...runtimeWith(fake, createEditor),
-    loadTransport: async () => {
-      const connect = await fake.runtime.loadTransport();
-      return (artifactId: string, callbacks: Parameters<typeof connect>[1]) => {
-        opened.push(artifactId);
-        return connect(artifactId, callbacks);
-      };
-    },
-  };
   const client = createQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
@@ -398,7 +279,7 @@ function renderPane({
     return (
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <DocumentRuntime.Provider value={runtime}>
+          <DocumentRuntime.Provider value={fake.runtime}>
             <MarginProvider>
               <AnswerWrites>
                 <HandOnWrites onOut={recordHandOnsOut}>
@@ -425,7 +306,6 @@ function renderPane({
     answered,
     client,
     handOnsOut,
-    opened,
     rerender: (row: InboxRow) => view.rerender(tree(row)),
     runtime: fake,
     snoozesOut,
@@ -471,19 +351,19 @@ const EARLIER_APPROVAL = {
   version: 3,
 };
 
-test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
-  const { opened, runtime, view } = renderPane({
+test("a decision block draws a read-only document, with Skip to the answer at the head", async () => {
+  const { runtime, view } = renderPane({
     ask: decisionAsk(),
-    seed: (client) => seedDocument(client, document()),
+    seed: (client) => seedDocument(client, document(), {}, decisionTree()),
   });
 
   try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    expect(opened).toEqual(["artifact-1"]);
-    runtime.sync();
-    await waitFor(() => expect(runtime.editors).toHaveLength(1));
-    // What `surface="pane"` means where the editor is built: no presence, and no edits.
-    expect(runtime.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
+    await drawnAt("ship_it");
+    expect(runtime.connections).toEqual([]);
+    expect(screen.getByRole("article", { name: "Document" })).toHaveAttribute(
+      "data-read-only",
+      "true"
+    );
     expect(await screen.findByRole("button", { name: "Skip to the answer" })).toBeDefined();
   } finally {
     view.unmount();
@@ -491,19 +371,12 @@ test("a decision block draws the document in pane mode, with Skip to the answer 
 });
 
 test("a decision block's column marks the section from its heading down to the block", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: decisionAsk(),
-    createEditor: drawBlocks(
-      '<h1 data-block-id="title">Plan</h1><h2 data-block-id="rollout">Rollout</h2>' +
-        '<p data-block-id="context">How it goes out.</p>' +
-        '<section data-block-id="ship_it">Ship behind a flag?</section>'
-    ),
-    seed: (client) => seedDocument(client, document()),
+    seed: (client) => seedDocument(client, document(), {}, decisionTree()),
   });
 
   try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    runtime.sync();
     expect(await screen.findByTestId("pane-section-bar")).toBeDefined();
   } finally {
     view.unmount();
@@ -511,16 +384,13 @@ test("a decision block's column marks the section from its heading down to the b
 });
 
 test("a decision block before any heading sits in no section, so no bar is drawn", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: decisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
-    seed: (client) => seedDocument(client, document()),
+    seed: (client) => seedDocument(client, document(), {}, decisionTree(false)),
   });
 
   try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    runtime.sync();
-    await waitFor(() => expect(runtime.editors).toHaveLength(1));
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(screen.getByTestId("inbox-pane")).toHaveTextContent("Ship behind a flag?")
     );
@@ -534,10 +404,8 @@ test("an approval draws the latest version marked against the version it follows
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
-    createEditor: recordMarks(latest, drawn),
     seed: (client) =>
       seedDocument(
         client,
@@ -552,12 +420,10 @@ test("an approval draws the latest version marked against the version it follows
   try {
     expect(await screen.findByRole("button", { name: "Approve" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Request changes" })).toBeDefined();
-    // The latest version, which is the version Approve approves.
-    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
-    await waitFor(() => expect(drawn).toHaveLength(1));
-    const marks = changeMarksAgainst(baselineOf(baseline), renderedDocument(latest));
-    expect(marks.text.length).toBeGreaterThan(0);
-    expect(drawn[0]).toEqual(marks);
+    const drawn = await drawnApprovalVersion();
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
+    expect(drawn.querySelector(`.${REMOVED_BLOCK_CLASS}`)).toHaveTextContent("The old note.");
+    expect(readDocumentCounts()).toEqual({ sockets: 0, ydocs: 0, editors: 0 });
   } finally {
     view.unmount();
   }
@@ -571,10 +437,8 @@ test("an approval marks the version against a baseline answered with no reading"
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
-    createEditor: recordMarks(latest, drawn, { paintMarks: true }),
     seed: (client) => {
       seedDocument(
         client,
@@ -592,11 +456,9 @@ test("an approval marks the version against a baseline answered with no reading"
   });
 
   try {
-    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
-    await waitFor(() => expect(drawn).toHaveLength(1));
-    const marks = changeMarksAgainst(baselineWithoutTree(baseline), renderedDocument(latest));
-    expect(marks.text.length).toBeGreaterThan(0);
-    expect(drawn[0]).toEqual(marks);
+    const drawn = await drawnApprovalVersion();
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
+    expect(drawn.querySelector(`.${REMOVED_BLOCK_CLASS}`)).toHaveTextContent("The old note.");
     // The marked blocks are what the head offers to step through.
     expect(await screen.findByRole("button", { name: "Next change" })).toBeDefined();
   } finally {
@@ -607,10 +469,8 @@ test("an approval marks the version against a baseline answered with no reading"
 test("an approval of a document nobody has approved marks nothing and offers no Next change", async () => {
   await warmMarkdownRenderer();
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
   const { view } = renderPane({
     ask: approvalAsk(),
-    createEditor: recordMarks(latest, drawn),
     seed: (client) =>
       seedDocument(
         client,
@@ -623,9 +483,9 @@ test("an approval of a document nobody has approved marks nothing and offers no 
   });
 
   try {
-    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
-    await waitFor(() => expect(screen.queryByText("Loading version…")).not.toBeInTheDocument());
-    expect(drawn).toEqual([]);
+    const drawn = await drawnApprovalVersion();
+    expect(drawn).toHaveTextContent("The plan ships behind a canary today.");
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`)).toBeNull();
     expect(screen.queryByRole("button", { name: "Next change" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -641,10 +501,8 @@ test("an approval whose version drew marks offers Next change", async () => {
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
-    createEditor: recordMarks(latest, drawn, { paintMarks: true }),
     seed: (client) =>
       seedDocument(
         client,
@@ -657,6 +515,8 @@ test("an approval whose version drew marks offers Next change", async () => {
   });
 
   try {
+    const drawn = await drawnApprovalVersion();
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
     expect(await screen.findByRole("button", { name: "Next change" })).toBeDefined();
   } finally {
     view.unmount();
@@ -667,29 +527,33 @@ test("an approval whose baseline loaded but whose marks never drew offers no Nex
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
+  const logged = quietConsoleError();
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
-    // The marks are computed and handed over, and nothing of them reaches the drawn document.
-    createEditor: recordMarks(latest, drawn),
-    seed: (client) =>
+    seed: (client) => {
       seedDocument(
         client,
         document({
           approval: { latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
-        { 3: baseline, 4: latest }
-      ),
+        { 4: latest }
+      );
+      client.setQueryData(["artifact", "artifact-1", "version", 3], {
+        ...versionText(3, baseline),
+        markdown_tree: { type: "doc", content: [{ type: "future_baseline_block" }] },
+      } satisfies ArtifactVersionText);
+    },
   });
 
   try {
-    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
-    await waitFor(() => expect(drawn).toHaveLength(1));
-    expect(drawn[0]?.text.length).toBeGreaterThan(0);
+    const drawn = await drawnApprovalVersion();
+    expect(drawn).toHaveTextContent("The plan ships behind a canary today.");
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`)).toBeNull();
     expect(screen.queryByRole("button", { name: "Next change" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    logged.mockRestore();
   }
 });
 
@@ -697,10 +561,8 @@ test("an approved document shows the approval it follows in place of the actions
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
-    createEditor: recordMarks(latest, drawn),
     seed: (client) =>
       seedDocument(
         client,
@@ -713,7 +575,8 @@ test("an approved document shows the approval it follows in place of the actions
   });
 
   try {
-    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
+    const drawn = await drawnApprovalVersion();
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
     expect(screen.getByText(/Approved at version 3 on/)).toBeDefined();
   } finally {
@@ -1847,11 +1710,13 @@ test("an approval whose version cannot be read leaves the column where the reade
  *  markdown again. The page's own reading of that text is the same document, so a row that
  *  needs no reading of its own takes this one. */
 function versionText(number: number, markdown: string): ArtifactVersionText {
+  const parsed = loadedEngine()?.parse(markdown, undefined, undefined, true);
+  if (parsed === undefined) throw new Error(`the engine rendered nothing for "${markdown}"`);
   return {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-10-02T00:00:00Z",
     markdown,
-    markdown_tree: treeOf(markdown),
+    markdown_tree: parsed.toJSON() as DisplayTree,
     named: false,
     number,
     summary: null,
@@ -1932,7 +1797,6 @@ test("an approval draws the ask card of a question block in the version it shows
   const latest = '# Plan\n\n:::ask{urgency="high"}\nShip behind a flag?\n:::\n';
   const { view } = renderPane({
     ask: approvalAsk(),
-    createEditor: drawAskBlock(latest),
     seed: (client) =>
       seedDocument(
         client,
@@ -1942,11 +1806,11 @@ test("an approval draws the ask card of a question block in the version it shows
   });
 
   try {
-    const drawn = await screen.findByLabelText("Document version 4");
-    // The card the block's own node view hosts, drawn as a stored version draws it: the urgency
-    // the block carries, with no composer under it.
+    const drawn = await drawnApprovalVersion();
+    // The stored decision's card shows the block's urgency and no answer form.
     expect(await within(drawn).findByText("Decision")).toBeDefined();
     expect(drawn.querySelector('[data-dispatch-ask-pill="high"]')).not.toBeNull();
+    expect(within(drawn).queryByRole("button", { name: "Answer" })).toBeNull();
   } finally {
     view.unmount();
   }
@@ -2010,11 +1874,6 @@ test.each([
     const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([answered]);
     const { view } = renderPane({
       ask: approvalAsk(),
-      createEditor: drawAskBlock(latest, {
-        answered_at: "2026-11-16T09:00:00Z",
-        answered_by: "bob",
-        state: "answered",
-      }),
       seed: (client) => {
         seedDocument(
           client,
@@ -2027,7 +1886,7 @@ test.each([
     });
 
     try {
-      const drawn = await screen.findByLabelText("Document version 4");
+      const drawn = await drawnApprovalVersion();
       expect(await within(drawn).findByText("Answered by bob")).toBeDefined();
       await waitFor(() =>
         expect(drawn.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(
@@ -2052,7 +1911,6 @@ test("an approval draws the ask card of a version answered with no reading", asy
   const latest = '# Plan\n\n:::ask{urgency="high"}\nShip behind a flag?\n:::\n';
   const { view } = renderPane({
     ask: approvalAsk(),
-    createEditor: drawAskBlock(latest),
     seed: (client) => {
       seedDocument(
         client,
@@ -2066,7 +1924,7 @@ test("an approval draws the ask card of a version answered with no reading", asy
   });
 
   try {
-    const drawn = await screen.findByLabelText("Document version 4");
+    const drawn = await drawnApprovalVersion();
     expect(await within(drawn).findByText("Decision")).toBeDefined();
     expect(drawn.querySelector('[data-dispatch-ask-pill="high"]')).not.toBeNull();
     expect(screen.queryByText("Could not load this document version.")).toBeNull();
@@ -2109,7 +1967,7 @@ test("an approval of a plan document's version starts neither the owner's asks r
 });
 
 test("an anchored question is today's card", async () => {
-  const { opened, view } = renderPane({
+  const { runtime, view } = renderPane({
     ask: issueAsk({
       anchor: {
         artifact_id: "artifact-1",
@@ -2125,18 +1983,18 @@ test("an anchored question is today's card", async () => {
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(opened).toEqual([]);
+    expect(runtime.connections).toEqual([]);
   } finally {
     view.unmount();
   }
 });
 
 test("a question in no document is today's card", async () => {
-  const { opened, view } = renderPane({ ask: issueAsk() });
+  const { runtime, view } = renderPane({ ask: issueAsk() });
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(opened).toEqual([]);
+    expect(runtime.connections).toEqual([]);
   } finally {
     view.unmount();
   }
@@ -2197,17 +2055,18 @@ test("the column's card hands on through the list's hand-on writes, so the list 
 });
 
 test("a project document's head names the project and the document, and opens it at the section", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: decisionAsk({
       document: { name: "Design notes", project: "CORE", slug: "design-notes" },
       issue: undefined,
       issue_key: null,
     }),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
     seed: (client) =>
       seedDocument(
         client,
-        document({ issue_key: null, name: "Design notes", primary: false, slug: "design-notes" })
+        document({ issue_key: null, name: "Design notes", primary: false, slug: "design-notes" }),
+        {},
+        decisionTree()
       ),
   });
 
@@ -2216,8 +2075,6 @@ test("a project document's head names the project and the document, and opens it
     // Neither applies to a project document: it has no priority and nobody is assigned to it.
     expect(screen.queryByRole("button", { name: /^Priority of / })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Assign / })).not.toBeInTheDocument();
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    runtime.sync();
     await waitFor(() =>
       expect(screen.getByRole("link", { name: "Open page" })).toHaveAttribute(
         "href",
@@ -2298,10 +2155,8 @@ function askThread(ask: InboxRow): MyReplyThreadRow {
   });
 }
 
-/** Syncs the room the column opened and waits for the editor to draw `blockId` in it. */
-async function drawnAt(runtime: FakeDocumentRuntime, blockId: string): Promise<void> {
-  await waitFor(() => expect(runtime.connections).toHaveLength(1));
-  runtime.sync();
+/** Wait until the pane draws the placed block. */
+async function drawnAt(blockId: string): Promise<void> {
   await waitFor(() =>
     expect(
       screen.getByTestId("inbox-pane").querySelector(`[data-block-id="${blockId}"]`)
@@ -2310,14 +2165,13 @@ async function drawnAt(runtime: FakeDocumentRuntime, blockId: string): Promise<v
 }
 
 test("Open page of a decision block in a second document opens that document at its section heading", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: talkDecisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, talkDocument()),
+    seed: (client) => seedDocument(client, talkDocument(), {}, decisionTree()),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-rollout")
     );
@@ -2326,33 +2180,30 @@ test("Open page of a decision block in a second document opens that document at 
   }
 });
 
-test("Open page of a decision block in a second document opens that document at the block while the editor has drawn nothing", async () => {
-  const { runtime, view } = renderPane({
+test("Open page of a decision block in a second document opens at the block while text is out", async () => {
+  getArtifactText.mockReturnValue(new Promise(() => {}));
+  const { view } = renderPane({
     ask: talkDecisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
     seed: (client) => seedDocument(client, talkDocument()),
   });
 
   try {
-    // The document is read and its room is open; the room has not synced, so the editor has
-    // drawn no block and the heading above `ship_it` is not found yet.
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    await waitFor(() =>
+      expect(getArtifactText).toHaveBeenCalledWith("artifact-2", { blocks: true })
+    );
+    expect(screen.queryByRole("article", { name: "Document" })).toBeNull();
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
   }
 });
 
-test("Open page of a decision block in a second document opens that document at the block before the column settles on it", () => {
-  const { opened, view } = renderPane({
+test("Open page of a decision block opens at the block before the document read lands", () => {
+  const { view } = renderPane({
     ask: talkDecisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, talkDocument()),
   });
 
   try {
-    // The first draw, before the settle: the column has opened no room yet.
-    expect(opened).toEqual([]);
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
@@ -2360,14 +2211,13 @@ test("Open page of a decision block in a second document opens that document at 
 });
 
 test("Open page of a decision block in the spec opens the spec at its section heading", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: decisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, document()),
+    seed: (client) => seedDocument(client, document(), {}, decisionTree()),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-rollout")
     );
@@ -2377,14 +2227,13 @@ test("Open page of a decision block in the spec opens the spec at its section he
 });
 
 test("Open page of a decision block with no heading above it in a second document opens that document at the block", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: talkDecisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
-    seed: (client) => seedDocument(client, talkDocument()),
+    seed: (client) => seedDocument(client, talkDocument(), {}, decisionTree(false)),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
@@ -2562,13 +2411,12 @@ test("Open page of a question in a project document with no block and no quote o
 test("Open page of a decision block's Reply thread in a second document opens that document at its section heading, as o does", async () => {
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
-  const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, talkDocument()),
+  const { view } = renderThread(askThread(ask), {
+    seed: (client) => seedDocument(client, talkDocument(), {}, decisionTree()),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-rollout")
     );
@@ -2583,13 +2431,12 @@ test("Open page of a decision block's Reply thread in a second document opens th
 test("Open page of a decision block's Reply thread in the spec opens the spec at its section heading", async () => {
   const ask = decisionAsk();
   const getAsk = mockAskReads([ask]);
-  const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, document()),
+  const { view } = renderThread(askThread(ask), {
+    seed: (client) => seedDocument(client, document(), {}, decisionTree()),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-rollout")
     );
@@ -2602,13 +2449,12 @@ test("Open page of a decision block's Reply thread in the spec opens the spec at
 test("Open page of a decision block's Reply thread with no heading above it in a second document opens that document at the block", async () => {
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
-  const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
-    seed: (client) => seedDocument(client, talkDocument()),
+  const { view } = renderThread(askThread(ask), {
+    seed: (client) => seedDocument(client, talkDocument(), {}, decisionTree(false)),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
@@ -2616,17 +2462,19 @@ test("Open page of a decision block's Reply thread with no heading above it in a
   }
 });
 
-test("Open page of a decision block's Reply thread opens its document at the block once the document is read and before the editor draws it", async () => {
+test("Open page of a decision block's Reply thread opens at the block while its text is out", async () => {
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
-  const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+  getArtifactText.mockReturnValue(new Promise(() => {}));
+  const { view } = renderThread(askThread(ask), {
     seed: (client) => seedDocument(client, talkDocument()),
   });
 
   try {
-    // The room is open and has not synced, so the editor has drawn no block.
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    await waitFor(() =>
+      expect(getArtifactText).toHaveBeenCalledWith("artifact-2", { blocks: true })
+    );
+    expect(screen.queryByRole("article", { name: "Document" })).toBeNull();
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
@@ -2699,10 +2547,9 @@ test("Open page of a decision block's Reply thread in a project document opens t
     ref: "/projects/CORE/documents/design-notes?ask=ask-a",
     thread_id: "ask-a",
   });
-  const { runtime, view } = renderThread(thread, {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+  const { view } = renderThread(thread, {
     seed: (client) => {
-      seedDocument(client, notes);
+      seedDocument(client, notes, {}, decisionTree());
       // The thread's own body reads a thread in a project document under the document's id,
       // which it finds by `project/slug`.
       client.setQueryData(["artifact-ref", "CORE/design-notes"], notes);
@@ -2710,7 +2557,7 @@ test("Open page of a decision block's Reply thread in a project document opens t
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute(
         "href",
@@ -2775,20 +2622,13 @@ test("Open page of a comment thread anchored in a project document opens the thr
     document: { name: "spec.md", project: "CORE", slug: "spec" },
     ref: "/projects/CORE/documents/spec?comment=comment-1",
   });
-  const { runtime, view } = renderThread(thread, {
-    // The fake editor's view has no schema to install the thread's anchored block views over
-    // (`installTypedBlocks`), and it draws the blocks as HTML rather than through node views, so
-    // it is built without the anchored block.
-    createEditor: (inner) =>
-      drawBlocks(
-        '<h2 data-block-id="rollout">Rollout</h2>' +
-          '<p data-block-id="b-1">Three attempts, then stop.</p>'
-      )((root, options) => inner(root, { ...options, anchoredBlock: undefined })),
-    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  const { view } = renderThread(thread, {
+    seed: (client) =>
+      seedDocument(client, document({ issue_key: null, versions: [version(1)] }), {}, budgetTree),
   });
 
   try {
-    await drawnAt(runtime, "b-1");
+    await drawnAt("b-1");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute(
         "href",
@@ -2803,30 +2643,24 @@ test("Open page of a comment thread anchored in a project document opens the thr
 
 test("a document that cannot be read falls back to the card, with Open page at the head", async () => {
   getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
-  const { opened, view } = renderPane({ ask: decisionAsk() });
+  const { runtime, view } = renderPane({ ask: decisionAsk() });
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
     expect(screen.getByRole("link", { name: "Open page" })).toBeDefined();
     // Never the document page's own repair or rebuild prompt: the column opened no document.
-    expect(opened).toEqual([]);
+    expect(runtime.connections).toEqual([]);
     expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
 });
 
-test("a document the editor is refused admission to leaves the column on the card, with no prompt", async () => {
-  // The column's own read of the text was answered from the cache (seeded below) and the read
-  // the document makes for its own admission is the one the server refuses. Two things then say
-  // the document cannot be opened: the document's report (`onUnavailable`, which
-  // `ProofDocument.admission.test.tsx` covers on its own) and the error that refusal leaves on
-  // the text query both columns share. Either way the column ends on the card and draws neither
-  // of the page's prompts, which is what this test pins.
+test("a display-text read that fails leaves the column on the card, with no repair prompt", async () => {
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOC_SCHEMA", error: "This document is outside the Proof schema." })
   );
-  const { opened, view } = renderPane({
+  const { runtime, view } = renderPane({
     ask: decisionAsk(),
     seed: (client) => seedDocument(client, document()),
   });
@@ -2839,40 +2673,9 @@ test("a document the editor is refused admission to leaves the column on the car
     ).not.toBeInTheDocument();
     expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
     expect(screen.queryByText(/This document is outside the Proof schema/)).not.toBeInTheDocument();
-    // The refusal is what closed the editor: no room was ever opened.
-    expect(opened).toEqual([]);
+    // The pane did not try to open the live document after the failure.
+    expect(runtime.connections).toEqual([]);
   } finally {
-    view.unmount();
-  }
-});
-
-test("a selection changed twice inside the settle opens the second document alone", async () => {
-  // On the fake clock from the first render, so the settle of the first selection is a timer this
-  // test moves the clock past rather than a wait of its own.
-  jest.useFakeTimers();
-  const { opened, rerender, runtime, view } = renderPane({
-    ask: decisionAsk({ id: "ask-1" }),
-    seed: (client) => {
-      seedDocument(client, document());
-      seedDocument(client, document({ id: "artifact-2", name: "notes.md", slug: "notes" }));
-    },
-  });
-
-  try {
-    rerender(
-      decisionAsk({
-        block_artifact: { id: "artifact-2", primary: false, slug: "notes" },
-        block_id: "later",
-        id: "ask-2",
-      })
-    );
-    await waitFor(() => expect(opened).toEqual(["artifact-2"]));
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    // Long past the settle, the first selection has still opened nothing.
-    await tick(DOCUMENT_SETTLE_MS * 2);
-    expect(opened).toEqual(["artifact-2"]);
-  } finally {
-    realClock();
     view.unmount();
   }
 });
@@ -2920,15 +2723,13 @@ function anchor(overrides: Partial<Anchor> = {}): Anchor {
 function renderThread(
   thread: MyReplyRow,
   {
-    createEditor,
     seed = () => {},
   }: {
-    createEditor?: (inner: CreateEditor) => CreateEditor;
     seed?: (client: QueryClient) => void;
   } = {}
 ) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const runtime = runtimeWith(fake, createEditor);
+  const runtime = fake.runtime;
   const client = createQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
@@ -3088,13 +2889,16 @@ test("a comment thread in a document opens that document at its block", async ()
     document: { name: "spec.md", project: "CORE", slug: "spec" },
     ref: "/projects/CORE/documents/spec?comment=comment-1",
   });
-  const { runtime, view } = renderThread(thread, {
-    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  const { view } = renderThread(thread, {
+    seed: (client) =>
+      seedDocument(client, document({ issue_key: null, versions: [version(1)] }), {}, budgetTree),
   });
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "document");
-    // The live document is opened, not a card: the column connects a room for it.
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    await drawnAt("b-1");
+    expect(
+      screen.getByTestId("inbox-pane").querySelector('[data-dispatch-thread-anchor="b-1"]')
+    ).not.toBeNull();
     expect(screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")).toBeNull();
   } finally {
     view.unmount();
@@ -3103,16 +2907,13 @@ test("a comment thread in a document opens that document at its block", async ()
 });
 
 test("an orphaned anchor falls back to the thread alone, with its quote", async () => {
-  // On the fake clock from before the first render, so the settle the pane starts there is a
-  // timer this test moves the clock past rather than a wait of its own.
-  jest.useFakeTimers();
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
   const thread = threadRow({
     anchor: anchor({ orphaned: true }),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
     ref: "/projects/CORE/documents/spec?comment=comment-1",
   });
-  const { runtime, view } = renderThread(thread, {
+  const { view } = renderThread(thread, {
     seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
   });
   try {
@@ -3121,52 +2922,47 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
     expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
     expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/spec?comment=comment-1");
-    // Nothing opened the document: an anchor nothing can be placed at opens no room.
-    await tick(DOCUMENT_SETTLE_MS * 2);
-    expect(runtime.connections).toHaveLength(0);
+    expect(getArtifactText).not.toHaveBeenCalled();
   } finally {
-    realClock();
     view.unmount();
     listArtifactComments.mockRestore();
   }
 });
 
-test("a comment thread in a document does not fall back while earlier batches are drawn without its block, and falls back once the whole build finishes without it", async () => {
+test("a comment thread does not fall back during a sliced paint without its block, but falls back after the draw", async () => {
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
     ref: "/projects/CORE/documents/spec?comment=comment-1",
   });
-  const build = Promise.withResolvers<void>();
-  const { runtime, view } = renderThread(thread, {
-    createEditor: (inner) => async (root, options) => {
-      const handle: EditorHandle = await inner(root, { ...options, anchoredBlock: undefined });
-      // First batch: earlier blocks stand in the column while the build has not reached `b-1` yet
-      // and `createEditor` has not resolved its handle.
-      root.innerHTML =
-        '<h2 data-block-id="intro">Intro</h2><p data-block-id="b-0">Earlier batch.</p>';
-      await build.promise;
-      return handle;
-    },
-    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  const getPath = spyOn(api, "getArtifactBlockPath").mockRejectedValue(
+    new ApiError(404, { code: "BLOCK_NOT_FOUND" })
+  );
+  const budget = spyOn(performance, "now").mockReturnValue(0);
+  jest.useFakeTimers();
+  const { view } = renderThread(thread, {
+    seed: (client) =>
+      seedDocument(
+        client,
+        document({ issue_key: null, versions: [version(1)] }),
+        {},
+        {
+          type: "doc",
+          content: Array.from({ length: ATTACH_BATCH + 10 }, (_, index) =>
+            servedBlock("paragraph", `earlier-${index}`, `Earlier batch paragraph ${index}`)
+          ),
+        }
+      ),
   });
   try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    runtime.sync();
-    await waitFor(() =>
-      expect(screen.getByTestId("inbox-pane").querySelector('[data-block-id="b-0"]')).not.toBeNull()
-    );
-    // Flush microtasks/renders so a premature fallback would have committed by now.
-    await act(async () => {});
-    expect(
-      screen.getByTestId("inbox-pane").querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)
-    ).toBeNull();
-    expect(screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")).toBeNull();
-
-    // Once the whole build finishes without `b-1`, the document is marked drawn and the column
-    // falls back to the thread alone.
-    build.resolve();
+    await act(settle);
+    // The first slice, read before any time passes, as `DocumentView.test.tsx`'s V12 reads it.
+    const pane = screen.getByTestId("inbox-pane");
+    expect(pane.querySelector("[data-markdown-pending]")).not.toBeNull();
+    expect(pane.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)).toBeNull();
+    expect(pane.querySelector("[data-inbox-pane-fallback]")).toBeNull();
+    await tick(30, 1);
     const fallback = await waitFor(() => {
       const el = screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]");
       expect(el).not.toBeNull();
@@ -3176,7 +2972,9 @@ test("a comment thread in a document does not fall back while earlier batches ar
       "three attempts"
     );
   } finally {
-    build.resolve();
+    realClock();
+    budget.mockRestore();
+    getPath.mockRestore();
     view.unmount();
     listArtifactComments.mockRestore();
   }

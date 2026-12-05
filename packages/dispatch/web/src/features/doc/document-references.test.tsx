@@ -8,7 +8,6 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -22,7 +21,6 @@ import type { Agent, Ask, AskRead, IssueReferenceSummary } from "../../api/types
 import { statusGlyphElement } from "../../components/status-glyph";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { shortForm } from "../refs/routes";
-import { DocumentRuntime } from "./runtime";
 import { VersionView } from "./VersionView";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -550,7 +548,6 @@ function CurrentRoute(): ReactNode {
 /** The past version of the document, rendered as the document page renders it, with the reader
  *  standing at `at`. */
 function renderVersion(markdown: string = TEXT, at = "/") {
-  const fake = fakeDocumentRuntime();
   const queryClient = seededQueryClient();
   queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
     authors: [{ id: "alice", kind: "user" }],
@@ -564,124 +561,64 @@ function renderVersion(markdown: string = TEXT, at = "/") {
     number: 1,
     summary: null,
   });
-  const view = render(
+  return render(
     <MemoryRouter initialEntries={[at]}>
       <QueryClientProvider client={queryClient}>
-        <DocumentRuntime.Provider value={fake.runtime}>
-          <CurrentRoute />
-          <VersionView
-            artifactId="artifact-1"
-            asks={[]}
-            createdAt="2026-09-09T00:00:00Z"
-            highlight={undefined}
-            issueKey="CORE-1"
-            owner={undefined}
-            version={1}
-          />
-        </DocumentRuntime.Provider>
+        <CurrentRoute />
+        <VersionView
+          artifactId="artifact-1"
+          asks={[]}
+          createdAt="2026-09-09T00:00:00Z"
+          highlight={undefined}
+          issueKey="CORE-1"
+          owner={undefined}
+          version={1}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { ...fake, view };
 }
 
-test("a past version is told to draw the same three titles over its own text", async () => {
-  await warmMarkdownRenderer();
-  const { editors, view } = renderVersion();
-
-  try {
-    await waitFor(() => expect(editors).toHaveLength(1));
-    await waitFor(() => expect(editors[0]?.references).toBeDefined());
-    const references = editors[0]?.references;
-    if (references === undefined || references === null) throw new Error("references missing");
-    act(() => {
-      references.onKeys(plain(references.scan(TEXT).map((candidate) => candidate.key)));
-    });
-
-    await waitFor(() =>
-      expect(drawnTitles(editors[0]?.references)).toEqual({
-        "#q2": "Which way round?",
-        "CORE-2": "CORE-2",
-        "dispatch://CORE-1/artifact/design": "design.md",
-      })
-    );
-  } finally {
-    view.unmount();
-  }
+test("a past version draws the issue, question and document titles over its own text", async () => {
+  const view = renderVersion();
+  const body = within(await within(view.container).findByRole("article", { name: "Document" }));
+  expect(await body.findByRole("link", { name: "Which way round?" })).toHaveAttribute(
+    "data-dispatch-ref",
+    "dispatch://CORE-1/ask/ask-1"
+  );
+  expect(await body.findByRole("link", { name: /CORE-2.*Fix the thing/ })).toHaveAttribute(
+    "data-dispatch-ref",
+    "dispatch://CORE-2"
+  );
+  expect(await body.findByRole("link", { name: "design.md" })).toHaveAttribute(
+    "data-dispatch-ref",
+    AUTOLINK
+  );
 });
 
-test("a past version is told to draw the title for a link whose text is its own address", async () => {
-  await warmMarkdownRenderer();
-  const { editors, view } = renderVersion(`See [${AUTOLINK}](${AUTOLINK}) here.`);
-
-  try {
-    await waitFor(() => expect(editors).toHaveLength(1));
-    await waitFor(() => expect(editors[0]?.references).toBeDefined());
-    const references = editors[0]?.references;
-    if (references === undefined || references === null) throw new Error("references missing");
-    // The editor reads a link whose text is its destination as one candidate of that address.
-    expect(references.scan(AUTOLINK)).toEqual([{ end: AUTOLINK.length, key: AUTOLINK, start: 0 }]);
-    act(() => {
-      references.onKeys(plain([AUTOLINK]));
-    });
-
-    await waitFor(() =>
-      expect(drawnTitles(editors[0]?.references)).toEqual({ [AUTOLINK]: "design.md" })
-    );
-  } finally {
-    view.unmount();
-  }
+test("a past version draws one title for a link whose text is its own address", async () => {
+  const view = renderVersion(`See [${AUTOLINK}](${AUTOLINK}) here.`);
+  const body = within(await within(view.container).findByRole("article", { name: "Document" }));
+  const links = await body.findAllByRole("link", { name: "design.md" });
+  expect(links).toHaveLength(1);
+  expect(links[0]).toHaveAttribute("data-dispatch-ref", AUTOLINK);
 });
 
 test("a click on a reference in a past version opens what it names", async () => {
-  await warmMarkdownRenderer();
   const user = userEvent.setup();
-  const { editors, view } = renderVersion();
-
-  try {
-    await waitFor(() => expect(editors).toHaveLength(1));
-    const root = editors[0]?.root;
-    if (root === undefined) throw new Error("editor root missing");
-    // What the editor draws over a resolved reference: a link carrying its target, which is
-    // also what its Markdown serializer leaves on a `dispatch://` link mark.
-    act(() => {
-      root.innerHTML =
-        '<p><a class="dispatch-reference" role="link" aria-label="CORE-2, In progress, Fix the thing" data-dispatch-href="dispatch://CORE-2">CORE-2</a></p>';
-    });
-    const anchor = root.querySelector("a");
-    if (anchor === null) throw new Error("anchor missing");
-
-    await user.click(anchor);
-    expect(within(view.container).getByTestId("current-route").textContent).toBe("/issues/CORE-2");
-  } finally {
-    view.unmount();
-  }
+  const view = renderVersion();
+  const body = within(await within(view.container).findByRole("article", { name: "Document" }));
+  await user.click(await body.findByRole("link", { name: /CORE-2.*Fix the thing/ }));
+  expect(within(view.container).getByTestId("current-route").textContent).toBe("/issues/CORE-2");
 });
 
-// Nothing shows a person (R5), so a click on the mention of one is the link's own and opens
-// nothing: the reader stays on the version and the block they were reading, where the empty
-// path this used to navigate to took them off both.
+// A person's reference is text, so clicking it leaves the version and block in the address.
 test("a click on a person in a document opens nothing and keeps the reader's place", async () => {
   const user = userEvent.setup();
   const at = "/projects/CORE/documents/design?v=2#b-one";
-  const { editors, view } = renderVersion(TEXT, at);
-
-  try {
-    await waitFor(() => expect(editors).toHaveLength(1));
-    const root = editors[0]?.root;
-    if (root === undefined) throw new Error("editor root missing");
-    // A person's mention as the document stores and draws it: a link whose words are their
-    // name, its `dispatch://` target sanitized out of the href and carried beside it.
-    act(() => {
-      root.innerHTML =
-        '<p><a data-dispatch-href="dispatch://person/alice@example.com" href="">alice@example.com</a></p>';
-    });
-    const anchor = root.querySelector("a");
-    if (anchor === null) throw new Error("anchor missing");
-
-    await user.click(anchor);
-    expect(within(view.container).getByTestId("current-location").textContent).toBe(at);
-  } finally {
-    view.unmount();
-  }
+  const view = renderVersion("[alice@example.com](dispatch://person/alice@example.com)", at);
+  const body = within(await within(view.container).findByRole("article", { name: "Document" }));
+  await user.click(await body.findByText("alice@example.com", { exact: true }));
+  expect(body.queryByRole("link", { name: "alice@example.com" })).toBeNull();
+  expect(within(view.container).getByTestId("current-location").textContent).toBe(at);
 });

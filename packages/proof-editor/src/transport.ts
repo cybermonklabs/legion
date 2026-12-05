@@ -77,6 +77,8 @@ export interface DocumentConnectionOptions {
    *  0, the first after a connection was lost, each time a socket opens. */
   reconnectDelayMs: (attempt: number) => number;
   callbacks: ConnectionCallbacks;
+  /** Reports each Y.Doc and WebSocket constructed, including restores and reconnects. */
+  countConstruction?: (kind: "socket" | "ydoc") => void;
 }
 
 /**
@@ -89,8 +91,10 @@ export function createDocumentConnection({
   url,
   reconnectDelayMs,
   callbacks,
+  countConstruction,
 }: DocumentConnectionOptions): DocumentConnection {
   const doc = new Doc();
+  countConstruction?.("ydoc");
   let destroyed = false;
   // Whether any admission has been handed to the pending sync: the first one's restore ends in
   // the host's `onSynced`.
@@ -108,6 +112,7 @@ export function createDocumentConnection({
   let readmitOnAnswer: WebSocket | undefined;
   const WebSocketPolyfill = class extends globalThis.WebSocket {
     constructor(socketUrl: string, protocols?: string | string[]) {
+      countConstruction?.("socket");
       super(socketUrl, protocols);
       this.addEventListener("open", () => {
         // The provider waits `initialDelay` before the first try of every `connect()`, and
@@ -228,6 +233,7 @@ export function createDocumentConnection({
     throw new Error("Dispatch document provider did not create awareness.");
   }
   sync = startPendingSync({
+    countConstruction,
     doc,
     onChange: callbacks.onPending,
     remoteOrigin: provider,

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
+import { Profiler, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -200,11 +201,10 @@ export function renderProofDocument({
   highlightTerm,
   isClosed = false,
   onAskAnswered,
-  onUnavailable,
+  onCommit,
   owner = { key: "CORE-1", kind: "issue" },
   queryClient = createQueryClient(),
   showDiff = false,
-  surface,
   version,
 }: {
   document?: Artifact;
@@ -212,12 +212,11 @@ export function renderProofDocument({
   highlightTerm?: string;
   isClosed?: boolean;
   onAskAnswered?(askId: string): void;
-  onUnavailable?(reason: string): void;
+  onCommit?(): void;
   /** The document's owner: the issue CORE-1 unless given, or a project for a project document. */
   owner?: MarginOwner;
   queryClient?: QueryClient;
   showDiff?: boolean;
-  surface?: "page" | "pane";
   version?: number;
 } = {}): RenderedProofDocument {
   const margin: { current: ProbedMargin | undefined } = { current: undefined };
@@ -232,36 +231,44 @@ export function renderProofDocument({
     margin.current = useMargin();
     return null;
   };
+  let shownVersion = version;
   const renderDocument = (
-    next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean; version?: number } = {}
-  ) => (
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <DocumentRuntime.Provider value={fake.runtime}>
-          <MarginProvider>
-            <CurrentRoute />
-            <MarginProbe />
-            <ProofDocument
-              artifact={document}
-              highlight={undefined}
-              highlightTerm={next.highlightTerm ?? highlightTerm}
-              isClosed={next.isClosed ?? isClosed}
-              onAskAnswered={onAskAnswered}
-              onToolbarChange={onToolbarChange}
-              onUnavailable={onUnavailable}
-              owner={owner}
-              onVersionChange={onVersionChange}
-              showDiff={next.showDiff ?? showDiff}
-              surface={surface}
-              user={{ event_head: "0", kind: "user", login: "alice" }}
-              version={next.version ?? version}
-            />
-            <RefPreviewHost />
-          </MarginProvider>
-        </DocumentRuntime.Provider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+    next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean } = {}
+  ) => {
+    const content: ReactNode = (
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DocumentRuntime.Provider value={fake.runtime}>
+            <MarginProvider>
+              <CurrentRoute />
+              <MarginProbe />
+              <ProofDocument
+                artifact={document}
+                highlight={undefined}
+                highlightTerm={next.highlightTerm ?? highlightTerm}
+                isClosed={next.isClosed ?? isClosed}
+                onAskAnswered={onAskAnswered}
+                onToolbarChange={onToolbarChange}
+                owner={owner}
+                onVersionChange={onVersionChange}
+                showDiff={next.showDiff ?? showDiff}
+                user={{ event_head: "0", kind: "user", login: "alice" }}
+                version={shownVersion}
+              />
+              <RefPreviewHost />
+            </MarginProvider>
+          </DocumentRuntime.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    return onCommit === undefined ? (
+      content
+    ) : (
+      <Profiler id="document-page" onRender={onCommit}>
+        {content}
+      </Profiler>
+    );
+  };
   const cachedText = queryClient.getQueryData<Partial<ArtifactText>>([
     "artifact",
     document.id,
@@ -284,11 +291,13 @@ export function renderProofDocument({
       showDiff?: boolean;
       version?: number;
     }) {
+      if ("version" in next) shownVersion = next.version;
       view.rerender(renderDocument(next));
     },
     // The server's sync can only follow the connection, which exists once the lazy transport
     // has resolved.
     async sync() {
+      if (shownVersion !== undefined) return;
       await waitFor(() => expect(fake.connections).toHaveLength(1));
       await act(async () => {
         fake.sync();

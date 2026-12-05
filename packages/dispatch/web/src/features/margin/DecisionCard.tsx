@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo } from "react";
+import { memo, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import { issueQuery } from "../../api/queries";
-import type { DisplayTree } from "../../api/types";
+import type { DisplayTree, IssueDecisions, IssueDetails } from "../../api/types";
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import {
@@ -26,8 +26,8 @@ import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { useCardStack } from "./card-stack";
-import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
+import { type RelativeTop, useCardStack } from "./card-stack";
+import type { DecisionMarginItem, PlacementMap } from "./useMarginItems";
 
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so the text's own heading is left out of it: out of the reading,
@@ -71,7 +71,7 @@ function MarginDecisionText({
  *  The heading names the card and words a link, neither of which holds markup, so there it is
  *  read as its plain words; with no page to link to it is drawn by the renderer, as the passage
  *  is. Both are the record the issue's `decisions.md` is. */
-export function DecisionCard({
+export const DecisionCard = memo(function DecisionCard({
   decisionsDocument,
   hovered = false,
   issueKey,
@@ -170,10 +170,14 @@ export function DecisionCard({
       )}
     </article>
   );
-}
+});
 
 /** A decision card's key in its region's stack (`useCardStack`). */
 const decisionKey = (item: DecisionMarginItem): string => item.id;
+
+const artifactAddresses = (issue: IssueDetails) =>
+  issue.artifacts?.map(({ id, slug }) => ({ id, slug }));
+const decisionsAddress = (read: IssueDecisions) => ({ document: read.document });
 
 /**
  * The decision cards, each beside the spec block it shaped: placed at that block's height in the
@@ -198,35 +202,46 @@ export function DecisionList({
   onSelect,
   selectedItemId,
 }: {
-  blockPlacements: ReadonlyMap<string, MarkPlacement>;
+  blockPlacements: PlacementMap;
   decisions: readonly DecisionMarginItem[];
   hoveredItemId: string | undefined;
   isClosed: boolean;
   issueKey: string;
-  onSelect(id: string, blockId: string): void;
+  onSelect(id: string): void;
   selectedItemId: string | undefined;
 }): ReactNode {
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
-  const decisionsRead = useQuery(issueDecisionsQuery(issueKey, false));
+  const notifyOnChangeProps: "data"[] = !isClosed && decisions.length > 0 ? ["data"] : [];
+  const issue = useQuery({
+    ...issueQuery(issueKey),
+    enabled: false,
+    notifyOnChangeProps,
+    select: artifactAddresses,
+  });
+  const decisionsRead = useQuery({
+    ...issueDecisionsQuery(issueKey, false),
+    notifyOnChangeProps,
+    select: decisionsAddress,
+  });
   const decisionsDocument = isClosed
     ? undefined
-    : decisionsDocumentId(issue.data?.artifacts, decisionsRead.data);
+    : decisionsDocumentId(issue.data, decisionsRead.data);
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
   // A card wants its block's height in the document; one whose block has no placement yet
   // stacks below the card before it.
   const wantedTop = useCallback(
-    (item: DecisionMarginItem, origin: number) => {
+    (item: DecisionMarginItem, relative: RelativeTop) => {
       const placement = blockPlacements.get(item.blockId);
-      if (placement === undefined) return undefined;
-      const block = document.querySelector<HTMLElement>(
-        `[data-block-id="${CSS.escape(item.blockId)}"]`
-      );
-      return block === null ? placement.top : block.getBoundingClientRect().top - origin;
+      return placement === undefined ? undefined : relative(placement.top, blockPlacements.root);
     },
     [blockPlacements]
   );
   const { cardRef, height, region, topOf } = useCardStack(decisions, decisionKey, wantedTop);
+  const select = useRef(onSelect);
+  useLayoutEffect(() => {
+    select.current = onSelect;
+  }, [onSelect]);
+  const selectCard = useCallback((id: string) => select.current(id), []);
   if (decisions.length === 0) {
     return null;
   }
@@ -249,7 +264,7 @@ export function DecisionList({
               hovered={hoveredItemId === item.id}
               issueKey={issueKey}
               item={item}
-              onSelect={(id) => onSelect(id, item.blockId)}
+              onSelect={selectCard}
               selected={selectedItemId === item.id}
               statementExcerpt={statementExcerpt}
             />

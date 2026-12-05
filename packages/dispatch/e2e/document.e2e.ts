@@ -13,6 +13,7 @@ import {
   documentEditor,
   markSpan,
   openVersions,
+  pickVersion,
   selectEditorText,
 } from "./editor";
 import { askCard as inboxAskCard, inboxRow } from "./inbox-pane";
@@ -59,7 +60,7 @@ test("documentCollaborationLive", async ({ browser }, testInfo) => {
     await alicePage.reload();
     // The editor's textbox role is written at the very end of the reload's admission chain - the
     // `/text` read, the transport chunk, the document socket, that socket's first sync, then the
-    // editor chunk (web ProofDocument's `admit` and its `onSynced`). One assertion on the
+    // editor chunk (`useLiveDocument.ts`'s `admit` and its `onSynced`). One assertion on the
     // editor's text spends a single expect budget on all of it and reports "element(s) not
     // found" when any step of it is slow, so wait for the reload's own socket and for the editor
     // that sync builds, each on its own budget.
@@ -303,8 +304,15 @@ test("a document's connection dot stays beside its version actions on a narrow s
     await expectDotBeside(page, "Name version");
     await page.setViewportSize({ height: 800, width: 320 });
     await expectDotBeside(page, "Name version");
-    await page.goto(`${path}?version=1`);
+    await pickVersion(page, 1);
     await expectDotBeside(page, "Diff vs current");
+
+    await page.goto(`${path}?version=1`);
+    const version = page.getByTestId("version-view").getByRole("article", { name: "Document" });
+    await expect(version).toHaveAttribute("data-document-drawn", "true");
+    const header = page.getByTestId("artifact-header");
+    await expect(header.getByRole("button", { name: "Diff vs current" })).toBeVisible();
+    await expect(header.getByRole("status")).toHaveCount(0);
   } finally {
     await context.close();
   }

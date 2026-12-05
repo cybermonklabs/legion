@@ -21,6 +21,7 @@
  * (`features/refs/useRenderedMarkdown.tsx`): it is one keeper and one name.
  */
 
+import { BLOCK_ID_ATTRIBUTE, drawnBlockId } from "./block-id";
 import {
   knowThePagesOwnScroll,
   theReaderIsScrolling,
@@ -485,6 +486,31 @@ function theirPlace(drawn: HTMLElement): TheirPlace | undefined {
 }
 
 /**
+ * The place `kept` holds, moved onto the block a paint drew in place of the one it held: where
+ * the paint replaced the reader's block rather than leaving it standing, the top-level block of
+ * `drawn` that draws the same block id (`drawnBlockId`). The line it is held at is the line the
+ * replaced block stood on. A place on a block that is still drawn, on a block that drew no id,
+ * or on one whose id the paint drew nowhere, is `kept` as it stands.
+ */
+function onTheBlockDrawnAgain(
+  drawn: HTMLElement,
+  kept: TheirPlace | undefined
+): TheirPlace | undefined {
+  if (kept === undefined || drawn.contains(kept.block)) {
+    return kept;
+  }
+  const id = drawnBlockId(kept.block);
+  if (id === null) {
+    return kept;
+  }
+  let block = drawn.querySelector(`[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(id)}"]`);
+  while (block !== null && block.parentElement !== drawn) {
+    block = block.parentElement;
+  }
+  return block === null ? kept : { ...kept, block };
+}
+
+/**
  * Keeps the block the reader is on at the same line of their screen for as long as the document
  * `drawn` is on the page, whatever grows or shrinks above it. Returns the dispose.
  *
@@ -524,6 +550,13 @@ function theirPlace(drawn: HTMLElement): TheirPlace | undefined {
  * a pen or a finger has not moved, has no scroll to end, so a growth above them is answered in
  * the task it is seen in, as on a quiet page.
  *
+ * A paint that replaces the document's blocks rather than growing around them - `DocumentView`
+ * draws a new version of a document whole - takes the block the reader is on off the page, and
+ * the browser's own scroll anchoring loses the node it held with it. The place then follows the
+ * block id that block drew to the block the paint drew with the same id, and holds that one at
+ * the line the replaced one stood on (`onTheBlockDrawnAgain`), so the words the reader was on
+ * stay where they were whatever the new version put above them.
+ *
  * A reader still at the document's first block and above its top is not kept, as `readersBlock`
  * says: they are at the top of a page, where what arrives is theirs to see land. Nor is one
  * who can see the whole of a run that is an item of a longer page: `theirPlace` says which of
@@ -541,6 +574,7 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
   };
   const check = () => {
     const offset = scrollOffset(drawn);
+    place = onTheBlockDrawnAgain(drawn, place);
     const kept = place;
     // No place to keep, somebody else's scroll, or a place that no longer stands anywhere on
     // the reader's screen: the place is taken afresh and nothing is written. A block drawn with

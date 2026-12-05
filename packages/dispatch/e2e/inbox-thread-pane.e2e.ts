@@ -1,5 +1,5 @@
-/** @stack real opens the document's live room; the reply is delivered and re-read; the session's
- *  turn comes from the relay */
+/** @stack real the server serves the document's tree with its block ids and the comment's mark;
+ *  the reply is delivered and re-read; the session's turn comes from the relay */
 import { exchangeDelivery } from "../web/src/features/agents/exchange-delivery";
 import { setLiveSessions } from "./agents";
 import {
@@ -107,7 +107,7 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchored).toBeVisible();
     // The quote the thread is anchored to is lit in the document.
-    await expect(pane.locator(`[data-id="${markId}"] .dispatch-mark-active`)).toHaveCount(1);
+    await expect(pane.locator(`[data-id="${markId}"].dispatch-mark-active`)).toHaveCount(1);
     // The thread is drawn inside the document column, directly after the block it names.
     await expect(anchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(
@@ -119,8 +119,8 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     ).toBe(true);
 
     // The column is opened at the section the block sits in, with the block itself on screen.
-    // The editor draws its blocks after the socket syncs, so the placement settles a moment
-    // after the thread is on the page.
+    // The pane writes the column in the pass that follows each drawing of the document, so the
+    // placement settles a moment after the thread is on the page.
     const placement = () =>
       pane.evaluate(
         (node, { heading, id }: { heading: string; id: string }) => {

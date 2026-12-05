@@ -1,0 +1,92 @@
+y-prosemirror 1.3.7: another person's change asks for no layout read and no scroll to the
+reader's selection when it lies wholly in top-level blocks after the one that holds that
+selection, in both files the package loads. `_typeChanged` asked `_isLocalCursorInView`, which
+reads the selection's client rects, and on a yes `tr.scrollIntoView()`, whose `coordsAtPos`
+reads the selection's coordinates after the change: each read forces a layout of the page, for
+each change another person made, wherever it was, and a burst of their typing queued behind
+them. Blocks after the reader's do not move the reader's block on the screen, so a change
+confined to them is drawn with neither; every other change keeps both. The view's focus is read
+first, as `_isLocalCursorInView` reads it, so a reader whose editor has no focus walks no diff.
+`packages/proof-editor/tests/remote-change-scroll.test.ts` holds the patch. Redo this patch when
+the repository moves off y-prosemirror 1.3.7.
+
+diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
+index de4d1e6..69da0a0 100644
+--- a/dist/y-prosemirror.cjs
++++ b/dist/y-prosemirror.cjs
+@@ -371,6 +371,23 @@ const getRelativeSelection = (pmbinding, state) => ({
+   )
+ });
+ 
++/**
++ * Whether every difference between `state`'s document and `doc` lies in top-level blocks after
++ * the one that holds the end of `state`'s selection. Those blocks do not move the selection on
++ * the screen, so a change confined to them needs neither `_isLocalCursorInView`, which lays the
++ * page out to read where the selection stands, nor a scroll back to it.
++ *
++ * @param {import('prosemirror-state').EditorState} state
++ * @param {PModel.Node} doc
++ * @return {boolean}
++ */
++const changesFollowSelection = (state, doc) => {
++  const start = state.doc.content.findDiffStart(doc.content);
++  if (start === null) return true;
++  const end = state.selection.$to;
++  return end.depth > 0 && start >= end.after(1);
++};
++
+ /**
+  * Binding for prosemirror.
+  *
+@@ -708,7 +725,10 @@ class ProsemirrorBinding {
+       restoreRelativeSelection(tr, this.beforeTransactionSelection, this);
+       tr = tr.setMeta(ySyncPluginKey, { isChangeOrigin: true, isUndoRedoOperation: transaction.origin instanceof Y__namespace.UndoManager });
+       if (
+-        this.beforeTransactionSelection !== null && this._isLocalCursorInView()
++        this.beforeTransactionSelection !== null &&
++        this.prosemirrorView.hasFocus() &&
++        !changesFollowSelection(this.prosemirrorView.state, tr.doc) &&
++        this._isLocalCursorInView()
+       ) {
+         tr.scrollIntoView();
+       }
+diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
+index dccfb76..134e9bc 100644
+--- a/src/plugins/sync-plugin.js
++++ b/src/plugins/sync-plugin.js
+@@ -297,6 +297,23 @@ export const getRelativeSelection = (pmbinding, state) => ({
+   )
+ })
+ 
++/**
++ * Whether every difference between `state`'s document and `doc` lies in top-level blocks after
++ * the one that holds the end of `state`'s selection. Those blocks do not move the selection on
++ * the screen, so a change confined to them needs neither `_isLocalCursorInView`, which lays the
++ * page out to read where the selection stands, nor a scroll back to it.
++ *
++ * @param {import('prosemirror-state').EditorState} state
++ * @param {PModel.Node} doc
++ * @return {boolean}
++ */
++const changesFollowSelection = (state, doc) => {
++  const start = state.doc.content.findDiffStart(doc.content)
++  if (start === null) return true
++  const end = state.selection.$to
++  return end.depth > 0 && start >= end.after(1)
++}
++
+ /**
+  * Binding for prosemirror.
+  *
+@@ -634,7 +651,10 @@ export class ProsemirrorBinding {
+       restoreRelativeSelection(tr, this.beforeTransactionSelection, this)
+       tr = tr.setMeta(ySyncPluginKey, { isChangeOrigin: true, isUndoRedoOperation: transaction.origin instanceof Y.UndoManager })
+       if (
+-        this.beforeTransactionSelection !== null && this._isLocalCursorInView()
++        this.beforeTransactionSelection !== null &&
++        this.prosemirrorView.hasFocus() &&
++        !changesFollowSelection(this.prosemirrorView.state, tr.doc) &&
++        this._isLocalCursorInView()
+       ) {
+         tr.scrollIntoView()
+       }

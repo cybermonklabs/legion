@@ -87,7 +87,6 @@ function install(withSlots: boolean) {
     () => {},
     () => () => {},
     undefined,
-    undefined,
     withSlots ? { onHostsChange: (hosts) => published.push(hosts) } : undefined
   );
   const nodeViews = props.nodeViews ?? {};

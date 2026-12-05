@@ -360,9 +360,33 @@ const DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT: RefreshTarget = {
     rowsOf<Ask>(data).some(openAndNotHandedOn),
 };
 
-/** Every document's live text (`["artifact", id, "text"]`) that holds a copy of an ask on another
- *  document: an entry of its `asks` naming the source (`copied_from`), or, from a Dispatch of the
- *  release before, which sends no `asks`, a `copied_from` on an ask block's opening line. A
+/** A settled version changes the text cache, but a connected editor already has its own body.
+ *  If that is the only consumer, leave the cache stale for the next preview, diff or admission
+ *  rather than downloading the entire document on every settlement. */
+function artifactVersionReads(id: string): RefreshTarget {
+  return {
+    queryKey: ["artifact", id],
+    when: (_data, query) => {
+      if (
+        query.queryKey.length === 3 &&
+        query.queryKey[2] === "text" &&
+        query.observers.length > 0 &&
+        query.observers.every(
+          ({ options }) => options.enabled === false || options.meta?.roomSuppliesText === true
+        )
+      ) {
+        query.invalidate();
+        return false;
+      }
+      return true;
+    },
+  };
+}
+
+/** Every document's text (`["artifact", id, "text"]` or `["artifact", id, "display-text"]`) that
+ *  holds a copy of an ask on another document: an entry of its `asks` naming the source
+ *  (`copied_from`), or, from a Dispatch of the release before, which sends no `asks`, a
+ *  `copied_from` on an ask block's opening line. A
  *  project document's page reads a copy's source from that text (`liveAskOf`), since no route
  *  lists a project's asks, and an answer, a resolution or a reopening of the source changes no
  *  byte of the copy's document, so no event of that document refreshes it. Of any document, since
@@ -370,7 +394,8 @@ const DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT: RefreshTarget = {
 const LIVE_TEXTS_RENDERING_COPIES: RefreshTarget = {
   queryKey: ["artifact"],
   when: (data, query) => {
-    if (query.queryKey.length !== 3 || query.queryKey[2] !== "text") return false;
+    const [, , kind] = query.queryKey;
+    if (query.queryKey.length !== 3 || (kind !== "text" && kind !== "display-text")) return false;
     if (typeof data !== "object" || data === null) return false;
     if ("asks" in data && Array.isArray(data.asks)) {
       return data.asks.some(
@@ -1305,7 +1330,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   }
   const id = event.artifact_id;
   const targets: RefreshTarget[] = [
-    { queryKey: ["artifact", id] },
+    event.type === "artifact.version" ? artifactVersionReads(id) : { queryKey: ["artifact", id] },
     { queryKey: ["project", event.project, "artifacts"] },
     // The document page reads the document by `project/slug`, which the event does not name; its
     // id is the one the event does.
@@ -1621,7 +1646,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { exact: true, queryKey: ["issue", key, "results"] }
     );
     if (event.type === "artifact.version") {
-      targets.push({ queryKey: ["artifact", event.payload.artifact_id] });
+      targets.push(artifactVersionReads(event.payload.artifact_id));
       // The Decisions view reads two of the issue's documents - its decisions.md for the
       // decisions and its spec for each link's target - and the event names its document by
       // name alone, which does not say which the spec is, so every version of the issue

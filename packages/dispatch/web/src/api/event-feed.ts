@@ -1,5 +1,5 @@
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { reaskHeldCredentialList } from "../features/credentials/pending";
@@ -14,7 +14,12 @@ import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./eve
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { hearLiveEvent } from "./query-client";
-import { type RefreshTarget, refreshQueries, trackQueryFetches } from "./query-refresh";
+import {
+  type RefreshCheck,
+  type RefreshTarget,
+  refreshQueries,
+  trackQueryFetches,
+} from "./query-refresh";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 const inboxQueryKey = inboxQuery().queryKey;
@@ -79,6 +84,101 @@ export const BATCH_WINDOW_MS = 100;
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
 
 /**
+ * How long a live room's document must stay still before the feed asks for the reads its held
+ * versions start (`holdVersionReadsWhileLive`): this long after the later of its last version and
+ * the last edit in its room. The server versions a room only once it has been quiet for its settle
+ * delay (`DefaultSettle`, 2 s, envoy's `internal/dispatch/docs/service.go`), so the versions of a
+ * run of typing with short pauses come a few seconds apart, and a reader who types on makes none at
+ * all: a hold timed from the versions alone ends while the reader types, which is why edits count
+ * too. 5 s with neither is a pause in which the reader has stopped, and it is the longest that the
+ * reads the room does not draw lag the room's last change: the version list and the read mark it
+ * sends, the issue, its comments, coverage and decisions, and the served text an ask card reads.
+ */
+export const LIVE_ROOM_VERSION_QUIET_MS = 5_000;
+
+/** Per query client: each document with a live room connected on the page, with its count of
+ *  rooms and when its rooms last took an edit (`Date.now()`), and what each feed does when a
+ *  document's last room leaves. */
+interface LiveRooms {
+  readonly connected: Map<string, number>;
+  readonly edited: Map<string, number>;
+  readonly left: Set<(artifactId: string) => void>;
+}
+
+const liveRooms = new WeakMap<QueryClient, LiveRooms>();
+
+function liveRoomsOf(queryClient: QueryClient): LiveRooms {
+  const existing = liveRooms.get(queryClient);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const rooms: LiveRooms = { connected: new Map(), edited: new Map(), left: new Set() };
+  liveRooms.set(queryClient, rooms);
+  return rooms;
+}
+
+/** A live room's hold on its document's version reads (`holdVersionReadsWhileLive`). */
+export interface LiveRoomHold {
+  /** The room took an edit, its reader's or a peer's: the held reads wait for a quiet room. */
+  readonly edited: () => void;
+  /** The room is no longer connected or no longer draws the current text, once: with the
+   *  document's last room gone, the feed asks for what it holds at once. */
+  readonly release: () => void;
+}
+
+/**
+ * Tells the feed that a live room of `artifactId` is connected on this page and draws the
+ * document's current text, until its `release`. Meanwhile an `artifact.version` of that document
+ * refreshes nothing as it arrives: the feed holds what it asks for - the document's record (whose
+ * versions the read mark sends), blocks and text, and its issue's detail, comments, coverage and
+ * decisions among them - and asks for all of it once, when the document has had neither a version
+ * nor an edit in its room for `LIVE_ROOM_VERSION_QUIET_MS`, or at once when its last room leaves.
+ * Every other event of the document refreshes as it arrives, and so do the reads a write on the
+ * page needs: an answer in an ask card reads the document again itself (`blockAnswered` in
+ * `features/doc/ProofDocument.tsx`) and through its `ask.answered`, and a Keep reads the decisions
+ * again through its `decision.kept`.
+ */
+export function holdVersionReadsWhileLive(
+  queryClient: QueryClient,
+  artifactId: string
+): LiveRoomHold {
+  const rooms = liveRoomsOf(queryClient);
+  rooms.connected.set(artifactId, (rooms.connected.get(artifactId) ?? 0) + 1);
+  let connected = true;
+  return {
+    edited: () => {
+      if (connected) {
+        rooms.edited.set(artifactId, Date.now());
+      }
+    },
+    release: () => {
+      if (!connected) {
+        return;
+      }
+      connected = false;
+      const count = (rooms.connected.get(artifactId) ?? 1) - 1;
+      if (count > 0) {
+        rooms.connected.set(artifactId, count);
+        return;
+      }
+      rooms.connected.delete(artifactId);
+      rooms.edited.delete(artifactId);
+      for (const left of [...rooms.left]) {
+        left(artifactId);
+      }
+    },
+  };
+}
+
+/** One key of a document's held versions: every check their targets of that key carry, or none
+ *  where one of them carried none, which reaches every query the key reaches (`refreshQueries`). */
+interface HeldTarget {
+  readonly exact: boolean | undefined;
+  readonly queryKey: QueryKey;
+  checks: RefreshCheck[] | undefined;
+}
+
+/**
  * An ask event that arrives while the Inbox is fetching, for a thread the cache does not hold
  * yet, is invisible to the flush: its `["ask-thread", id]` key matches nothing, and a card that
  * mounts from the landing rows seeds that thread from a body composed before the event. The
@@ -110,6 +210,10 @@ export function markAskThreadsSeededByAnInFlightInbox(
   }
 }
 
+function targetKey({ exact, queryKey }: Pick<RefreshTarget, "exact" | "queryKey">): string {
+  return `${exact === true} ${JSON.stringify(queryKey)}`;
+}
+
 /**
  * The batch without the repeats of a target that has no `when`: events on one issue each push
  * the same targets, and every copy past the first is one more full-cache `findAll` at the flush
@@ -122,7 +226,7 @@ function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[
     if (target.when !== undefined) {
       return true;
     }
-    const key = `${target.exact === true} ${JSON.stringify(target.queryKey)}`;
+    const key = targetKey(target);
     if (seen.has(key)) {
       return false;
     }
@@ -218,6 +322,77 @@ export function useEventFeed({
       scheduleFlush();
     };
 
+    // The refreshes held for each document a live room draws here (`holdVersionReadsWhileLive`),
+    // merged by key so that a burst of any length holds one target per key, and the timer that
+    // asks for them once the document has been still for `LIVE_ROOM_VERSION_QUIET_MS`.
+    const rooms = liveRoomsOf(queryClient);
+    const heldVersions = new Map<
+      string,
+      { readonly targets: Map<string, HeldTarget>; timer: number | undefined }
+    >();
+    const releaseVersions = (artifactId: string) => {
+      const held = heldVersions.get(artifactId);
+      if (held === undefined) {
+        return;
+      }
+      heldVersions.delete(artifactId);
+      window.clearTimeout(held.timer);
+      queueRefresh(
+        [...held.targets.values()].map(
+          ({ checks, exact, queryKey }): RefreshTarget =>
+            checks === undefined
+              ? { exact, queryKey }
+              : {
+                  exact,
+                  queryKey,
+                  when: (data, query, client) => checks.some((check) => check(data, query, client)),
+                }
+        )
+      );
+    };
+    const holdVersion = (artifactId: string, targets: readonly RefreshTarget[]) => {
+      const held = heldVersions.get(artifactId) ?? { targets: new Map(), timer: undefined };
+      heldVersions.set(artifactId, held);
+      for (const refresh of targets) {
+        const { exact, queryKey, when } = refresh;
+        const key = targetKey(refresh);
+        const target = held.targets.get(key);
+        if (target === undefined) {
+          held.targets.set(key, {
+            checks: when === undefined ? undefined : [when],
+            exact,
+            queryKey,
+          });
+        } else if (when === undefined) {
+          target.checks = undefined;
+        } else {
+          target.checks?.push(when);
+        }
+      }
+      window.clearTimeout(held.timer);
+      held.timer = window.setTimeout(
+        () => releaseWhenStill(artifactId),
+        LIVE_ROOM_VERSION_QUIET_MS
+      );
+    };
+    // The quiet time after the last version has passed: the reads go now, or the quiet time after
+    // the room's last edit, if that came later. Clamped to the quiet time, so a wall clock stepped
+    // backwards never holds them longer.
+    const releaseWhenStill = (artifactId: string) => {
+      const held = heldVersions.get(artifactId);
+      const edited = rooms.edited.get(artifactId);
+      const left =
+        edited === undefined
+          ? 0
+          : Math.min(LIVE_ROOM_VERSION_QUIET_MS, edited + LIVE_ROOM_VERSION_QUIET_MS - Date.now());
+      if (held === undefined || left <= 0) {
+        releaseVersions(artifactId);
+        return;
+      }
+      held.timer = window.setTimeout(() => releaseWhenStill(artifactId), left);
+    };
+    rooms.left.add(releaseVersions);
+
     const stop = liveSocketFor(queryClient).subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
       onStart: (since, afterGap, replayComplete) => {
@@ -292,6 +467,12 @@ export function useEventFeed({
           // event's reads still refresh, and no newer build is announced for it.
           console.error("event feed: an event this page could not apply", raw, error);
         }
+        // A version of a document a live room draws here waits for the end of the burst it is
+        // part of (`holdVersionReadsWhileLive`).
+        if (event.type === "artifact.version" && rooms.connected.has(event.payload.artifact_id)) {
+          holdVersion(event.payload.artifact_id, targets);
+          return;
+        }
         queueRefresh(targets);
       },
     });
@@ -301,6 +482,11 @@ export function useEventFeed({
       window.clearTimeout(flush);
       window.clearTimeout(wholeCacheTrailing);
       pending = [];
+      rooms.left.delete(releaseVersions);
+      for (const { timer } of heldVersions.values()) {
+        window.clearTimeout(timer);
+      }
+      heldVersions.clear();
     };
   }, [queryClient, wholeCacheRefreshMs]);
 }

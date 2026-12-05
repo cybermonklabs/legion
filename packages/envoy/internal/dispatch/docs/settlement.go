@@ -74,6 +74,7 @@ type settlement struct {
 	read      *pmdoc.Node
 	markdown  string
 	offsets   []pmdoc.BlockOffset
+	sources   TextSources
 	renderErr error
 	credit    settlementVersionCredit
 	// slots holds a suppression slot for each update this settlement writes into the room, in the
@@ -768,13 +769,14 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// planRepairs changes it in place, which records each change it makes (changedTree).
 	// versioned is another tree once a stamp replaced the read or a write read the document again.
 	// So the version takes the rendering of the read when it is that tree, unchanged.
-	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
+	markdown, offsets, sources, err := st.markdown, st.offsets, st.sources, st.renderErr
 	reused := st.versioned == st.read && !st.reconciliation.changedTree()
 	if s.beforeSettleVersionRender != nil {
 		s.beforeSettleVersionRender(room, st.read, reused)
 	}
 	if !reused {
-		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
+		markdown, offsets, sources, err = renderTextSources(st.versioned)
+		err = renderTreeError(err)
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
@@ -878,7 +880,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		if st.credit.kept {
 			keptEditor = &st.credit.actor
 		}
-		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, st.credit.versionActor(), &versionWrite{
+		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, sources: &sources}, st.credit.versionActor(), &versionWrite{
 			authors:          st.credit.authors,
 			capture:          &st.credit.capture,
 			docUpdateVersion: &st.snapshotCursor,
