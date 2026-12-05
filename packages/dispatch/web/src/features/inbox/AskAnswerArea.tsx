@@ -5,7 +5,6 @@ import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";
-import { ListTabHelp } from "../conversation/ListTabHelp";
 import type { MentionField } from "../conversation/MentionField";
 
 /** What the buttons under the area are given, by the name the host knows each refusal by: the id
@@ -187,10 +186,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
           </p>
         );
       })}
-      <div className="flex flex-wrap items-center gap-2">
-        {actions({ reasonId, refusedPress })}
-        <ListTabHelp />
-      </div>
+      {actions({ reasonId, refusedPress })}
     </div>
   );
 }

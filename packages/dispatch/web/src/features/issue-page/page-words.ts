@@ -39,11 +39,9 @@
  * - from `../refs/post-marks`, `POST_MARK_WORDS`, the words a deleted post's line and an edited
  *   post's mark say on every surface;
  * - from `../issue/due-date-words`, `DUE_DATE_REFUSAL_WORDS`, the sentences a refused due date
- *   says on both issue pages, which `DUE_DATE_REFUSALS` takes in;
- * - from `../conversation/list-tab-help`, the list-help label and sentences shared by every
- *   writing surface, which `CONTROL_LABELS` and `ANSWER_LINES` take in.
+ *   says on both issue pages, which `DUE_DATE_REFUSALS` takes in.
  *
- * The last five are the module's links to files today's pages use.
+ * The last four are the module's links to files today's pages use.
  *
  * Each table here is joined with the words of each open part of the page. A part keeps its new
  * words in its own file, `page-words-<letter>.ts`. `joinWords` from `./page-words-parts` makes
@@ -69,7 +67,6 @@ import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legio
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
-import { LIST_TAB_HELP_LABEL, LIST_TAB_HELP_LINES } from "../conversation/list-tab-help";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
@@ -690,8 +687,6 @@ export const STATE_LINES = joinWords("STATE_LINES", {
  * and names no schema token.
  */
 export const ANSWER_LINES = joinWords("ANSWER_LINES", {
-  /** The writing box's list keys, also read by its description and help on other surfaces. */
-  ...LIST_TAB_HELP_LINES,
   /** What a copy control says once the command is on the clipboard, and when the browser
    *  refused it; the toolbar's says what to do instead. */
   copied: "Copied",
@@ -1057,8 +1052,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   },
   /** Lets a node kept open close again (R2). */
   let_close: "Let it close",
-  /** Opens the writing box's list-key help, shared with every other writing surface. */
-  list_keyboard_help: LIST_TAB_HELP_LABEL,
   /** Says what the reader may do with their pins, which the panel lists (R14). */
   pin: "Pin",
   /** The panel's list of what the reader pinned, each a link to the pinned row (R14). */

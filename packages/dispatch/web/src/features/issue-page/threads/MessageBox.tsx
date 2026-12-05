@@ -1,7 +1,7 @@
 import type { CreateMessageInput } from "@legion/contracts";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
@@ -12,8 +12,6 @@ import { bgTransparent, pageComposer, pageFailedText, pageSend } from "../../../
 import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
-import { ListTabHelp } from "../../conversation/ListTabHelp";
-import { LIST_TAB_HELP } from "../../conversation/list-tab-help";
 import { deliveryPlan } from "../../conversation/send-request";
 import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
@@ -118,7 +116,6 @@ export function MessageBox({
     const node = field.current;
     return () => cancelListTabExit(node);
   }, []);
-  const helpId = useId();
   const { sending } = useSending(sendKey);
   // R10 and R15: the registry as the cache holds it, never read here, and only a current list.
   const { agents, current } = useAgents(false);
@@ -163,7 +160,6 @@ export function MessageBox({
           between the press of a control below and its release, so the press would miss. */}
       <div className="flex min-w-0 items-end gap-2">
         <textarea
-          aria-describedby={helpId}
           aria-label={label}
           className={`block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 py-px text-[15px] leading-6 outline-none ${bgTransparent} ${pageInkText}`}
           disabled={sending}
@@ -184,9 +180,6 @@ export function MessageBox({
           rows={1}
           value={body}
         />
-        <p className="sr-only" id={helpId} {...pageChrome}>
-          {LIST_TAB_HELP}
-        </p>
         <div className={pageComposer.controls}>
           <button
             className={`${pageSend} disabled:cursor-default disabled:opacity-50`}
@@ -197,7 +190,6 @@ export function MessageBox({
             {sending ? ANSWER_LINES.sending : CONTROL_LABELS.send}
           </button>
         </div>
-        <ListTabHelp />
       </div>
       {takesNoMessage ? (
         <p className={`text-sm ${pageFailedText}`} {...pageChrome}>

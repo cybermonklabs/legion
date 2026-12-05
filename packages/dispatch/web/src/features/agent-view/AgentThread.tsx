@@ -64,7 +64,6 @@ import {
   useDraftUploadWithCounter,
 } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
-import { LIST_TAB_HELP } from "../conversation/list-tab-help";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
@@ -751,7 +750,6 @@ export function AgentThread({
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
   const hintId = useId();
-  const listHelpId = useId();
   // Finish in the session's draft even if its composer went to sleep while the file was out.
   // Each press carries this opening of the view, so a Close in the meantime takes its reference.
   const views = useLiveViews();
@@ -930,7 +928,6 @@ export function AgentThread({
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
             <ComposerPrimitive.Input
-              aria-describedby={listHelpId}
               className={`max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
               // The one handle a browser row reaches this box by, since its accessible name is
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
@@ -953,9 +950,6 @@ export function AgentThread({
               // than leaving a stray line break in the draft.
               submitMode="enter"
             />
-            <p className="sr-only" id={listHelpId}>
-              {LIST_TAB_HELP}
-            </p>
             <button
               aria-label="Attach file"
               className={composerIconButton}

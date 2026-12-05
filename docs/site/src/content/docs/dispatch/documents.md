@@ -62,8 +62,7 @@ One undo restores the text before one indent or outdent.
 To leave a list with the keyboard, press `Ctrl+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.
 Another key or leaving the box cancels that exit.
-Rich editors show this exit below the text only while the editor has focus and the caret is in a list item.
-Textarea writing boxes describe it in their own `?` help.
+The keyboard shortcuts list (`?`) names these list keys under **Writing**.
 Outside a list, both keys move focus as before.
 The existing send and close keys do not change.
 

@@ -195,7 +195,7 @@ test("margin-suggestion-diff: a suggestion card's replacement draws every form b
   // on the side it would take out, which holds nothing a click could follow.
   await collapsed.locator("del").click();
   const card = openedThreadCard(page, testInfo.project.name, suggestion.id);
-  await expect(card.locator(':scope > button[aria-expanded="false"]')).toHaveCount(0);
+  await expect(card.locator('button[aria-expanded="false"]')).toHaveCount(0);
   await expect(card.locator("del")).toHaveText(ANCHOR);
   await expectReadsReferences(card.locator("ins"), world, "written");
 });

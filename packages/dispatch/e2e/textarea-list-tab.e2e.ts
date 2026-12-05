@@ -172,16 +172,6 @@ for (const box of boxes) {
         await expect(field).not.toBeFocused();
         await expect(field).toHaveValue("Plain text");
       }
-      if (box === "agent live composer") {
-        await page.getByTestId("agent-help").click();
-        await expect(page.getByTestId("agent-help-popover")).toContainText("Ctrl+M");
-      } else {
-        await scope.getByRole("button", { exact: true, name: "List keyboard help" }).last().click();
-        await expect(page.getByRole("dialog", { name: "List keyboard help" })).toContainText(
-          "Ctrl+M"
-        );
-      }
-      await page.keyboard.press("Escape");
       for (const key of ["Tab", "Shift+Tab"]) {
         await field.fill(source);
         await caret(field, at);
@@ -252,36 +242,6 @@ for (const box of boxes) {
       }
     });
   }
-}
-
-for (const box of ["comment", "message"] as const) {
-  // SLOW(>=2s): Opens real help at phone width and checks panel bounds, dismissal, focus and draft.
-  test(`${box}: list keyboard help fits a 320 px viewport`, async ({ page }) => {
-    await page.setViewportSize({ width: 320, height: 700 });
-    const world = await seedWritingBoxes();
-    const { field, scope } = await openBox(page, world, box);
-    const draft = "- Parent\n- Target";
-    await field.fill(draft);
-    const trigger = scope.getByRole("button", { exact: true, name: "List keyboard help" });
-    await trigger.click();
-    const panel = page.getByRole("dialog", { exact: true, name: "List keyboard help" });
-    await expect(panel).toBeVisible();
-    await expect(panel).toContainText("Ctrl+M");
-    // The visible panel has completed synchronous layout; this snapshot checks its placed bounds.
-    const bounds = await panel.boundingBox();
-    if (bounds === null) throw new Error("List keyboard help has no bounding box");
-    expect(bounds.x).toBeGreaterThanOrEqual(0);
-    expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
-    expect(bounds.y).toBeGreaterThanOrEqual(0);
-    expect(bounds.y + bounds.height).toBeLessThanOrEqual(700);
-    expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
-      true
-    );
-    await page.keyboard.press("Escape");
-    await expect(panel).toHaveCount(0);
-    await expect(trigger).toBeFocused();
-    await expect(field).toHaveValue(draft);
-  });
 }
 
 // SLOW(>=2s): Opens a real comment and checks native maxlength boundaries without truncating its text.
@@ -379,12 +339,34 @@ test("the keyboard exit arms only the next key", async ({ page }) => {
 });
 
 // SLOW(>=2s): Opens the real decline dialog and presses Tab in plain text, outside any list.
-// R2: outside a list Tab does what it does at main, where it moves from the note to Cancel.
-test("decline note: Tab outside a list reaches Cancel, as at main", async ({ page }) => {
+// Outside a list, Tab moves from the note to Cancel.
+test("decline note: Tab from plain text reaches Cancel", async ({ page }) => {
   const world = await seedWritingBoxes();
   const { field, scope } = await openBox(page, world, "decline note");
   await field.fill("Plain text");
   await field.focus();
   await field.press("Tab");
   await expect(scope.getByRole("button", { exact: true, name: "Cancel" })).toBeFocused();
+});
+
+// With no box focused, `?` names the list keys the writing boxes take, after the page's scopes.
+test("? lists the list keys under Writing", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await page.keyboard.press("?");
+  const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(dialog.getByRole("heading", { level: 3 }).last()).toHaveText("Writing");
+  const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
+  await expect(writing.getByRole("listitem")).toHaveCount(4);
+  for (const [label, keys] of [
+    ["Indent a list item", ["Tab"]],
+    ["Outdent a list item", ["Shift+Tab"]],
+    ["Leave a list to the next control", ["Control+M", "Tab"]],
+    ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
+  ] as const) {
+    const row = writing.getByRole("listitem").filter({ hasText: label });
+    await expect(row.locator("kbd"), label).toHaveText([...keys]);
+    await expect(row, label).toHaveAttribute("data-enabled", "true");
+  }
 });

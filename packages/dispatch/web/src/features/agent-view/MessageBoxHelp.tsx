@@ -10,7 +10,6 @@ import {
   secondaryButtonText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { LIST_TAB_HELP } from "../conversation/list-tab-help";
 
 /** A prefix a person types at the start of a message, as the panel shows it. */
 function Prefix({ children }: { children: string }): ReactNode {
@@ -67,7 +66,6 @@ export function MessageBoxHelp({
         >
           <p className={`text-sm font-semibold ${textPrimaryOnSurface}`}>The message box</p>
           <ul className={`mt-1 space-y-1 text-xs ${textSecondaryOnSurface}`}>
-            <li>{LIST_TAB_HELP}</li>
             {supportsShellInput ? (
               <li>
                 Start a Send or Aside with <Prefix>!</Prefix> to run a shell command. The command

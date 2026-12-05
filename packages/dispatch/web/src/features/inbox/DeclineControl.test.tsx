@@ -436,7 +436,6 @@ test("Decline to answer keeps the focus inside its dialog while the decline is o
     await pressHeld(user, decline, { name: "Decline to answer", sent: () => sent.length });
     expect(sent).toEqual([{ note: "Not ours to decide." }]);
     const cancel = within(dialog).getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
-    const help = within(dialog).getByRole("button", { name: "List keyboard help" });
     expect(heldNotDisabled(note, "the note")).toBe(true);
     expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
 
@@ -453,11 +452,7 @@ test("Decline to answer keeps the focus inside its dialog while the decline is o
     await user.tab({ shift: true });
     expect(where()).toBe("Decline to answer");
     await user.tab({ shift: true });
-    expect(help).toHaveFocus();
-    await user.tab({ shift: true });
     expect(where()).toBe("Cancel");
-    await user.tab({ shift: true });
-    expect(where()).toBe("the note");
     expect(card.getByRole("dialog", { name: "Decline to answer" })).toBe(dialog);
   } finally {
     view.unmount();

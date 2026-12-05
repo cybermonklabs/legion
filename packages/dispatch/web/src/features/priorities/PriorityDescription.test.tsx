@@ -169,10 +169,8 @@ test("the description is the documents' editor, named for it, drawn as the markd
 test("a selection in it offers no comment, suggestion or ask, and writes no mark", async () => {
   const { editor, onSave, view } = described(OUTLINE);
   const { handle } = await editor();
-  act(() => {
-    handle.view.focus();
-    selectText(handle, "Every machine");
-  });
+  handle.view.focus();
+  selectText(handle, "Every machine");
   expect(handle.view.state.selection.empty).toBe(false);
   expect(document.querySelector(".dispatch-action-bar")).toBeNull();
   expect(document.querySelector(".mark-popover")).toBeNull();
@@ -188,7 +186,7 @@ test("a selection in it offers no comment, suggestion or ask, and writes no mark
 test("an edit is written as markdown once the typing rests, once, with no Save button", async () => {
   const { editor, onSave, view } = described(OUTLINE);
   const { handle } = await editor();
-  act(() => handle.view.focus());
+  handle.view.focus();
   await onFakeClock(async () => {
     writeAtEnd(handle, " and is gone", "gone");
     expect(onSave).not.toHaveBeenCalled();
@@ -223,7 +221,7 @@ test("the editor's own reading of the text is no edit, and writes nothing", asyn
   const { editor, onSave } = described(OUTLINE);
   const { handle } = await editor();
   expect(handle.getMarkdown()).toBe(OUTLINE_READ_BACK);
-  act(() => handle.view.focus());
+  handle.view.focus();
   act(() => handle.view.dom.blur());
   await onFakeClock(() => jump(SAVE_AFTER_MS));
   expect(onSave).not.toHaveBeenCalled();
@@ -492,7 +490,7 @@ test("an empty description reveals the editor's root once the editor is built", 
 test("the server's text in the editor's own reading of the text the edit started from is no change, and leaves the reader's typing", async () => {
   const { editor, onSave, rerender, scope } = described(OUTLINE);
   const { box, handle } = await editor();
-  act(() => handle.view.focus());
+  handle.view.focus();
   writeAtEnd(handle, " Mine.");
   // Another writer's editor wrote back the text it read, in the editor's own form: no change of
   // the text, so nothing of the reader's is taken from the editor and kept beside it. The server

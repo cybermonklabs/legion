@@ -144,7 +144,6 @@ import { DraftPills, draftSource, useDraftPills } from "./draft-pills";
 import type { HeldSend } from "./held-sends";
 import { DraftOffer, KeptDraftOffers } from "./KeptDraftOffers";
 import { type GoneReplyWords, type KeptReplyWords, keptAwayLine } from "./KeptReply";
-import { ListTabHelp } from "./ListTabHelp";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
 import { ReplyQuote } from "./ReplyQuote";
 import {
@@ -2034,9 +2033,9 @@ export function MentionComposer({
   };
   // The issue page's line at the foot of its outline (`OutlineLook`): the entry its target names
   // and the control that ends the target above it, then the line itself - the field, the kinds it
-  // writes, Send and keyboard help, in the order Tab reaches them - then whatever answers the
-  // reader's act. A question it writes takes the ask's defaults - no options, the middle urgency -
-  // as the prototype's Question chip does.
+  // writes and Send, in the order Tab reaches them - then whatever answers the reader's act. A
+  // question it writes takes the ask's defaults - no options, the middle urgency - as the
+  // prototype's Question chip does.
   const outlineControls = outlined ? (
     <fieldset className="flex min-w-0 flex-col gap-[3px] border-0 p-0" {...heldFieldset}>
       {outline.target === undefined ? null : (
@@ -2087,7 +2086,7 @@ export function MentionComposer({
         {/* A press here leaves the focus where it is (`keepFocusOnPress`), so on a phone the
             line keeps its form under the pointer and the press lands where it was aimed. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the buttons inside from moving the focus, and each of them is its own control. */}
-        <div className={`${pageComposer.controls} max-w-full`} onMouseDown={keepFocusOnPress}>
+        <div className={pageComposer.controls} onMouseDown={keepFocusOnPress}>
           {outline.kinds.map((choice) => (
             <Chip
               hooks={{ "data-composer-kind": choice.kind }}
@@ -2113,7 +2112,6 @@ export function MentionComposer({
           >
             {outline.send}
           </RefusableButton>
-          <ListTabHelp />
         </div>
       </div>
       {/* Why Send refuses, once the reader has pressed it (`pressedReason`), on a line Send names
@@ -2382,17 +2380,14 @@ export function MentionComposer({
         </>
       )}
       {sendState}
-      <div className="flex flex-wrap items-center gap-2">
-        <RefusableButton
-          busy={sendBusy}
-          refusal={submitReason ?? null}
-          refusalShownBy={footId}
-          type="submit"
-        >
-          {title}
-        </RefusableButton>
-        <ListTabHelp />
-      </div>
+      <RefusableButton
+        busy={sendBusy}
+        refusal={submitReason ?? null}
+        refusalShownBy={footId}
+        type="submit"
+      >
+        {title}
+      </RefusableButton>
       {/* While Send refuses, the line under it says why - on screen, for a reader with no
           pointer to hover it - and once the draft can go, how to send it. */}
       <p className={`text-xs ${textMutedOnSurfaceMuted}`} id={footId}>

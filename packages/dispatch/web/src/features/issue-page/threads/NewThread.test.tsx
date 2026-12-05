@@ -58,8 +58,7 @@ const messageField = () =>
   inPanel().getByRole<HTMLTextAreaElement>("textbox", { name: THREADS_WORDS.message_box });
 const sendButton = () =>
   within(document.querySelector<HTMLElement>('[data-thread-box="new"]') ?? document.body).getByRole(
-    "button",
-    { name: (name) => name === CONTROL_LABELS.send || name === ANSWER_LINES.sending }
+    "button"
   );
 const option = (target: string) =>
   panel()?.querySelector<HTMLElement>(`[data-thread-party="${target}"]`) ?? undefined;

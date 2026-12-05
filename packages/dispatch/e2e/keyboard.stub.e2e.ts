@@ -272,6 +272,7 @@ boardTest(
       "Global",
       "Project",
       "Board",
+      "Writing",
     ]);
   }
 );

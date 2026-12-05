@@ -45,7 +45,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { ListTabHelp } from "../conversation/ListTabHelp";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -341,7 +340,7 @@ function RequestChangesDialog({
               {refusal}
             </p>
           )}
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex items-center justify-end gap-2">
             <button
               // Inside `NoTooltips`, while the write is out, this button reads Close and closes the
               // dialog as Escape and the backdrop do: `onClose` leaves the write going, and the
@@ -362,7 +361,6 @@ function RequestChangesDialog({
             >
               Request changes
             </RefusableButton>
-            <ListTabHelp />
           </div>
         </div>
       </div>

@@ -185,9 +185,10 @@ While a dialog is open, only its own keys work.
 
 ## Writing
 
-These keys belong to the message boxes rather than to a page, so `?` does not list them. The live
-view's message box is the exception to the `Enter` row only: there `Enter` sends, as at the agent's
-terminal, `Shift+Enter` starts a new line, and `Ctrl+Enter` sends as everywhere.
+These keys belong to the message boxes rather than to a page. `?` lists the list keys of the last
+two rows under **Writing**, and none of the other keys in this table. The live view's message box
+is the exception to the `Enter` row only: there `Enter` sends, as at the agent's terminal,
+`Shift+Enter` starts a new line, and `Ctrl+Enter` sends as everywhere.
 
 | Keys | Action |
 | --- | --- |
@@ -203,6 +204,4 @@ terminal, `Shift+Enter` starts a new line, and `Ctrl+Enter` sends as everywhere.
 These list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
 A new numbered sublist starts at 1.
 Outside a list, `Tab` and `Shift+Tab` move focus as before.
-Typing, moving the caret or leaving the box cancels a pending `Control+M` exit.
-Rich editors show this exit below the text only while the editor has focus and the caret is in a list item.
-Textarea writing boxes describe it in their own `?` help.
+Another key, or leaving the box, cancels a pending `Control+M` exit.

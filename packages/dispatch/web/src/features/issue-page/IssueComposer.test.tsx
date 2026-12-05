@@ -1505,54 +1505,33 @@ test("a comment typed in the box is still there after an edit ends", async () =>
 
 // Departure 1 of the plan: under a view no outline is drawn to consume a landing, so a write sent
 // there leaves none, and the focus goes back to the control the reader came to the box from.
-for (const [readHelp, closeKey, suffix] of [
-  [false, "{Escape}", ""],
-  [true, "{Escape}", ""],
-  [true, "{Tab}", " with Tab"],
-  [true, "{Shift>}{Tab}{/Shift}", " with Shift+Tab"],
-] as const) {
-  const title =
-    "under a view a sent write leaves no landing and gives the focus back where it came from";
-  test(`${title}${readHelp ? " after reading list help" : ""}${suffix}`, async () => {
-    const user = userEvent.setup();
-    const createComment = stub(
-      spyOn(api, "createComment").mockResolvedValue(
-        commentRecord("comment-9", ALICE, "Under the view", { reply_to: "comment-1" })
-      )
-    );
-    const page = renderPage({ viewOn: true });
-    expect(composerBox()).toHaveAttribute("hidden");
+test("under a view a sent write leaves no landing and gives the focus back where it came from", async () => {
+  const user = userEvent.setup();
+  const createComment = stub(
+    spyOn(api, "createComment").mockResolvedValue(
+      commentRecord("comment-9", ALICE, "Under the view", { reply_to: "comment-1" })
+    )
+  );
+  const page = renderPage({ viewOn: true });
+  expect(composerBox()).toHaveAttribute("hidden");
 
-    const reply = screen.getByRole("button", { name: "Reply" });
-    await user.click(reply);
-    await waitFor(() => expect(writeField()).toHaveFocus());
-    expect(composerBox()).not.toHaveAttribute("hidden");
-    if (readHelp) {
-      const trigger = within(composerBox()).getByRole("button", { name: "List keyboard help" });
-      await user.click(trigger);
-      const help = screen.getByRole("dialog", { name: "List keyboard help" });
-      expect(help).toBeVisible();
-      expect(help).toHaveFocus();
-      await user.keyboard(closeKey);
-      expect(screen.queryByRole("dialog", { name: "List keyboard help" })).toBeNull();
-      expect(trigger).toHaveFocus();
-      await user.click(writeField());
-      await waitFor(() => expect(writeField()).toHaveFocus());
-    }
-    await user.keyboard("Under the view{Enter}");
-    await waitFor(() =>
-      expect(createComment).toHaveBeenCalledWith(
-        KEY,
-        { body: "Under the view", reply_to: "comment-1" },
-        keyedAttempt
-      )
-    );
-    await waitFor(() => expect(reply).toHaveFocus());
-    expect(page.writer().landing).toBeUndefined();
-    expect(page.writer().reply).toBeNull();
-    expect(composerBox()).toHaveAttribute("hidden");
-  });
-}
+  const reply = screen.getByRole("button", { name: "Reply" });
+  await user.click(reply);
+  await waitFor(() => expect(writeField()).toHaveFocus());
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  await user.keyboard("Under the view{Enter}");
+  await waitFor(() =>
+    expect(createComment).toHaveBeenCalledWith(
+      KEY,
+      { body: "Under the view", reply_to: "comment-1" },
+      keyedAttempt
+    )
+  );
+  await waitFor(() => expect(reply).toHaveFocus());
+  expect(page.writer().landing).toBeUndefined();
+  expect(page.writer().reply).toBeNull();
+  expect(composerBox()).toHaveAttribute("hidden");
+});
 
 // R11: `r` on a statement aims the box at it: the target line names it by the page's word for its
 // kind and draws none of its words, and the placeholder says the comment is on the

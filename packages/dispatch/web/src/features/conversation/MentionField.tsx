@@ -17,7 +17,7 @@ import {
   useState,
 } from "react";
 
-import { usePageWords } from "../../components/tooltips";
+import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   focusBorder,
@@ -36,7 +36,6 @@ import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { LIST_TAB_HELP } from "./list-tab-help";
 import { textareaListKey } from "./textarea-list-tab";
 
 /** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
@@ -219,8 +218,7 @@ export function MentionField({
    *  in it is told (`delivers`). */
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
-  const pageWords = usePageWords();
-  const tooltips = pageWords === null;
+  const tooltips = useTooltips();
   const fieldLook =
     fieldClassName ?? (tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field);
   const labelLook = tooltips ? textSecondaryOnSurface : ON_PAGE.label;
@@ -241,7 +239,6 @@ export function MentionField({
   );
   const listboxId = useId();
   const descriptionId = useId();
-  const listTabHelpId = useId();
   const delivered = writing.delivers;
   const picker = useRefPicker({
     caret,
@@ -390,11 +387,11 @@ export function MentionField({
         <textarea
           aria-activedescendant={picker.activeId}
           aria-controls={open ? listboxId : undefined}
-          aria-describedby={[
-            ...(description === undefined ? [] : [descriptionId]),
-            listTabHelpId,
-            ...(describedBy ?? []),
-          ].join(" ")}
+          aria-describedby={
+            [...(description === undefined ? [] : [descriptionId]), ...(describedBy ?? [])].join(
+              " "
+            ) || undefined
+          }
           aria-disabled={held || undefined}
           aria-label={label}
           className={
@@ -472,13 +469,10 @@ export function MentionField({
         </div>
       ) : null}
       {description === undefined ? null : (
-        <p className="sr-only" id={descriptionId} {...pageWords?.pageChrome}>
+        <p className="sr-only" id={descriptionId}>
           {description}
         </p>
       )}
-      <p className="sr-only" id={listTabHelpId} {...pageWords?.pageChrome}>
-        {LIST_TAB_HELP}
-      </p>
     </>
   );
 }
