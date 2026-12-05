@@ -1,0 +1,27 @@
+{
+  "about": "F3 of the rules observation (INFRA-7889): GitHub's published schema of one required_status_checks entry, read on 2026-12-05: `curl -fsSL https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.json | jq '.components.schemas[\"repository-rule-params-status-check-configuration\"]'`. Its required is [\"context\"] alone, so integration_id may be left out: a required check bound to no App. cybermonklabs/legion's rules, read that day, held no such entry, so a test makes one from an F1 entry with integration_id left out, as this schema allows.",
+  "command": [
+    "curl",
+    "-fsSL",
+    "https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.json"
+  ],
+  "request": null,
+  "response": {
+    "title": "StatusCheckConfiguration",
+    "description": "Required status check",
+    "type": "object",
+    "properties": {
+      "context": {
+        "type": "string",
+        "description": "The status check context name that must be present on the commit."
+      },
+      "integration_id": {
+        "type": "integer",
+        "description": "The optional integration ID that this status check must originate from."
+      }
+    },
+    "required": [
+      "context"
+    ]
+  }
+}

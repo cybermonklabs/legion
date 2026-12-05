@@ -179,6 +179,12 @@ type passCost struct {
 // (carryPeer) beside its own, before any readiness is read.
 func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo string, now time.Time, reads *publicationReadBudget) (due time.Time) {
 	log := e.log().With("repository", repo)
+	build := e.Build
+	if build == "" {
+		build = connectionBuild()
+	}
+	// Before Load, which judges the window's coverage by the writer half this keeps fresh.
+	e.keepWriter(ctx, lease, log, repo, build, now)
 	s, err := e.Load(ctx, repo, now)
 	if err != nil {
 		log.Error("dispatch: merge window: read the window", "error", err)
@@ -191,10 +197,6 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		return now.Add(time.Minute)
 	}
 	s = GiveWayUnreadSince(s, watched, now)
-	build := e.Build
-	if build == "" {
-		build = connectionBuild()
-	}
 	fingerprint := fingerprintOf(build, s)
 	heads := slices.Clone(s.MergeGroups)
 	for _, p := range s.PullRequests {
@@ -230,8 +232,9 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		return time.Time{}
 	}
 	// Before the pass's first request. Every GitHub call of the repository runs on this context
-	// or one derived from it: the two token mints, the check-run writes, and, through post's own
-	// read context, the App identity read and the check-run reads.
+	// or one derived from it: the two token mints, the App identity read of the writer half
+	// (recordWriter), the check-run writes, and, through post's own read context, the check-run
+	// reads.
 	var cost passCost
 	ctx = cost.requests.Observe(ctx, repo)
 	// The pass line is written on every return from here on, so a pass whose check-token mint
@@ -263,6 +266,7 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	e.mu.Lock()
 	delete(e.permissionLogged, repo)
 	e.mu.Unlock()
+	e.recordWriter(ctx, lease, log, repo, build, now, reads)
 	workerCtx, cancel := e.clock().WithTimeout(ctx, askTimeout)
 	defer cancel()
 	// With no base read (s.BaseSHA, before the reconcile's first complete read) the worker, which

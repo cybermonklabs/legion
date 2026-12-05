@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -719,20 +720,33 @@ func writeIssueLinks(ctx context.Context, tx pgx.Tx, kind issueLinkKind, issue, 
 	// link's generation, which a removal and a later re-add renews (the merge window's attention
 	// outbox keys a notice on it). Only the links the write drops are deleted, and only the ones it
 	// adds are inserted.
-	if _, err := tx.Exec(ctx, `
+	deleted, err := tx.Exec(ctx, `
 		delete from issue_links where issue_key = $1 and kind = $2 and target_key <> all($3::text[])
-	`, issue, kind.name, targets); err != nil {
+	`, issue, kind.name, targets)
+	if err != nil {
 		return err
 	}
-	if len(targets) == 0 {
-		return nil
+	changed := deleted.RowsAffected()
+	if len(targets) > 0 {
+		inserted, err := tx.Exec(ctx, `
+			insert into issue_links (issue_key, kind, target_key)
+			select $1, $2, target_key from unnest($3::text[]) as target_key
+			on conflict (issue_key, kind, target_key) do nothing
+		`, issue, kind.name, targets)
+		if err != nil {
+			return err
+		}
+		changed += inserted.RowsAffected()
 	}
-	_, err := tx.Exec(ctx, `
-		insert into issue_links (issue_key, kind, target_key)
-		select $1, $2, target_key from unnest($3::text[]) as target_key
-		on conflict (issue_key, kind, target_key) do nothing
-	`, issue, kind.name, targets)
-	return err
+	// A merge order the write changes wakes the merge window's evaluator at its commit, naming the
+	// issue (mergewindow.MergeWindowChannel): the order is what the window holds the issue's pull
+	// request for, so it is judged again at once.
+	if kind.name == mergeAfterLink.name && changed > 0 {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, issue); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -62,22 +63,34 @@ var mergeOrderReasons = map[string]string{
 
 // mergeWindowCoverage is the merge window's coverage of repo, owner/name lower-cased, as one write
 // judges it: its rules observation (Deps.MergeWindowRules) against its window trunk
-// (Deps.MergeWindowTrunks), on the server's clock. A source that is not wired, or that fails,
-// gives the zero observation or the empty trunk, which mergewindow.CoverageOf judges unavailable,
-// so no merge order is written that no read shows enforced.
-func (s *server) mergeWindowCoverage(ctx context.Context, repo string) mergewindow.Coverage {
-	if s.deps.MergeWindowRules == nil || s.deps.MergeWindowTrunks == nil {
-		return mergewindow.CoverageOf(mergewindow.RulesObservation{}, "", s.clock().Now())
+// (Deps.MergeWindowTrunks), on the server's clock (mergewindow.CoverageAt), each read through q
+// where its source can (mergeWindowSources). A source that is not wired, or that fails, gives the
+// zero observation or the empty trunk, which mergewindow.CoverageOf judges unavailable, so no
+// merge order is written that no read shows enforced.
+func (s *server) mergeWindowCoverage(ctx context.Context, q queryer, repo string) mergewindow.Coverage {
+	rules, trunks := s.mergeWindowSources(q)
+	return mergewindow.CoverageAt(ctx, rules, trunks, repo, s.clock().Now())
+}
+
+// mergeWindowSourceOn is a merge window source that reads through a queryer of its caller's
+// (delivery.WindowRulesSource.On). A write's check reads through its own transaction: a second
+// connection of the pool, taken while the transaction holds one, is refused
+// (store.ErrNestedAcquire).
+type mergeWindowSourceOn interface {
+	On(q refs.Queryer) *delivery.WindowRulesSource
+}
+
+// mergeWindowSources is Deps' rules and trunk sources, each reading through q where it can
+// (mergeWindowSourceOn); any other source, a test's fixture, is read as it is.
+func (s *server) mergeWindowSources(q queryer) (mergewindow.RulesSource, mergewindow.TrunkSource) {
+	rules, trunks := s.deps.MergeWindowRules, s.deps.MergeWindowTrunks
+	if on, ok := rules.(mergeWindowSourceOn); ok {
+		rules = on.On(q)
 	}
-	observation, err := s.deps.MergeWindowRules.Rules(ctx, repo)
-	if err != nil {
-		observation = mergewindow.RulesObservation{}
+	if on, ok := trunks.(mergeWindowSourceOn); ok {
+		trunks = on.On(q)
 	}
-	trunk, err := s.deps.MergeWindowTrunks.Trunk(ctx, repo)
-	if err != nil {
-		trunk = ""
-	}
-	return mergewindow.CoverageOf(observation, trunk, s.clock().Now())
+	return rules, trunks
 }
 
 // refuseUnenforcedMergeOrder refuses, 409 MERGE_ORDER_UNAVAILABLE, a write that leaves any issue of
@@ -86,10 +99,10 @@ func (s *server) mergeWindowCoverage(ctx context.Context, repo string) mergewind
 // names and the window's rules observation of that repository is enforced
 // (mergewindow.CoverageOf): fresh, read for the window's exact trunk, and requiring merge-window
 // bound to the App the window's active writer posts as. The caller runs it in the write's
-// transaction after the write's own statements, so the refusal rolls back both relation lists and
-// every other change of the write. It reads the observation through its source, never GitHub, and
-// each repository once.
-func (s *server) refuseUnenforcedMergeOrder(ctx context.Context, dependents []mergeOrderDependent) error {
+// transaction tx after the write's own statements, so the refusal rolls back both relation lists
+// and every other change of the write. It reads the observation through its source, in tx, never
+// GitHub, and each repository once.
+func (s *server) refuseUnenforcedMergeOrder(ctx context.Context, tx pgx.Tx, dependents []mergeOrderDependent) error {
 	judged := map[string]mergewindow.Coverage{}
 	for _, dependent := range dependents {
 		why := ""
@@ -106,7 +119,7 @@ func (s *server) refuseUnenforcedMergeOrder(ctx context.Context, dependents []me
 			}
 			coverage, seen := judged[repo]
 			if !seen {
-				coverage = s.mergeWindowCoverage(ctx, repo)
+				coverage = s.mergeWindowCoverage(ctx, tx, repo)
 				judged[repo] = coverage
 			}
 			if !coverage.Enforced {
@@ -136,7 +149,7 @@ func (s *server) refuseUnenforcedMergeOrderOf(ctx context.Context, tx pgx.Tx, ke
 	if err != nil {
 		return err
 	}
-	return s.refuseUnenforcedMergeOrder(ctx, dependents)
+	return s.refuseUnenforcedMergeOrder(ctx, tx, dependents)
 }
 
 // mergeOrderMove is the issues holding a merge order that a move can carry to another repository,
@@ -182,7 +195,7 @@ func (s *server) refuseUnenforcedMove(ctx context.Context, tx pgx.Tx, before mer
 			moved = append(moved, dependent)
 		}
 	}
-	return s.refuseUnenforcedMergeOrder(ctx, moved)
+	return s.refuseUnenforcedMergeOrder(ctx, tx, moved)
 }
 
 // sameRepo is whether two resolved repositories are one, names compared without case as GitHub

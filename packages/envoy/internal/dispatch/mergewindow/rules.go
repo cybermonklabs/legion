@@ -1,9 +1,12 @@
 // rules.go is the typed contract of a window repository's rules observation
 // (dispatch://INFRA-6597/artifact/plan-md, "Rules observation contract"): whether GitHub requires
-// the merge-window check on the window's exact trunk, bound to the App that posts it. The merge
-// window's Dispatch reconcile produces it (INFRA-6534); its consumers are the API's check before a
-// merge order is written, the window's snapshot and the activation gate. A consumer reads it only
-// through RulesSource and judges it only by CoverageOf.
+// the merge-window check on the window's exact trunk, bound to the App that posts it. Dispatch
+// keeps it in merge_window_rules_observations: the merge window's reconcile writes the rules half
+// at each rules read (delivery.WindowReconcile) and the evaluator the writer half at each pass
+// (Evaluator), and delivery.WindowRulesSource answers it (dispatch://INFRA-7889). Its consumers are
+// the API's check before a merge order is written, the window's snapshot (Snapshot.Coverage) and
+// the activation gate. A consumer reads it only through RulesSource and judges it only by
+// CoverageOf, through CoverageAt.
 
 package mergewindow
 
@@ -90,4 +93,24 @@ func CoverageOf(o RulesObservation, trunk string, now time.Time) Coverage {
 		return Coverage{Reason: CoverageStale}
 	}
 	return Coverage{Enforced: true}
+}
+
+// CoverageAt is CoverageOf of repo's observation, which rules answers, against its window trunk,
+// which trunks answers, at now: the one judgement every consumer makes of a source. A source that
+// is nil or whose read fails gives the zero observation or the empty trunk, which CoverageOf
+// judges unread, so no read that failed reads as enforced.
+func CoverageAt(ctx context.Context, rules RulesSource, trunks TrunkSource, repo string, now time.Time) Coverage {
+	var observation RulesObservation
+	if rules != nil {
+		if read, err := rules.Rules(ctx, repo); err == nil {
+			observation = read
+		}
+	}
+	var trunk string
+	if trunks != nil {
+		if read, err := trunks.Trunk(ctx, repo); err == nil {
+			trunk = read
+		}
+	}
+	return CoverageOf(observation, trunk, now)
 }

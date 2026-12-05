@@ -84,8 +84,17 @@ func newMergeOrderRigOn(t *testing.T, rules *mergeOrderRules, repos ...string) m
 	if rules != nil {
 		options.mergeWindowRules, options.mergeWindowTrunks = rules, rules
 	}
+	rig := newMergeOrderRigWith(t, options)
+	rig.rules = rules
+	return rig
+}
+
+// newMergeOrderRigWith is a merge-order rig of the server options describe, with projects CORE and
+// SIDE whose default repository is mergeOrderRepo, and no fixture of the rules contract.
+func newMergeOrderRigWith(t *testing.T, options testServerOptions) mergeOrderRig {
+	t.Helper()
 	handler, database, _ := newTestServer(t, options)
-	rig := mergeOrderRig{handler: handler, database: database, rules: rules}
+	rig := mergeOrderRig{handler: handler, database: database}
 	for _, project := range []string{"CORE", "SIDE"} {
 		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 			"key": project, "name": project,

@@ -344,14 +344,26 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 }
 
 // BranchRuleResult is a branch's required checks and its validator, if a single short
-// page supplied one. NotModified tells the caller to keep its cached result.
+// page supplied one. NotModified tells the caller to keep its cached result. StatusChecks is
+// every required_status_checks entry of every page, in rule order, the merge window's rules
+// observation reads the merge-window check's binding from.
 type BranchRuleResult struct {
-	Required    []string
-	ETag        string
-	NotModified bool
+	Required     []string
+	StatusChecks []RequiredStatusCheck
+	ETag         string
+	NotModified  bool
 }
 
-// BranchRuleChecks lists required status contexts and code scanning tools. If a
+// RequiredStatusCheck is one entry of a required_status_checks rule: the context it requires and
+// the App it binds that context to (integration_id), 0 where it names none, which GitHub's schema
+// allows.
+type RequiredStatusCheck struct {
+	Context       string
+	IntegrationID int64
+}
+
+// BranchRuleChecks lists required status contexts and code scanning tools, and each
+// required_status_checks entry with the App it binds (StatusChecks). If a
 // conditional first page returns 304 with a Link, discard its validator and read
 // the first page again unconditionally before following the new listing's links.
 func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int, etag string, discardValidator func()) (BranchRuleResult, error) {
@@ -396,7 +408,8 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 			Type       string `json:"type"`
 			Parameters struct {
 				Checks []struct {
-					Context string `json:"context"`
+					Context       string `json:"context"`
+					IntegrationID int64  `json:"integration_id"`
 				} `json:"required_status_checks"`
 				Tools []struct {
 					Tool string `json:"tool"`
@@ -419,6 +432,7 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 			case "required_status_checks":
 				for _, check := range rule.Parameters.Checks {
 					names[check.Context] = struct{}{}
+					result.StatusChecks = append(result.StatusChecks, RequiredStatusCheck{Context: check.Context, IntegrationID: check.IntegrationID})
 				}
 			case "code_scanning":
 				for _, tool := range rule.Parameters.Tools {

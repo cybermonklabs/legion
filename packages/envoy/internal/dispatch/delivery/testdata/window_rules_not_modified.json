@@ -1,0 +1,17 @@
+{
+  "about": "F5 of the rules observation (INFRA-7889): GitHub's answer to F1's read sent again with F1's ETag, captured on 2026-12-05 with gh's installation token, read only: `gh api 'repos/cybermonklabs/legion/rules/branches/main?per_page=100&page=1' --include -H 'If-None-Match: W/\"1b137751670162a99c4f80aa47ba990d341dc1afa150fa752206ccdc2aa8e0a1\"'`. GitHub answered 304 Not Modified with no body and the ETag in its strong form.",
+  "command": [
+    "gh",
+    "api",
+    "repos/cybermonklabs/legion/rules/branches/main?per_page=100&page=1",
+    "--include",
+    "-H",
+    "If-None-Match: W/\"1b137751670162a99c4f80aa47ba990d341dc1afa150fa752206ccdc2aa8e0a1\""
+  ],
+  "request": null,
+  "status": 304,
+  "headers": {
+    "ETag": "\"1b137751670162a99c4f80aa47ba990d341dc1afa150fa752206ccdc2aa8e0a1\""
+  },
+  "response": null
+}

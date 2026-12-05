@@ -16,7 +16,8 @@ package delivery
 // the last observed membership stays unread. A read that cannot be used for one pull request
 // marks that pull request's facts unread and leaves the rest. A queue entry with no pull request
 // leaves the queue place of other queued rows unread. A review with no author, commit or time is
-// no opinion and is left out.
+// no opinion and is left out. Each rules read, one that fails among them, is recorded in the
+// repository's rules observation (recordRules, window_rules_observation.go).
 //
 // Between passes, an event that asks for a read wakes a refresh (Refresh, from Run), under the same
 // lease, the same deadline and the same GraphQL pace: for each repository in turn, it reads
@@ -465,9 +466,11 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
 		return err
 	}
-	required, err := r.readRules(ctx, repo, queue.branch)
-	if err != nil {
-		return err
+	// Each rules read is recorded in the repository's rules observation, a failed one as unread.
+	readAt := r.now()
+	rules, err := r.readRules(ctx, repo, queue.branch)
+	if recordErr := r.recordRules(ctx, repo, queue.branch, rules, readAt, err); err != nil || recordErr != nil {
+		return errors.Join(err, recordErr)
 	}
 	// Read previously owed attributions before a new head repair can discover an incomplete one.
 	if err := r.readLinkedHeads(ctx, repo, cost, true); err != nil {
@@ -498,7 +501,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when merge_window_repositories.base_sha = $6 then excluded.base_sha else merge_window_repositories.base_sha end,
 			required_checks = excluded.required_checks, read_at = excluded.read_at`,
-		full, queue.branch, queue.base, required, queue.started, prior)
+		full, queue.branch, queue.base, rules.required, queue.started, prior)
 	return err
 }
 
@@ -581,17 +584,19 @@ func (r *WindowReconcile) windowClock(ctx context.Context) (time.Time, error) {
 
 type windowRulesRead struct {
 	branch, scope, etag string
-	required            []string
+	rules               branchRules
 }
 
 // readRules reads the default branch's rules, at most windowRulePages pages, and answers the
-// names they require: each required_status_checks context and each code_scanning rule's tools,
-// as skills/legion-worker/references/merge-gate.md reads them. A rate limit comes back as the
-// client's *githubapp.RateLimitError, which ends the repository's read (Pass).
-func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) ([]string, error) {
+// names they require, each required_status_checks context and each code_scanning rule's tools,
+// as skills/legion-worker/references/merge-gate.md reads them, and whether they require the
+// merge-window check and the Apps they bind it to (branchRules). A rate limit comes back as the
+// client's *githubapp.RateLimitError, which ends the repository's read (Pass). A 304 answers the
+// cached read, all of it.
+func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) (branchRules, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
-		return nil, err
+		return branchRules{}, err
 	}
 	scope := r.github.TokenScope(token)
 	r.rulesMu.Lock()
@@ -606,22 +611,23 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 		r.rulesMu.Unlock()
 	})
 	if err != nil {
-		return nil, err
+		return branchRules{}, err
 	}
 	if result.NotModified {
-		return cached.required, nil
+		return cached.rules, nil
 	}
+	rules := branchRulesOf(result)
 	r.rulesMu.Lock()
 	if scope != "" && result.ETag != "" {
 		if r.rulesCache == nil {
 			r.rulesCache = make(map[string]windowRulesRead, len(r.repos))
 		}
-		r.rulesCache[repo.full] = windowRulesRead{branch: branch, scope: scope, etag: result.ETag, required: result.Required}
+		r.rulesCache[repo.full] = windowRulesRead{branch: branch, scope: scope, etag: result.ETag, rules: rules}
 	} else {
 		delete(r.rulesCache, repo.full)
 	}
 	r.rulesMu.Unlock()
-	return result.Required, nil
+	return rules, nil
 }
 
 // windowReviewArgs are the arguments of every read of a pull request's opinionated reviews, its

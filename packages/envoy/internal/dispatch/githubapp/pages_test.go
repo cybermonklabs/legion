@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -100,6 +101,17 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			result, err := c.BranchRuleChecks(ctx, "token", "acme", "widgets", "main", 10, "", nil)
 			return len(result.Required), err
 		}},
+		// Each required_status_checks entry of every page, in rule order, with the App it binds
+		// its context to, 0 for an entry that names none, as GitHub's schema lets it.
+		{"branch rules' required check entries", repoPath + "/rules/branches/main",
+			`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"one","integration_id":15368}]}}]`,
+			`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"two"}]}}]`, func(c *Client) (int, error) {
+				result, err := c.BranchRuleChecks(ctx, "token", "acme", "widgets", "main", 10, "", nil)
+				if want := []RequiredStatusCheck{{Context: "one", IntegrationID: 15368}, {Context: "two"}}; err == nil && !slices.Equal(result.StatusChecks, want) {
+					return 0, fmt.Errorf("the required check entries are %+v, want %+v", result.StatusChecks, want)
+				}
+				return len(result.StatusChecks), err
+			}},
 		{"webhook deliveries", "/app/hook/deliveries", fmt.Sprintf(`[{"id":1,"delivered_at":%q}]`, now.Format(time.RFC3339)), fmt.Sprintf(`[{"id":2,"delivered_at":%q}]`, now.Format(time.RFC3339)), func(c *Client) (int, error) {
 			items, err := c.Deliveries(ctx, now.Add(-time.Hour), nil)
 			return len(items), err

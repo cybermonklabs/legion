@@ -35,10 +35,10 @@ type Snapshot struct {
 	// OrderUnread is MergeOrderNotRead where the read of the merge order failed, which leaves
 	// MergeOrders and MergeCompletions nil. "", its zero value, is an order read, or no order.
 	OrderUnread string
-	// Coverage is whether GitHub enforces the window on this repository (CoverageOf of its rules
-	// observation at the pass's now): the judgement and never the observation, whose time moves
-	// at every rules read and would make every pass a new input (fingerprintOf). Its zero value,
-	// not enforced with no reason, judges nothing where no order applies; no writer fills it yet.
+	// Coverage is whether GitHub enforces the window on this repository: CoverageOf of its rules
+	// observation at the pass's now, judged by Load. It is the judgement and never the
+	// observation, whose time moves at every rules read and would make every pass a new input
+	// (fingerprintOf). Its zero value is not enforced.
 	Coverage Coverage
 	// Peers is the snapshot of each other repository named to the window that holds an open
 	// pull request of an issue on an order path into this snapshot's issues (Evaluator.peers),

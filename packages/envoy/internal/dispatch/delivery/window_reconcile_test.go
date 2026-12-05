@@ -1295,8 +1295,8 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 		pages = next
 		mu.Unlock()
 		got, err := r.readRules(t.Context(), repo, branch)
-		if (err != nil) != wantError || !slices.Equal(got, want) {
-			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got, err, want, wantError)
+		if (err != nil) != wantError || !slices.Equal(got.required, want) {
+			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got.required, err, want, wantError)
 		}
 		mu.Lock()
 		defer mu.Unlock()
