@@ -1,3 +1,4 @@
+/** @stack real delivery through the fake Envoy and the listener's own refusals */
 import { NO_LIVE_SESSION } from "@legion/contracts";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";

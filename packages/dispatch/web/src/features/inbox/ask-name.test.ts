@@ -92,3 +92,10 @@ test("a question longer than a name can carry is cut without a trailing space", 
 test("a question's own line breaks and runs of spaces collapse to single spaces", () => {
   expect(controlName(issueAsk, undefined, "  Which\n\n release? ")).toBe("CORE-12: Which release?");
 });
+
+test("a cut that would split a character drops it whole", () => {
+  // The 48th unit is the first half of an emoji: the name carries neither half of it.
+  expect(controlName(issueAsk, undefined, `${"x".repeat(47)}😀 tail`)).toBe(
+    `CORE-12: ${"x".repeat(47)}…`
+  );
+});

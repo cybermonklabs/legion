@@ -1,3 +1,5 @@
+/** @stack real pins/unpins and asserts the refetched margin; pins first, then asserts on the
+ *  server's stored body */
 import {
   answerAsk,
   claimIssue,

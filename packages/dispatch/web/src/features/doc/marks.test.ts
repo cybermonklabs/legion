@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { Schema } from "prosemirror-model";
+import { Schema } from "@legion/proof-editor/display";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { blockPlacements, composerKindFor, markPlacements } from "./marks";
 
