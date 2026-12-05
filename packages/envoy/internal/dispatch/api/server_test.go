@@ -441,7 +441,32 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	database := options.store
 	if database == nil {
-		database = storetest.Open(t)
+		// pg_textsearch 1.3.1 shares index state by OID across the whole server. Cloning a
+		// template that holds the control's bm25 index therefore aliases independent fixtures
+		// (upstream issue #508). Migrate each empty database so every index gets its own OID.
+		// Keep the engine, its cache and the test assertions unchanged.
+		var err error
+		database, err = store.Open(context.Background(), storetest.Empty(t))
+		if err != nil {
+			t.Fatalf("open independent measurement database: %v", err)
+		}
+		pool := database.Pool
+		t.Cleanup(func() { testwait.Returns(t, "the measurement database pool to close", pool.Close) })
+		if err := database.Migrate(t.Context()); err != nil {
+			t.Fatalf("migrate independent measurement database: %v", err)
+		}
+		// Match storetest.Open's planner-statistics setup.
+		if _, err := database.Pool.Exec(t.Context(),
+			`alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`); err != nil {
+			t.Fatalf("keep measurement embeddings statistics stable: %v", err)
+		}
+		var databaseOID, indexOID uint32
+		if err := database.Pool.QueryRow(t.Context(),
+			`select (select oid from pg_database where datname = current_database()),
+			        'public.search_items_text_bm25'::regclass::oid`).Scan(&databaseOID, &indexOID); err != nil {
+			t.Fatalf("read independent measurement index identity: %v", err)
+		}
+		t.Logf("measurement database_oid=%d global_bm25_index_oid=%d", databaseOID, indexOID)
 	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
