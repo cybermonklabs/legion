@@ -660,6 +660,50 @@ func TestLandingCarriesWhatItsPagesNameAsTheirRoutesAnswer(t *testing.T) {
 	}
 }
 
+// An issue whose outline names a comment, a message and an ask but no block - its spec is prose
+// alone, which holds no typed block, and it has no other document - lands whole, and each entry
+// of its reference_targets part is what GET /api/v1/reference-targets?ref=<address>&cites=1
+// answers. The members' read answers no whole texts where no address names a live block
+// (readReferenceTargets), and the part once read each address's whole text off that answer by
+// index, which panicked the server on the landing of every such issue.
+func TestLandingOfAnIssueThatNamesNoBlockCarriesItsTargetsAsTheirRouteAnswers(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createTestProject(t, handler, "LAND")
+	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nA spec of prose alone.\n")
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Which wave is this?"}, "alice")
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "The second wave."}, "alice")
+	asked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Does it count?"}, "alice")
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("create ask: status=%d body=%s", asked.Code, asked.Body.String())
+	}
+	question := decodeBody[model.Ask](t, asked).ID
+
+	page := readLanding(t, handler, "/api/v1/landing?page=issue&key="+issue.Key).partOf(t, "issue")
+	_, targets, _ := assertNamesAnswerTheirRoutes(t, handler, "issue", page)
+	named := make([]string, len(targets))
+	for index, entry := range targets {
+		named[index] = entry.Ref
+		var members []model.ReferenceTarget
+		if err := json.Unmarshal(entry.Targets, &members); err != nil || len(members) == 0 {
+			t.Fatalf("decode the entry of %s in page.issue.reference_targets %s: %v", entry.Ref, entry.Targets, err)
+		}
+		// A block among the addresses would read whole texts, and the row would prove nothing.
+		if members[0].Kind == "block" {
+			t.Errorf("page.issue.reference_targets names the block %s, want no block", entry.Ref)
+		}
+	}
+	for _, address := range []string{
+		"dispatch://" + issue.Key + "/ask/" + question,
+		"dispatch://" + issue.Key + "/comment/" + comment.ID,
+		"dispatch://" + issue.Key + "/message/" + message.ID,
+	} {
+		if !slices.Contains(named, address) {
+			t.Errorf("page.issue.reference_targets names %v, want an entry for %s", named, address)
+		}
+	}
+}
+
 // Every other page of the landing answers its own member and leaves the issue's null, and each
 // member carries what that page's own routes answer. The fake listener holds one session's
 // interest in every Dispatch topic, so the document page's subscribers are a list of one on both

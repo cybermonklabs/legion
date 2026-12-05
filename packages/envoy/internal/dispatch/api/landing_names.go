@@ -517,7 +517,13 @@ func (s *server) startLandingReferenceTargets(parts *landingDatabaseParts, calle
 		var union []string
 		at := map[string]int{}
 		for index := range addresses {
-			cited, err := s.citedReferences(addresses[index:index+1], members[index:index+1], wholes[index:index+1])
+			// wholes is nil where no address names a live block (readReferenceTargets), so an
+			// address is handed its whole text only where wholes holds one for it.
+			var whole []string
+			if index < len(wholes) {
+				whole = wholes[index : index+1]
+			}
+			cited, err := s.citedReferences(addresses[index:index+1], members[index:index+1], whole)
 			if err != nil {
 				return nil, err
 			}
