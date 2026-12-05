@@ -17,7 +17,7 @@ import (
 // statement for a statement of another table (R1 of dispatch://INFRA-7786).
 func TestTheClaimsMatcherNamesEachStatementAsItIsSent(t *testing.T) {
 	t.Parallel()
-	result, err := claimwalk.Walk(*claimsRoot, "claims")
+	result, err := claimsWalk()
 	if err != nil {
 		t.Fatal(err)
 	}

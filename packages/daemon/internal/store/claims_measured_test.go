@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -82,20 +81,9 @@ func readStatementTexts(t *testing.T, path string) map[string]string {
 // readInventoryMarks is each line of claims-statements.txt and whether it is marked changed.
 func readInventoryMarks(t *testing.T) map[string]bool {
 	t.Helper()
-	file, err := os.Open("testdata/claims-statements.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
 	marks := map[string]bool{}
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		if fields := strings.Fields(scanner.Text()); len(fields) == 5 && !strings.HasPrefix(fields[0], "#") {
-			marks[strings.Join(fields[:3], " ")] = fields[3] == "changed"
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
+	for _, line := range readInventory(t) {
+		marks[line.key] = line.changed
 	}
 	return marks
 }
@@ -141,12 +129,7 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string]string, marks
 			failures = append(failures, fmt.Sprintf("no problem pair names the Problem table's %s", id))
 		}
 	}
-	keys := make([]string, 0, len(now))
-	for key := range now {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(now)) {
 		mainText, atMainToo := atMain[key]
 		changed := !atMainToo || mainText != now[key]
 		switch {
@@ -183,10 +166,7 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 		t.Error(failure)
 	}
 
-	planted := map[string]string{}
-	for key, text := range now {
-		planted[key] = text
-	}
+	planted := maps.Clone(now)
 	planted["internal/store ReleasedClaimsOf 1"] += " and true"
 	if failures := strings.Join(measuredFailures(pairs, planted, atMain, marks), "\n"); !strings.Contains(failures, "ReleasedClaimsOf 1's text differs") {
 		t.Errorf("a planted change of a statement whose mark stays passes:\n%s", failures)
@@ -302,23 +282,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		t.Errorf("the migration took %s on the seed, want under 30 s", took)
 	}
 
-	copyOf := func(template string) func(testing.TB) *pgxpool.Pool {
-		return func(tb testing.TB) *pgxpool.Pool {
-			config, err := PoolConfig(pgplan.Copy(tb, template))
-			if err != nil {
-				tb.Fatal(err)
-			}
-			pool, err := pgxpool.NewWithConfig(ctx, config)
-			if err != nil {
-				tb.Fatal(err)
-			}
-			tb.Cleanup(pool.Close)
-			return pool
-		}
-	}
-	nowMeter := pgplan.New(t, "claims", pgplan.WritesOn(copyOf(migrated)))
+	nowMeter := pgplan.New(t, "claims", writesOnCopiesOf(migrated))
 	nowStore := meteredStore(t, pgplan.Copy(t, migrated), nowMeter)
-	mainMeter := pgplan.New(t, "claims", pgplan.WritesOn(copyOf(before)))
+	mainMeter := pgplan.New(t, "claims", writesOnCopiesOf(before))
 	mainStore := meteredStore(t, pgplan.Copy(t, before), mainMeter)
 
 	records := record.NewStore()
@@ -452,7 +418,8 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	}
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
 	var rows []measuredRow
-	for _, pair := range readMeasuredPairs(t) {
+	pairs := readMeasuredPairs(t)
+	for _, pair := range pairs {
 		call, ok := calls[pair.now]
 		if !ok {
 			t.Errorf("the run measures no call of %s, a pair of claims-measured.txt", pair.now)
@@ -495,7 +462,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(calls)) {
-		if !slices.ContainsFunc(readMeasuredPairs(t), func(pair measuredPair) bool { return pair.now == key }) {
+		if !slices.ContainsFunc(pairs, func(pair measuredPair) bool { return pair.now == key }) {
 			t.Errorf("the run measured %s, which claims-measured.txt does not list", key)
 		}
 	}

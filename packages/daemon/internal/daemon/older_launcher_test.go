@@ -319,17 +319,14 @@ func (r *olderLauncherRig) must(ev supervise.Event) {
 // stored is the claim as the store holds it.
 func (r *olderLauncherRig) stored() supervise.Claim {
 	r.t.Helper()
-	claims, err := r.st.EveryClaimOfProject(r.ctx, "legion")
+	c, found, err := r.st.ReadClaim(r.ctx, r.token)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}
-	for _, c := range claims {
-		if c.Token == r.token {
-			return c
-		}
+	if !found {
+		r.t.Fatalf("the store holds no claim %s", r.token)
 	}
-	r.t.Fatalf("the store holds no claim %s", r.token)
-	return supervise.Claim{}
+	return c
 }
 
 // starts is every Spawn and Resume the runtime was asked for from its call numbered from on.

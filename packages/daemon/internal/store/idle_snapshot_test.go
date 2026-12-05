@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -131,19 +130,6 @@ func (b *begins) take() []string {
 	return sent
 }
 
-// beginsStore is a store on st's database whose pool hands each statement to tracer.
-func beginsStore(t *testing.T, st *Store, tracer pgx.QueryTracer) *Store {
-	t.Helper()
-	config := st.pool.Config().Copy()
-	config.ConnConfig.Tracer = tracer
-	raw, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(raw.Close)
-	return &Store{pool: NewPool(raw)}
-}
-
 // Where the decision writes no rows, the release sends one read-only, repeatable-read begin and no
 // other: for each shape the tick's rules hand it with no rows to write — a release that keeps the
 // pod, a left pod's close that keeps it, and rows a pause or a release already marked holds back —
@@ -174,7 +160,11 @@ func TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot(t *testing.T) {
 				c.before(t, st)
 			}
 			sent := &begins{}
-			traced := beginsStore(t, st, sent)
+			traced, err := OpenTraced(ctx, st.pool.Config().ConnString(), sent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(traced.Close)
 			marked, err := traced.ReleaseIdleIssue(ctx, "legion", rootIssue, c.decide, nil)
 			if err != nil || marked {
 				t.Fatalf("ReleaseIdleIssue = %t, %v; want nothing marked", marked, err)
@@ -253,11 +243,15 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, c := range []struct {
-		name       string
-		change     func(t *testing.T, st *Store)
-		close      bool
-		wantRows   int
-		wantMarked bool
+		name   string
+		change func(t *testing.T, st *Store)
+		close  bool
+		// secondDropsBundle is whether the decision under the lock answers the release without
+		// its issue_bundle row, which the first decision's rows hold.
+		secondDropsBundle bool
+		wantRows          int
+		wantMarked        bool
+		wantMarks         int
 	}{
 		// A raw write: the store's own claim write takes the fact lock this test holds.
 		{name: "a new turn", change: func(t *testing.T, st *Store) {
@@ -270,8 +264,8 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "a release already marked", change: func(t *testing.T, st *Store) { markRelease(t, st, 900, 901, 902, 0) }},
-		{name: "a new boundary row", change: func(*testing.T, *Store) {}, wantRows: 2, wantMarked: true},
+		{name: "a release already marked", change: func(t *testing.T, st *Store) { markRelease(t, st, 900, 901, 902, 0) }, wantMarks: 1},
+		{name: "a new boundary row", change: func(*testing.T, *Store) {}, secondDropsBundle: true, wantRows: 2, wantMarked: true, wantMarks: 1},
 		{name: "a left pod's close", change: func(*testing.T, *Store) {}, close: true, wantRows: 1, wantMarked: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -292,7 +286,7 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 					}}, nil
 				}
 				mark := releaseRows(view)
-				if calls > 1 && c.wantRows == 2 {
+				if calls > 1 && c.secondDropsBundle {
 					mark.Rows = mark.Rows[1:]
 				}
 				return mark, nil
@@ -314,15 +308,8 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 			if marked != c.wantMarked || rows != c.wantRows {
 				t.Errorf("after %s: marked %t with %d outbox rows, want %t with %d", c.name, marked, rows, c.wantMarked, c.wantRows)
 			}
-			wantMarks := 0
-			if c.wantMarked && !c.close {
-				wantMarks = 1
-			}
-			if c.name == "a release already marked" {
-				wantMarks = 1
-			}
-			if marks != wantMarks {
-				t.Errorf("after %s: %d release marks, want %d", c.name, marks, wantMarks)
+			if marks != c.wantMarks {
+				t.Errorf("after %s: %d release marks, want %d", c.name, marks, c.wantMarks)
 			}
 			if calls != 2 {
 				t.Errorf("decide ran %d times, want twice: once on the snapshot and once under the lock", calls)

@@ -753,17 +753,14 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	}
 	rig.storedClaim = func(token claim.Token) supervise.Claim {
 		t.Helper()
-		claims, err := st.EveryClaimOfProject(ctx, "legion")
+		c, found, err := st.ReadClaim(ctx, token)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, c := range claims {
-			if c.Token == token {
-				return c
-			}
+		if !found {
+			t.Fatalf("no stored claim %s", token)
 		}
-		t.Fatalf("no stored claim %s", token)
-		return supervise.Claim{}
+		return c
 	}
 	rig.effectsLeft = func(issue string) int {
 		t.Helper()

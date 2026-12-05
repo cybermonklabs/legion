@@ -141,19 +141,25 @@ func newWriteFixture(t *testing.T, seeds ...string) *planFixture {
 	}
 	pgplan.Roomy(t, pool, "claims")
 	pool.Close()
-	meter := pgplan.New(t, "claims", pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
+	meter := pgplan.New(t, "claims", writesOnCopiesOf(template))
+	return &planFixture{st: meteredStore(t, pgplan.Copy(t, template), meter), meter: meter}
+}
+
+// writesOnCopiesOf measures each write of a meter on a new copy of template (pgplan.WritesOn),
+// through a pool of the store's own configuration that the measuring test closes.
+func writesOnCopiesOf(template string) pgplan.Option {
+	return pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
 		config, err := PoolConfig(pgplan.Copy(tb, template))
 		if err != nil {
 			tb.Fatal(err)
 		}
-		copied, err := pgxpool.NewWithConfig(context.Background(), config)
+		pool, err := pgxpool.NewWithConfig(context.Background(), config)
 		if err != nil {
 			tb.Fatal(err)
 		}
-		tb.Cleanup(copied.Close)
-		return copied
-	}))
-	return &planFixture{st: meteredStore(t, pgplan.Copy(t, template), meter), meter: meter}
+		tb.Cleanup(pool.Close)
+		return pool
+	})
 }
 
 // inTx runs body in a write transaction of f's store, which the meter's connection runs.
@@ -229,24 +235,42 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 	return keys
 }
 
-// storeInventory is the inventory lines of claims-statements.txt in internal/store.
-func storeInventory(t *testing.T, pkg string) []string {
+// inventoryLine is one statement's line of claims-statements.txt: its key (package, function and
+// order) and whether it is marked changed.
+type inventoryLine struct {
+	key     string
+	changed bool
+}
+
+// readInventory is each statement's line of claims-statements.txt, in the file's order.
+func readInventory(t *testing.T) []inventoryLine {
 	t.Helper()
 	file, err := os.Open("testdata/claims-statements.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	var keys []string
+	var lines []inventoryLine
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) == 5 && fields[0] == pkg {
-			keys = append(keys, strings.Join(fields[:3], " "))
+		if fields := strings.Fields(scanner.Text()); len(fields) == 5 && !strings.HasPrefix(fields[0], "#") {
+			lines = append(lines, inventoryLine{key: strings.Join(fields[:3], " "), changed: fields[3] == "changed"})
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
+	}
+	return lines
+}
+
+// storeInventory is the keys of the inventory's internal/store lines, in the file's order.
+func storeInventory(t *testing.T) []string {
+	t.Helper()
+	var keys []string
+	for _, line := range readInventory(t) {
+		if strings.HasPrefix(line.key, "internal/store ") {
+			keys = append(keys, line.key)
+		}
 	}
 	return keys
 }
@@ -275,7 +299,7 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
-	if want := storeInventory(t, "internal/store"); !slices.Equal(keys, want) {
+	if want := storeInventory(t); !slices.Equal(keys, want) {
 		t.Errorf("the plan rows hold the lines\n%v\nwant the inventory's internal/store lines\n%v", keys, want)
 	}
 }

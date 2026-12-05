@@ -144,25 +144,21 @@ func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, roleProm
 // everything the machine held only in memory is gone.
 func (s *testSupervisor) restart(t *testing.T, token claim.Token) *supervise.Machine {
 	t.Helper()
-	claims, err := s.store.EveryClaimOfProject(s.ctx, testProject)
+	c, found, err := s.store.ClaimOfProject(s.ctx, testProject, token)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
-	for _, c := range claims {
-		if c.Token != token {
-			continue
-		}
-		m, err := supervise.NewMachine(s.ctx, s.deps, c)
-		if err != nil {
-			t.Fatalf("rebuild the machine: %v", err)
-		}
-		s.mu.Lock()
-		s.machines[token] = m
-		s.mu.Unlock()
-		return m
+	if !found {
+		t.Fatalf("no stored claim for %s", token)
 	}
-	t.Fatalf("no stored claim for %s", token)
-	return nil
+	m, err := supervise.NewMachine(s.ctx, s.deps, c)
+	if err != nil {
+		t.Fatalf("rebuild the machine: %v", err)
+	}
+	s.mu.Lock()
+	s.machines[token] = m
+	s.mu.Unlock()
+	return m
 }
 
 // The claims reads, each the store's own with the harness's project in SQL, as the daemon's

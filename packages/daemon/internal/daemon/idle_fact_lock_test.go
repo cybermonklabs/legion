@@ -376,11 +376,7 @@ func waitedRelease(t *testing.T, rig *idleRig, pass func(), beside commitBeside)
 		if err := fact.Rollback(context.Background()); err != nil {
 			t.Fatalf("let the fact lock go: %v", err)
 		}
-		select {
-		case <-done:
-		case <-time.After(testwait.Bounded(t, 30*time.Second, time.Second)):
-			t.Fatal("the release did not end once the fact lock went")
-		}
+		testwait.Receive(t, "the release to end once the fact lock went", done)
 	})
 }
 

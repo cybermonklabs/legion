@@ -203,11 +203,6 @@ func readInventoryKinds(path string) (map[string]string, error) {
 	return kinds, lines.Err()
 }
 
-// readsOfKind is the reads of reads that are of kind.
-func readsOfKind(reads []claimsRead, kind string) []claimsRead {
-	return slices.DeleteFunc(slices.Clone(reads), func(read claimsRead) bool { return !read.ofKind(kind) })
-}
-
 // projectReads is each read of reads of every claim of the project, a page of them or the boot's
 // read of the whole database: what a path that answers one issue, one token or the live claims
 // must never send.

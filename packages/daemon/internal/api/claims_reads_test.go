@@ -165,10 +165,18 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 // 400 and its reason.
 func TestTheOperatorClaimsRouteRefusesALimitPastItsBound(t *testing.T) {
 	h := newHarness(t)
-	for _, query := range []string{"?limit=0", "?limit=1001", "?limit=x", "?token=a&issue=B-1", "?issue=B-1&limit=5", "?token=a&after=b"} {
-		if recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims"+query, nil); recorder.Code != http.StatusBadRequest {
-			t.Errorf("GET the claims%s = %d; body %s; want 400", query, recorder.Code, recorder.Body)
-		}
+	const (
+		limit = "limit is a number of claims from 1 to 1000"
+		token = "token names one claim, and takes no other parameter"
+		issue = "issue names one issue's claims, and takes no other parameter"
+	)
+	for _, c := range []struct{ query, reason string }{
+		{"?limit=0", limit}, {"?limit=1001", limit}, {"?limit=x", limit},
+		{"?token=a&issue=B-1", token}, {"?issue=B-1&limit=5", issue}, {"?token=a&after=b", token},
+	} {
+		t.Run(c.query, func(t *testing.T) {
+			wantRefusal(t, h.operator(http.MethodGet, "/legion/v1/operator/claims"+c.query, nil), http.StatusBadRequest, c.reason)
+		})
 	}
 }
 

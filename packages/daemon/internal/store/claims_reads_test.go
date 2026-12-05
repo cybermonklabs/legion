@@ -255,9 +255,11 @@ update claims set locator = '{"runtime": "sandbox", "claim": "legion-legion-legi
 	where token = 'legion-legion-legion-7-implementer';
 analyze claims`
 
-// The two boot reads of the whole database are one statement each and keep main's answers:
-// HasLegacySandboxClaims, on a database of the release before this one and on one migrated through
-// it, finds the legacy locator of a legion claim, and none among other's claims.
+// Of the boot's two reads of the whole database, the store's is one statement a call and keeps
+// main's answers: HasLegacySandboxClaims, on a database of the release before this one and on one
+// migrated through it, finds the legacy locator of a legion claim, and none among other's claims.
+// The other, internal/record's RecentClaimIssues, is held there
+// (TestRecentClaimIssuesKeepsMainsAnswerInOneStatement).
 func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

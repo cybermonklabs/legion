@@ -116,14 +116,14 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 		t.Fatalf("store the retired implementer: %v", err)
 	}
 
-	// The restart: a new supervisor restores what the boot's one read of every claim of the
-	// project returns.
+	// The restart: a new supervisor restores the issue's claims as the store holds them, the part
+	// of the boot's read of every claim of the project that the start row reaches.
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	stored, err := st.EveryClaimOfProject(ctx, "legion")
+	stored, err := st.IssueClaims(ctx, "legion", issue.Key)
 	if err != nil {
 		t.Fatalf("the boot's read: %v", err)
 	}
-	if _, err := sup.restore(ctx, slices.DeleteFunc(stored, func(c supervise.Claim) bool { return c.Issue != issue.Key })); err != nil {
+	if _, err := sup.restore(ctx, stored); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 	restored, ok := sup.Machine(token)

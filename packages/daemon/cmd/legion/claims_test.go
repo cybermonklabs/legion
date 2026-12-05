@@ -132,6 +132,16 @@ func (s *memoryClaims) supervisedWhere(keep func(supervise.Claim) bool) []superv
 	return kept
 }
 
+// firstSupervisedWhere is the first claim of supervised that keep answers true for, and false
+// where none does: a keyed read of one claim.
+func (s *memoryClaims) firstSupervisedWhere(keep func(supervise.Claim) bool) (supervise.Claim, bool, error) {
+	claims := s.supervised()
+	if at := slices.IndexFunc(claims, keep); at >= 0 {
+		return claims[at], true, nil
+	}
+	return supervise.Claim{}, false, nil
+}
+
 func (s *memoryClaims) EveryClaimOfProject(context.Context) ([]supervise.Claim, error) {
 	return s.supervised(), nil
 }
@@ -145,11 +155,7 @@ func (s *memoryClaims) ClaimsPage(_ context.Context, after legionclaim.Token, li
 }
 
 func (s *memoryClaims) ClaimOfProject(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
-	found := s.supervisedWhere(func(c supervise.Claim) bool { return c.Token == token })
-	if len(found) == 0 {
-		return supervise.Claim{}, false, nil
-	}
-	return found[0], true, nil
+	return s.firstSupervisedWhere(func(c supervise.Claim) bool { return c.Token == token })
 }
 
 func (s *memoryClaims) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
@@ -161,11 +167,7 @@ func (s *memoryClaims) TreeLiveClaims(_ context.Context, tree string) ([]supervi
 }
 
 func (s *memoryClaims) GrantClaim(_ context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
-	found := s.supervisedWhere(func(c supervise.Claim) bool { return c.Issue == issue && c.Tree == tree && c.HoldsSession(session) })
-	if len(found) == 0 {
-		return supervise.Claim{}, false, nil
-	}
-	return found[0], true, nil
+	return s.firstSupervisedWhere(func(c supervise.Claim) bool { return c.Issue == issue && c.Tree == tree && c.HoldsSession(session) })
 }
 
 // Step is the step record the rows hold, as the store's own narrow read answers it

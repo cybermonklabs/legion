@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -105,6 +104,8 @@ func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 		name    string
 		claim   func(supervise.Claim) supervise.Claim
 		control string
+		// controlArgs is the values control is sent with: the claim's token and the long text again.
+		controlArgs func(supervise.Claim) []any
 	}{
 		{
 			name: "a 3,200-byte session",
@@ -112,7 +113,8 @@ func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 				c.Session = incompressible(3200)
 				return c
 			},
-			control: "update claims set session = $2 where token = $1",
+			control:     "update claims set session = $2 where token = $1",
+			controlArgs: func(c supervise.Claim) []any { return []any{string(c.Token), c.Session} },
 		},
 		{
 			name: "an issue and a tree stored out of line",
@@ -120,7 +122,8 @@ func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 				c.Issue, c.Tree = long("LEGION-", 2400), long("LEGION-T", 2400)
 				return c
 			},
-			control: "update claims set issue = $2, tree = $3 where token = $1",
+			control:     "update claims set issue = $2, tree = $3 where token = $1",
+			controlArgs: func(c supervise.Claim) []any { return []any{string(c.Token), c.Issue, c.Tree} },
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -149,11 +152,7 @@ func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 				working.State, working.SuspendedBy = supervise.StateWorking, ""
 				requireHOT(t, ctx, tx, "the resume", true, func() error { return st.PutClaim(ctx, working) })
 				requireHOT(t, ctx, tx, "the same text written as a new datum", false, func() error {
-					args := []any{string(stored.Token), stored.Session}
-					if strings.Contains(c.control, "issue") {
-						args = []any{string(stored.Token), stored.Issue, stored.Tree}
-					}
-					_, err := tx.Exec(ctx, c.control, args...)
+					_, err := tx.Exec(ctx, c.control, c.controlArgs(stored)...)
 					return err
 				})
 				return nil

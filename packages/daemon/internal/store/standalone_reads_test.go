@@ -96,7 +96,7 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			return err
 		}},
 		{name: "ClaimOfProject", run: func(ctx context.Context, s *Store) error {
-			_, _, err := s.ClaimOfProject(ctx, "legion", "legion-legion-208-implementer")
+			_, _, err := s.ClaimOfProject(ctx, "legion", "legion-legion-legion-208-implementer")
 			return err
 		}},
 		{name: "GrantClaim", run: func(ctx context.Context, s *Store) error {

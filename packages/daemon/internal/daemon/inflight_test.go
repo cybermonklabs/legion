@@ -556,18 +556,6 @@ func storedClaim(t *testing.T, cfg config.Config, token claim.Token) supervise.C
 	return c
 }
 
-// storedOf is token's claim among the stored claims.
-func storedOf(t *testing.T, claims []supervise.Claim, token claim.Token) supervise.Claim {
-	t.Helper()
-	for _, c := range claims {
-		if c.Token == token {
-			return c
-		}
-	}
-	t.Fatalf("the store holds no claim %s", token)
-	return supervise.Claim{}
-}
-
 // operatorRequest sends one operator request from a goroutine of its own and answers its status on
 // the returned channel, -1 when it got none.
 func operatorRequest(d *daemon, method, path string, body []byte) <-chan int {

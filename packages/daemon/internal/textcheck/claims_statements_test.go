@@ -6,10 +6,12 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
@@ -25,11 +27,18 @@ var (
 	dumpStatements = flag.String("dump-statements", "", "write each statement the walk finds, with its text, to this file")
 )
 
+// claimsWalk is the walk of claimsRoot's statements of claims and of its calls of
+// EveryClaimOfProject and EveryClaimOfProjectTx, made once for the test binary: the inventory's
+// test and the matcher's read the same walk, and only the inventory's reads its calls.
+var claimsWalk = sync.OnceValues(func() (claimwalk.Result, error) {
+	return claimwalk.Walk(*claimsRoot, "claims", "EveryClaimOfProject", "EveryClaimOfProjectTx")
+})
+
 // claimsInventory is the inventory of the statements in packages/daemon that read claims
 // (dispatch://INFRA-7786, R1), relative to the root.
 const claimsInventory = "internal/store/testdata/claims-statements.txt"
 
-// InventoryLine is one line of claims-statements.txt: a statement by package, function and order,
+// inventoryLine is one line of claims-statements.txt: a statement by package, function and order,
 // whether this change wrote its text, and the read it is (its kind).
 type inventoryLine struct {
 	pkg, function, order, changed, kind string
@@ -98,7 +107,7 @@ var everyClaimReaders = []string{
 // Store.ClaimsTx nor supervisor.Claims is declared, and only the paths R1 names read every claim
 // of the project.
 func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
-	result, err := claimwalk.Walk(*claimsRoot, "claims", "EveryClaimOfProject", "EveryClaimOfProjectTx")
+	result, err := claimsWalk()
 	if err != nil {
 		t.Fatalf("walk %s: %v", *claimsRoot, err)
 	}
@@ -139,12 +148,7 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 			failures = append(failures, fmt.Sprintf("%s:%d: %s is a page with no token range or no limit:\n\t%s", statement.File, statement.Line, statement.Key(), statement.Text))
 		}
 	}
-	keys := make([]string, 0, len(inventory))
-	for key := range inventory {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(inventory)) {
 		if !found[key] {
 			failures = append(failures, fmt.Sprintf("the inventory's line %s names no statement the walk finds", key))
 		}

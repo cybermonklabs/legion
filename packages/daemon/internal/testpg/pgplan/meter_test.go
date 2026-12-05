@@ -454,9 +454,11 @@ func TestEachInsertPassesTheSearchCount(t *testing.T) {
 		name, sql   string
 		args        []any
 		conflicting int64
+		// claimsArbiter is whether the insert is into claims, whose arbiter is claims_pkey.
+		claimsArbiter bool
 	}{
-		{name: "a new token", sql: upsert, args: []any{"t900000", "p", "T-new", "I-new", "idle"}},
-		{name: "an existing token", sql: upsert, args: []any{"t000042", "p", "T-2", "I-8", "working"}, conflicting: 1},
+		{name: "a new token", sql: upsert, args: []any{"t900000", "p", "T-new", "I-new", "idle"}, claimsArbiter: true},
+		{name: "an existing token", sql: upsert, args: []any{"t000042", "p", "T-2", "I-8", "working"}, conflicting: 1, claimsArbiter: true},
 		{name: "a decline", sql: "insert into declines (issue) select issue from claims where token = $1 on conflict (issue) do nothing", args: []any{"t000042"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -466,7 +468,7 @@ func TestEachInsertPassesTheSearchCount(t *testing.T) {
 			inTx(t, pool, meter, func(tx pgx.Tx) { exec(t, tx, c.sql, c.args...) })
 			statement := onlyStatement(t, meter)
 			for _, measured := range statement.Measured {
-				if strings.HasPrefix(c.sql, "insert into claims") {
+				if c.claimsArbiter {
 					if arbiters := ConflictArbiters(t, measured.Plan); len(arbiters) != 1 || arbiters[0] != "claims_pkey" {
 						t.Errorf("the %s plan's arbiters = %v, want claims_pkey", measured.Form, arbiters)
 					}
