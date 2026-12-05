@@ -85,7 +85,8 @@ end.
 
 A band draws 50 rows. Where it holds more, **Show more** under it draws the next 50.
 
-**View**, at the right end of the bar, changes all of that:
+**View**, near the end of the bar (an item of **More** where the bar is narrower than 640 px,
+or in **Inbox options** on a phone), changes all of that:
 
 - **Sort by**: **Newest first**, the default, or Priority, Urgency, Type, Project, or Assignee.
   Whichever you pick, rows that match on it are newest first within it.
@@ -115,28 +116,33 @@ The split follows whose turn it is, not who wrote last. In the drawer, where a r
 card, the row shows a chip such as `Planner replied` when an agent wrote last and the turn is
 still yours. Each card also says `Waiting on you` or `Waiting on <agent>` on its status line.
 
-### Filter
+### The switch and Filter
 
-**Filter**, beside the search box at the left of the bar, narrows the list by the same five
-fields: Priority, Urgency, Type, Project and Assignee. Each opens a list you can search, and every
-value in it carries how many rows it holds, counted inside what the other four fields have
-already narrowed — so a value that reads 3 has three rows behind it, and picking it never empties
-the list.
+**All** and **Blocked on you**, the switch at the start of the bar, choose which part of the
+Inbox you see. **Blocked on you** counts the open asks that wait on you and that you have not
+snoozed, and every credential request waiting on you, whatever the filter is set to, and shows
+no number while nothing waits on you. Hold the pointer on it to read the count with the oldest
+one's age, for example `Blocked on you: 2 items, oldest 6h`. Choose it to narrow the list to the
+asks waiting on you: it takes the filters and the search text off, keeps the sort, the grouping
+and the view, and the credential requests stay above the list. **All** takes this choice off.
+The choice is in the address, as `?section=needs-you`; it draws no chip, and **Filter** does not
+count it. The switch is not shown in the **Dismissed** view or while the list is narrowed to one
+agent's asks, and choosing either of those takes **Blocked on you** off.
+
+**Filter**, after the switch, narrows the list by the same five fields: Priority, Urgency, Type,
+Project and Assignee. Each opens a list you can search, and every value in it carries how many
+rows it holds, counted inside what the other four fields have already narrowed — so a value that
+reads 3 has three rows behind it, and picking it never empties the list.
 
 Type is the field that tells the kinds apart: Question, Decision, Approval, Reply and Agent
 message.
 
-Each value you pick becomes a chip, on a line of its own under the bar while any filter is on.
-Remove one with its ×, or all of them with **Clear filters**, at the end of that line. The filters
-are in the address as well, so a narrowed list is a link.
-
-**Blocked on you · 2**, among the bar's own controls, counts the open asks that wait on you and
-that you have not snoozed, and every credential request waiting on you, whatever the filter is
-set to. Hold the pointer on it to read the count with the oldest one's age, for example
-`Blocked on you: 2 items, oldest 6h`. Press it to narrow the list to the asks waiting on you; the
-credential requests stay above the list. It is not shown while nothing waits on you, in the
-**Dismissed** view, or while the list is narrowed to one agent's asks.
-On a phone it is under **Inbox options**, and the bar's **Inbox** count says how much waits on you.
+When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
+Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
+It leaves the search text, sort, grouping, view and switch as they are.
+Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** is not shown.
+At any width, open **Filter** to see every chip and remove one at a time with its ×.
+The filters are in the address as well, so you can link to the narrowed list.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
 agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
@@ -188,20 +194,20 @@ The filter is part of the page's address: one `?assignee=` value per person, eac
 word `unassigned`, so a link carries the list you are looking at. `?assignee=everyone` is the
 cleared filter, and an address with no `assignee` is your own asks.
 
-Beside the filter is a **Search asks** box. Type into it and the list keeps the asks that hold
-every word you typed, wherever each word sits: in the issue key, in the issue's title, in the
-question itself, or in who asked it — a person's login, and for an agent the session it wrote
-from, the title that session started under and the person who runs it. An ask on a project
-document, which belongs to no issue, matches the document's name too. Capitals make no
-difference. The `f` key puts the focus in the box from anywhere on the page, and `Escape` there
-puts it back on the selected row, or on the first row when no row is selected.
+The header line between **Inbox** and **Answered by you** holds the **Search asks** box. Type into
+it and the list keeps the asks that hold every word you typed, wherever each word sits: in the
+issue key, in the issue's title, in the question itself, or in who asked it — a person's login,
+and for an agent the session it wrote from, the title that session started under and the person
+who runs it. An ask on a project document, which belongs to no issue, matches the document's name
+too. Capitals make no difference. The `f` key puts the focus in the box from anywhere on the
+page, and `Escape` there puts it back on the selected row, or on the first row when no row is selected.
 
 The box narrows the list the Inbox already holds, as the **Assignee** filter does: nothing is
 asked of the server again, so the sections, their counts and the keys that walk the list all
 follow what you typed. An ask the text hides drops out of the count of ticked asks and out of the
 snooze that acts on them, and keeps its tick for when it comes back. The credential requests above
-the list and the **Blocked on you** summary are not narrowed. When no ask holds every word, the
-list reads **Nothing matches this text**.
+the list and the **Blocked on you** count are not narrowed. When no ask holds every word, the list
+reads **Nothing matches this text**.
 
 The text is part of the address too, as `?q=`, so a link carries what you searched for as well as
 whose asks you were looking at.
@@ -209,18 +215,18 @@ whose asks you were looking at.
 While the filter names anybody but you alone, the **Waiting on you** band reads **Waiting on a
 person** instead, since those asks wait on whoever holds them.
 
-The Inbox's **Blocked on you** control, a project's **Blocked on you** pill and the Agents page's
+The Inbox's **Blocked on you**, a project's **Blocked on you** pill and the Agents page's
 **Needs you** pill mean one thing wherever they appear: the open asks whose turn is a person's,
-that wait on you and that you have not snoozed. The Inbox's control adds the credential requests
+that wait on you and that you have not snoozed. The Inbox's switch adds the credential requests
 waiting on you, and so does the sidebar's **Inbox** number, which adds your unread threads on top
 of both; a project's pill counts no credential request, because a request belongs to no project.
 None of them follows the filter, so a widened filter lists more asks than the number beside the
 Inbox.
 
-The Agents page links each agent's asks too. Its **Needs you** pill opens the Inbox filtered to
-that agent's asks waiting on you, under an `Asks from <agent> waiting on you` chip. Choose the
-chip's **×** to remove the filter, or the **↗** beside it to open the agent's
-[live view](/legion/dispatch/agents/#the-live-view).
+The Agents page links each agent's asks too. Its **Needs you** and **Waiting on agent** pills open
+the Inbox narrowed to that agent's asks, under an `Asks from <agent>` chip that **Filter** counts
+and lists at the top of its panel. Choose the chip's **×** to remove the narrowing, or the **↗**
+beside it to open the agent's [live view](/legion/dispatch/agents/#the-live-view).
 
 ### Later and snooze
 
@@ -243,10 +249,24 @@ is read or it is not.
 
 To snooze several asks at once, tick each row's checkbox, or press `x` on the row the right
 column is showing (on the focused row where there is no second column). A bar appears over the
-list, at the foot of the window, so no row moves: it reads `3 selected`,
+list, at the foot of the window (at the top on a phone, as [On a phone](#on-a-phone) says), so
+no row moves: it reads `3 selected`,
 with the same four choices and **Clear selection**. If the server refuses some of them, the bar
 says how many and why, and those rows stay ticked. Press `Escape` with no row focused to drop
 every tick.
+
+To tick many rows at once, tick one row's checkbox and then shift-click another's: every row the
+list draws between the two takes the clicked row's new state, ticked or unticked, asks and
+threads alike. The range runs from the last row you ticked or unticked without the shift key,
+in the order the list draws its rows now, so a folded band, rows behind **Show more** and rows a
+filter or the search hides are not in it; in the **Dismissed** view it runs over every row the
+view has loaded. A second shift-click from the same row gives its own range, and the rows of the
+first it leaves out go back to how they stood. After **Select all** or **Clear selection** the
+next shift-click ticks or unticks its own row alone, which the range then runs from. From the
+keyboard, `Shift+X` takes the same range to the row the right column is showing (to the focused
+row where there is no second column, and in the Inbox drawer), and `Shift+J` and `Shift+K` move
+to the next or previous row and take it there; with no row to run from, they only move. A
+shift-click selects no text on the page.
 
 ## Replies and agent messages
 
@@ -264,11 +284,12 @@ A reply you write here goes exactly where one written on the thread's own page g
 
 Reading a thread marks it read. The row stays where it is, drawn as read: a thread stays in your
 Inbox, read or not, until you dismiss it, the way an email stays in its inbox until it is
-archived. Where you would rather not read them one at a time, **Mark all read**, in the bar
-between **Filter** and **View**, marks every thread the list is showing. It asks nothing first:
-every row is redrawn as read and every count drops at once, and if the server refuses the press
-the marks come back and the bar says `Nothing was marked read.` A filtered list marks only what
-it is showing, and a thread somebody wrote in after the list was read stays unread.
+archived. Where you would rather not read them one at a time, **Mark all read**, in the
+bar's **More** (⋯) or in **Inbox options** on a phone, marks every thread the list is showing.
+It asks nothing first: every row is redrawn as read and every count drops at once, and if the
+server refuses the press the marks come back and the line under the bar says
+`Nothing was marked read.` A filtered list marks only what it is showing, and a thread somebody
+wrote in after the list was read stays unread.
 
 **Dismiss** is what takes a thread out of the Inbox. It is on the row itself — while your pointer
 is on the row, and always on the row you are reading — in the right column's head, and on the
@@ -281,11 +302,79 @@ control reads **Move to Inbox** and one press puts the thread back. Somebody els
 thread you dismissed brings it back to the Inbox, unread, on its own; a reply you send from the
 **Dismissed** view leaves the thread where it is.
 
+When **Dismiss**, **Snooze**, or **Move to Inbox** on the selection bar removes rows, keyboard focus moves to the row after the last one you acted on.
+If no row follows, focus moves to the nearest row before it that you did not act on.
+If no row remains, focus moves to the empty message.
+**Clear selection** returns focus to the last checkbox you marked if its row is still listed.
+
 The **Type** filter has a value for each kind, so **Reply** narrows the list to those threads
 alone, which is also what the address `/replies` opens.
 
 In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
 **Mark read** and **Dismiss**.
+
+## Writing to agents
+
+You can write to one or more agent sessions from the Inbox, as you can from the Agents page.
+Press `n`, or **New message**, the filled button at the end of the bar (its ✎ alone on a phone
+or where the bar is narrower than 640 px). The Inbox drawer has both too. The dialog sends
+through the same requests as the Agents page.
+
+Pick the recipients in **Recipients**. The list holds the live sessions, and its box narrows
+them as you type. Under the list, each recipient shows its state before you send:
+
+- **Running**: the session is live.
+- **Unresponsive**: the session has missed its heartbeats. It has not ended, and messages sent to
+  it are stored until it answers, as the Agents page says of such a session.
+- **Running state unknown**: the page has not read the list of live sessions yet, or its last
+  read of the list failed.
+- **Not listed**: the live list does not hold the session. It may be stopped, and then the Envoy
+  listener knows it and the message is stored for it. Or the listener may not know it at all,
+  and then a broadcast leaves it out. A direct message or a comment can instead report a failed
+  delivery. The receipt tells you whether that recipient's message was stored, failed or was left
+  out.
+
+The **Issue** picker is above the message box whether you pick one recipient or several. With
+an issue picked, **Send** posts one comment that mentions each recipient. You can read it in
+the issue's **Conversation**. For two or more recipients, each mention uses the **Delivery mode**
+you pick. An issue comment can reach at most 10 distinct agents or roles, including ones you
+mention in the text. References in code do not count. The dialog refuses more without sending
+anything.
+
+With no issue picked, a message to one recipient goes to the session directly. A message to two
+or more is a broadcast to at most 100 sessions. Each session gets a copy and replies in its own
+thread, which appears as an **Agent message** row. References in a broadcast's text do not add
+recipients. Your message stays as you add or remove recipients, or pick or clear the issue.
+If you close the dialog with **Cancel**, `Escape` or a click outside it while it holds a message,
+it asks **Discard draft?** first, and **Keep** leaves the message as it was.
+While a message is on its way, you cannot close the dialog or change recipients.
+If an earlier message, model change or thinking change to the same session delays your direct
+message, select **Stop trying** to stop the earlier request without leaving the dialog.
+Return to the original recipient and destination to see a stopped or refused send.
+Below the editor, a separate notice shows the exact text you typed for each other unconfirmed
+send to that destination. **Retry** sends the text in the editor, as **Send** does.
+If you change the destination for that recipient, the editor names where each earlier unconfirmed
+message may have arrived, even after its key expires. It does not show a Dispatch refusal at
+another destination.
+For an unconfirmed send, Compose reuses the original key and request within 24 hours of the
+first attempt if the text and destination match. After that, sending the same text makes a
+new message. If the first message arrived, the same text can be delivered twice.
+If no send matches, Compose makes a new request and keeps the earlier unconfirmed sends.
+A resend replaces every earlier Dispatch refusal for that recipient at the destination you send to.
+**Discard** drops all the stopped or refused one-recipient sends from the open dialog.
+
+**Send** stays where you pressed it while the message is on its way, and takes no second press.
+If the server refuses the message, **Send** comes back with the error. Once the server answers,
+the dialog shows where the message went, for each recipient: sent, stored for later, failed with
+its error, or left out with its reason. It updates as each delivery settles. **Done** closes the
+dialog and puts the focus back where you were: the **New message** control, or the row you were
+on.
+
+When you close the dialog without discarding, any stopped or refused one-recipient issue comments
+appear in **Pending changes**. After a reload, it also shows stopped or refused broadcasts.
+You can copy the text, retry or discard there.
+For a direct message that stops or is refused, use **Retry** or **Discard** in the recipient's
+session. Opening **New message** again does not reopen that draft.
 
 ## Answering an ask
 
@@ -441,12 +530,14 @@ Inbox page. The actions are the same: answer, ask back, snooze, read a thread or
 without losing your place. The page underneath keeps its state, a half-typed message included,
 so a reply you were drafting is still there when you close the drawer.
 
-The drawer carries the same **Filter** and **View**, with choices of its own. It opens on your
-own work, and what you pick there changes the drawer alone: the address of the page underneath
-never moves. The **Search asks** box is the drawer's own in the same way: the drawer keeps what
-you type there, and it narrows the drawer alone. The two settings that are yours rather than the
-list's — the thread order and the bands you folded — are shared with the page, since they
-belong to your browser.
+The drawer carries the same bar, with choices of its own. Its header holds the title, the search
+box and **Close**. Where its bar is narrower than 640 px, it holds the switch, **Filter**,
+**More** with **View** and **Mark all read**, and **New message** as its ✎ alone. It opens on
+your own work, and what you pick there changes the drawer alone: the address of the page
+underneath never moves. The **Search asks** box is the drawer's own in the same way: the drawer
+keeps what you type there, and it narrows the drawer alone. The two settings that are yours
+rather than the list's — the thread order and the bands you folded — are shared with the page,
+since they belong to your browser.
 
 `Escape` closes the drawer before it closes anything else behind it, and returns focus to the
 button that opened it. Clicking outside the drawer closes it too. The button isn't offered on the
@@ -456,11 +547,12 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 On a phone the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
 the navigation, **Inbox** with its count, **Inbox search**, which opens the search box in the bar,
-and **Inbox options**, which opens **Answered by you**, **Filter**, **Mark all read**, **Blocked on
-you** and **View** in a panel over the list, so the list does not move; `Escape` or a tap outside
-closes it. The chips of a narrowed list and **Clear filters** stand under the bar whether or not
-the options are open. The first row starts right under the bar, and the
-first band has no heading over it, so it cannot be folded there; each row still shows its priority
+**Inbox options**, which opens **Answered by you**, the **All** / **Blocked on you** switch,
+**Filter**, **Mark all read** and **View** in a panel over the list, and **New message** last
+as its filled icon. The options panel does not move the list. `Escape` or a tap outside closes
+it. **Inbox options** shows the number of narrowings on its icon, and the chips are inside
+**Filter**. The first row starts right under the bar, and the first band has no heading over it,
+so it cannot be folded there; each row still shows its priority
 and its issue or document. While the Inbox loads, or if it fails to load, the Dispatch bar and its
 **Menu** stay at the top.
 
@@ -490,5 +582,17 @@ A key of five characters or fewer, such as "TSK-4", stays whole at this step.
 Where the line still has no room, even a short key ends in an ellipsis after fewer characters,
 down to its first character, as in "W…". No part of the strip covers another part or a control.
 A screen reader still reads every word in full.
+
+While rows are ticked, the 44 px selection bar replaces the Inbox's bar or the opened item's
+strip at the top of the window, not at the foot.
+The bar shows the selection count or **Every row selected**, and **✕** clears the selection.
+On the list, **Snooze** and **Dismiss** are in the bar's line.
+Over an opened item, the bar keeps **←**, **‹**, **›** and **⋯**, so you can still move to the
+next item with rows ticked. Its **Snooze** and **Dismiss** actions are under **More selection
+actions**. When an ask is ticked, `h` opens that menu at **Snooze**.
+Choose **Select all** in **More selection actions** to tick every loaded row. The menu then
+no longer offers **Select all**. On the list it disappears unless it has a **Snooze** notice.
+Over an opened item, the menu then offers only **Snooze** and **Dismiss**.
+Clearing the selection or unticking the last row restores the Inbox's bar or the item's strip.
 
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.

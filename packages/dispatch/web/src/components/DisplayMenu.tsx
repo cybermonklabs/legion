@@ -8,7 +8,7 @@ import {
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
-import { PanelTrigger } from "./PanelTrigger";
+import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 
 /** One of a section's mutually exclusive choices, as the menu names it. */
 export interface DisplayMenuOption {
@@ -39,6 +39,11 @@ export interface DisplayMenuSection {
 }
 
 export interface DisplayMenuProps {
+  /** How the trigger is drawn (`PanelTriggerAppearance`): in the control bar's look where the bar
+   *  draws the menu - quiet, and its glyph alone below 640 px of the bar's width, its label still
+   *  its name - and in **More**'s item's look where **More** holds it (`role`). A menu outside
+   *  any bar is given none and keeps `PanelTrigger`'s own look. */
+  readonly appearance?: PanelTriggerAppearance;
   /** Whether the menu is one pick that a choice ends, as a menu button's menu is: it opens with
    *  the focus on the choice that is taken, Enter on a choice presses it, as Space on the taken
    *  one does, and a choice, a press on the choice that is taken or a press on the trigger closes
@@ -54,8 +59,8 @@ export interface DisplayMenuProps {
    *  choice closes it, and then calls this, which moves the focus or leaves it there. Escape,
    *  Tab and a press on the trigger still close the menu on the trigger. */
   readonly focusAfterChoice?: () => void;
-  /** The panel's name, and the trigger's text where it draws nothing else (`trigger`): the
-   *  Inbox's menu is **View**. */
+  /** The panel's name and the trigger's text where the trigger draws its label: **View** in the
+   *  Inbox and **Group by** on the Issues tab. */
   readonly label: string;
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time. */
@@ -68,11 +73,15 @@ export interface DisplayMenuProps {
   /** The row around the trigger that the menu stands clear of too, for a trigger in a taller row
    *  (`PanelTrigger`'s `placeClearOf`). */
   readonly placeClearOf?: () => Element | null;
+  /** `menuitem` where a menu holds the display menu as one of its items: the control bar's
+   *  **More** below 640 px of the bar's width on the Inbox (`MoreMenu`), which draws it in its
+   *  own item's look (`appearance`). */
+  readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
   /** What the trigger draws in place of `label`, as an icon beside its words. */
   readonly trigger?: ReactNode;
-  /** For a trigger with a look of its own (`PanelTrigger`). */
+  /** The host's trigger class when the menu is not given a bar or menu-item appearance. */
   readonly triggerClassName?: string;
   /** The words the trigger shows on hover, which name neither it nor the menu (`PanelTrigger`'s
    *  `hint`). */
@@ -186,6 +195,7 @@ function Choice({
  * narrows the value it is handed back.
  */
 export function DisplayMenu({
+  appearance,
   closeOnChoice = false,
   "data-testid": testId,
   focusAfterChoice,
@@ -195,6 +205,7 @@ export function DisplayMenu({
   openOnArrow,
   optionClassName = "min-h-11",
   placeClearOf,
+  role,
   sections,
   size,
   trigger,
@@ -202,8 +213,13 @@ export function DisplayMenu({
   triggerHint,
 }: DisplayMenuProps): ReactNode {
   const id = useId();
+  const triggerAppearance: PanelTriggerAppearance | undefined =
+    appearance ??
+    (triggerClassName === undefined ? undefined : { className: triggerClassName, kind: "class" });
   return (
     <PanelTrigger
+      align={role === undefined ? "left" : "right"}
+      appearance={triggerAppearance}
       control={CONTROL.displayMenu}
       data-testid={testId}
       hint={triggerHint}
@@ -214,8 +230,8 @@ export function DisplayMenu({
       panelLabel={label}
       placeClearOf={placeClearOf}
       pressClosesToTrigger={closeOnChoice}
+      role={role}
       size={size}
-      triggerClassName={triggerClassName}
     >
       {(close) => {
         // A choice that ends the menu closes it on the trigger, and then puts the reader where the

@@ -867,6 +867,9 @@ type server struct {
 	// liveKinds starts a live socket's subscriptions to the views beside the delivery views, by
 	// kind (live_subscriptions.go); a kind it does not hold is refused.
 	liveKinds map[string]liveKind
+
+	natsExit natsExitWait
+
 	// liveWriterBeforePick is each live socket's beforePick (live_socket.go): nil outside tests,
 	// and set by a test before the socket it drives opens.
 	liveWriterBeforePick func(socket *liveSocket, takesStream bool)
@@ -1079,6 +1082,8 @@ type RouteMux interface {
 // request (a broadcast's recipients) has settled, and until the hub, every live socket (and every
 // subscription it ran), the relay and the test hooks' listener have ended. Call it only after
 // lifetime has been cancelled and before the database pool closes.
+// ArmExit sets the deadline for agent subscriptions and queued publishes before the server
+// drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
 // Register panics when lifetime is nil: the hub, the relay and the test hooks' listener would run
 // on no context that ever ends, so they would outlive the process's shutdown, or the test that
@@ -1086,9 +1091,18 @@ type RouteMux interface {
 // started the relay, or at once under the test hooks.
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
-	return Background{Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries, EventHead: s.eventFeedHead, EventHorizon: s.horizon,
-		PostSystemMessage: s.postSystemMessage, ListenAgent: s.listenAgentAtItsDirectory, GoingRunShape: goingRunShape,
-		GoingRunCounts: s.goingRunCounts, ListAnswerBytes: s.listAnswers.Held}
+	return Background{
+		Wait:              s.waitBackground,
+		ArmExit:           s.natsExit.arm,
+		ResumeDeliveries:  s.resumeOwedDeliveries,
+		EventHead:         s.eventFeedHead,
+		EventHorizon:      s.horizon,
+		PostSystemMessage: s.postSystemMessage,
+		ListenAgent:       s.listenAgentAtItsDirectory,
+		GoingRunShape:     goingRunShape,
+		GoingRunCounts:    s.goingRunCounts,
+		ListAnswerBytes:   s.listAnswers.Held,
+	}
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
@@ -1096,6 +1110,9 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
+	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
+	// Call it once, before draining HTTP.
+	ArmExit func(time.Time)
 	// ListenAgent listens for the agent process on its Unix socket, under a secret of its own
 	// (AgentListener): agent.sock in dispatch-agent under the runtime directory it is given (the
 	// process's XDG_RUNTIME_DIR), or in a directory of its own under the system's temporary
@@ -1137,16 +1154,20 @@ type Background struct {
 // its client, then for every live socket and the subscriptions it ran, serving none that opens from
 // then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the test hooks'
 // listener. The detached work comes first because it is the only work lifetime does not stop: a
-// keyed handler is bounded by keyedHandlerLimit, a delivery by the listener client's receipt
-// timeout per recipient, and each reads and writes through the database pool this wait is holding
-// open for it. A short answer is detached work too, which its window bounds alone, so this wait
-// ends each one first (endGoingRunsAtShutdown) rather than wait out that window. Last it lets go
-// of the route table the command bar calls in-process (server.inProcess): nothing is left to call
-// it, and a server some other holder keeps after this wait then keeps no route's handler.
+// keyed handler is bounded by keyedHandlerLimit, and each delivery's listener calls have a
+// receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
+// deadline changes the database work this wait holds the pool open for. A short answer is
+// detached work too, which its window bounds alone, so this wait ends each one first
+// (endGoingRunsAtShutdown) rather than wait out that window. Last it lets go of the route table
+// the command bar calls in-process (server.inProcess): nothing is left to call it, and a server
+// some other holder keeps after this wait then keeps no route's handler.
 func (s *server) waitBackground() {
 	s.endGoingRunsAtShutdown()
 	s.detached.wait()
 	s.liveSockets.wait()
+	if count := s.natsExit.abandonedSubscriptions.Swap(0); count != 0 {
+		slog.Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
+	}
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
 	s.mentions.wait()
@@ -1335,6 +1356,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 	}}
+	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)

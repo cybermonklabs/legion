@@ -590,6 +590,10 @@ printed an act message, naming each message with its component and the frames th
   what the timer does lets it run out inside `act` instead (`settleRefPickerSearch` in
   `web/src/features/refs/ref-picker-fixture.ts`).
 
+- A draft pill can queue a batched `getKnownSessions` request before the dialog unmounts.
+  Keep the per-test API stub installed until `afterEach`, as `web/src/features/inbox/ComposeDialog.test.tsx` does.
+  If the row restores the stub in the `finally` that unmounts the dialog, the batch can reach the network in the turn before `afterEach`.
+
 - Bun drops the frame of an arrow whose whole body is the call that sets the state, as in
   `setTimeout(() => setValue(next), ms)`: JavaScriptCore runs that call as a tail call. The act
   rule then names the component and no frame of `web/src`, so look in that component's own hooks

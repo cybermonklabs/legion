@@ -6,7 +6,10 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
+  type RefObject,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -22,8 +25,8 @@ import type {
   SearchOperator,
   SearchResult,
 } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
-import { filterChips } from "../../components/filter-chips";
+import { ControlRow, PanelChips } from "../../components/ControlRow";
+import type { FilterChip } from "../../components/filter-chips";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { QueryError } from "../../components/QueryError";
@@ -863,6 +866,68 @@ const FILTER_REMOVALS: Record<SearchFilterName, SearchBarFilters> = {
  *  as the Delivery page's facets are. */
 type FilterListName = "project" | "status";
 
+/** The Author box keeps its draft renders inside the filter panel. */
+function AuthorFilter({
+  clearRef,
+  keptText,
+  takeAuthor,
+}: {
+  clearRef: Ref<() => void>;
+  keptText: RefObject<string>;
+  takeAuthor: () => void;
+}): ReactNode {
+  const [author, setAuthor] = useState(() => keptText.current);
+  const authorBox = useRef<HTMLInputElement>(null);
+  useImperativeHandle(clearRef, () => () => setAuthor(""), []);
+
+  // Escape in the box drops what was typed. The key is read in the window's capture phase, ahead
+  // of the panel's own handler (`AnchoredPanel`), which stops it at the document before the box
+  // could hear it, so the text is gone whichever of the blur and the shut that handler sets off
+  // runs first. An Escape that ends an IME composition is the input method's (`inputMethodKey`),
+  // and the panel stays open with the text in its box.
+  useEffect(() => {
+    const listening = new AbortController();
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (
+          event.key === "Escape" &&
+          !inputMethodKey(event) &&
+          event.target === authorBox.current
+        ) {
+          keptText.current = "";
+          setAuthor("");
+        }
+      },
+      { capture: true, signal: listening.signal }
+    );
+    return () => listening.abort();
+  }, [keptText]);
+
+  return (
+    <SearchBox
+      className="w-full"
+      label="Author"
+      onBlur={takeAuthor}
+      onChange={(text) => {
+        keptText.current = text;
+        setAuthor(text);
+      }}
+      onKeyDown={(event) => {
+        // An Enter that ends or moves an input method's composition is the composition's
+        // (`inputMethodKey`).
+        if (event.key === "Enter" && !inputMethodKey(event)) {
+          event.preventDefault();
+          takeAuthor();
+        }
+      }}
+      placeholder="Author"
+      ref={authorBox}
+      value={author}
+    />
+  );
+}
+
 /**
  * The Filter trigger at the box's right and the panel it opens (design v3, state 1), which hold
  * the four narrowings the bar offers and the search syntax help, and show nowhere else: a
@@ -870,9 +935,9 @@ type FilterListName = "project" | "status";
  * the three operator forms the words can use, each marked where the query uses it
  * (`SearchOperators`). The trigger counts the narrowings that are on (`Filter · 2`), and "/" in
  * the empty box opens it, which is why the bar holds it open or shut (`open`). Each narrowing is
- * a control in the panel while it is unset and a chip in the bar's row of controls once the
- * person has chosen, and pressing that chip drops that narrowing alone and brings its control
- * back.
+ * a control in the panel while it is unset and a chip in the bar's control bar once the person
+ * has chosen, which the panel lists at its top too (`PanelChips`), as every control bar's Filter
+ * panel does, and pressing that chip drops that narrowing alone and brings its control back.
  *
  * The project and the status are each picked from the shared list's single-pick mode
  * (`MultiSelect`), a text box over the options that narrows them. Its `option` rows join neither
@@ -891,6 +956,7 @@ type FilterListName = "project" | "status";
  * rather than call an unread list empty.
  */
 function SearchNarrowing({
+  chips,
   count,
   filters,
   onFilters,
@@ -899,6 +965,8 @@ function SearchNarrowing({
   operators,
   projects,
 }: {
+  /** The chips of the narrowings that are on, which the panel lists at its top. */
+  chips: readonly FilterChip[];
   /** How many narrowings are on. */
   count: number;
   filters: SearchBarFilters;
@@ -911,51 +979,26 @@ function SearchNarrowing({
 }): ReactNode {
   const projectList = projects.data ?? emptyProjects;
   const filterList = useNestedPanels<FilterListName>(open);
-  const [author, setAuthor] = useState("");
   // The box's text as `takeAuthor` reads it, written with `author`: an Escape empties it before
   // the panel's own handler moves the focus off the box and shuts the panel, each of which takes
   // the author, all inside the one key and so before React has drawn the emptied box.
   const typedAuthor = useRef("");
-  const authorBox = useRef<HTMLInputElement>(null);
+  const clearAuthor = useRef<(() => void) | null>(null);
   const set = (patch: SearchBarFilters) => onFilters({ ...filters, ...patch });
-  const typeAuthor = (text: string) => {
-    typedAuthor.current = text;
-    setAuthor(text);
-  };
   const takeAuthor = () => {
     const typed = typedAuthor.current.trim();
     if (typed !== "") {
-      typeAuthor("");
+      typedAuthor.current = "";
+      clearAuthor.current?.();
       set({ author: typed });
     }
   };
-  // Escape in the box drops what was typed. The key is read in the window's capture phase, ahead
-  // of the panel's own handler (`AnchoredPanel`), which stops it at the document before the box
-  // could hear it, so the text is gone whichever of the blur and the shut that handler sets off
-  // runs first. An Escape that ends an IME composition is the input method's (`inputMethodKey`),
-  // and the panel stays open with the text in its box.
-  useEffect(() => {
-    const listening = new AbortController();
-    window.addEventListener(
-      "keydown",
-      (event) => {
-        if (
-          event.key === "Escape" &&
-          !inputMethodKey(event) &&
-          event.target === authorBox.current
-        ) {
-          typedAuthor.current = "";
-          setAuthor("");
-        }
-      },
-      { capture: true, signal: listening.signal }
-    );
-    return () => listening.abort();
-  }, []);
-
   return (
     <PanelTrigger
       align="right"
+      // Held down while the panel shows, as History is while it shows; it stands inside the
+      // box's frame, which draws the border (`BoxFrame`).
+      appearance={{ className: `${secondaryButtonCompact} ${expandedButtonAccent}`, kind: "class" }}
       count={count === 0 ? undefined : count}
       label="Filter"
       onOpenChange={(next) => {
@@ -967,12 +1010,10 @@ function SearchNarrowing({
       }}
       open={open}
       stacked
-      // Held down while the panel shows, as History is while it shows; it stands inside the
-      // box's frame, which draws the border (`BoxFrame`).
-      triggerClassName={`${secondaryButtonCompact} ${expandedButtonAccent}`}
     >
       {() => (
         <>
+          {chips.length === 0 ? null : <PanelChips chips={chips} size="comfortable" />}
           {filters.project === undefined ? (
             <MultiSelect
               {...filterList("project")}
@@ -1004,23 +1045,7 @@ function SearchNarrowing({
             />
           ) : null}
           {filters.author === undefined ? (
-            <SearchBox
-              className="w-full"
-              label="Author"
-              onBlur={takeAuthor}
-              onChange={typeAuthor}
-              onKeyDown={(event) => {
-                // An Enter that ends or moves an input method's composition is the composition's
-                // (`inputMethodKey`).
-                if (event.key === "Enter" && !inputMethodKey(event)) {
-                  event.preventDefault();
-                  takeAuthor();
-                }
-              }}
-              placeholder="Author"
-              ref={authorBox}
-              value={author}
-            />
+            <AuthorFilter clearRef={clearAuthor} keptText={typedAuthor} takeAuthor={takeAuthor} />
           ) : null}
           {/* The date box carries its words on screen: a browser draws an empty one as its own
               date format and nothing else, so without them a reader cannot tell what the box
@@ -1245,6 +1270,12 @@ function PaletteDialog({
   // The project chip's own list, which every open of the bar offers, and the rows a query that
   // names a project leads to.
   const projects = useQuery(projectsQuery());
+  // Each chip as the bar's line and the top of its Filter panel draw it, with its remove control.
+  const narrowingChips: readonly FilterChip[] = narrowings.map(({ label, name }) => ({
+    key: name,
+    label,
+    remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
+  }));
   const results = search.data?.results ?? emptyResults;
   // What search made of the words, read from its own answer rather than parsed a second time
   // here. A Dispatch that predates the field answers none, so the bar marks no operator.
@@ -1796,6 +1827,7 @@ function PaletteDialog({
       />
       {talking ? null : (
         <SearchNarrowing
+          chips={narrowingChips}
           count={narrowings.length}
           filters={filters}
           onFilters={setFilters}
@@ -1874,24 +1906,13 @@ function PaletteDialog({
           <div
             className={`shrink-0 p-3 ${history ? "hidden" : ""} ${talking ? "border-t" : "border-b"} ${borderDefault}`}
           >
-            {/* The bar's one row of controls (`ControlRow`), which is the dialog's own strip
-                rather than a row added to it: the box the words are typed in, with the Filter
-                trigger at its right before Enter, and under it a chip for each narrowing that is
-                on. The row stands in every state of the bar, so the box in it stays the same
-                element. */}
+            {/* The bar's control bar (`ControlRow`), which is the dialog's own strip rather than
+                a row added to it: the box the words are typed in, with the Filter trigger at its
+                right before Enter, in the search box's place (`box`), and after it a chip for
+                each narrowing that is on. The bar stands in every state of the command bar, so
+                the box in it stays the same element. */}
             <ControlRow
-              chips={
-                talking
-                  ? undefined
-                  : filterChips(
-                      narrowings.map(({ label, name }) => ({
-                        key: name,
-                        label,
-                        remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
-                      }))
-                    )
-              }
-              search={
+              box={
                 <div className="min-w-0 flex-1">
                   <BoxRow
                     box={box}
@@ -1900,6 +1921,7 @@ function PaletteDialog({
                   />
                 </div>
               }
+              chips={talking ? undefined : narrowingChips}
             />
             {refusal === undefined ? null : (
               <p className={`mt-2 text-xs ${dangerText}`} role="alert">
