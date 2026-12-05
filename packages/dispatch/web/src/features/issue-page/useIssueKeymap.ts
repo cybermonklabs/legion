@@ -10,7 +10,7 @@ import { bringOnScreen, FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { issueAddress, presetPath, wordsQuery } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
 import { READER_ACTS } from "./reader-acts";
-import { focusAsOpening } from "./tree-focus";
+import { focusAsOpening, leaveTheView } from "./tree-focus";
 
 /**
  * The parts of the page a chord brings the reader to, by the mark the page draws each one
@@ -183,17 +183,18 @@ function keepPartOnScreen(found: HTMLElement, takes: HTMLElement, left: number):
 }
 
 /**
- * The address a view's chord opens from the view `active`: the view itself, or, where that view
- * is the one on, the page with every view off - the chord toggles it, as pressing the view's own
- * control does (R2).
+ * The view a view's chord turns on from the view `active`: the view itself, or, where that view
+ * is the one on, Conversation, the page with every view off - the chord toggles it, as pressing
+ * the view's own control does (R2).
  */
-function toggled(key: string, view: Preset, active: Preset): string {
-  return presetPath(key, view === active ? "conversation" : view);
+function toggled(view: Preset, active: Preset): Preset {
+  return view === active ? "conversation" : view;
 }
 
 /**
  * The chords of the view row, which are the `t` table of the spec's Design section for its
- * views. Each one opens an address and puts the focus in what that address draws.
+ * views. Each one opens the address of a view (`presetPath`) and puts the focus in what that
+ * address draws, once it has taken the focus off the view it leaves (`leaveTheView`).
  *
  * `t w` toggles Dashboard (dispatch://INFRA-5702/spec#b-r-new-page), and `t t` Threads
  * (dispatch://INFRA-5704/spec#b-r-control); neither draws an outline, so each leaves the focus
@@ -206,8 +207,8 @@ function toggled(key: string, view: Preset, active: Preset): string {
 export const CHORDS: readonly {
   keys: string;
   label: string;
-  /** The address the chord opens from the view on. */
-  path: (key: string, active: Preset) => string;
+  /** The view the chord turns on from the view on, whose address it opens. */
+  opens: (active: Preset) => Preset;
   /** The part the chord puts the focus in, where the address draws one. */
   part?: keyof typeof PARTS;
   /** What names the binding: the tab the address was that tab's, or Threads, which no tab of
@@ -217,20 +218,20 @@ export const CHORDS: readonly {
   {
     keys: "t w",
     label: `Turn ${PRESET_NAMES.dashboard} on or off`,
-    path: (key, active) => toggled(key, "dashboard", active),
+    opens: (active) => toggled("dashboard", active),
     tab: "dashboard",
   },
   {
     keys: "t t",
     label: `Turn ${PRESET_NAMES.threads} on or off`,
-    path: (key, active) => toggled(key, "threads", active),
+    opens: (active) => toggled("threads", active),
     tab: "threads",
   },
   {
     keys: "t s",
     label: `Turn the ${PRESET_NAMES.spec} filter on or off`,
     part: "tree",
-    path: (key, active) => toggled(key, "spec", active),
+    opens: (active) => toggled("spec", active),
     tab: "spec",
   },
   // `t v` is the activity and `t c` the conversation, so the checks take their own `k`; `t p`
@@ -239,28 +240,28 @@ export const CHORDS: readonly {
     keys: "t k",
     label: `Turn the ${PRESET_NAMES.verification} filter on or off`,
     part: "tree",
-    path: (key, active) => toggled(key, "verification", active),
+    opens: (active) => toggled("verification", active),
     tab: "verification",
   },
   {
     keys: "t p",
     label: `Turn the ${PRESET_NAMES.plan} filter on or off`,
     part: "tree",
-    path: (key, active) => toggled(key, "plan", active),
+    opens: (active) => toggled("plan", active),
     tab: "plan",
   },
   {
     keys: "t d",
     label: `Turn the ${PRESET_NAMES.decisions} filter on or off`,
     part: "tree",
-    path: (key, active) => toggled(key, "decisions", active),
+    opens: (active) => toggled("decisions", active),
     tab: "decisions",
   },
   {
     keys: "t c",
     label: `${PRESET_NAMES.conversation}: turn every filter off`,
     part: "tree",
-    path: (key) => presetPath(key, "conversation"),
+    opens: () => "conversation",
     tab: "conversation",
   },
 ];
@@ -284,7 +285,7 @@ export function useIssueKeymap(issueKey: string): void {
   useEffect(() => stopReaching, []);
   useKeymap(
     "issue",
-    CHORDS.map(({ keys, label, part, path, tab }) => ({
+    CHORDS.map(({ keys, label, opens, part, tab }) => ({
       // A chord opens an address and leaves the focus in what it drew.
       effect: "moves the reader" as const,
       id: `tab-${tab}`,
@@ -293,13 +294,17 @@ export function useIssueKeymap(issueKey: string): void {
       run: () => {
         // A chord pressed before the last one found its part is the reader's later intent.
         stopReaching();
-        const to = path(issueKey, active);
-        navigate(to);
+        const view = opens(active);
+        // The view the stage draws now goes, so the focus leaves it first, as a press of the
+        // view's control takes it (`IssuePresets.tsx`): a chord pressed on a row of that view
+        // leaves Details on the issue's own facts, as the press does.
+        leaveTheView(view);
+        navigate(presetPath(issueKey, view));
         // The part is looked for once the address has drawn: the outline is the same element
         // under every view, and a row of the view being left would take the focus and then be
         // unmounted with it - a view draws its rows at another depth than the outline does. A
         // chord that turns a view on reaches its tree as the view opens, at the page's top.
-        const opensView = to !== presetPath(issueKey, "conversation");
+        const opensView = view !== "conversation";
         if (part !== undefined) {
           requestAnimationFrame(() => reachPart(part, opensView));
         }
@@ -325,9 +330,11 @@ export function useIssueKeymap(issueKey: string): void {
         // Where the view draws no Filter control - on Dashboard and on Threads, which draw no
         // outline - the chord turns Conversation on with the words kept, and opens its box there
         // (part N's R4, ST-1). Where it draws one, the row may not have drawn it yet, and the
-        // menu opens in the frame in which it does (`openFilterMenuWhenDrawn`).
+        // menu opens in the frame in which it does (`openFilterMenuWhenDrawn`). The view left goes
+        // with the focus off it first, as each view's chord takes it (`leaveTheView`).
         if (!drawsContents(active)) {
           const words = new URLSearchParams(search).get("q") ?? "";
+          leaveTheView("conversation");
           navigate(`${presetPath(issueKey, "conversation")}${wordsQuery(words)}`);
         }
         openFilterMenuWhenDrawn();

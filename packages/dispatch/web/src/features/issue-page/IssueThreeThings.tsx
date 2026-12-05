@@ -23,6 +23,7 @@ import {
   VERIFICATION_WORDS,
 } from "./page-words";
 import { filterSignals, type PresetSignal, presetView } from "./presets";
+import { leaveTheView } from "./tree-focus";
 import { queryTyped } from "./verification-filter/VerificationFilterBody";
 import { CHECK_STATES, checkTone } from "./verification-filter/verification-states";
 
@@ -273,7 +274,12 @@ function BriefRow({
       aria-labelledby={`${id}-label`}
       className={`group flex w-full min-w-0 items-center gap-x-2 text-left text-[13px] leading-[18px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${pageListLine} ${pageMutedText}`}
       data-brief-row={filter}
-      onClick={() => navigate(presetPath(issueKey, filter))}
+      onClick={() => {
+        // The view the stage draws now goes, so the focus leaves it first, as a press of the
+        // view row's control takes it (`leaveTheView`).
+        leaveTheView(filter);
+        navigate(presetPath(issueKey, filter));
+      }}
       // A press leaves the focus where it is, as the view row's controls do.
       onMouseDown={(event) => event.preventDefault()}
       type="button"

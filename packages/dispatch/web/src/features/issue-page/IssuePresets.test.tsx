@@ -13,7 +13,7 @@ import { IssuePresets } from "./IssuePresets";
 import { presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
 import type { Filter, PresetSignal } from "./presets";
-import { STAGE_VIEW_ATTRIBUTE } from "./tree-focus";
+import { FocusAsAddressDraws, StandInStage } from "./stand-in-stage-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -241,39 +241,6 @@ test("a press on the one control leaves the focus where it is, then opens its me
     restoreMatchMedia();
   }
 });
-
-/** The stage the page draws its view in, by its mark (`STAGE_VIEW_ATTRIBUTE`), holding one row:
- *  the outline's, a row in the body's own mark (`data-issue-body`), at each address of
- *  `outlineAt`, and a view's at every other. Each view is drawn anew for its address, as the
- *  stage draws each, so the commit that draws another address takes its row out; the outline
- *  stays drawn from one address of `outlineAt` to another. */
-function StandInStage({ outlineAt }: { outlineAt: readonly string[] }): ReactNode {
-  const { pathname } = useLocation();
-  const outline = outlineAt.includes(pathname);
-  return (
-    <div
-      className="contents"
-      key={outline ? "outline" : pathname}
-      {...{ [STAGE_VIEW_ATTRIBUTE]: "" }}
-    >
-      {outline ? (
-        <div data-issue-body="">
-          <button type="button">a row of the outline</button>
-        </div>
-      ) : (
-        <button type="button">a row of the view</button>
-      )}
-    </div>
-  );
-}
-
-/** Where the focus stood as the row moved to each address: read as that address is first
- *  rendered, before the commit that draws it takes out what the stage drew. */
-function FocusAsAddressDraws({ seen }: { seen: Map<string, Element | null> }): ReactNode {
-  const { pathname } = useLocation();
-  if (!seen.has(pathname)) seen.set(pathname, document.activeElement);
-  return null;
-}
 
 /** The row at `address` with `active` on, between the page's header and its Contents pane, each
  *  with a control of its own, and over the stage (`StandInStage`). */

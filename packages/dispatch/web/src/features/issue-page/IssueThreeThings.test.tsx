@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -45,6 +45,7 @@ import { SENTENCE_TABLE } from "./sentence-table";
 import { ContentsSlot } from "./slots/contents";
 import { ProvidersSlot } from "./slots/providers";
 import { specSummary } from "./spec-summary";
+import { FocusAsAddressDraws, StandInStage } from "./stand-in-stage-fixture";
 import { blockNodeId } from "./statement-rules";
 import { nodeRowSelectorOf } from "./tree-focus";
 
@@ -463,6 +464,58 @@ test("each row is one tab stop, and Enter on it turns its filter on", async () =
     view.unmount();
   }
 });
+
+/** Presses `control` by the pointer, and fails where its mousedown moved the focus off `held`:
+ *  a row's press leaves the focus where it is, as the view row's controls do. */
+async function pointerPress(user: UserEvent, control: HTMLElement, held: Element): Promise<void> {
+  await user.pointer({ keys: "[MouseLeft>]", target: control });
+  expect(document.activeElement, "the press's mousedown moved the focus").toBe(held);
+  await user.pointer({ keys: "[/MouseLeft]", target: control });
+}
+
+// A row's press leaves the focus where it is, so where it stood on a row of what the stage draws,
+// the commit that draws the view the row turns on took a focused element out, and React ran no
+// blur of the view it left (dispatch://INFRA-6968/comment/332a2c70-472a-45ac-a1b9-b8eb663cf730).
+// The press takes the focus off that row, onto the page's body, before it moves, as a press of the
+// view row's control does (`tree-focus.ts`'s `leaveTheView`). A focus outside what the stage
+// draws stays where it is, and so does one on a row of the view the press keeps: Plan's row
+// pressed under Plan, where In short stands above the view with no Contents pane beside it.
+test.each([
+  { from: "decisions", held: "a row of the view", leaves: true, to: "the page's body" },
+  { from: "decisions", held: "Approve", leaves: false, to: "Approve" },
+  { from: "plan", held: "a row of the view", leaves: false, to: "the view's row" },
+] as const)(
+  "the Plan row's press from $from with the focus on $held leaves it on $to",
+  async ({ from, held: name, leaves }) => {
+    const user = userEvent.setup();
+    const seen = new Map<string, Element | null>();
+    const root = treeNode(KEY, "issue", { children: [planTask(1)] });
+    const view = render(
+      <MemoryRouter initialEntries={[presetPath(KEY, from)]}>
+        <header>
+          <button type="button">Approve</button>
+        </header>
+        <Head look="contents" root={root} summary={undefined} />
+        <StandInStage outlineAt={[]} />
+        <FocusAsAddressDraws seen={seen} />
+        <Where />
+      </MemoryRouter>
+    );
+    try {
+      const held = screen.getByRole("button", { name });
+      act(() => held.focus());
+      await pointerPress(user, rowFor("plan"), held);
+      const to = presetPath(KEY, "plan");
+      expect(where()).toBe(to);
+      if (from !== "plan") {
+        expect(seen.get(to), "the focus as the press moved").toBe(leaves ? document.body : held);
+      }
+      expect(document.activeElement).toBe(leaves ? document.body : held);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 // R1: each check counts once, in the state the Verification view draws it in, and the counts of
 // the states add up to the number of checks, which is the Verification control's own count. A

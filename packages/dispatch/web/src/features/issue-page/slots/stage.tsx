@@ -146,11 +146,11 @@ export function StageSlot({
           row (R13, root R8). */}
       <ThreeThingsAbove {...props} view={View !== undefined} />
       {View === undefined ? (
-        <StageBox>
+        <StageBox view="conversation">
           <BodySlot {...props} acts={swapped && undrawn.viewsFocus ? undefined : acts} />
         </StageBox>
       ) : (
-        <ViewStage box={viewBox} key={preset} opensAtTop={opensAtTop}>
+        <ViewStage box={viewBox} key={preset} opensAtTop={opensAtTop} view={preset}>
           <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
         </ViewStage>
       )}
@@ -257,12 +257,15 @@ export function ViewStage({
   box: given,
   children,
   opensAtTop = false,
+  view,
 }: {
   /** The box's element, for a caller that reads it too (`StageSlot`); else the stage's own. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
   /** Whether the view opens at the top of the page (`StageSlot`, `useOpensAtTop`). */
   opensAtTop?: boolean;
+  /** The view it draws, which its box's mark names (`StageBox`); none for a test's stand-in. */
+  view?: Preset;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
@@ -348,7 +351,11 @@ export function ViewStage({
       for (const frame of ending) cancelAnimationFrame(frame);
     };
   }, [box]);
-  return <StageBox box={box}>{children}</StageBox>;
+  return (
+    <StageBox box={box} view={view}>
+      {children}
+    </StageBox>
+  );
 }
 
 /**
@@ -374,25 +381,30 @@ function useOpensAtTop(opens: boolean): void {
 /**
  * What the stage draws a slot in, the outline or a view: a box that adds none
  * (`display: contents`), a place to look for the slot's tree, which draws its own measure. It
- * carries the stage's mark (`STAGE_VIEW_ATTRIBUTE`), by which a press of a view control finds the
- * focus in the view it leaves (`IssuePresets.tsx`'s `leaveTheView`). A failed read's line drawn
- * in it that leaves the page with the focus in it says so (`FailedLineLeaves`). Where it leaves
- * after the reader's own Retry - their press of its Retry stands while the read it asked again is
- * out (`pressed`) - the focus goes to the next failed read's Retry, to the tree's tab-stop row, or
- * to the tree itself, in that order, without scrolling (decisions 207 and 214); if something else
- * took the focus in the render the line left in, it stays there. Where it leaves with no such
- * press standing - a read the page asked again on its own, as an event's refresh or the window's
- * focus does, answers - the reader did not cause it: the focus stays on the page's body, where the
- * browser put it, and nothing scrolls (decision 645).
+ * carries the stage's mark (`STAGE_VIEW_ATTRIBUTE`), which names the view it draws, by which a
+ * move to another view finds the focus in the view it leaves (`tree-focus.ts`'s `leaveTheView`).
+ * A failed read's line drawn in it that leaves the page with the focus in it says so
+ * (`FailedLineLeaves`). Where it leaves after the reader's own Retry - their press of its Retry
+ * stands while the read it asked again is out (`pressed`) - the focus goes to the next failed
+ * read's Retry, to the tree's tab-stop row, or to the tree itself, in that order, without
+ * scrolling (decisions 207 and 214); if something else took the focus in the render the line left
+ * in, it stays there. Where it leaves with no such press standing - a read the page asked again on
+ * its own, as an event's refresh or the window's focus does, answers - the reader did not cause
+ * it: the focus stays on the page's body, where the browser put it, and nothing scrolls (decision
+ * 645).
  */
 function StageBox({
   box: given,
   children,
+  view,
 }: {
   /** The box's element, for a caller that reads it too (`ViewStage`): the box keeps a ref of its
    *  own where none is given. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
+  /** The view it draws, which its mark names (`STAGE_VIEW_ATTRIBUTE`): Conversation for the
+   *  outline, wherever the stage draws it, and none for a test's stand-in view. */
+  view?: Preset;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
@@ -467,7 +479,7 @@ function StageBox({
   }, [box]);
   return (
     <FailedLineLeaves.Provider value={lineLeaves}>
-      <div className="contents" ref={box} {...{ [STAGE_VIEW_ATTRIBUTE]: "" }}>
+      <div className="contents" ref={box} {...{ [STAGE_VIEW_ATTRIBUTE]: view ?? "" }}>
         {children}
       </div>
     </FailedLineLeaves.Provider>

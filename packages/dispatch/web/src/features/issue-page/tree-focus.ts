@@ -1,6 +1,7 @@
 import { type RefObject, useLayoutEffect, useState } from "react";
 
 import { focusOnDocument } from "../shell/roving";
+import type { Preset } from "./page-words";
 import { abortOnReaderAct } from "./reader-acts";
 
 /**
@@ -12,10 +13,43 @@ import { abortOnReaderAct } from "./reader-acts";
 /** The row of a slot's tree that holds its one tab stop (the WAI-ARIA tree pattern). */
 export const TAB_STOP_ROW = '[role="tree"] [role="treeitem"][tabindex="0"]';
 
-/** The mark of the box the stage draws its view in, the outline or a view in its place
- *  (`slots/stage.tsx`'s `StageBox`): what stands in it now goes as a press of a view control
- *  draws another view (`IssuePresets.tsx`'s `leaveTheView`). */
+/** The mark of the box the stage draws its view in (`slots/stage.tsx`'s `StageBox`), whose value
+ *  names the view it draws now: `conversation` for the outline, which the stage also draws in a
+ *  view's place at an address naming a node beside it. What stands in it goes as the reader moves
+ *  to another view (`leaveTheView`). */
 export const STAGE_VIEW_ATTRIBUTE = "data-stage-view";
+
+/**
+ * Takes the focus off the view the stage draws now (`STAGE_VIEW_ATTRIBUTE`), onto the page's body,
+ * as the reader's move is about to draw `to` in its place: a press of a view control
+ * (`IssuePresets.tsx`), a chord of the view row (`useIssueKeymap.ts`) or a press of a row of In
+ * short (`IssueThreeThings.tsx`), each called just before it navigates. Each leaves the focus where
+ * it was until then: a pointer's press cancels its mousedown (`keepFocusOnPress`), and a chord
+ * moves no focus. So the focus was often on a row of that view, and React's commit would then take
+ * a focused element out. Chromium brings style and layout up to date inside that removal, which at
+ * 1440 px laid the Decisions view out at the column's new width just before it went, 22.5 ms
+ * against 3.8 ms on `main` (the architect's ruling,
+ * dispatch://INFRA-6968/comment/fd26e606-661d-4bc4-bf6f-3d099d4d8dd9). And React runs no `onBlur`
+ * in its commit, so the view never heard the focus leave it: Details kept the facts of a row no
+ * longer drawn. Blurred here, the view lets go of its row by its own rule (`IssueTree.tsx`'s
+ * `useReleaseFocus`, `focused-node.tsx`), whatever device made the move (the architect's ruling,
+ * dispatch://INFRA-6968/comment/332a2c70-472a-45ac-a1b9-b8eb663cf730). The focus ends where the
+ * removal left it, on the body, and the new view's opening focus takes it from there
+ * (`slots/stage.tsx`'s `ViewStage`).
+ *
+ * A focus anywhere else stays where it is: on the view control itself, which a key pressed, in
+ * the menu, the header, the pane or the composer. So does one in the stage where it draws `to`
+ * already, which the move keeps: the outline, where `to` is Conversation, from another of the
+ * issue's addresses or from a view's address naming a node beside it; and the view an In short
+ * row turns on from that view.
+ */
+export function leaveTheView(to: Preset): void {
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLElement)) return;
+  const view = focused.closest(`[${STAGE_VIEW_ATTRIBUTE}]`);
+  if (view === null || view.getAttribute(STAGE_VIEW_ATTRIBUTE) === to) return;
+  focused.blur();
+}
 
 /** The outline's row whose key is `rowKey` (`tree-keys.ts`'s `rowKeyOf`), as a selector. */
 export function rowSelectorOf(rowKey: string): string {

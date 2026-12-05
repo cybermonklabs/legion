@@ -10,18 +10,24 @@ import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { parseIssuePath } from "../refs/page-routes";
+import { KeymapProvider } from "../shell/KeymapProvider";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
+import { presetPath } from "./issue-address";
 import { CONTROL_LABELS } from "./page-words";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
 import { ViewRowSlot } from "./slots/view-row";
+import { FocusAsAddressDraws, StandInStage } from "./stand-in-stage-fixture";
+import { useIssueKeymap } from "./useIssueKeymap";
 
 /**
- * The view row's chord of part N (its R4): `t f` opens the Filter menu with the caret in its
- * words box (design part 5).
- * Each case draws the page's own view row, which binds it (`useIssueKeymap.ts`), over the page's
- * own stage, at 1440 px, where the row draws its small controls at its end.
+ * The view row's chords (`useIssueKeymap.ts`): `t f` opens the Filter menu with the caret in its
+ * words box (part N's R4, design part 5), and a chord that turns another view on takes the focus
+ * off the view it leaves first (`tree-focus.ts`'s `leaveTheView`).
+ * The cases of `t f` and `t s` draw the page's own view row, which binds them, over the page's own
+ * stage, at 1440 px, where the row draws its small controls at its end. The cases of the focus
+ * draw the chords alone, over a stand-in of the stage (`StandInStage`).
  */
 
 /** The issue's spec and a document of no role, the spec first. */
@@ -212,5 +218,117 @@ test("a turn of the wheel after t s, before the Spec view draws its tree, keeps 
     view.unmount();
     restore();
     restore = () => {};
+  }
+});
+
+/** The view row's chords on the issue CORE-1, bound alone. */
+function Chords(): ReactNode {
+  useIssueKeymap("CORE-1");
+  return null;
+}
+
+/** The chords at `address`, over a stand-in of the stage that draws the outline at each address
+ *  of `outlineAt` (`StandInStage`), between the page's header and its Contents pane, each with a
+ *  control of its own. */
+function drawChords(
+  address: string,
+  outlineAt: readonly string[],
+  seen: Map<string, Element | null>
+): RenderResult {
+  return render(
+    <MemoryRouter initialEntries={[address]}>
+      <KeymapProvider>
+        <header>
+          <button type="button">Approve</button>
+        </header>
+        <Chords />
+        <aside>
+          <button type="button">an entry of Contents</button>
+        </aside>
+        <StandInStage outlineAt={outlineAt} />
+        <FocusAsAddressDraws seen={seen} />
+        <Where />
+      </KeymapProvider>
+    </MemoryRouter>
+  );
+}
+
+// A chord moves no focus, so where it stood on a row of what the stage draws, the commit that
+// draws the view the chord turns on took a focused element out, React ran no blur of the view it
+// left, and Details kept that row's facts, where a press of the view's control clears them
+// (dispatch://INFRA-6968/comment/332a2c70-472a-45ac-a1b9-b8eb663cf730). The chord takes the focus
+// off that row, onto the page's body, before it moves: from a view to another (`t t`), from the
+// outline to a view (`t d`), and from Threads to Conversation by the filter's chord (`t f`).
+test.each([
+  { chord: "t t", from: presetPath("CORE-1", "decisions"), outlineAt: [], to: "threads" },
+  {
+    chord: "t d",
+    from: presetPath("CORE-1", "conversation"),
+    outlineAt: [presetPath("CORE-1", "conversation")],
+    to: "decisions",
+  },
+  { chord: "t f", from: presetPath("CORE-1", "threads"), outlineAt: [], to: "conversation" },
+] as const)(
+  "$chord from a row of what the stage draws at $from takes the focus off it, onto the page's body, before it moves",
+  async ({ chord, from, outlineAt, to }) => {
+    const user = userEvent.setup();
+    const seen = new Map<string, Element | null>();
+    const view = drawChords(from, outlineAt, seen);
+    try {
+      const row = within(view.container).getByRole("button", { name: /^a row of the / });
+      act(() => row.focus());
+      await user.keyboard(chord.replace(" ", ""));
+      const address = presetPath("CORE-1", to);
+      expect(screen.getByTestId("where").textContent).toBe(address);
+      expect(seen.get(address), "the focus was off the page's body as the chord moved").toBe(
+        document.body
+      );
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+// A chord leaves a focus outside what the stage draws where it is: in the page's header, and in
+// the Contents pane.
+test.each([
+  ["the header", "Approve"],
+  ["the Contents pane", "an entry of Contents"],
+])("t t with the focus in %s leaves it there", async (_where, name) => {
+  const user = userEvent.setup();
+  const seen = new Map<string, Element | null>();
+  const view = drawChords(presetPath("CORE-1", "decisions"), [], seen);
+  try {
+    const held = screen.getByRole("button", { name });
+    act(() => held.focus());
+    await user.keyboard("tt");
+    const address = presetPath("CORE-1", "threads");
+    expect(screen.getByTestId("where").textContent).toBe(address);
+    expect(seen.get(address), "the focus left its place as the chord moved").toBe(held);
+    expect(document.activeElement).toBe(held);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A chord that keeps what the stage draws takes no row out, and leaves the focus on its row:
+// `t s` at the Spec view's address naming a node beside it, which the stage draws the outline
+// for, turns Spec off, and the outline stays.
+test("t s that keeps the outline the stage draws leaves the focus on the outline's row", async () => {
+  const user = userEvent.setup();
+  const seen = new Map<string, Element | null>();
+  const spec = presetPath("CORE-1", "spec");
+  const conversation = presetPath("CORE-1", "conversation");
+  const view = drawChords(`${spec}#b-r1`, [spec, conversation], seen);
+  try {
+    const row = screen.getByRole("button", { name: "a row of the outline" });
+    act(() => row.focus());
+    await user.keyboard("ts");
+    expect(screen.getByTestId("where").textContent).toBe(conversation);
+    expect(seen.get(conversation), "the focus left the outline's row as the chord moved").toBe(row);
+    expect(document.activeElement).toBe(row);
+  } finally {
+    view.unmount();
   }
 });
