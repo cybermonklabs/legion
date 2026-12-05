@@ -89,7 +89,7 @@ const cutReadsBound = 1.5
 //
 // Measured on this corpus in a run under each plan: 18.04 blocks a window for the issue arm,
 // 14.86 for the document arm, 16.01 for the comment arm, 16.34 for the ask arm and 16.00 for the
-// message arm with graph_nodes read by sequential scans, and 3 fewer in each arm with it read by
+// message arm with graph_nodes read by sequential scans, and about 3 fewer in each arm with it read by
 // probes: 15.16, 11.86, 13.01, 13.34 and 13.00. Each bound is the arm's larger measure with at
 // most 20% on it.
 var cutReadsPerWindow = map[string]float64{"issue": 21.6, "document": 17.8, "comment": 19.2, "ask": 19.5, "message": 18}
@@ -152,7 +152,7 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	statements := &statementCounter{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
-	atCut := cutReadsMeaningStatement(t, statements, handler, withAsOf(t, target, cut), cut.String())
+	atCut := cutReadsMeaningStatement(t, statements, handler, target, cut)
 	scoped, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
 	if err != nil {
 		t.Fatalf("bind searchAsOfMeaningScopedQuery to the cut: %v", err)
@@ -161,20 +161,17 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 		t.Fatalf("the search of %s at the cut ran a meaning statement other than searchAsOfMeaningScopedQuery, the statement the read path picks at a cut for one project once the fill is done", project)
 	}
 
-	cutArms := cutReadsArmBlocks(t, database, atCut)
+	arms := cutReadsArmBlocks(t, database, atCut)
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(writer, "arm\tcut blocks\tcut rows\tcut walk\twindows checked\tcut per window\tbound")
+	fmt.Fprintln(writer, "arm\tblocks\trows\twalk\twindows checked\tper window\tbound")
 	var over []string
 	for _, kind := range searchIndexedKinds {
-		arm := cutArms[searchMeaningArmKinds[kind]]
 		bound, bounded := cutReadsPerWindow[kind]
 		if !bounded {
 			t.Fatalf("cutReadsPerWindow holds no bound for the %s arm", kind)
 		}
-		if arm.walk == 0 || arm.checked == 0 {
-			t.Fatalf("at the cut the %s arm's walk reads %.0f blocks and its test checks %.0f windows: an arm the plan lacks says nothing of its reads", kind, arm.walk, arm.checked)
-		}
+		arm := cutReadsArmOf(t, arms, kind)
 		fmt.Fprintf(writer, "%s\t%.0f\t%.0f\t%.0f\t%.0f\t%.2f\t%v\n",
 			kind, arm.blocks, arm.rows, arm.walk, arm.checked, arm.perWindow(), bound)
 		if arm.perWindow() > bound {
@@ -268,13 +265,10 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 
 	statements := &statementCounter{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
-	target := withAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode(), cut)
-	arms := cutReadsArmBlocks(t, database, cutReadsMeaningStatement(t, statements, handler, target, cut.String()))
+	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
+	arms := cutReadsArmBlocks(t, database, cutReadsMeaningStatement(t, statements, handler, target, cut))
 	for _, kind := range []string{"comment", "document"} {
-		arm, bound := arms[searchMeaningArmKinds[kind]], cutReadsChangedIssuePerWindow[kind]
-		if arm.walk == 0 || arm.checked == 0 {
-			t.Fatalf("at the cut the %s arm's walk reads %.0f blocks and its test checks %.0f windows: an arm the plan lacks says nothing of its reads", kind, arm.walk, arm.checked)
-		}
+		arm, bound := cutReadsArmOf(t, arms, kind), cutReadsChangedIssuePerWindow[kind]
 		t.Logf("at the cut the %s arm read %.0f blocks, %.0f of them in its walk, for %.0f windows checked: %.2f blocks a window beyond its walk, bound %v; it read an issue as it stood then %.0f times, for the %d issues of %s; by scan:\n%s",
 			kind, arm.blocks, arm.walk, arm.checked, arm.perWindow(), bound, arm.issueReads, issues, project, arm.reads)
 		if arm.issueReads > float64(issues) {
@@ -390,12 +384,12 @@ func searchStatementSent(t *testing.T, statements *statementCounter, handler htt
 	return explaintest.Statement{SQL: matched[0].sql, Args: args}
 }
 
-// cutReadsMeaningStatement is the one meaning statement that the search of GET target sent
+// cutReadsMeaningStatement is the one meaning statement the search of GET target at cut sent
 // (searchStatementSent): the one that holds meaning_comment_candidates, which only a meaning
 // statement names. It fails the test unless the search answers undegraded, with results.
-func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handler http.Handler, target, cut string) explaintest.Statement {
+func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handler http.Handler, target string, cut asof.Cut) explaintest.Statement {
 	t.Helper()
-	return searchStatementSent(t, statements, handler, target, cut, "meaning statements",
+	return searchStatementSent(t, statements, handler, withAsOf(t, target, cut), cut.String(), "meaning statements",
 		func(sql string) bool { return strings.Contains(sql, "meaning_comment_candidates") },
 		func(answer model.SearchResponse) string {
 			if answer.Degraded != "" || len(answer.Results) == 0 {
@@ -491,6 +485,17 @@ func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintes
 		read[kind] = arm
 	}
 	return read
+}
+
+// cutReadsArmOf is the arm of kind in arms, failing the test unless its blocks, walk blocks and
+// windows checked are nonzero.
+func cutReadsArmOf(t *testing.T, arms map[string]cutReadsArm, kind string) cutReadsArm {
+	t.Helper()
+	arm := arms[searchMeaningArmKinds[kind]]
+	if arm.blocks == 0 || arm.walk == 0 || arm.checked == 0 {
+		t.Fatalf("at the cut the %s arm reads %.0f blocks, its walk reads %.0f blocks and its test checks %.0f windows: an arm the plan lacks says nothing of its reads", kind, arm.blocks, arm.walk, arm.checked)
+	}
+	return arm
 }
 
 // cutReadsByScan is the buffers each kind of node of nodes, a subtree of tree, read itself: its
