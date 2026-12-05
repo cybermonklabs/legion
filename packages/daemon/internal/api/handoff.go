@@ -29,14 +29,15 @@ import (
 // (planning, implementing, testing, reviewing; phase.Handoff) ends with a handoff record on the Dispatch
 // issue, which the worker writes with `dispatch handoff-write` under its own session, and its
 // completion names it: HandoffID and HandoffVersion, which the `legion` tool's handoff_complete
-// reads as the newest record of the phase before posting. The daemon reads that record back from
-// Dispatch and holds it to the issue, the phase's word, the version and the claim's session
-// (handoffRecord); it reads no body, which is the next role's to read. Commit is the commit the
-// completion is of: for the planner, the implementer's implementing round, the tester and the
-// reviewer the head the handoff record names, the commit their work was done against, which the
-// `legion` tool reads out of the record's body and, for the implementer, holds to be its pushed
-// @- on legion/<issue>@origin; the commit the implementer stands on for retro; and the commit the
-// merger's own completion stands on. The entry fence reads it against the head the record holds
+// reads as the newest record of the phase that the worker's own session wrote, before posting. The
+// daemon reads that record back from Dispatch and holds it to the issue, the phase's word, the
+// version and the claim's session (handoffRecord); it reads no body, which is the next role's to
+// read. Commit is the commit the completion is of: for the planner, the implementer's implementing
+// round, the tester and the reviewer the head the handoff record names, the commit their work was
+// done against, which the `legion` tool reads out of the record's body and, for the implementer,
+// holds to be its pushed @- on its task's branch at origin (legion/<issue>@origin for the task
+// that holds the issue's own branch); the commit the implementer stands on for retro; and the commit
+// the merger's own completion stands on. The entry fence reads it against the head the record holds
 // (intake.BehindEntryClause). The workflow refuses a record the role already named for its previous
 // phase (HANDOFF_NOT_NEW). The implementer's completion of implementing is also held to an open
 // pull request on its branch at its commit, or a merged one recorded (implementationPullRequest:
