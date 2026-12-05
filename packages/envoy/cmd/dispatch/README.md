@@ -1796,7 +1796,7 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  The thirteen timer loops — the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms`, at the block index's pace on a loop of its own), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`)
+  The thirteen timer loops — the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms`, at the block index's pace on a loop of its own), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree retention and fill (`texttreefill`, lease `text-tree-fill`)
   — also record each pass in `duty_passes` (migration `0115`), in a row per lease and period, so a process whose tick lands between another's passes
   — the ordinary case, since each ticker draws its phase at boot and a rolling update starts the second process minutes after the first
   — finds the period already served and logs the same skip: each runs once per period across the processes.
@@ -2025,7 +2025,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
-| Display tree fill (`textTreePoolSize`) | 2 | The background fill's own reads and writes (`Pool.TextTrees`, `texttreefill`): a pass reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight, so two is every connection it can use. |
+| Display tree retention and fill (`textTreePoolSize`) | 2 | The background pass's batched deletes and fill (`Pool.TextTrees`, `texttreefill`): the fill reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight. |
 | Health (`healthPoolSize`) | 1 | The boot and `/healthz` probes; `application_name=dispatch-health`. |
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
@@ -2465,7 +2465,14 @@ A process that finds it held tries again
   a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
   It keeps the lease name the suggestion outcome sweep carried this work under, so during a roll the earlier release's pass and this one still exclude each other on it.
 
-Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured, the display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which is as long as it takes to store a tree for every stored text that has none at this build's display-parser version, the outbox's publish scan is woken, never periodic (`outbox.Run`), the settlement resumption still runs every minute, the block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s (every 2 s while a batch is full) and the repair of closed and reopened issues' asks (lease `issue-ask-repair`, Database migrations below) every 10 minutes after its boot pass, each recording its passes in `duty_passes` with its period, and the per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
+Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured.
+The display tree retention and fill (`texttreefill.Run`) also runs every hour from a tick at start and holds the `text-tree-fill` lease for the whole pass.
+The pass deletes trees below the newest parser version at or below this build's whose fill finished at least 24 hours ago, then deletes trees stored more than 30 days ago, both in batches.
+It then fills this build's parser version with trees of non-document texts written in the last 30 days, newest first.
+No document version write stores a display tree; reads that miss parse the markdown and store the resulting trees in the background, except for `/api/v1` text reads at a cut, which store nothing.
+The outbox's publish scan is woken, never periodic (`outbox.Run`), and the settlement resumption still runs every minute.
+The block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s (every 2 s while a batch is full) and the repair of closed and reopened issues' asks (lease `issue-ask-repair`, Database migrations below) every 10 minutes after its boot pass, each recording its passes in `duty_passes` with its period.
+The per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
 Each pass of the settlement resumption arms at most 50 owed documents, closed and open issues' alike: first the documents that no pass tried, then the documents that a pass tried, oldest try first.
 The pass records each try in the database (`doc_settlements_pending.tried_at`), so the process that takes the lease next reads the same record.
 
@@ -2759,6 +2766,7 @@ the contracting migration — one that drops, renames or narrows — ships no ea
   — ships behind a release that writes only the values the narrower shape admits, and narrows in the release after it.
 
 No migration is an exception to that rule: a change that cannot be written that way is split into releases that can, so no release stops every server process.
+The display tree cache replacement below keeps the same table name and columns for the release before, so its statements still work.
 `0113`, `0117` and `20261111210103` below were each deployed with no server of the earlier release running, under an exception this rule no longer has (`20261111210103` ships in `legion-envoy-v30.11.0`), and a deployment still on a release before one of them crosses it once that way, before it runs more than one replica.
 So a release from a build below `20261111210103` onto this one or any later one is stop-the-world: stop every server process of the old release, then start the new one.
 The two-build guarantee does not cover that release, and it is an outage for as long as the migration and the new release's start take; it covers every release after it.
@@ -4533,6 +4541,46 @@ Should a project still have no owner at boot, the boot refuses to serve while an
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
 
+### Display tree migrations
+
+These migrations replace the display tree cache with an empty table and drop the original in one release.
+They do not change the markdown that display reads use to rebuild missing trees.
+
+- `20261202100000_text_tree_rebuild_done_at` adds nullable `done_at` to `text_tree_rebuild` and deletes only unfinished cursors, with one row per parser version rather than one row per text.
+  A fill that was part-way at the deploy opens a new cursor on its next pass and repeats, within the 30-day window, the work it had done, because the following migration retires the trees it wrote.
+  Finished cursors stay, and a finished cursor with no timestamp counts as having finished long ago.
+
+- `20261202100001_text_trees_retire` renames `text_trees` to `text_trees_retired` and creates an empty `text_trees` in the same transaction, with the same columns and a primary key that leads with parser version.
+  The rename takes ACCESS EXCLUSIVE on the table, not on its TOAST relation, and has a 500 ms `lock_timeout` so ordinary reads and writes do not queue long behind it.
+  The runner's earlier SHARE UPDATE EXCLUSIVE lock can wait for autovacuum on the table itself without blocking ordinary reads and writes.
+
+- `20261202100002_text_trees_retired_drop` drops the retired table with a 60 s `lock_timeout`.
+  No build uses that table after the rename, so waiting for its TOAST relation does not block reads or writes of the replacement.
+  PostgreSQL cancels a routine autovacuum in the way after `deadlock_timeout`, but does not cancel one preventing transaction ID wraparound.
+  If such a vacuum holds the relation through all attempts, the new build cannot start until the vacuum ends.
+  The drop frees the old relation's files without writing WAL for row deletes; it does not shrink the provisioned disk.
+
+- `20261202100003_text_trees_created_at` builds the replacement's `created_at` index concurrently for the batched age deletes.
+  The census still sees the original table under that name, but the concurrent index build is exempt from the size limit.
+
+During the rollout, a pass already running in the release before this change keeps its `through` timestamp in memory.
+It keeps writing below that timestamp into the replacement `text_trees`, with no 30-day limit and with document versions included, until the pass ends or its pod stops.
+Its `update text_tree_rebuild set through …` matches no row after the deletion and returns no error.
+If that release next wins the `text-tree-fill` lease and the cursor is still absent, its `openCursor` starts another whole-corpus pass from the current time.
+The table can grow back toward its size at `main` by as much as those passes store before the old pods stop serving.
+For trees at the same parser version as the new build, version retention leaves those rows in place, but the replacement records `created_at` when each row is stored, so the first age-retention pass after it turns 30 days old removes it.
+
+Both builds use the same lease, so their passes do not overlap.
+If the release before reopened the cursor at the new build's parser version, the new build skips the fill when that cursor is done.
+If that cursor is still unfinished, the new build resumes below its saved `through`, with a horizon 30 days before its own pass started, and fills only non-document texts in that range.
+If `through` is already at or below the horizon, that pass has nothing left to fill.
+
+A rollback to the release before leaves the replacement table in place.
+That release reads the replacement, parses the markdown for misses and stores their trees.
+If its finished fill cursor remains in place, it does not fill again.
+If the new build's fill at the rollback build's own parser version is still part-way, the rollback build resumes that cursor without the 30-day limit and fills older texts, including document versions.
+The cache can then grow back toward its previous size until the new build runs again.
+
 ### Pre-deploy census
 
 `envoy-dispatch census` is run before a new image goes out, with the service's `DATABASE_URL` and under the service's own database credentials, and it is a gate:
@@ -4551,6 +4599,10 @@ the transactions open longer than a minute anywhere in the database, and those w
 and the count the migration's own census answers.
 Postgres reads `pg_stat_activity` once per transaction and serves that copy until the transaction ends, while `pg_locks` is read anew each time, so before each read of lock holders and of long transactions the census discards that copy (`pg_stat_clear_snapshot()`), and it measures a transaction's age at that read (`clock_timestamp()`), not at its own start.
 The transaction gives `session_authorization`, `role` and `search_path` the values that `reset` gives them, as the runner does for each migration ("Database migrations" above), so a name resolves for the census as it resolves for the runner.
+A quoted part of a table name keeps its case, a schema qualifier selects that schema, and an unqualified name follows the reset `search_path`.
+Postgres clips each name part to 63 bytes without splitting a character, and the census uses the same limit.
+The same rules apply to pending rename targets and other table names; the report lists each table once, even if the migration reaches it through an index or foreign key as well as by name.
+For a directly named table, it uses a spelling the migration writes.
 Those tables are:
 
 - the ones its statements name (`pgmigrate.TouchedTables`:
@@ -4583,7 +4635,8 @@ It refuses:
   a migration that locks a table that size needs another shape (`CONCURRENTLY`, batches).
   A migration is exempt when the census admits every one of its statements, as Postgres's own parser reads them (libpg_query, run in pure Go by `github.com/wasilibs/go-pgquery`).
   The census admits a statement of the kinds below (`catalogOnlyStatements` in `internal/pgmigrate/exempt.go`), under the rules of its item:
-  each changes only the catalog or the transaction's own settings, or takes a lock, and reads no existing row of the table, so the time it holds its lock does not grow with the table.
+  Each changes only the catalog, a new relation or the transaction's own settings, or takes a lock.
+  None reads an existing row of a table, so the time it holds its lock does not grow with the table.
 
   - `create function` (or procedure) in `plpgsql` or `sql`, or with an SQL-standard body (`begin atomic`, `return`), which is `sql`:
     Postgres writes `pg_proc`, and the language's validator checks the body without reading a row.
@@ -4667,10 +4720,21 @@ It refuses:
 
   - `rename column` (`alter table … rename column`), of a table:
     Postgres rewrites the column's `pg_attribute` row, and no row of the table holds a column's name.
-    The census admits no other rename, a table, an index or a constraint rename among them.
-    It reads every pending migration against the database as it stands before any of them applies, and it finds a table or an index by its name.
-    So when a later pending migration names a renamed table or index, the census finds nothing under the new name and reads neither its size nor its lock holders: the later migration escapes the census.
-    A constraint rename counts, because Postgres renames the index of a primary key, a unique constraint or an exclusion constraint with it.
+    The census still refuses index and constraint renames: it reads every pending migration against the database before any applies, so a later pending statement that names the new index finds nothing and its table's size and lock holders go unread.
+    This includes a primary key, unique or exclusion constraint rename, because Postgres also renames its index.
+
+  - `rename table` (`alter table … rename to`), when the census's catalog read finds the relation to be a table (`relkind` `r` or `p`), and no earlier pending statement turned the catalog reads off:
+    Postgres writes the table's `pg_class.relname` and its row type's name, reads no row, and takes ACCESS EXCLUSIVE on the table alone, for a time that does not grow with the table.
+    The census now admits a table rename, which it refused before for one reason: it reads every pending migration against the database as it stands before any applies, so a later pending migration that names the new name found nothing, and its size and lock holders went unread.
+    When the catalog confirms the source is a table, the census records the pending rename.
+    It checks the original table's size and lock holders when a later pending statement uses the new name.
+    It refuses that statement wherever it would refuse it on the same table before the rename.
+    That refusal closes the reason, as `TestCensusRefusesAStatementOnARenamedTableByItsNewName` and its negative control show.
+    `TestCensusRefusesAStatementOnARenamedTableUnderEverySpellingOfItsNewName` and `TestCensusSizesATableNamedWithQuotesOrItsSchema` check the names Postgres resolves, so the kind is no weaker check of what the census protects.
+    `TestCensusRefusesWritesUnderAnOverlengthPendingRename` checks names that Postgres clips.
+    A rename changes what a later name resolves to, so it turns off the catalog reads used to classify the statements after it, both in its own migration and in every later pending migration of the deploy.
+    An unrelated added column on a table over 1 GiB in the same deploy is then judged on size, even though it names neither the old nor the new table.
+    `ALTER TABLE` also renames a view, an index or a sequence, with the same parse node; the census refuses each of those.
 
   - `create table`, without `inherits`, `partition of` or `as`:
     the new table holds no row, so Postgres reads no existing row to create it with its columns, its constraints, its `like` clauses and its references to existing tables.
@@ -4684,6 +4748,10 @@ It refuses:
     The census does not admit an index on any other table, nor one on the table of a `create table if not exists`, since the build reads the rows of a table that already exists.
     `create index concurrently` has an exception of its own (below).
 
+  - `create sequence`, with or without `if not exists`, and with no `owned by` clause:
+    Postgres writes the catalog and the new sequence's one row, and reads no table row.
+    The census does not admit `owned by` because it can lock an owner table that the census does not check.
+
   - `create view` and `create or replace view`:
     Postgres writes the view's catalog rows and analyzes its query, which reads no row of the tables it names.
     The query runs only when a session reads the view.
@@ -4693,9 +4761,9 @@ It refuses:
     The lock lasts to the end of the migration, and the census must admit every other statement of the migration too, so the time the migration holds the lock does not grow with the table either.
     The runner's `lock_timeout` bounds its wait, as it bounds the wait of every statement.
 
-  The census reads the catalog of the database it judges, in its read-only transaction, for an added column's type, for the cast and the function of its default, and for whether the table of a created index is new.
-  No other kind needs a catalog read to be admitted.
-  The census reads no catalog to admit a statement of the migrations below, so it admits none of their added columns, `text` included, and none of their created indexes:
+  To admit a statement, the census reads the catalog in its read-only transaction for an added column's type and its default's cast and function, whether a created index goes on a new table, or whether a table rename names an ordinary or partitioned table.
+  While these reads are off, the census does not exempt added columns (`text` included), created indexes or table renames from the size limit.
+  The following migrations or statements turn the reads off:
 
   - a migration that sets or resets any setting other than `lock_timeout` and `statement_timeout`, `set local` included, or runs `reset all`.
     A setting can make the migration's names resolve to other objects than the census's names do, as `search_path`, `role` and `session_authorization` can, since the default `search_path` starts with `"$user"`.
@@ -4713,7 +4781,7 @@ It refuses:
     It tells none of the other six settings that the runner sets from the rest, which only refuses more.
     A `set local` ends with its migration's transaction, so the later migrations still read the catalog.
 
-  - a migration that holds a statement that is not on the list below, and every migration after it.
+  - a migration that holds a statement that is not on the list below, and every migration after it, except that a catalog-confirmed table rename leaves the reads on through the rename itself.
     The census reads the catalog as it stands before any pending migration applies.
     So the catalog that a later migration meets is the catalog the census reads only while each earlier statement leaves type and function names as they are.
     The list holds the statements that this repository's migrations write and that are known to leave these names as they are:
@@ -4726,6 +4794,10 @@ It refuses:
       The new row type can hide a type of the same name in a later schema of the `search_path`.
       But no cast targets the new row type, and it is not a domain, so Postgres adds a column of that type in the catalog alone.
       A `create table int4` stops the reads all the same: the census reads a later column of type `int4` as the `pg_catalog` type, and under a `search_path` that lists `pg_catalog` after the new table's schema, Postgres reads it as the new row type.
+
+    - `create sequence` without `owned by`, when no statement after it in this migration or a later pending migration names a relation with the same last name part, clipped to 63 bytes.
+      This rule relies on PostgreSQL 14 or later: a sequence has no row type, so it can hide a relation in a later schema of the `search_path` but cannot hide a type.
+      A string literal such as `'s'` in `nextval('s')` does not count as a relation name.
 
     - `alter table` of a table, and `alter index` other than a rename, when no subcommand has `cascade`.
       A `drop column … cascade` or a `drop constraint … cascade` can drop objects that the statement does not name.
@@ -4756,17 +4828,16 @@ It refuses:
     A `select` of a view runs the view's query, and an `insert`, `update` or `delete` runs the rules of its table.
     The census counts every rule of such a relation, whatever the statement does, which only refuses more.
 
-    Every other statement stops the reads, for its own migration and for every later one, and it also takes the exemption from every later migration (below).
+    Every other statement stops the reads for its own migration and for every later one, except that an `alter table … rename to` that the catalog confirms names an ordinary or partitioned table stops them only after itself and keeps the later migrations' other exemptions (below).
+    An unconfirmed `alter table … rename to` takes those exemptions away.
     A `do` block, a `call`, an `alter function`, an `alter role … set` and an `alter database … set` stop them.
     So do `create table … as`, `select … into`, `create materialized view`, a drop with `cascade` and a function in another language.
     So do `create event trigger` and `alter event trigger`.
     So does every statement that creates, alters, renames or drops a type, a domain, a cast, a schema, an extension or a role.
-    A rename of a table, a view, a materialized view or a foreign table stops the reads for every later migration, because the relation's row type keeps the casts that target it under its new name.
+    A rename of a table, a view, a materialized view or a foreign table stops the reads, as its row type keeps the casts that target it under its new name.
     After such a rename, a later migration's type name can resolve to that row type in an earlier schema of the `search_path`, through a cast that the census did not read.
     `create table`, `create view`, `drop table` and `drop view` do not stop the reads, because they are on the list.
-    The census lists the statements that keep the reads on, and not the statements that stop them.
-    A statement that a list of the second kind misses admits a column that Postgres rewrites the table for.
-    A statement that this list misses only costs the later migrations their catalog reads and their exemption, which is a refusal.
+    Missing a statement from the keep-on list only refuses more; missing one from a list of statements that stop the reads could admit a table rewrite.
 
   - every migration after a pending migration that does not parse in the census's Postgres 17 grammar, since the census cannot see what such a migration changes.
     A migration can parse on the PostgreSQL 18 server and not in the census (a `virtual` generated column).
@@ -9107,8 +9178,8 @@ Its server preloads `pg_stat_statements` (`-c shared_preload_libraries=pg_stat_s
 When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where `pg_stat_statements` is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with the module preloaded.
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
 
-Three suites build only under a tag, and the commands above run none of them.
-A claim about two processes, or two builds, on one database needs evidence from them.
+Four suites build only under a tag, and the commands above run none of them.
+Use the two-server and two-build suites for claims about two processes or two builds on one database.
 Each needs `DISPATCH_TEST_DATABASE_URL`.
 
 ```sh
@@ -9118,6 +9189,12 @@ bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-
 bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
 DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
   go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside earlier ones
+go test -tags pgdump -count=1 -run '^TestARestoreOfTheRuledDatabaseServesTheSameTrees$' ./internal/dispatch/api/
 ```
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
+
+The `pgdump` suite is one test, `TestARestoreOfTheRuledDatabaseServesTheSameTrees` in `internal/dispatch/api/text_tree_rule_restore_test.go`.
+Run its command above from `packages/envoy` with `pg_dump` and `pg_restore` of the server's major version on `PATH`; the test fails rather than skips if either tool is missing or the version does not match.
+No CI job runs it: the tag keeps it out of `envoy-go`, whose host clients may not match its PostgreSQL 18 service and whose `scripts/database-skips.sh` fails a leg on any skip.
+The implementer and tester run it in the issue pod.

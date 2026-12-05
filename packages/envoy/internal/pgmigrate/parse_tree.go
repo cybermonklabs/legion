@@ -99,6 +99,7 @@ type statement struct {
 	node    string
 	tree    *pg_query.Node
 	text    string
+	end     int // byte offset from the start of the migration (resolveTableRename)
 	names   treeNames
 	namesOK bool
 }
@@ -122,7 +123,7 @@ func statementsOf(sql string, tree *pg_query.ParseResult) ([]statement, bool) {
 		if !ok || location < 0 || location > end || end > len(sql) {
 			return nil, false
 		}
-		statements[i] = statement{node: node, tree: s.GetStmt(), text: sql[location:end]}
+		statements[i] = statement{node: node, tree: s.GetStmt(), text: sql[location:end], end: end}
 	}
 	return statements, true
 }

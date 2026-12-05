@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The pre-deploy census no longer takes away a later migration's table-size exemption just because an earlier pending migration creates a sequence. This lets Dispatch deploy from a build that has not applied migration `20261202010918` without refusing the `text_trees` retirement on size.
+time: 2026-12-04T14:40:08Z
+custom:
+    Issue: pr6826

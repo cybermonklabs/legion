@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // Ledger is what the document operations joined to one database transaction produce until it
@@ -72,12 +71,6 @@ type Ledger struct {
 	live     map[string]*liveWrite
 	order    []string
 	versions []ledgerVersion
-	// versionTexts is the markdown of every version this transaction wrote, with the document it
-	// was written to. Its commit stores each one's display tree (storeVersionTrees), the markdown
-	// being a stored text like a comment's body. It is a list of its own rather than a field of
-	// ledgerVersion because a version a writer records nothing else about - one written with no
-	// author capture - still stores its tree.
-	versionTexts []ledgerVersionText
 	// seeds holds, per document this transaction seeded (SeedText), the actor that wrote its
 	// first text, the tree it wrote and whether the seed owes the document no settlement, which
 	// credit records and registers as that actor's ask blocks once the transaction has committed.
@@ -196,12 +189,6 @@ func (l *Ledger) logger() *slog.Logger {
 		return nil
 	}
 	return l.service.logger
-}
-
-// log is the logger a line written for this ledger goes to: its service's (Service.log), which
-// for a ledger of no service is where the default points.
-func (l *Ledger) log() *slog.Logger {
-	return l.service.log()
 }
 
 // WriteStep is one step of a transaction's write phase: it puts the statements of one write on the
@@ -980,13 +967,6 @@ type ledgerVersion struct {
 	capture authorCapture
 }
 
-// ledgerVersionText is the markdown one version write stored, and the document it wrote it to,
-// which a failed store is logged under.
-type ledgerVersionText struct {
-	artifactID string
-	markdown   string
-}
-
 // ledgerSeed is a document SeedText wrote in this transaction: the actor who wrote its first
 // text, and the tree it wrote with that tree's rendering and its blocks' byte ranges. Credit
 // registers the actor against every ask block the tree introduced (registerAskAuthors) once the
@@ -1067,26 +1047,14 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 	return ledger.tx, true
 }
 
-// collectVersionText records the markdown a version write of this transaction stored, whose
-// display tree the commit stores once that version is durable (storeVersionTrees). It is
-// collected here, where the version is written, rather than at the routes that write one: the
-// markdown is the service's - a route hands it a tree and is given a version number back - and
-// four routes, a settlement and the block-id backfill all write versions through writeVersionTx.
-func collectVersionText(ctx context.Context, artifactID, markdown string) {
-	if ledger := ledgerFrom(ctx); ledger != nil {
-		ledger.versionTexts = append(ledger.versionTexts, ledgerVersionText{artifactID: artifactID, markdown: markdown})
-	}
-}
-
 // Commit runs the transaction's write phase (its queue, one batch with the settlement credit's
 // statements after it), then the steps registered to follow that batch (AfterWrites), and commits
 // it, then credits, releases and publishes what its document operations recorded (see Ledger),
 // publishes the events they appended, so a caller's own events, published after Commit returns,
-// follow them, and stores the display trees of the versions' markdown (storeVersionTrees). A
-// statement of the write phase that fails, a callback that refuses its result, or a step after the
-// batch that fails, stops it: the transaction rolls back, nothing reaches a room, and Commit
-// returns the first such error unchanged. When the commit itself returns an error its outcome is
-// unknown, so the rooms the transaction wrote are failed and reload the durable document.
+// follow them. If a write statement, a callback, or a step after the batch fails, the
+// transaction rolls back, nothing reaches a room, and Commit returns that error unchanged.
+// If the commit itself returns an error, its outcome is unknown, so the rooms this transaction
+// wrote are failed and reload the durable document.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -1102,7 +1070,6 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	}
 	l.publish()
 	l.publishEvents()
-	l.storeVersionTrees(ctx)
 	for _, copy := range l.copies {
 		l.service.scheduleSettle(copy)
 	}
@@ -1114,39 +1081,6 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 func (l *Ledger) publishEvents() {
 	for _, event := range l.events {
 		l.service.events.Publish(event)
-	}
-}
-
-// storeVersionTrees stores the display tree of the markdown every version this transaction wrote,
-// now that those versions are durable: a version's markdown is a stored text, and a read of it
-// answers that tree beside it (api's storedText). It stands here, behind the commit, rather than
-// in the routes that write a version, because every one of those writes passes through this
-// ledger while the markdown itself never reaches the route, and because a tree that cannot be
-// stored must not fail a write that has committed: a read of a version whose tree is missing
-// reads the markdown, exactly as it did before there was a table.
-//
-// A failure is logged with the documents it was for and changes no answer. The store itself is
-// texttrees.StoreFor, the one policy every path that writes a stored text keeps, which is also
-// why a caller still holding a pooled connection stores nothing; the texts are gathered only
-// where there is something to store, so that caller builds no slice either.
-func (l *Ledger) storeVersionTrees(ctx context.Context) {
-	if len(l.versionTexts) == 0 || store.HoldsPooledConnection(ctx) {
-		return
-	}
-	written := l.versionTexts
-	l.versionTexts = nil
-	texts := make([]string, 0, len(written))
-	for _, one := range written {
-		texts = append(texts, one.markdown)
-	}
-	if err := texttrees.StoreFor(ctx, l.service.store, pmdoc.DisplayLatest, texts...); err != nil {
-		// The documents are listed for this line alone, so they are gathered where it is written
-		// rather than on every committed write.
-		documents := make([]string, 0, len(written))
-		for _, one := range written {
-			documents = append(documents, one.artifactID)
-		}
-		l.log().Warn("dispatch: store document version display trees failed", "documents", documents, "error", err)
 	}
 }
 
@@ -1414,7 +1348,6 @@ func (l *Ledger) Discard() {
 		l.service.finishLiveWrite(l.live[artifactID])
 	}
 	l.versions = nil
-	l.versionTexts = nil
 	l.flushes = nil
 	// The read-backs serve the request that made them and nothing after it (ReadBackOf), while
 	// the ledger outlives the request by a long way: a pooled pgx connection keeps the context of
@@ -1456,37 +1389,21 @@ func (l *Ledger) recordVersion(artifactID string, version model.Version, capture
 	}
 }
 
-// WroteVersion records version, of artifactID, holding markdown, which the caller wrote itself in
-// this transaction, outside the document service, over the transaction's own write to the document
-// - an upload, whose version lists its uploader alone. Once this transaction commits, it has
-// cleared every author whose change the write's last read of the room held, whether its
-// replacement removed that edit or kept it (uploadCapture): each pending author row whose writing
-// update that room held, and each in-flight credit observed by then. The write held the document's
-// advisory lock from before that read (ReplaceText), so nothing landed between them. A row another
-// process's room stored, and a credit observed after the read, stay pending for the next version.
+// WroteVersion records version, of artifactID, which the caller wrote itself in this transaction,
+// outside the document service, over the transaction's own write to the document: an upload,
+// whose version lists its uploader alone. The commit clears every author whose change the
+// write's last read of the room held, whether the replacement removed that edit or kept it
+// (uploadCapture): each pending author row whose writing update that room held, and each
+// in-flight credit observed by then. The write held the document's advisory lock from before
+// that read (ReplaceText), so nothing landed between them. A row another process's room stored,
+// and a credit observed after the read, stay pending for the next version.
 // An upload that changed nothing has no write to hold and nothing to clear.
-//
-// The markdown is recorded whether or not there is a write to clear (WroteVersionText), since the
-// version holds it either way.
-func (l *Ledger) WroteVersion(artifactID string, version model.Version, markdown string) {
-	l.WroteVersionText(artifactID, markdown)
+func (l *Ledger) WroteVersion(artifactID string, version model.Version) {
 	write := l.liveWriteFor(artifactID)
 	if write == nil || len(write.updates) == 0 {
 		return
 	}
 	l.recordVersion(artifactID, version, uploadCapture(write))
-}
-
-// WroteVersionText records the markdown of a version the caller wrote itself in this transaction,
-// outside the document service, whose display tree this transaction's commit stores
-// (storeVersionTrees). It is what a caller with no authors to clear records: a new issue's spec,
-// whose version is the document's first and lists its writer alone (api's createIssue). A version
-// written through the service records its own (collectVersionText).
-func (l *Ledger) WroteVersionText(artifactID, markdown string) {
-	if l == nil {
-		return
-	}
-	l.versionTexts = append(l.versionTexts, ledgerVersionText{artifactID: artifactID, markdown: markdown})
 }
 
 func (l *Ledger) liveWriteFor(artifactID string) *liveWrite {

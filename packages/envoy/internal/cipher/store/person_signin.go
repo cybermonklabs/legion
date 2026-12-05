@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,6 +49,10 @@ var ErrSignInMachineChanged = errors.New("store: this sign-in was made on anothe
 
 // ErrNoSignIn is a sign-in id that is not that person's, or is no sign-in at all.
 var ErrNoSignIn = errors.New("store: no sign-in of this person has that id")
+
+// ErrSignInRevokeNeedsReadCommitted is RevokePersonSignInTx called in a transaction that does not
+// run at READ COMMITTED, which the revoke refuses before it locks anything.
+var ErrSignInRevokeNeedsReadCommitted = errors.New("store: a sign-in revoke runs only in a READ COMMITTED transaction")
 
 // ErrSignInSubjectChanged is a trade presenting a sign-in's box key with a person token of
 // another account than the one that made the sign-in. A sign-in is the account that made it as
@@ -275,14 +280,36 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 // credential that sign-in's trades mint is ended in the same transaction
 // (enroll.Service.RevokePersonSignIn), and the thumbprint answered here is what names it.
 //
-// Its own half is one statement, and that is the point. Revoking the sign-in alone would leave
-// every token already minted under it writing for up to BROKER_ACCESS_TOKEN_SECONDS, and a
-// resource server's affirmative introspection answer for as long again, so the tokens are ended
-// here, exactly as revoking a machine login ends the tokens its credential holds
-// (oauthstore.EndCredential). Which tokens those are is written in each row's stored session:
-// the person it names and the key it is bound to, which together are this sign-in and no other,
-// so the person's sign-ins on their other boxes keep every token they hold. Only access tokens
-// are ended, because an exchanged trade is answered no refresh token at all.
+// Revoking the sign-in alone would leave every token already minted under it writing for up to
+// BROKER_ACCESS_TOKEN_SECONDS, and a resource server's affirmative introspection answer for as long
+// again, so the tokens are ended here, exactly as revoking a machine login ends the tokens its
+// credential holds (oauthstore.EndCredential). Which tokens those are is written in each row's
+// stored session: the person it names and the key it is bound to, which together are this sign-in
+// and no other, so the person's sign-ins on their other boxes keep every token they hold. Only
+// access tokens are ended, because an exchanged trade is answered no refresh token at all.
+//
+// It takes the sign-in row's lock first, in a statement of its own, and revokes the sign-in and
+// ends its tokens in the next. Under READ COMMITTED a statement that waits on a row lock checks
+// only that row again once the lock is granted, and reads every other table with the snapshot it
+// took before the wait. One statement that both took the lock and ended the tokens would miss the
+// token of a trade that held the row (RecordPersonSignIn) and committed while the revoke waited:
+// only the caller's end of the credential, which reaches a token that names it, would end that
+// token, and a caller that runs this alone would leave it live until it expired. The next
+// statement takes its snapshot after the lock is granted, so it reads every token a trade
+// committed before then. A trade that comes after the lock is granted writes the row before it
+// mints its token (oauth.Provider.exchangeGrant calls personSignIn before NewAccessResponse), so
+// it waits for this transaction; once the revoke commits, its insert's conflict update checks
+// revoked_at is null again and refuses it (ErrSignInRevoked), so it mints nothing.
+//
+// So the caller's transaction must run at READ COMMITTED, the one level at which each statement
+// takes a snapshot of its own. Under REPEATABLE READ or SERIALIZABLE every statement reads the
+// snapshot the transaction's first statement took, so the second statement would miss what the
+// lock waited for, and the lock itself fails with a serialization error (SQLSTATE 40001) once a
+// trade that held the row commits: the revoke would fail and leave the sign-in live. The callers
+// name the level (enroll.Service.RevokePersonSignIn and enroll.Service.RevokePersonSubject), and
+// this reads it before it locks anything and refuses any other with
+// ErrSignInRevokeNeedsReadCommitted, so a caller that names none on a database whose default level
+// is another one fails at once and by name rather than only when a trade races it.
 //
 // The revoke is dated clock_timestamp(), the statement's own moment, not now(), its
 // transaction's start. A transaction that waited for a trade to commit, as the revoke of a
@@ -293,16 +320,28 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 // box key, and names the launcher credential on the box key instead: it is live only while that
 // credential is, so it ends when the caller revokes the credential, and nothing here writes it.
 // The count takes in each such token that is live now, read through oauthstore.NarrowedLive, the
-// rule introspection ends it by, so it is every token the revoke ends: the ones this statement
-// ends, and the read tokens that end with the credential.
+// rule introspection ends it by, so it is every token the revoke ends: the ones its second
+// statement ends, and the read tokens that end with the credential.
 func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (string, int, error) {
-	var found, ended int
+	var level string
+	if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation')`).Scan(&level); err != nil {
+		return "", 0, err
+	}
+	if level != "read committed" {
+		return "", 0, fmt.Errorf("%w; this transaction runs at %s", ErrSignInRevokeNeedsReadCommitted, level)
+	}
+	locked, err := tx.Exec(ctx, `select id from person_signins where id = $1 and person = $2 for no key update`, id, person)
+	if err != nil {
+		return "", 0, err
+	}
+	if locked.RowsAffected() == 0 {
+		return "", 0, ErrNoSignIn
+	}
+	var ended int
 	var thumbprint *string
-	err := tx.QueryRow(ctx, `with target as (
-			select id from person_signins where id = $1 and person = $2 for no key update
-		), revoked as (
+	err = tx.QueryRow(ctx, `with revoked as (
 			update person_signins set revoked_at = clock_timestamp()
-			where id in (select id from target) and revoked_at is null
+			where id = $1 and person = $2 and revoked_at is null
 			returning person, thumbprint
 		), tokens as (
 			update oauth_access_tokens set active = false
@@ -314,13 +353,10 @@ func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (st
 			join launcher_credentials credential on credential.id = n.credential_id
 			where credential.key_thumbprint in (select thumbprint from revoked) and `+oauthstore.NarrowedLive+`
 		)
-		select (select count(*) from target), (select count(*) from tokens) + (select count(*) from narrowed),
-			(select thumbprint from revoked)`, id, person).Scan(&found, &ended, &thumbprint)
+		select (select count(*) from tokens) + (select count(*) from narrowed), (select thumbprint from revoked)`,
+		id, person).Scan(&ended, &thumbprint)
 	if err != nil {
 		return "", 0, err
-	}
-	if found == 0 {
-		return "", 0, ErrNoSignIn
 	}
 	if thumbprint == nil {
 		return "", 0, nil

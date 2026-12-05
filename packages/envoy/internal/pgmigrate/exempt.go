@@ -15,9 +15,9 @@ import (
 // catalogOnlyStatements are the statement kinds a migration may be made of and still be exempt
 // from CensusTableLimit, keyed by the parse node Postgres's own grammar gives each, each node's
 // function answering the word the report names the statement by, or "" where a statement of that
-// node is not one of these kinds. The command itself changes only the system catalog or the
-// transaction's own settings, or takes a lock, and reads no existing row of a table, so the time
-// it holds its lock does not grow with the table:
+// node is not one of these kinds. The command itself changes only the system catalog, a new
+// relation or the transaction's own settings, or takes a lock. It reads no existing row of a
+// table, so the time it holds its lock does not grow with the table:
 //
 //   - create function (or procedure, with or without or replace), in plpgsql or sql only
 //     (catalogOnlyFunction): creating one writes pg_proc and has the language's validator check
@@ -52,10 +52,19 @@ import (
 //   - alter table, of a table, with only the subcommands catalogOnlyAlterTable admits;
 //   - rename column, of a table (catalogOnlyRename): it rewrites the column's pg_attribute row,
 //     and no row of the table stores a column's name;
+//   - rename table (resolveTableRename): it writes the table's pg_class.relname and its row
+//     type's name and reads no row. It takes ACCESS EXCLUSIVE on the table alone, for a catalog
+//     change whose time does not grow with the table;
 //   - create table, without INHERITS or PARTITION OF (catalogOnlyCreateTable): the new table
 //     holds no row;
 //   - create index, on a table the same migration creates (catalogOnlyIndex): the build reads the
 //     rows of that table, which has none yet;
+//   - create sequence, without OWNED BY (catalogOnlySequence): it writes the catalog (pg_class
+//     and pg_sequence) and the new sequence's one row. It reads no row of any table and locks
+//     only the new relation, so its lock time does not grow with any table. OWNED BY also takes
+//     ACCESS SHARE on the owner table, whose name is a list of strings in the parse tree, not a
+//     RangeVar. Neither treeNamesOf nor touchedTablePatterns counts that table, so the census
+//     does not read its size or lock holders;
 //   - create view, with or without or replace, recursive or not: it writes the view's pg_class and
 //     pg_rewrite rows and analyzes its query, taking ACCESS SHARE on the tables the query names
 //     and reading none of their rows; the query runs only when the view is read;
@@ -86,6 +95,7 @@ var catalogOnlyStatements = map[string]func(c *classifier, node *pg_query.Node) 
 	"RenameStmt":         (*classifier).catalogOnlyRename,
 	"CreateStmt":         (*classifier).catalogOnlyCreateTable,
 	"IndexStmt":          (*classifier).catalogOnlyIndex,
+	"CreateSeqStmt":      (*classifier).catalogOnlySequence,
 	"ViewStmt":           always("create view"),
 	"LockStmt":           always("lock table"),
 }
@@ -108,6 +118,11 @@ type classifier struct {
 	// names resolve to; nil where Census gives the migration no catalog, or where the migration's
 	// own statements forbid reading it (catalogReadsOff).
 	catalog pgx.Tx
+	// relationUses records the last statement number across the pending migrations to name each
+	// relation (by its clipped last part); nil where a caller judges one migration alone.
+	// statementOffset is the number of statements before this migration.
+	relationUses    map[string]int
+	statementOffset int
 	// created names each table that a CREATE TABLE of the migration, written without IF NOT
 	// EXISTS, has created so far, as the statement writes it (catalogOnlyIndex).
 	created []rangeVar
@@ -500,13 +515,14 @@ func aConst(c *pg_query.A_Const) (null, ok bool) {
 
 // catalogOnlyRename names a rename of a table's column, "rename column", and answers "" for any
 // other rename. The census reads every pending migration against the database as it stands before
-// any of them applies, and finds a table or an index by its name: after a pending migration
-// renames a table, an index or a constraint, a later pending migration that names the new name
-// finds nothing there, and its size and its lock holders are not read. A constraint rename counts,
-// because Postgres renames a primary key's, a unique constraint's or an exclusion constraint's
-// index with it. The census finds nothing by a column's name. The column must be a table's, as
-// alter table must alter a table (catalogOnlyAlterTable): the census sizes no view, type or
-// foreign table.
+// any of them applies, and finds a table or an index by its name. The first pass confirms a table
+// rename separately (resolveTableRename) so the census can judge later statements by the new name.
+// An index or constraint rename stays refused: a later migration that names the new index would
+// not find it in the snapshot, so the table's size and its lock holders would not be read. A
+// constraint rename counts because Postgres renames a primary key's, a unique constraint's or an
+// exclusion constraint's index with it. The census finds nothing by a column's name. The column
+// must be a table's, as alter table must alter a table (catalogOnlyAlterTable): the census sizes
+// no view, type or foreign table.
 func (*classifier) catalogOnlyRename(node *pg_query.Node) (string, error) {
 	rename := node.GetRenameStmt()
 	if rename.GetRenameType() != pg_query.ObjectType_OBJECT_COLUMN || rename.GetRelationType() != pg_query.ObjectType_OBJECT_TABLE {
@@ -715,6 +731,9 @@ type classification struct {
 	// addsPlainColumns says that the migration only adds plain columns (addsPlainColumns), each of
 	// which catalogOnlyColumn admitted; false wherever exemption is "".
 	addsPlainColumns bool
+	// rename is the table rename the trusted catalog resolved, even if the migration is not
+	// exempt as a whole.
+	rename *tableRename
 }
 
 // tableSizeExemption says why a migration is exempt from CensusTableLimit, and what it changes
@@ -729,12 +748,12 @@ type classification struct {
 // c.catalog is the same transaction where Census gives the migration a catalog, and nil where it
 // does not.
 // The classifier reads it where a form needs it: an added column's type, its default's cast and
-// function, and whether the table a created index is built on is new. The first pass also reads
-// it, for each statement on the keep-on list, for whether a function, a table or a view it
-// creates has the name of a function or a type of pg_catalog, or of a cast's function
-// (keepsReadsOn), since the answer decides laterReadsOff. With a nil c.catalog, or where the
-// migration's own statements forbid the reads (catalogReadsOff), it reads nothing to admit a form,
-// and every added column and every created index is judged on size; the other kinds need no read.
+// function, whether the table a created index is built on is new, and, in the first pass, whether
+// a table rename names a table (listedKind). The first pass also reads whether a function, table
+// or view that a statement creates has the name of a function or type of pg_catalog, or of a
+// cast's function (keepsReadsOn), since the answer decides laterReadsOff. With a nil c.catalog, or
+// where the migration's own statements forbid the reads (catalogReadsOff), it reads nothing to
+// admit a form, and every added column, every created index and every table rename is judged on size.
 // An error Postgres raises for a read refuses the form it is for, and any other error is
 // returned. The census's transaction is repeatable-read and read-only, so every read sees the
 // catalog as it stands before any pending migration applies.
@@ -747,33 +766,48 @@ type classification struct {
 // the census cannot see what it changes, and a migration can parse on the PostgreSQL 18 server and
 // not in the census's Postgres 17 grammar (a VIRTUAL generated column). A failure of the parser
 // itself is answered the same way, so the size rule stands whenever the reading cannot be had.
-func (c *classifier) tableSizeExemption(statements []statement, parsed bool) (classification, error) {
+func (c *classifier) tableSizeExemption(statements []statement, parsed bool, sqlLen int) (classification, error) {
 	if !parsed {
 		return classification{
 			laterReadsOff:      true,
 			laterExemptionsOff: exemptionsOff{does: "does not parse", unseen: true},
 		}, nil
 	}
-	readsOff, laterReadsOff, laterExemptionsOff, err := c.catalogReadsOff(statements)
+	readsThrough, laterReadsOff, laterExemptionsOff, rename, err := c.catalogReadsOff(statements)
 	if err != nil {
 		return classification{}, err
 	}
-	answer := classification{laterReadsOff: laterReadsOff, laterExemptionsOff: laterExemptionsOff, statements: statements, readsOff: readsOff}
-	if readsOff {
-		c.catalog = nil
+	answer := classification{
+		laterReadsOff: laterReadsOff, laterExemptionsOff: laterExemptionsOff,
+		statements: statements, readsOff: readsThrough < len(statements) || laterReadsOff,
+		rename: rename,
+	}
+	// The first pass leaves the catalog on through a confirmed rename, even when another
+	// statement costs this migration its exemption.
+	renameAt := readsThrough - 1
+	if answer.rename != nil && readsThrough == len(statements) {
+		answer.rename.end = sqlLen
 	}
 	var kinds []string
-	for _, s := range statements {
-		catalogOnly, ok := catalogOnlyStatements[s.node]
-		if !ok {
-			return answer, nil
+	for i, s := range statements {
+		if i == readsThrough {
+			c.catalog = nil
 		}
-		kind, err := catalogOnly(c, s.tree)
-		if err != nil {
-			return classification{}, err
-		}
-		if kind == "" {
-			return answer, nil
+		var kind string
+		if i == renameAt && answer.rename != nil {
+			kind = "rename table"
+		} else {
+			catalogOnly, ok := catalogOnlyStatements[s.node]
+			if !ok {
+				return answer, nil
+			}
+			kind, err = catalogOnly(c, s.tree)
+			if err != nil {
+				return classification{}, err
+			}
+			if kind == "" {
+				return answer, nil
+			}
 		}
 		if !slices.Contains(kinds, kind) {
 			kinds = append(kinds, kind)
@@ -820,13 +854,14 @@ func addsPlainColumns(statements []statement) bool {
 
 // ddlEventTriggersQuery names, sorted and comma-separated, every enabled event trigger on
 // ddl_command_start, ddl_command_end or sql_drop whose tags are unset or name one of the command
-// tags below, "" when there are none: the tag of each kind catalogOnlyStatements admits, CREATE
-// INDEX among them, which the separate concurrent exception reads too. A column rename's tag is
-// ALTER TABLE, and LOCK TABLE, SET and RESET fire no event trigger. A drop fires sql_drop as well
-// as the two ddl_command_ events, so an event trigger on sql_drop would run code of its own on a
-// drop the exemption covers. Census reads this once for the whole database rather than per
-// migration, so such a trigger on sql_drop takes the exemption from every migration, one holding
-// no drop included: the reading that refuses, not the one that applies. An event trigger that a
+// tags below, "" when there are none: the tag of each kind catalogOnlyStatements admits.
+// CREATE INDEX is also checked by the separate concurrent exception. An enabled event trigger
+// on CREATE SEQUENCE can run code of its own on a create sequence the exemption covers.
+// A column rename's tag is ALTER TABLE, and LOCK TABLE, SET and RESET fire no event trigger.
+// A drop fires sql_drop as well as the two ddl_command_ events, so an event trigger on sql_drop
+// would run code of its own on a drop the exemption covers. Census reads this once for the
+// whole database rather than per migration, so such a trigger on sql_drop takes the exemption
+// from every migration, one holding no drop included. An event trigger that a
 // pending migration creates or enables is not in pg_event_trigger, or not enabled there, yet. So
 // tableSizeExemption reads the statements instead (takesLaterExemptions), and a migration whose
 // statement can create or enable one takes the exemption from every pending migration after it,
@@ -835,4 +870,4 @@ const ddlEventTriggersQuery = `
 	select coalesce(string_agg(evtname, ', ' order by evtname), '')
 	from pg_event_trigger
 	where evtenabled <> 'D' and evtevent in ('ddl_command_start', 'ddl_command_end', 'sql_drop')
-		and (evttags is null or evttags && array['CREATE FUNCTION', 'CREATE PROCEDURE', 'CREATE TRIGGER', 'DROP FUNCTION', 'DROP TRIGGER', 'DROP INDEX', 'ALTER TABLE', 'CREATE INDEX', 'CREATE TABLE', 'CREATE VIEW', 'DROP TABLE'])`
+		and (evttags is null or evttags && array['CREATE FUNCTION', 'CREATE PROCEDURE', 'CREATE TRIGGER', 'DROP FUNCTION', 'DROP TRIGGER', 'DROP INDEX', 'ALTER TABLE', 'CREATE INDEX', 'CREATE SEQUENCE', 'CREATE TABLE', 'CREATE VIEW', 'DROP TABLE'])`

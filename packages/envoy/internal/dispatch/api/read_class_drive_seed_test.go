@@ -91,7 +91,13 @@ func (w *driveWorld) fill(t *testing.T, target string) string {
 // its documents settled and its rooms closed.
 func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
-	world := newDriveRig(t)
+	return newDriveWorldOn(t, storetest.Open(t))
+}
+
+// newDriveWorldOn seeds the read drives on a store with the caller's choice of schema.
+func newDriveWorldOn(t *testing.T, raw *store.Store) *driveWorld {
+	t.Helper()
+	world := newDriveRigOn(t, raw)
 	world.seed(t)
 	awaitSettledDocuments(t, world.raw)
 	// Every room the seed's writes opened, closed before the drive, once their settlements are
@@ -113,7 +119,12 @@ func newDriveWorld(t *testing.T) *driveWorld {
 // and the test hooks, and mints the four tokens; it seeds nothing else.
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
-	raw := storetest.Open(t)
+	return newDriveRigOn(t, storetest.Open(t))
+}
+
+// newDriveRigOn builds the drive's server and mints its tokens on the supplied store.
+func newDriveRigOn(t *testing.T, raw *store.Store) *driveWorld {
+	t.Helper()
 	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

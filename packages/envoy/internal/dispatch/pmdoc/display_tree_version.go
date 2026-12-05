@@ -25,8 +25,9 @@ import "sync/atomic"
 //
 // A new display mode raises it too, even where no reading in the modes before it changed: the
 // background fill (texttreefill) runs one pass per version, and only a version's first pass reads
-// every stored text, so the raise is what gives the texts stored before the mode their trees in
-// it.
+// the stored texts it fills (the non-document texts of the last 30 days), so the raise is what
+// gives those texts their trees in the new mode; a text the fill does not reach is read in it,
+// and stored, by its first reader.
 const DisplayTreeVersion = 7
 
 // displayTreeVersionNow is the version this process keys a stored tree by. It is a variable

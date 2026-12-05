@@ -166,7 +166,7 @@ func TestCensusTableRunsOnlyTheTablesReadsUnderTheReadBound(t *testing.T) {
 				if err != nil || classified.statements == nil {
 					t.Fatalf("parse %q: %v", row.writes, err)
 				}
-				writes = &writeReading{c: &classifier{ctx: ctx, census: spy, catalog: spy}, statements: classified.statements, changedBy: map[string]string{}, reviewed: reviewedTriggers}
+				writes = &writeReading{c: &classifier{ctx: ctx, census: spy, catalog: spy}, statements: classified.statements, reviewed: reviewedTriggers}
 			}
 			entry := &MigrationCensus{}
 			if err := (Locking{}).censusTable(ctx, spy, row.touched, readBoundOptions(row.tableLimit, row.readTimeout), lockBounds{statements: lockBound{setting: lockTimeoutSetting}}, entry, writes); err != nil {

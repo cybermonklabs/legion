@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -14,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
-// Every statement form the repository's migrations take a lock with names its table, once, with
-// a public. qualifier, quotes and case removed; a statement inside a comment or a string literal
-// names nothing, and one inside a DO block is read like any other. A function's body is defined by
+// Every statement form the repository's migrations take a lock with names its table once.
+// The audit's names omit public. and fold only unquoted parts; a statement inside a comment
+// or a string literal names nothing, and one inside a DO block is read like any other. A function's body is defined by
 // the migration, not run, so a statement inside it names nothing. A foreign key locks the table it
 // references (SHARE ROW EXCLUSIVE), so a table that is only referenced is touched too.
 func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
@@ -61,7 +62,9 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"truncate t; create trigger x after truncate on t for each statement execute function f();": {"t"},
 		"create trigger x after truncate on public.t for each statement execute function f();":      {"t"},
 		"create trigger y after truncate or insert on t for each statement execute function f();":   {"t"},
-		"truncate orders, o, on_hold;": {"o", "on_hold", "orders"},
+		"truncate orders, o, on_hold;":                           {"o", "on_hold", "orders"},
+		`truncate "Mixed.Case" . "One,""Two", public.Other;`:     {"\"Mixed.Case\".\"One,\"\"Two\"", "other"},
+		`alter table x add column "delete from elsewhere" text;`: {"x"},
 	} {
 		if got := TouchedTables(sql); !slices.Equal(got, want) {
 			t.Errorf("TouchedTables(%q) = %v, want %v", sql, got, want)
@@ -95,23 +98,27 @@ func TestTouchedTablesReadsVerticalTabAsSpace(t *testing.T) {
 // pure DDL migration stays readable when its caller cannot query that catalog.
 func TestCensusTablesSkipsForeignKeysForAMigrationThatDoesNotWriteRows(t *testing.T) {
 	t.Parallel()
-	got, err := CensusTables(context.Background(), refusingCatalogQuerier{}, "alter table things add column note text")
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := CensusTables(ctx, refusingForeignKeyQuerier{conn}, "alter table things add column note text")
 	if err != nil {
 		t.Fatalf("CensusTables: %v", err)
 	}
-	if want := []TouchedTable{{Name: "things"}}; !slices.Equal(got, want) {
+	if want := []TouchedTable{{Name: "things", identity: "things"}}; !slices.Equal(got, want) {
 		t.Errorf("CensusTables = %#v, want %#v", got, want)
 	}
 }
 
-type refusingCatalogQuerier struct{}
+type refusingForeignKeyQuerier struct{ *pgx.Conn }
 
-func (refusingCatalogQuerier) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, errors.New("unexpected catalog query")
-}
-
-func (refusingCatalogQuerier) QueryRow(context.Context, string, ...any) pgx.Row {
-	return nil
+func (q refusingForeignKeyQuerier) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if sql == foreignKeysQuery {
+		return nil, errors.New("unexpected foreign key query")
+	}
+	return q.Conn.Query(ctx, sql, args...)
 }
 
 // A dropped table's own foreign keys go with it, and dropping each takes ACCESS EXCLUSIVE on the
@@ -143,9 +150,10 @@ func TestAddedForeignKeysReadsTheKeysAMigrationAdds(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]foreignKey{
 		"create table keys (id uuid not null references broadcasts(id) on delete cascade, login text);":                          {{from: "keys", to: "broadcasts", onDelete: "c"}},
-		"ALTER TABLE public.comments ADD CONSTRAINT c FOREIGN KEY (ask_id) REFERENCES public.asks (id);":                         {{from: "comments", to: "asks", onDelete: "a"}},
+		"ALTER TABLE public.comments ADD CONSTRAINT c FOREIGN KEY (ask_id) REFERENCES public.asks (id);":                         {{from: "public.comments", to: "public.asks", onDelete: "a"}},
 		"alter table things add column note text; create table notes (body text default 'references things');":                   nil,
 		"create table a (id int primary key);\ncreate table b (a_id int references a, c_id int references c on delete cascade);": {{from: "b", to: "a", onDelete: "c"}, {from: "b", to: "c", onDelete: "c"}},
+		`alter table "Mixed"."child;table" add foreign key (id) references "Mixed"."parent.Table";`:                              {{from: `"Mixed"."child;table"`, to: `"Mixed"."parent.Table"`, onDelete: "a"}},
 
 		// Inside a DO block, and behind the usual guard on pg_constraint.
 		"do $$ begin alter table things add column parent_id integer references parent on delete cascade; end $$;": {{from: "things", to: "parent", onDelete: "c"}},
@@ -428,7 +436,7 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	nonTxCode := readMigration(nonTxMigration.SQL).code
 
 	entry := MigrationCensus{Migration: txMigration}
-	bounds, err := (Locking{}).lockBoundsOf(ctx, tx, &entry, txCode, txTouches, nil)
+	bounds, err := (Locking{}).lockBoundsOf(ctx, tx, &entry, txCode, txTouches, nil, nil)
 	if err != nil {
 		t.Fatalf("lockBoundsOf (transactional): %v", err)
 	}
@@ -445,7 +453,7 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	// A shorter Locking.Timeout shortens the first lock too; below deadlock_timeout the refusal
 	// names the first lock.
 	shortEntry := MigrationCensus{Migration: txMigration}
-	shortBounds, err := (Locking{Timeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &shortEntry, txCode, txTouches, nil)
+	shortBounds, err := (Locking{Timeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &shortEntry, txCode, txTouches, nil, nil)
 	if err != nil {
 		t.Fatalf("lockBoundsOf (short Locking): %v", err)
 	}
@@ -459,7 +467,7 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	// Timeout alone does not shorten it.
 	for _, locking := range []Locking{{}, {Timeout: 500 * time.Millisecond}} {
 		buildEntry := MigrationCensus{Migration: nonTxMigration}
-		buildBounds, err := locking.lockBoundsOf(ctx, tx, &buildEntry, nonTxCode, matchedTouches(nonTxCode), nil)
+		buildBounds, err := locking.lockBoundsOf(ctx, tx, &buildEntry, nonTxCode, matchedTouches(nonTxCode), nil, nil)
 		if err != nil {
 			t.Fatalf("lockBoundsOf (non-transactional, Timeout %v): %v", locking.Timeout, err)
 		}
@@ -473,7 +481,7 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	}
 	// Under an IndexBuildTimeout of 500 ms it is judged against that bound and refused.
 	nonTxEntry := MigrationCensus{Migration: nonTxMigration}
-	nonTxBounds, err := (Locking{Timeout: 500 * time.Millisecond, IndexBuildTimeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &nonTxEntry, nonTxCode, matchedTouches(nonTxCode), nil)
+	nonTxBounds, err := (Locking{Timeout: 500 * time.Millisecond, IndexBuildTimeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &nonTxEntry, nonTxCode, matchedTouches(nonTxCode), nil, nil)
 	if err != nil {
 		t.Fatalf("lockBoundsOf (non-transactional): %v", err)
 	}
@@ -527,7 +535,7 @@ func TestCensusTableAdmitsARoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 				t.Fatalf("set the census's settings: %v", err)
 			}
 			entry := &MigrationCensus{Migration: migration}
-			bounds, err := Locking{}.lockBoundsOf(ctx, tx, entry, code, matchedTouches(code), nil)
+			bounds, err := Locking{}.lockBoundsOf(ctx, tx, entry, code, matchedTouches(code), nil, nil)
 			if err != nil {
 				t.Fatalf("lockBoundsOf: %v", err)
 			}
@@ -609,6 +617,389 @@ func TestCensusJudgesTheTablesOnlyTheKeysOrTheCodeRevealAgainstTheFirstLock(t *t
 				if refusal := entry.Refusals[i]; !strings.Contains(refusal, "holds a lock on "+table+", ") || !strings.Contains(refusal, "the migration's lock_timeout of 500ms") {
 					t.Errorf("the census's refusal %d is %q, want the autovacuum on %s refused against the migration's lock_timeout of 500ms", i+1, refusal, table)
 				}
+			}
+		})
+	}
+}
+
+const textTreesFixture = `
+create table text_trees (
+    sum bytea not null,
+    mode smallint not null,
+    version integer not null,
+    tree bytea not null,
+    created_at timestamptz not null default now(),
+    constraint text_trees_pkey primary key (sum, mode, version)
+);
+insert into text_trees (sum, mode, version, tree) values ('a', 1, 1, 'a'), ('b', 1, 1, 'b');`
+
+const renameTextTrees = "alter table text_trees rename to text_trees_retired;"
+
+// renameCensusDatabase records version 1 and creates the tables the pending migrations run over.
+func renameCensusDatabase(t *testing.T, ctx context.Context, fixture string) *pgx.Conn {
+	t.Helper()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key); insert into schema_migrations values (1); "+fixture); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func TestCensusAdmitsTheTextTreesRenameAndDropAboveTheLimit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, textTreesFixture)
+	const renameAndCreate = `set local lock_timeout = '500ms';
+alter table text_trees rename to text_trees_retired;
+create table text_trees (
+    sum bytea not null,
+    mode smallint not null,
+    version integer not null,
+    tree bytea not null,
+    created_at timestamptz not null default now(),
+    constraint text_trees_version_mode_sum primary key (version, mode, sum)
+);`
+	const drop = "set local lock_timeout = '60s';\ndrop table text_trees_retired;"
+	pending := censusOf(t, ctx, conn, []string{renameAndCreate, drop})
+	for i, want := range []struct{ kind, table string }{
+		{"set and rename table and create table", "text_trees"},
+		{"set and drop table", "text_trees_retired"},
+	} {
+		entry := pending[i]
+		if entry.TableSizeExemption != want.kind || len(entry.Refusals) != 0 {
+			t.Errorf("%s: exemption %q, refusals %q; want exempt as %q and no refusal", entry.Migration.Name, entry.TableSizeExemption, entry.Refusals, want.kind)
+		}
+		if len(entry.Tables) != 1 || entry.Tables[0].Name != want.table || !sizesATableAboveTheLimit(entry) {
+			t.Errorf("%s: tables %+v; want %s sized above the limit", entry.Migration.Name, entry.Tables, want.table)
+		}
+	}
+}
+
+func TestCensusRefusesAStatementOnARenamedTableByItsNewName(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, textTreesFixture)
+	const deleteSQL = "delete from text_trees_retired"
+	options := CensusOptions{TableLimit: 1, renameRefusalOff: os.Getenv("CENSUS_RENAME_REFUSAL_OFF") == "1"}
+	pending := censusWithOptions(t, ctx, conn, []string{renameTextTrees, deleteSQL}, options)
+	entry := pending[1]
+	if len(entry.Refusals) == 0 {
+		t.Fatalf("the census admitted %q, want a size refusal on text_trees_retired", deleteSQL)
+	}
+	if len(entry.Tables) != 1 || entry.Tables[0].Name != "text_trees_retired" || !sizesATableAboveTheLimit(entry) {
+		t.Fatalf("%q: tables %+v, want text_trees_retired sized above the limit", deleteSQL, entry.Tables)
+	}
+	size, _ := sizesAbove(entry.Tables[0].Bytes, 1)
+	if !refusalSays(entry, "text_trees_retired is "+size, aboveTheLimit) {
+		t.Errorf("%q: refusals %q, want one naming text_trees_retired and its size %s", deleteSQL, entry.Refusals, size)
+	}
+}
+
+func TestCensusRefusesWritesUnderAnOverlengthPendingRename(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, textTreesFixture)
+	const prefix = "text_trees_retired_"
+	ascii := prefix + strings.Repeat("a", 69-len(prefix))
+	multibyte := ascii[:62] + "é" + ascii[64:]
+	for _, row := range []struct {
+		name, spelling, catalogName string
+	}{
+		{"bare", ascii, ascii[:63]},
+		{"quoted", `"` + strings.ToUpper(ascii) + `"`, strings.ToUpper(ascii[:63])},
+		{"multibyte character across byte 63", `"` + multibyte + `"`, ascii[:62]},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rename := "alter table text_trees rename to " + row.spelling
+			statements, ok := parseStatements(rename)
+			if !ok || len(statements) != 1 {
+				t.Fatalf("libpg_query could not parse %q", rename)
+			}
+			parsed := statements[0].tree.GetRenameStmt()
+			if parsed == nil || parsed.GetNewname() != row.catalogName {
+				t.Fatalf("libpg_query gave NewName %q, want %q", parsed.GetNewname(), row.catalogName)
+			}
+			t.Logf("libpg_query NewName = %q (%d bytes)", parsed.GetNewname(), len(parsed.GetNewname()))
+			deleteSQL := "delete from " + row.spelling
+			if _, err := conn.Exec(ctx, "begin; "+rename+"; "+deleteSQL+"; rollback;"); err != nil {
+				t.Fatalf("Postgres did not resolve the two statements to the same table: %v", err)
+			}
+			pending := censusOf(t, ctx, conn, []string{rename, deleteSQL})
+			entry := pending[1]
+			if pending[0].TableSizeExemption != "rename table" || len(pending[0].Refusals) != 0 {
+				t.Fatalf("census refused the rename, so the row proves nothing: %+v", pending[0])
+			}
+			if !sizesATableAboveTheLimit(entry) || !refusalSays(entry, row.spelling+" is ", aboveTheLimit) {
+				t.Fatalf("census of %q: tables %+v, refusals %q; want a size refusal on the renamed table", deleteSQL, entry.Tables, entry.Refusals)
+			}
+		})
+	}
+}
+
+func TestCensusReportsEachTableAndRefusalOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, "create table big (id integer); create index big_idx on big (id); insert into big values (1)")
+	for _, row := range []struct {
+		name, table string
+		sql         []string
+	}{
+		{"two spellings", "big", []string{"alter table big alter column id type bigint; alter table public.big alter column id type integer"}},
+		{"before and after a rename", "public.retired", []string{"alter table big rename to retired; alter table public.retired alter column id type bigint"}},
+		{"through an index and by the new name", "retired", []string{
+			"alter table big rename to retired",
+			"alter index big_idx set (fillfactor = 50); alter table retired alter column id type bigint",
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pending := censusOf(t, ctx, conn, row.sql)
+			entry := pending[len(pending)-1]
+			if len(entry.Tables) != 1 || entry.Tables[0].Name != row.table || !sizesATableAboveTheLimit(entry) || len(entry.Refusals) != 1 {
+				t.Fatalf("census tables %+v, refusals %q; want one row and one refusal for %s", entry.Tables, entry.Refusals, row.table)
+			}
+			size, _ := sizesAbove(entry.Tables[0].Bytes, 1)
+			if !refusalSays(entry, row.table+" is "+size, aboveTheLimit) {
+				t.Errorf("census refusals %q; want the size refusal for %s at %s", entry.Refusals, row.table, size)
+			}
+		})
+	}
+}
+
+func TestCensusKeepsTheSmallestNameForTwoForeignKeyTouches(t *testing.T) {
+	t.Parallel()
+	original := TouchedTable{Name: "original", Through: "first", identity: "original"}
+	renamed := TouchedTable{Name: "alias", Through: "second", identity: "original", renamed: true}
+	olderName := TouchedTable{Name: "a_old", Through: "first", identity: "x"}
+	newerName := TouchedTable{Name: "z_new", Through: "second", identity: "x", renamed: true}
+	for _, byName := range [][2]TouchedTable{{renamed, original}, {olderName, newerName}} {
+		for _, order := range [][2]TouchedTable{byName, {byName[1], byName[0]}} {
+			got := mergeCensusTouches([]TouchedTable{order[0]}, []TouchedTable{order[1]})
+			if want := byName[0]; !slices.Equal(got, []TouchedTable{want}) {
+				t.Errorf("merge of %s then %s = %+v, want %+v", order[0].Name, order[1].Name, got, want)
+			}
+		}
+	}
+}
+
+// The runner first-locks the renamed table before dropping it, but not before inserting into
+// it. The same routine autovacuum is admitted against FirstLockTimeout and refused against
+// the insert's 500 ms bound.
+func TestCensusJudgesARenamedTableAgainstTheFirstLockByItsNewName(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, "create table things (id integer)")
+	for _, row := range []struct {
+		rename, sql, table string
+		refused            bool
+	}{
+		{"alter table things rename to things_renamed;", "drop table things_renamed;", "things_renamed", false},
+		{`alter table things rename to "Things.Renamed";`, `drop table "public"."Things.Renamed";`, `"public"."Things.Renamed"`, false},
+		{"alter table things rename to things_renamed;", "insert into things_renamed (id) values (1);", "things_renamed", true},
+	} {
+		t.Run(row.sql, func(t *testing.T) {
+			migrations := []Migration{
+				{Version: 2, Name: "0002_rename.up.sql", SQL: row.rename},
+				{Version: 3, Name: "0003_touch.up.sql", SQL: "set local lock_timeout = '500ms';\n" + row.sql},
+			}
+			options := CensusOptions{readThrough: func(tx pgx.Tx) pgx.Tx { return &spyTx{Tx: tx, holders: routineAutovacuumHolder} }}
+			report, err := (Locking{}).Census(ctx, conn, migrations, "schema_migrations", options)
+			if err != nil {
+				t.Fatalf("census: %v", err)
+			}
+			if len(report.Pending) != 2 {
+				t.Fatalf("the census read %d pending migrations, want 2", len(report.Pending))
+			}
+			entry := report.Pending[1]
+			if len(entry.Tables) != 1 || entry.Tables[0].Name != row.table || !entry.Tables[0].Exists ||
+				len(entry.Tables[0].Holders) != 1 || !entry.Tables[0].Holders[0].Autovacuum {
+				t.Errorf("the census read tables %+v, want %s held by the spy's one autovacuum", entry.Tables, row.table)
+			}
+			if !row.refused && report.Refused() {
+				t.Errorf("the census refused the rename with %q and %s with %q, want no refusals", report.Pending[0].Refusals, row.sql, entry.Refusals)
+			}
+			if row.refused && (len(entry.Refusals) != 1 || !refusalSays(entry, "holds a lock on "+row.table+",", "the migration's lock_timeout of 500ms")) {
+				t.Errorf("refusals %q, want one naming the autovacuum on %s and the migration's 500ms bound", entry.Refusals, row.table)
+			}
+		})
+	}
+}
+
+// A foreign key added before a rename belongs to the renamed table when a later drop locks
+// the tables it references, whether that drop is in the rename's migration or the next one.
+func TestCensusFollowsForeignKeysAddedBeforeATableRename(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, `
+create table parents (id integer primary key);
+create table existing_things (id integer references parents);
+create table things (id integer);`)
+	const rename = `alter table things add foreign key (id) references parents not valid;
+alter table things rename to things_renamed;`
+	const drop = "drop table things_renamed;"
+	for _, row := range []struct {
+		name, target string
+		sql          []string
+	}{
+		{"the same migration", "things_renamed", []string{"alter table existing_things rename to things_renamed;\n" + drop}},
+		{"the next migration", "things_renamed", []string{rename, drop}},
+		{"different spellings", `public."Things.Renamed"`, []string{
+			`alter table public."things" add foreign key (id) references "public"."parents" not valid; alter table "things" rename to "Things.Renamed";`,
+			`drop table public."Things.Renamed";`,
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pending := censusOf(t, ctx, conn, row.sql)
+			entry := pending[len(pending)-1]
+			renamed, ok := tableNamed(entry, row.target)
+			if !ok || !renamed.Exists {
+				t.Errorf("census tables %+v: want %s resolved", entry.Tables, row.target)
+			}
+			if !slices.ContainsFunc(entry.Tables, func(table TableCensus) bool {
+				return table.Name == "parents" && table.Exists && table.Through == row.target
+			}) {
+				t.Errorf("census tables %+v: want parents reached through the drop of %s", entry.Tables, row.target)
+			}
+		})
+	}
+}
+
+// A bare name can find an earlier schema's table. Qualifying the same spelling must also find
+// public's larger table, both before a rename and under its new name.
+func TestCensusLooksUpSchemaQualifiedNamesPastSearchPathShadows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, `
+create schema early;
+create table early.big (id integer);
+create table early.retired (id integer);
+create table public.big (id integer);
+insert into public.big values (1);`)
+	conn = underSearchPath(t, ctx, conn, "early, public")
+	for _, row := range []struct {
+		rename, bare, qualified string
+	}{
+		{"", "big", `public."big"`},
+		{`alter table "public"."big" rename to retired;`, "retired", `"public".retired`},
+	} {
+		for _, name := range []string{row.bare, row.qualified} {
+			t.Run(name, func(t *testing.T) {
+				var sql []string
+				if row.rename != "" {
+					sql = append(sql, row.rename)
+				}
+				sql = append(sql, "delete from "+name)
+				pending := censusOf(t, ctx, conn, sql)
+				entry := pending[len(pending)-1]
+				table, ok := tableNamed(entry, name)
+				if !ok || !table.Exists || (table.Bytes > 1) != (name == row.qualified) || (len(entry.Refusals) > 0) != (name == row.qualified) {
+					t.Errorf("census tables %+v, refusals %q: want only the qualified name %s to reach the large table", entry.Tables, entry.Refusals, row.qualified)
+				}
+			})
+		}
+	}
+}
+
+func TestCensusExemptsATableRenameAndRefusesOtherRenames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, `
+create table things (id integer);
+insert into things values (1);
+create table partitioned (id integer) partition by range (id);
+create view things_view as select id from things;
+create index things_index on things (id);
+create sequence things_seq;`)
+	for _, sql := range []string{
+		"alter table things rename to moved;",
+		"alter table partitioned rename to moved;",
+	} {
+		t.Run(sql, func(t *testing.T) {
+			entry := censusOf(t, ctx, conn, []string{sql})[0]
+			if entry.TableSizeExemption != "rename table" || len(entry.Refusals) != 0 {
+				t.Errorf("exemption %q, refusals %q; want exempt as rename table and no refusal", entry.TableSizeExemption, entry.Refusals)
+			}
+		})
+	}
+	// The lock names a table above the limit and is exempt on its own. Each non-table rename
+	// costs it its exemption, even though the rename need not name any table the census sizes.
+	for _, sql := range []string{
+		"alter view things_view rename to moved;",
+		"alter index things_index rename to moved;",
+		"alter sequence things_seq rename to moved;",
+		"alter table things_view rename to moved;",
+		"alter table things_index rename to moved;",
+		"alter table things_seq rename to moved;",
+	} {
+		t.Run(sql, func(t *testing.T) {
+			entry := censusOf(t, ctx, conn, []string{"lock table things; " + sql})[0]
+			if entry.TableSizeExemption != "" || !refusalSays(entry, aboveTheLimit) {
+				t.Errorf("exemption %q, refusals %q; want a size refusal", entry.TableSizeExemption, entry.Refusals)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name string
+		sql  []string
+	}{
+		{"after a setting in the same migration", []string{"set local search_path = public; alter table things rename to moved;"}},
+		{"after a session setting in an earlier migration", []string{"set search_path = public;", "alter table things rename to moved;"}},
+		{"catalog read after a rename in the same migration", []string{"alter table things rename to moved; alter table moved add column note text;"}},
+		{"catalog read after a rename in an earlier migration", []string{"alter table things rename to moved;", "alter table moved add column note text;"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pending := censusOf(t, ctx, conn, row.sql)
+			entry := pending[len(pending)-1]
+			if entry.TableSizeExemption != "" || !refusalSays(entry, aboveTheLimit) {
+				t.Errorf("exemption %q, refusals %q; want a size refusal", entry.TableSizeExemption, entry.Refusals)
+			}
+		})
+	}
+}
+
+// The later DROP DEFAULT needs no catalog reads of its own. Only a table rename
+// the census can resolve leaves that exemption in place.
+func TestCensusKeepsLaterExemptionsOnlyAfterAConfirmedTableRename(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, `
+create table big (flag boolean default false);
+insert into big values (true);
+create table things (id integer);
+create table partitioned (id integer) partition by range (id);
+create view things_view as select id from things;
+create index things_index on things (id);
+create sequence things_seq;`)
+	const dropDefault = "alter table big alter column flag drop default;"
+	for _, row := range []struct {
+		name       string
+		before     []string
+		disablesAt string
+	}{
+		{name: "alone"},
+		{name: "ordinary table", before: []string{"alter table things rename to moved;"}},
+		{name: "partitioned table", before: []string{"alter table partitioned rename to moved;"}},
+		{name: "view", before: []string{"alter table things_view rename to moved;"}, disablesAt: "0002_row.up.sql"},
+		{name: "index", before: []string{"alter table things_index rename to moved;"}, disablesAt: "0002_row.up.sql"},
+		{name: "sequence", before: []string{"alter table things_seq rename to moved;"}, disablesAt: "0002_row.up.sql"},
+		{name: "missing source", before: []string{"alter table if exists missing rename to moved;"}, disablesAt: "0002_row.up.sql"},
+		{name: "after a local setting", before: []string{"set local search_path = public; alter table things rename to moved;"}, disablesAt: "0002_row.up.sql"},
+		{name: "after a session setting in an earlier migration", before: []string{"set search_path = public;", "alter table things rename to moved;"}, disablesAt: "0003_row.up.sql"},
+		{name: "after a rename in the same migration", before: []string{"alter table things rename to moved; alter table partitioned rename to moved2;"}, disablesAt: "0002_row.up.sql"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pending := censusOf(t, ctx, conn, append(row.before, dropDefault))
+			entry := pending[len(pending)-1]
+			if row.disablesAt == "" {
+				if entry.TableSizeExemption != "alter table" || len(entry.Refusals) != 0 {
+					t.Errorf("exemption %q, refusals %q; want exempt as alter table and no refusal", entry.TableSizeExemption, entry.Refusals)
+				}
+				return
+			}
+			reason := "the earlier pending migration " + row.disablesAt +
+				" holds a statement that is off the list of statements that keep the catalog reads on" +
+				", so the census cannot see whether it creates or alters an event trigger, which can run code of its own on them"
+			if entry.TableSizeExemption != "" || !refusalSays(entry, aboveTheLimit, reason) {
+				t.Errorf("exemption %q, refusals %q; want a size refusal saying %q", entry.TableSizeExemption, entry.Refusals, reason)
 			}
 		})
 	}

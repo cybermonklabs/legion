@@ -10,10 +10,12 @@ import (
 
 // catalogReadsOff is the classifier's first pass, over every statement of the migration before
 // any is judged, since a statement anywhere in it can change what the names of all of them
-// resolve to. here says that this migration may not read the catalog, and later that no pending
-// migration after it may either, which Census keeps (catalogTrusted). exemptionsOff says why no
-// pending migration after this one may be exempt from the limit, in the words of the first
-// statement that takes their exemptions (takesLaterExemptions), and "" where no statement does.
+// resolve to. readsThrough is the number of initial statements that may read the catalog. A
+// confirmed table rename can read the relation it renames, but turns off the reads after it.
+// later says that no pending migration after this one may read the catalog either, which Census
+// keeps (catalogTrusted). off says why no pending migration after this one may be exempt from
+// the limit, in the words of the first statement that takes their exemptions
+// (takesLaterExemptions); its zero value means no statement does.
 // The pass asks that of every statement, also of the statements after the one that turns the
 // reads off. The census resolves names on its own connection, in the catalog as it stands before
 // any pending migration applies. A read is the one the migration meets only while no statement
@@ -35,16 +37,18 @@ import (
 //     meets it. The pass still turns off the reads of the later migrations, which only refuses
 //     more. Of the seven settings that the runner gives each migration (resetSettings and
 //     pinSettings), the pass tells only lock_timeout from the rest;
+//   - a catalog-confirmed table rename changes the table's name and its row type's name, so it
+//     turns off the reads of the statements after it, in this migration and in every later one;
 //   - every other statement keeps them on only where it takes no exemption and keepsReadsOn
-//     names it, and turns them off for its own migration and every later one where it does not. A
+//     names it, and turns them off for its own migration and every later one where it does not,
+//     except where a table rename has already turned them off for the remaining statements. A
 //     pending migration could drop an enum and create a domain with a constraint under its name,
-//     and Postgres would then rewrite a table for a column the census admitted. Each read that
-//     keepsReadsOn and takesLaterExemptions make resolves no name: it compares the last part of a
-//     name with the names that the catalog holds (catalogRelation, catalogTypeName,
-//     catalogOrCastFunction). So its answer does not depend on what the name resolves to, and it
-//     holds after a SET LOCAL of the same migration too. takesLaterExemptions also reads the
-//     relation names of the statements after one that turns the reads off, in the census's own
-//     transaction.
+//     and Postgres would then rewrite a table for a column the census admitted. The catalog
+//     checks for CREATE TABLE, CREATE VIEW, CREATE FUNCTION and for the relations a statement
+//     names resolve no name: they compare the last part of a name with the names that the catalog
+//     holds (catalogRelation, catalogTypeName, catalogOrCastFunction), even after a SET LOCAL.
+//     takesLaterExemptions checks relation names after the reads that resolve names are off, in
+//     the census's own transaction, and resolves a table rename (listedKind) only while they are on.
 //
 // The pass holds a list of the statements that leave the names as they are, not a list of the
 // statements that change them. A statement that a list of the second kind misses admits a column
@@ -71,42 +75,53 @@ import (
 // release can have created such a cast, because a pending CREATE CAST is off the keep-on list.
 // What such code can do besides that, such as create a type or enable an event trigger, the
 // census does not see.
-func (c *classifier) catalogReadsOff(statements []statement) (here, later bool, off exemptionsOff, err error) {
-	for _, s := range statements {
+//
+// It also answers the table rename that listedKind confirmed, the statement the reads end with
+// (readsThrough - 1), or nil where the migration holds none.
+func (c *classifier) catalogReadsOff(statements []statement) (readsThrough int, later bool, off exemptionsOff, rename *tableRename, err error) {
+	readsThrough = len(statements)
+	for i, s := range statements {
 		if s.node == "VariableSetStmt" {
 			set := s.tree.GetVariableSetStmt()
-			if set.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL {
-				here, later = true, true
-				continue
-			}
 			if timeoutSetting(set.GetName()) {
 				continue
 			}
 			// A session SET stays on the runner's connection after its migration's transaction
 			// ends, until the runner resets the session (ResetSession), so no later migration meets
 			// it. The later migrations' reads still go off, which only refuses more.
-			here, later = true, later || !set.GetIsLocal()
+			if !later {
+				readsThrough = 0
+			}
+			later = later || set.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL || !set.GetIsLocal()
 			continue
 		}
-		reason, setConfig, err := c.takesLaterExemptions(s)
+		reason, setConfig, confirmed, err := c.takesLaterExemptions(s, !later && readsThrough != 0)
 		if err != nil {
-			return false, false, exemptionsOff{}, err
+			return 0, false, exemptionsOff{}, nil, err
 		}
 		if reason.does != "" {
-			return true, true, reason, nil
+			if !later {
+				readsThrough = 0
+			}
+			return readsThrough, true, reason, rename, nil
 		}
 		if later {
 			continue
 		}
-		keeps, err := c.keepsReadsOn(s, setConfig)
+		if confirmed != nil {
+			rename = confirmed
+			readsThrough, later = i+1, true
+			continue
+		}
+		keeps, err := c.keepsReadsOn(statements, i, setConfig)
 		if err != nil {
-			return false, false, exemptionsOff{}, err
+			return 0, false, exemptionsOff{}, nil, err
 		}
 		if !keeps {
-			here, later = true, true
+			readsThrough, later = 0, true
 		}
 	}
-	return here, later, exemptionsOff{}, nil
+	return readsThrough, later, exemptionsOff{}, rename, nil
 }
 
 // timeoutSetting says whether a SET or a RESET that names name sets lock_timeout or
@@ -122,14 +137,15 @@ func timeoutSetting(name string) bool {
 	return name == "lock_timeout" || name == "statement_timeout"
 }
 
-// keepsReadsOn says whether a statement other than a SET or a RESET is known to leave every type,
-// function and cast name, the schemas a role's lookup searches, and every setting as they are, so
-// that the catalog reads stay on after it. catalogReadsOff reads a SET or a RESET itself, and
-// keeps the reads on after one only when it names lock_timeout or statement_timeout. The keep-on
-// list names the statements this repository's migrations write that change none of these, and a
-// statement of any other kind, or a node that cannot be read, is off it. listedKind reads the
-// kinds below from the parse node alone, and keepsReadsOn reads the catalog for the name that a
-// CREATE TABLE, a CREATE VIEW or a CREATE FUNCTION gives:
+// keepsReadsOn says whether the catalog reads can stay on after a statement other than SET or
+// RESET. It checks how type, function and cast names resolve, the schemas a role's lookup searches
+// and every setting. For CREATE SEQUENCE it also checks later relation names. catalogReadsOff
+// handles SET and RESET itself and keeps the reads on only for lock_timeout or statement_timeout.
+// Any kind not on the keep-on list or any unreadable node turns the reads off. listedKind reads
+// the kinds below from the parse node, and reads the catalog for an ALTER TABLE … RENAME TO
+// (resolveTableRename), since its parse node does not tell a table from a view, an index or a
+// sequence. keepsReadsOn reads the catalog for the name that a CREATE TABLE, a CREATE VIEW or a
+// CREATE FUNCTION gives:
 //
 //   - INSERT, UPDATE, DELETE and SELECT, a WITH included, since a WITH is a field of each. A
 //     SELECT … INTO is not on the list (selectInto): it creates a table and fills it with the rows
@@ -145,6 +161,14 @@ func timeoutSetting(name string) bool {
 //     the name of a pg_catalog type is off the list all the same: the census reads a later
 //     column's type of that name as the pg_catalog type, and under a search_path that lists
 //     pg_catalog after the new table's schema, Postgres resolves the name to the row type;
+//   - CREATE SEQUENCE without OWNED BY. On PostgreSQL 14 and later a sequence has no row type,
+//     so it creates no type that a later name can resolve to. It creates no function, cast,
+//     user schema or setting, and cannot create or enable an event trigger. TEMP can initialize
+//     the session's temporary namespace, but the sequence is still the only new relation.
+//     The sequence can hide a relation in a later schema of the search_path. The reads stay on
+//     only if no statement after it, in this or any later pending migration, names a relation
+//     whose last part matches the sequence's after clipping to 63 bytes (TruncateIdentifier).
+//     A string literal in nextval('s') is not a relation name;
 //   - ALTER TABLE of a table, and ALTER INDEX, which renames nothing (a rename is a RenameStmt),
 //     with no subcommand of CASCADE. DROP COLUMN … CASCADE and DROP CONSTRAINT … CASCADE drop
 //     objects the statement does not name, as a DROP … CASCADE does: a function with an
@@ -152,10 +176,11 @@ func timeoutSetting(name string) bool {
 //     is. ALTER TYPE, ALTER VIEW, ALTER MATERIALIZED VIEW, ALTER SEQUENCE and ALTER FOREIGN TABLE
 //     parse as this node too, and none of them is on the list;
 //   - RENAME COLUMN of a table, which renames an attribute of the table's row type and no type.
-//     Every other rename is off the list. A rename of a table, a view, a materialized view or a
-//     foreign table renames the relation's row type, which keeps every cast that targets it, so a
-//     later migration's type name can resolve to that row type in an earlier schema of the
-//     search_path, through a cast the census never read;
+//     A table rename is on the list only through the rename itself. A rename of a table, a view,
+//     a materialized view or a foreign table renames the relation's row type, which keeps every
+//     cast that targets it, so a later migration's type name can resolve to that row type in an
+//     earlier schema of the search_path, through a cast the census never read. All other renames
+//     are off the list;
 //   - DROP INDEX, DROP TRIGGER, DROP FUNCTION, DROP TABLE and DROP VIEW, with RESTRICT. Without
 //     CASCADE, Postgres refuses to drop a function a cast calls, and a table or a view whose row
 //     type a cast or a function names. A name the dropped row type held resolved to the row type
@@ -205,7 +230,8 @@ func timeoutSetting(name string) bool {
 // relation name of the statement once, and gives keepsReadsOn its answer for set_config
 // (setConfig): whether the statement calls set_config, in its parse tree or in a rule of a
 // relation it names. keepsReadsOn reads the rest.
-func (c *classifier) keepsReadsOn(s statement, setConfig bool) (bool, error) {
+func (c *classifier) keepsReadsOn(statements []statement, i int, setConfig bool) (bool, error) {
+	s := statements[i]
 	switch s.node {
 	case "CreateStmt", "ViewStmt":
 		name := s.tree.GetCreateStmt().GetRelation().GetRelname()
@@ -215,6 +241,11 @@ func (c *classifier) keepsReadsOn(s statement, setConfig bool) (bool, error) {
 		if held, err := c.catalogTypeName(name); err != nil || held {
 			return false, err
 		}
+	case "CreateSeqStmt":
+		name := TruncateIdentifier(s.tree.GetCreateSeqStmt().GetSequence().GetRelname())
+		if c.hasLaterRelationUse(statements, i, name) {
+			return false, nil
+		}
 	case "CreateFunctionStmt":
 		if shared, err := c.catalogOrCastFunction(names(s.tree.GetCreateFunctionStmt().GetFuncname())); err != nil || shared {
 			return false, err
@@ -223,42 +254,118 @@ func (c *classifier) keepsReadsOn(s statement, setConfig bool) (bool, error) {
 	return !setConfig, nil
 }
 
-// listedKind says whether statement s is of a kind on the keep-on list (keepsReadsOn lists the
-// kinds), as its parse node shows with no catalog read: an INSERT, an UPDATE, a DELETE, a LOCK
-// TABLE, a CREATE TRIGGER, a CREATE INDEX, a CREATE TABLE and a CREATE VIEW, a SELECT without INTO,
-// an ALTER TABLE of a table or an index with no subcommand of CASCADE, a RENAME COLUMN of a table,
-// a DROP INDEX, DROP TRIGGER, DROP FUNCTION, DROP TABLE or DROP VIEW with RESTRICT, and a CREATE
-// FUNCTION or CREATE PROCEDURE in plpgsql or sql. A node it cannot read is off the list.
-func (c *classifier) listedKind(s statement) bool {
-	switch s.node {
-	case "InsertStmt", "UpdateStmt", "DeleteStmt", "LockStmt", "CreateTrigStmt", "IndexStmt", "CreateStmt", "ViewStmt":
-		return true
-	case "SelectStmt":
-		return !selectInto(s.tree.GetSelectStmt())
-	case "AlterTableStmt":
-		alter := s.tree.GetAlterTableStmt()
-		if alter.GetObjtype() != pg_query.ObjectType_OBJECT_TABLE && alter.GetObjtype() != pg_query.ObjectType_OBJECT_INDEX {
-			return false
-		}
-		for _, item := range alter.GetCmds() {
-			if item.GetAlterTableCmd().GetBehavior() == pg_query.DropBehavior_DROP_CASCADE {
-				return false
+// hasLaterRelationUse says whether any statement after statements[i] (in this migration, or in a
+// later pending migration when Census supplies relationUses) names a relation whose clipped last
+// part equals name.
+func (c *classifier) hasLaterRelationUse(statements []statement, i int, name string) bool {
+	if c.relationUses != nil {
+		return c.relationUses[name] > c.statementOffset+i
+	}
+	for _, later := range statements[i+1:] {
+		for _, relation := range later.names.relations {
+			if TruncateIdentifier(relation.Relname) == name {
+				return true
 			}
 		}
-		return true
-	case "RenameStmt":
-		rename := s.tree.GetRenameStmt()
-		return rename.GetRenameType() == pg_query.ObjectType_OBJECT_COLUMN && rename.GetRelationType() == pg_query.ObjectType_OBJECT_TABLE
-	case "DropStmt":
-		drop := s.tree.GetDropStmt()
-		return drop.GetBehavior() == pg_query.DropBehavior_DROP_RESTRICT &&
-			slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_INDEX, pg_query.ObjectType_OBJECT_TRIGGER, pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW}, drop.GetRemoveType())
-	case "CreateFunctionStmt":
-		kind, err := c.catalogOnlyFunction(s.tree)
-		return err == nil && kind != ""
 	}
 	return false
 }
+
+// listedKind says whether statement s is of a kind on the keep-on list (keepsReadsOn lists the
+// kinds), generally as its parse node shows with no catalog read: an INSERT, an UPDATE, a DELETE,
+// a LOCK TABLE, a CREATE TRIGGER, a CREATE INDEX, a CREATE TABLE, a CREATE VIEW, a SELECT without INTO,
+// an ALTER TABLE of a table or an index with no subcommand of CASCADE, a RENAME COLUMN of a table,
+// a DROP INDEX, DROP TRIGGER, DROP FUNCTION, DROP TABLE or DROP VIEW with RESTRICT, and a CREATE
+// FUNCTION or CREATE PROCEDURE in plpgsql or sql. An ALTER TABLE … RENAME TO is on the list only
+// where canResolve says that reads are on and the catalog finds its source as an ordinary or
+// partitioned table. listedKind then answers that rename too, which stops the reads after itself
+// (catalogReadsOff). CREATE SEQUENCE without OWNED BY is on the list: on PostgreSQL 14 and later
+// it creates no row type and so introduces no type name. It creates no function, cast, user
+// schema or setting, and cannot create or enable an event trigger. keepsReadsOn checks for a
+// later relation name it can hide. A node it cannot read is off the list.
+func (c *classifier) listedKind(s statement, canResolve bool) (bool, *tableRename, error) {
+	switch s.node {
+	case "InsertStmt", "UpdateStmt", "DeleteStmt", "LockStmt", "CreateTrigStmt", "IndexStmt", "CreateStmt", "ViewStmt":
+		return true, nil, nil
+	case "CreateSeqStmt":
+		kind, _ := c.catalogOnlySequence(s.tree)
+		return kind != "", nil, nil
+	case "SelectStmt":
+		return !selectInto(s.tree.GetSelectStmt()), nil, nil
+	case "AlterTableStmt":
+		alter := s.tree.GetAlterTableStmt()
+		if alter.GetObjtype() != pg_query.ObjectType_OBJECT_TABLE && alter.GetObjtype() != pg_query.ObjectType_OBJECT_INDEX {
+			return false, nil, nil
+		}
+		for _, item := range alter.GetCmds() {
+			if item.GetAlterTableCmd().GetBehavior() == pg_query.DropBehavior_DROP_CASCADE {
+				return false, nil, nil
+			}
+		}
+		return true, nil, nil
+	case "RenameStmt":
+		rename := s.tree.GetRenameStmt()
+		if rename.GetRenameType() == pg_query.ObjectType_OBJECT_TABLE && canResolve && c.catalog != nil {
+			confirmed, err := c.resolveTableRename(rename, s.end)
+			return confirmed != nil, confirmed, err
+		}
+		return rename.GetRenameType() == pg_query.ObjectType_OBJECT_COLUMN && rename.GetRelationType() == pg_query.ObjectType_OBJECT_TABLE, nil, nil
+	case "DropStmt":
+		drop := s.tree.GetDropStmt()
+		return drop.GetBehavior() == pg_query.DropBehavior_DROP_RESTRICT &&
+			slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_INDEX, pg_query.ObjectType_OBJECT_TRIGGER, pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW}, drop.GetRemoveType()), nil, nil
+	case "CreateFunctionStmt":
+		kind, err := c.catalogOnlyFunction(s.tree)
+		return err == nil && kind != "", nil, nil
+	}
+	return false, nil, nil
+}
+
+// catalogOnlySequence admits a CREATE SEQUENCE with no OWNED BY option (catalogOnlyStatements).
+// It does not add to classifier.created: the sequence has a row, and cannot have an index.
+func (*classifier) catalogOnlySequence(node *pg_query.Node) (string, error) {
+	sequence := node.GetCreateSeqStmt()
+	if sequence.GetSequence().GetRelname() == "" {
+		return "", nil
+	}
+	for _, option := range sequence.GetOptions() {
+		element := option.GetDefElem()
+		if element == nil || element.GetDefname() == "owned_by" {
+			return "", nil
+		}
+	}
+	return "create sequence", nil
+}
+
+// resolveTableRename identifies the source of an ALTER TABLE … RENAME TO for listedKind.
+// An ALTER TABLE can name a view, an index or a sequence with the same parse node; the catalog
+// must find an ordinary or partitioned table. The first pass keeps the result for both admission
+// and the later size and lock checks, so the source resolves only once.
+//
+// Census records a catalog-confirmed rename (classification.rename, pendingTableRenames) and
+// reads a later pending statement that names the new name against the renamed table. Its size
+// and lock holders would otherwise go unread because every pending migration is judged against
+// the database as it stands before any of them applies.
+func (c *classifier) resolveTableRename(rename *pg_query.RenameStmt, end int) (*tableRename, error) {
+	table := tableRename{name: rename.GetNewname(), end: end}
+	source := rangeVarOf(rename.GetRelation()).sanitized()
+	found, err := c.read(c.catalog, renameTableQuery, []string{source, table.name}, &table.source, &table.database, &table.schema, &table.visible)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &table, nil
+}
+
+// renameTableQuery resolves the source only if it is an ordinary or partitioned table, and
+// checks whether the new name will find it without a schema in the reset search_path.
+const renameTableQuery = `
+	select c.oid::regclass::text, current_database(), n.nspname,
+		n.nspname = any(current_schemas(true)) and not exists (
+			select from pg_class other join pg_namespace ns on ns.oid = other.relnamespace
+			where other.relname = ($1::text[])[2]
+				and array_position(current_schemas(true), ns.nspname) < array_position(current_schemas(true), n.nspname))
+	from pg_class c join pg_namespace n on n.oid = c.relnamespace
+	where c.oid = to_regclass(($1::text[])[1]) and c.relkind in ('r', 'p')`
 
 // cannotSeeAnEventTrigger ends the words of an exemptionsOff that leaves the census unable to see
 // whether the migration creates or alters an event trigger: a statement whose effect on the event
@@ -324,33 +431,44 @@ func (e exemptionsOff) String() string {
 // that answer to keepsReadsOn. So keepsReadsOn reads no relation name again, and where
 // classifier.catalogRelations is not nil, catalogRelation reads each relation name at most once
 // in a census.
-func (c *classifier) takesLaterExemptions(s statement) (reason exemptionsOff, setConfig bool, err error) {
+//
+// A table rename is off the list where the catalog reads that resolve names are off
+// (catalogReadsOff), or where a view's query or a rule of the relation it renames calls
+// set_config. Where the rename is on the list, takesLaterExemptions answers it (listedKind).
+func (c *classifier) takesLaterExemptions(s statement, canResolve bool) (reason exemptionsOff, setConfig bool, rename *tableRename, err error) {
 	switch s.node {
 	case "CreateEventTrigStmt", "AlterEventTrigStmt":
-		return exemptionsOff{does: "creates or alters an event trigger"}, false, nil
+		return exemptionsOff{does: "creates or alters an event trigger"}, false, nil, nil
 	}
 	setConfig = s.names.setConfig
 	for _, relation := range s.names.relations {
 		catalog, calls, err := c.catalogRelation(relation)
 		if err != nil {
-			return exemptionsOff{}, false, err
+			return exemptionsOff{}, false, nil, err
 		}
 		if catalog {
-			return exemptionsOff{does: "names " + relation.sanitized() + ", which can resolve to a relation of pg_catalog or to a relation whose rules read one", unseen: true}, false, nil
+			return exemptionsOff{does: "names " + relation.sanitized() + ", which can resolve to a relation of pg_catalog or to a relation whose rules read one", unseen: true}, false, nil, nil
 		}
 		setConfig = setConfig || calls
 	}
 	switch {
 	case s.node == "DoStmt":
-		return exemptionsOff{does: "runs a DO block", unseen: true}, false, nil
+		return exemptionsOff{does: "runs a DO block", unseen: true}, false, nil, nil
 	case s.node == "CallStmt":
-		return exemptionsOff{does: "calls a procedure", unseen: true}, false, nil
+		return exemptionsOff{does: "calls a procedure", unseen: true}, false, nil, nil
 	case s.node == "CreateExtensionStmt" || s.node == "AlterExtensionStmt" || s.node == "AlterExtensionContentsStmt":
-		return exemptionsOff{does: "creates or alters an extension", unseen: true}, false, nil
-	case !s.namesOK || !c.listedKind(s):
-		return exemptionsOff{does: "holds a statement that is off the list of statements that keep the catalog reads on", unseen: true}, false, nil
+		return exemptionsOff{does: "creates or alters an extension", unseen: true}, false, nil, nil
 	}
-	return exemptionsOff{}, setConfig, nil
+	if s.namesOK {
+		listed, rename, err := c.listedKind(s, canResolve && !setConfig)
+		if err != nil {
+			return exemptionsOff{}, false, nil, err
+		}
+		if listed {
+			return exemptionsOff{}, setConfig, rename, nil
+		}
+	}
+	return exemptionsOff{does: "holds a statement that is off the list of statements that keep the catalog reads on", unseen: true}, false, nil, nil
 }
 
 // selectInto says whether a SelectStmt holds an INTO, which Postgres takes from the leftmost

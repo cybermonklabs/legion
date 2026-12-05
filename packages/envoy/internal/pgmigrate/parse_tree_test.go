@@ -1195,7 +1195,8 @@ func TestConstantsReadTheArmTheParserSets(t *testing.T) {
 // referencedByItsPrimaryKey compares the number of REFERENCES clauses in a migration with the
 // number of keyTargets returned by foreignKeyTargets. So foreignKeyTargets must keep duplicates
 // (two REFERENCES clauses to one table yield two targets), preserve column lists vs implicit
-// primary-key references, normalize qualified and quoted table names via keyTable, and drop only
+// primary-key references, name each table as keyTable does (a quoted part keeps its case and a
+// schema qualifier stays, as Postgres resolves the name), and drop only
 // a constraint whose pk_attrs holds a non-String element while keeping its sibling. Its callers
 // read the targets' count and membership, never their order, so the rows compare them sorted.
 func TestForeignKeyTargetsReadEachReferencesClause(t *testing.T) {
@@ -1239,10 +1240,10 @@ func TestForeignKeyTargetsReadEachReferencesClause(t *testing.T) {
 			name: "qualified and quoted table names read as keyTable names them",
 			sql:  `create table child (a int references public.parent(id), b int references other.parent(id), c int references "Public"."QuotedTable"(id), d int references "MixedSchema"."MixedTable"(id))`,
 			want: []keyTarget{
-				{table: "parent", columns: []string{"id"}},
+				{table: "public.parent", columns: []string{"id"}},
 				{table: "other.parent", columns: []string{"id"}},
-				{table: "quotedtable", columns: []string{"id"}},
-				{table: "mixedschema.mixedtable", columns: []string{"id"}},
+				{table: `"Public"."QuotedTable"`, columns: []string{"id"}},
+				{table: `"MixedSchema"."MixedTable"`, columns: []string{"id"}},
 			},
 		},
 	} {

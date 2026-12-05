@@ -1,20 +1,13 @@
-// Package texttrees is the stored display tree of a stored text: the text_trees table, written by
-// every path that stores a text and read by every path that answers one (migration
-// 20261105121325).
+// Package texttrees reads and writes display trees in the text_trees table. The API and the
+// architecture importer share its write policy, and the background fill uses the same table.
+// A document version's tree is stored only by an API read that needs it on a miss, never by a
+// write or a read at a cut.
 //
-// A row is keyed by the text's sum, the display mode it was read in and the display parser
-// version. The migration names the two modes there were when it shipped, 0 for pmdoc.DisplayLatest
-// and 1 for pmdoc.DisplayVersion, and is never edited; mode 2 is pmdoc.DisplayBody, the reading of
-// a comment's, a message's, a broadcast's or a reply's body, which drops the HTML comments the
-// latest mode keeps for a document. The column is a smallint with no check on its value, so the
-// third mode needed no migration: a body's row is simply a row of mode 2.
+// A row is keyed by parser version, display mode and the text's sum. Mode 0 is
+// pmdoc.DisplayLatest, mode 1 is pmdoc.DisplayVersion and mode 2 is pmdoc.DisplayBody.
+// Body mode drops the HTML comments that latest mode keeps for documents.
 //
-// It is a package of its own, depending on store, pmdoc and model and on nothing else of the
-// server, because neither of the two packages that write stored texts can own it: api and docs
-// both write them, and docs cannot import api. Everything either of them needs is here, so a
-// third writer - the architecture importer is one - reaches the table the same way, and the one
-// walk of an ask's stored texts that every path touching one must agree with lives here too
-// (VisitAskTexts).
+// The package also holds the shared walk of an ask's stored texts (VisitAskTexts).
 package texttrees
 
 import (
@@ -98,12 +91,10 @@ func ModeOfKind(kind string) pmdoc.DisplayMode {
 	return pmdoc.DisplayLatest
 }
 
-// StoreFor stores the display trees of texts read in mode through st's pool, under the one policy
-// every path that writes a stored text keeps (api's storeDisplayTrees and storeBodyDisplayTrees,
-// docs' storeVersionTrees, architecture's storeComponentTrees): the store stands behind that
-// write's own commit, never inside its transaction, and what it answers is logged by its caller
-// under a subject of that caller's and changes no answer, because a tree that cannot be stored
-// costs a later reader a markdown read and nothing more.
+// StoreFor stores the trees of texts read in mode through st's pool. The API's
+// storeDisplayTrees and storeBodyDisplayTrees and the architecture importer's storeComponentTrees
+// call it after the write commits, never inside its transaction. The caller logs a store error
+// without changing its answer. A later reader can parse the markdown if the tree is missing.
 //
 // It stores nothing and answers nil in the two cases that are no failure. There is no text to
 // store; or the caller still holds a pooled connection, where taking a second one is the
@@ -174,8 +165,8 @@ func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []M
 // trip, and a tree repeated among them is sent once. A tree with no bytes is no reading and is
 // left out.
 //
-// The statement inserts its rows in the order of their keys, the sum and then the mode, which is
-// the primary key's order, whatever order trees holds. Two stores of overlapping texts run at once
+// The statement inserts its rows in one order, by sum and then by mode, whatever order trees
+// holds. Two stores of overlapping texts run at once
 // wherever two callers store them - a read's store of what it read (api's
 // displayTreeReader.storeOf) beside a write's store of what it committed, two reads of one page,
 // the background fill beside either - and an insert that meets a key the other has inserted and

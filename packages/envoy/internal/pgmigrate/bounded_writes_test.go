@@ -116,6 +116,7 @@ func TestCensusAdmitsATableAboveTheLimitForEachBoundedWriteShape(t *testing.T) {
 		{"an update by each column of a two-column primary key", "update nodes set state = 'held' where kind = 'issue' and id = 'n3'", "nodes", 1},
 		{"an update by a key cast to the key's type", "update tuples set asserted = true where seq = '5'::bigint", "tuples", 1},
 		{"bounded writes beside a set local lock_timeout", "set local lock_timeout = '5s'; " + boundedInsert + "; update tuples set legacy_source_seq = 9 where seq = 4;", "tuples", 2},
+		{"bounded writes on the same table under two spellings", `set local lock_timeout = '5s'; update "public"."nodes" set state = 'held' where kind = 'issue' and id = 'n1'; update nodes set state = 'held' where kind = 'issue' and id = 'n2';`, `"public"."nodes"`, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pending := censusReviewing(t, ctx, conn, []string{row.sql}, reviewed)
@@ -251,6 +252,9 @@ func TestCensusAdmitsABoundedWriteAfterAPendingForeignKeyToItsPrimaryKey(t *test
 		{"not valid keys to the primary key",
 			"set local lock_timeout = '5s'; alter table nodes add column tuple_seq bigint, add constraint nodes_tuple foreign key (tuple_seq) references tuples (seq) not valid, add column first_seq bigint references tuples",
 			"set and alter table", true},
+		{"a qualified key to the primary key",
+			`alter table nodes add column first_seq bigint references "public"."tuples"`,
+			"alter table", true},
 		{"a not valid key to a unique column outside the primary key",
 			"set local lock_timeout = '5s'; alter table nodes add column tuple_tag text, add constraint nodes_tuple_tag foreign key (tuple_tag) references tuples (tag) not valid",
 			"set and alter table", false},
@@ -300,6 +304,11 @@ func TestCensusRefusesATableAboveTheLimitForEveryWriteThatIsNotBounded(t *testin
 	conn := boundedWritesDatabase(t, ctx)
 	oversized := tupleColumns + strings.Repeat("('issue', 'o', 'part_of', 'issue', 'p', now(), '{}', 1), ", BoundedWriteRows) +
 		"('issue', 'o', 'part_of', 'issue', 'p', now(), '{}', 1)"
+	const renameNodes = "alter table nodes rename to renamed_nodes;"
+	const insertRenamedNodes = "insert into renamed_nodes (kind, id, state) values ('issue', 'new', 'open');"
+	const addInsertTrigger = "create trigger pending_insert after insert on "
+	const triggerBody = " for each row execute function tuples_noop();"
+	const earlierChange = "the earlier pending migration 0002_row.up.sql touches renamed_nodes with more than bounded writes"
 	for _, row := range []struct {
 		name       string
 		migrations []string
@@ -327,6 +336,10 @@ func TestCensusRefusesATableAboveTheLimitForEveryWriteThatIsNotBounded(t *testin
 			"tuples", "and a statement of the migration can change what its names resolve to"},
 		{"a bounded insert after an earlier pending migration that alters the table", []string{"alter table tuples enable row level security", boundedInsert},
 			"tuples", "and the earlier pending migration 0002_row.up.sql touches tuples with more than bounded writes"},
+		{"a bounded insert after a trigger and a rename of its table",
+			[]string{addInsertTrigger + "nodes" + triggerBody, renameNodes, insertRenamedNodes}, "renamed_nodes", earlierChange},
+		{"a bounded insert after a rename and a trigger in the same pending migration",
+			[]string{renameNodes + addInsertTrigger + "renamed_nodes" + triggerBody, insertRenamedNodes}, "renamed_nodes", earlierChange},
 		{"a bounded insert into a table whose enabled trigger is not on the reviewed list", []string{boundedInsert},
 			"tuples", "and tuples has the enabled trigger tuples_noop, which is not on the census's reviewed list (reviewedTriggers)"},
 	} {
