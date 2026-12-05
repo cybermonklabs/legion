@@ -6,6 +6,7 @@ import {
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
+  largeDocumentCostName,
   largeDocumentCostProject,
   largeDocumentCostSpec,
   multiprocessSpecs,
@@ -81,7 +82,7 @@ const stub = stubSelection({
 // `chromium-large-document-cost` are non-default (e2e/README.md, "The Playwright configuration").
 const clockFile = clockFileOnCommandLine(process.argv);
 if (clockFile !== undefined) {
-  if (largeDocumentCostSpec.test(clockFile)) {
+  if (clockFile.includes(largeDocumentCostName)) {
     throw new Error(
       `bun run e2e -- --project=${largeDocumentCostProject} ${clockFile} --workers=1\n` +
         `\n${clockFile} runs only in ${largeDocumentCostProject}; name that project explicitly.`

@@ -1,5 +1,7 @@
 package pmdoc
 
+//ci:reads packages/dispatch/e2e/large-document-census.json TestLargeDocumentSeed reads and checks the cost row's census through pmdocSourceDir (../../../../dispatch/e2e)
+
 import (
 	"crypto/sha256"
 	"encoding/json"
@@ -56,7 +58,7 @@ func TestLargeDocumentSeed(t *testing.T) {
 	}
 	markdown, marked, counts := buildLargeDocumentSeed(t, census.Document.BlocksByType, census.Document.TopLevelBlocks)
 	plainSize, markedSize := MeasureDocument(markdown), MeasureDocument(marked)
-	if plainSize.TooHeavy() || markedSize.TooHeavy() || markedSize.Bytes > MaxDocumentBytes ||
+	if plainSize.TooHeavy() || markedSize.TooHeavy() || markedSize.TooLong() ||
 		markedSize.Elements*100 < MaxDocumentElements*99 {
 		t.Fatalf("seed %+v, with marks %+v; want at least 99%% of %d elements, at most %d elements and at most %d bytes", plainSize, markedSize, MaxDocumentElements, MaxDocumentElements, MaxDocumentBytes)
 	}
@@ -174,8 +176,11 @@ func buildLargeDocumentSeed(t *testing.T, mix map[string]int, topLevel int) (str
 		counts[kind]++
 		blocks++
 	}
-	if marks != (blocks+stretch-1)/stretch || marked.Len() != bytesWithMarks {
-		t.Fatal("the seed must have an anchored paragraph in every hundred-block stretch")
+	if marks != (blocks+stretch-1)/stretch {
+		t.Fatalf("the seed has %d anchored paragraphs in %d blocks; it must have one in every %d-block stretch", marks, blocks, stretch)
+	}
+	if marked.Len() != bytesWithMarks {
+		t.Fatalf("the marked seed is %d bytes, but its budget counted %d", marked.Len(), bytesWithMarks)
 	}
 	return plain.String(), marked.String(), counts
 }

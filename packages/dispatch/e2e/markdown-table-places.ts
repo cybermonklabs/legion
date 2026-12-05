@@ -246,11 +246,11 @@ export async function visitTablePlaces(
         );
         await page.goto(`/issues/${key}/artifacts/${spec.slug}?v=1`);
         const version = page.getByTestId("version-view");
-        await expect(version.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
-          "contenteditable",
-          "false"
-        );
-        return version.locator(".milkdown table");
+        const body = version.getByRole("article", { name: "Document" });
+        await expect(body).toHaveAttribute("data-document-drawn", "true");
+        await expect(body).toHaveAttribute("data-read-only", "true");
+        await expect(version.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
+        return body.locator("table");
       },
       "Inbox reading-pane document": async () => {
         const root = await createComment(key, {
@@ -264,7 +264,14 @@ export async function visitTablePlaces(
         );
         await page.goto("/");
         await selectRow(page, replyRowId(root.id));
-        return inboxPane(page).locator('[data-inbox-pane-body="document"] .milkdown table');
+        const pane = inboxPane(page);
+        const body = pane.locator(
+          '[data-inbox-pane-body="document"] article[aria-label="Document"]'
+        );
+        await expect(body).toHaveAttribute("data-document-drawn", "true");
+        await expect(body).toHaveAttribute("data-read-only", "true");
+        await expect(pane.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
+        return body.locator("table");
       },
       "priority description": async () => {
         const priority = await createPriority({

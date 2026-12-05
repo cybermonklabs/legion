@@ -1,16 +1,13 @@
 import type { ReactNode } from "react";
 
 import { useTooltips } from "../../../components/tooltips";
-import { pageFailedText, pagePaperBg } from "../../../theme/classes";
 import {
-  dangerText,
-  pageLineBorder,
-  pageMutedText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../../theme/shell-classes";
 import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
+import { CONTROL_ON_PAGE, failedTextClass } from "./panel-classes";
 
 export function DocumentRebuildPanel({
   artifactName,
@@ -28,8 +25,7 @@ export function DocumentRebuildPanel({
   onRebuild(): void;
 }): ReactNode {
   const tooltips = useTooltips();
-  const failedText = tooltips ? dangerText : pageFailedText;
-  const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
+  const failedText = failedTextClass(tooltips);
   return (
     <div className="space-y-3" role="alert">
       <p className={failedText}>{message}</p>
@@ -41,7 +37,7 @@ export function DocumentRebuildPanel({
         // `aria-disabled` then, in place of `disabled`, and a press does nothing. Outside it
         // is `disabled` while it rebuilds.
         aria-disabled={(!tooltips && isPending) || undefined}
-        className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
+        className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : CONTROL_ON_PAGE}`}
         disabled={tooltips && isPending}
         onClick={() => {
           if (isPending) return;

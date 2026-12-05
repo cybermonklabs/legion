@@ -1,5 +1,7 @@
 package api
 
+//ci:reads packages/dispatch/web/src/features/doc/__fixtures__/text-reads.json TestWebTextReadFixture compares the served reads with the web fixture it reads through runtime.Caller (../../../../dispatch/web/src/features/doc/__fixtures__)
+
 import (
 	"bytes"
 	"encoding/json"
@@ -69,8 +71,8 @@ func TestWebTextReadFixture(t *testing.T) {
 	handler, db, documents := sourceDocumentServer(t, nil)
 	createReferenceAPIProject(t, handler, "CORE")
 	target := createReferenceAPIIssue(t, handler, "CORE")
-	// Each case's document is the primary document of an issue of its own, in one project made
-	// once: a project made per case answers 409 PROJECT_EXISTS from the second case on.
+	// Each case's document is a `fixture.md` of an issue of its own, in one project made once: a
+	// project made per case answers 409 PROJECT_EXISTS from the second case on.
 	createReferenceAPIProject(t, handler, "TEST")
 	const ask = ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich release?\n\n- Ship: Start the rollout\n- Hold: Wait for review\n:::\n"
 	comment := func(quote string) webTextReadMarkSeed {
@@ -169,7 +171,7 @@ func TestWebTextReadFixture(t *testing.T) {
 				peer.edit(t, func(doc *pmdoc.Node) error {
 					ask := doc.Children[1]
 					ask.Children = append(ask.Children, &pmdoc.Node{
-						Type: "heading", Attrs: pmdoc.Attrs{"level": float64(2), "id": "hidden", "blockId": uuid.NewString()},
+						Type: "heading", Attrs: pmdoc.Attrs{"level": float64(2), "id": "hidden", pmdoc.BlockIDAttr: uuid.NewString()},
 						Children: []*pmdoc.Node{{Type: "text", Text: "Hidden heading"}},
 					})
 					return nil
@@ -288,8 +290,8 @@ func normalizeWebTextRead(t *testing.T, read *webTextRead, markNames map[string]
 	stamps = slices.CompactFunc(stamps, time.Time.Equal)
 	start := time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)
 	walkWebTextRead(read.Tree, func(node *sourceTextNode) {
-		if id, ok := node.Attrs["blockId"].(string); ok {
-			node.Attrs["blockId"] = stableID(id)
+		if id, ok := node.Attrs[pmdoc.BlockIDAttr].(string); ok {
+			node.Attrs[pmdoc.BlockIDAttr] = stableID(id)
 		}
 		for _, mark := range node.Marks {
 			if id, ok := mark.Attrs["id"].(string); ok {

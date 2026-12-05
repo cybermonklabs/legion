@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
+import { type ProseMirrorNode, Schema } from "@legion/proof-editor/testing";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -17,6 +17,7 @@ import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answe
 import { api } from "../../api/client";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
 import { readDocumentCounts } from "./document-counters";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -91,7 +92,7 @@ async function savedAskBlock(container: HTMLElement): Promise<HTMLElement> {
   const version = await within(container).findByTestId("version-view");
   return waitFor(() => {
     const section = version.querySelector<HTMLElement>(
-      "[data-document-drawn] section[data-dispatch-ask-block]"
+      `[${DOCUMENT_DRAWN_ATTRIBUTE}] section[data-dispatch-ask-block]`
     );
     if (section === null) throw new Error("the saved decision has not drawn");
     return section;

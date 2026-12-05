@@ -70,9 +70,9 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names the projects that carry `default: false`: the three wall-clock projects,
-// the bus project and the large-document cost project. A listing that names no project holds
-// none of their rows. Both listings run in one-process mode, where those projects are declared.
+// The second names the projects that carry `default: false` (`nonDefaultProjectNames`). A
+// listing that names no project holds none of their rows. Both listings run in one-process
+// mode, where those projects are declared.
 const [defaultListing, outOfDefaultListing] = await Promise.all([
   listing(import.meta.url, "e2e/playwright.config.ts", {}),
   listing(

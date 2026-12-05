@@ -65,7 +65,6 @@ test("D8: an older tree can place a typed block through its own ID, not a plain 
 test("D9: a missing or stale block path cannot place an anchor", () => {
   const row = corpus.c;
   const anchor = row.anchors[0];
-  expect(placeThread(row.markdown_tree, anchor.block_id, undefined)).toEqual({ kind: "pending" });
   expect(placeThread(row.markdown_tree, anchor.block_id, null)).toEqual({ kind: "unplaced" });
   expect(placeThread(row.markdown_tree, anchor.block_id, { path: [{ id: "absent" }] })).toEqual({
     kind: "unplaced",

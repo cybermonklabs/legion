@@ -24,7 +24,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isDecisionAsk } from "./ask-decision";
-import { DocumentPane, PaneFrame } from "./PaneDocument";
+import { DocumentPane, PaneFrame, type PaneThread } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
 import { ThreadBody } from "./ThreadBody";
 
@@ -122,7 +122,7 @@ function ThreadDocumentBody({
   questionDocument,
   thread,
 }: {
-  anchoredThread: Parameters<typeof DocumentPane>[0]["anchoredThread"];
+  anchoredThread: PaneThread | undefined;
   artifactId: string;
   blockId: string;
   body: Extract<ThreadPaneBody, "ask" | "document">;
@@ -209,7 +209,6 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
     return (
       <ThreadDocumentBody
         anchoredThread={{
-          blockId,
           // The column this thread is drawn in is the document's, which the pane places at the
           // anchored block. So this thread does not open at its first unread message: bounded,
           // the later of two writers would win, and the opening of the row would be decided by
@@ -217,7 +216,6 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
           // it draws where the document holds no such block, open at theirs as they do today
           // (`ThreadBodyContent`).
           children: <ThreadBody thread={thread} />,
-          item: row.thread_id,
           markId: anchor.mark_id,
         }}
         artifactId={anchor.artifact_id}

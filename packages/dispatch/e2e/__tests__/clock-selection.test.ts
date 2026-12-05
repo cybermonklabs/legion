@@ -1,5 +1,6 @@
-/** The wall-clock file a Playwright command names, read as `e2e/playwright.config.ts` reads it
- *  before it refuses such a command (`e2e/configurations.ts`'s `clockFileOnCommandLine`).
+/** The wall-clock or large-document cost file a Playwright command names, read as
+ *  `e2e/playwright.config.ts` reads it before it refuses such a command
+ *  (`e2e/configurations.ts`'s `clockFileOnCommandLine`).
  *
  *  Both directions cost a reader something, and only one of them is loud. A command the reader
  *  misses runs no row of the file the person named - for example, Playwright answers "No tests
@@ -65,6 +66,16 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
     title: "the other wall-clock spec, which `chromium-alone` alone runs",
     argv: playwrightArgv("e2e/nested-directive.e2e.ts"),
     answer: "e2e/nested-directive.e2e.ts",
+  },
+  {
+    title: "the large-document cost spec, which `chromium-large-document-cost` alone runs",
+    argv: playwrightArgv("e2e/large-document-cost.e2e.ts"),
+    answer: "e2e/large-document-cost.e2e.ts",
+  },
+  {
+    title: "one row of the large-document cost spec, named by its file and line",
+    argv: playwrightArgv("e2e/large-document-cost.e2e.ts:996"),
+    answer: "e2e/large-document-cost.e2e.ts:996",
   },
   {
     title: "an option's own value standing between the command word and the filter",

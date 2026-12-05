@@ -1,13 +1,16 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
+import { drawnDocument } from "../../__tests__/drawn-document";
+import { createQueryClient } from "../../__tests__/proof-document";
 import type { ArtifactVersionText, DisplayTree } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, REMOVED_BLOCK_CLASS } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
 import { readDocumentCounts } from "./document-counters";
 import type { Highlight } from "./highlight";
 import { VersionView } from "./VersionView";
@@ -30,9 +33,7 @@ function renderVersionView({
   markdownTree?: DisplayTree | null;
   signedIn?: boolean;
 }) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
+  const queryClient = createQueryClient();
   if (signedIn)
     queryClient.setQueryData(["whoami"], { event_head: "7", kind: "user", login: "alice" });
   const version: ArtifactVersionText = {
@@ -70,21 +71,13 @@ function renderVersionView({
   };
 }
 
-async function drawnVersion(): Promise<HTMLElement> {
-  return waitFor(() => {
-    const body = screen.getByRole("article", { name: "Document" });
-    expect(body).toHaveAttribute("data-document-drawn", "true");
-    return body;
-  });
-}
-
 test("equal highlights do not repaint the version, but a different quote does", async () => {
   const highlight = { by: "user:alice", id: "comment-1", quote: "current" };
   const { rerender } = renderVersionView({
     highlight,
     markdown: "Read the current specification and the older note",
   });
-  const body = await drawnVersion();
+  const body = await drawnDocument();
   const mark = body.querySelector<HTMLElement>('[data-id="comment-1"]');
   expect(mark).toHaveTextContent("current");
   rerender({ ...highlight });
@@ -92,13 +85,13 @@ test("equal highlights do not repaint the version, but a different quote does", 
   expect(body.querySelector('[data-id="comment-1"]')).toBe(mark);
 
   rerender({ by: "user:bob", id: "comment-2", quote: "older" });
-  expect((await drawnVersion()).querySelector('[data-id="comment-2"]')).toHaveTextContent("older");
+  expect((await drawnDocument()).querySelector('[data-id="comment-2"]')).toHaveTextContent("older");
   expect(body).not.toContainElement(mark);
 });
 
 test("a later sign-in event head does not repaint the version", async () => {
   const { queryClient } = renderVersionView({ markdown: "Read the current specification" });
-  const body = await drawnVersion();
+  const body = await drawnDocument();
   const paragraph = body.querySelector("p");
   expect(paragraph).toHaveTextContent("Read the current specification");
   await act(async () => {
@@ -112,8 +105,8 @@ test("the version draws before the signed-in person is read", async () => {
     markdown: "Read the past specification",
     signedIn: false,
   });
-  expect(await drawnVersion()).toHaveTextContent("Read the past specification");
-  expect(queryClient.getQueryData(["whoami"])).toBeUndefined();
+  expect(await drawnDocument()).toHaveTextContent("Read the past specification");
+  expect(queryClient.getQueryState(["whoami"])).toBeUndefined();
   expect(readDocumentCounts()).toEqual({ sockets: 0, ydocs: 0, editors: 0 });
 });
 
@@ -124,7 +117,7 @@ test("the version is read-only and scrolls its highlighted quote into view", asy
       highlight: { by: "user:alice", id: "comment-1", quote: "current" },
       markdown: "Read the current specification",
     });
-    const body = await drawnVersion();
+    const body = await drawnDocument();
     expect(screen.getByRole("region", { name: "Document version 1" })).toContainElement(body);
     expect(body).toHaveAttribute("data-read-only", "true");
     expect(body).toHaveTextContent("Read the current specification");
@@ -142,7 +135,7 @@ test("the version is read-only and scrolls its highlighted quote into view", asy
 test("the version draws its text in the commit its text lands", () => {
   renderVersionView({ markdown: "Read the past specification" });
   const body = screen.getByRole("article", { name: "Document" });
-  expect(body).toHaveAttribute("data-document-drawn", "true");
+  expect(body).toHaveAttribute(DOCUMENT_DRAWN_ATTRIBUTE, "true");
   expect(body).toHaveTextContent("Read the past specification");
 });
 
@@ -150,7 +143,7 @@ test("the version draws a typed callout with its kind, title and content", async
   renderVersionView({
     markdown: ':::callout{#callout-1 kind="warning" title="Read this"}\nBody text.\n:::\n',
   });
-  const callout = (await drawnVersion()).querySelector('[data-block-id="callout-1"]');
+  const callout = (await drawnDocument()).querySelector('[data-block-id="callout-1"]');
   expect(callout?.querySelector("[data-proof-block-badge]")).toHaveTextContent("warning");
   expect(callout?.querySelector("[data-proof-block-title]")).toHaveTextContent("Read this");
   expect(callout).toHaveTextContent("Body text.");
@@ -161,7 +154,7 @@ test("the version reports an ambiguous or missing quote as changed text", async 
     highlight: { by: "user:alice", id: "comment-1", quote: "o" },
     markdown: "o o",
   });
-  const body = await drawnVersion();
+  const body = await drawnDocument();
   for (const quote of ["o", "absent"]) {
     rerender({ by: "user:alice", id: "comment-1", quote });
     expect(await screen.findByRole("status")).toHaveTextContent(CHANGED_TEXT_SENTENCE);
@@ -183,7 +176,7 @@ test("a refused tree leaves the version heading and the refusal, but no document
 
 test("the version parses its Markdown when the server sends no tree", async () => {
   renderVersionView({ markdown: "The plan **ships** behind a canary.", markdownTree: null });
-  expect((await drawnVersion()).querySelector("strong")).toHaveTextContent("ships");
+  expect((await drawnDocument()).querySelector("strong")).toHaveTextContent("ships");
   expect(screen.getByRole("heading", { name: /^Version 1 · / })).toBeInTheDocument();
   expect(screen.queryByText("Could not load this document version.")).toBeNull();
 });
@@ -196,7 +189,7 @@ test("the version still marks and scrolls to the quote when it parses Markdown",
       markdown: "# Plan\n\nThe plan ships behind a canary today.\n",
       markdownTree: null,
     });
-    const mark = (await drawnVersion()).querySelector('[data-id="comment-1"]');
+    const mark = (await drawnDocument()).querySelector('[data-id="comment-1"]');
     expect(mark).toHaveTextContent("canary");
     expect(scroll.mock.contexts).toContain(mark);
     expect(screen.queryByText(CHANGED_TEXT_SENTENCE)).toBeNull();
@@ -213,14 +206,14 @@ test("the version shows changed words and removed blocks against its baseline", 
     changeBaseline: { markdown: baseline, tree: displayTree(baseline) },
     markdown,
   });
-  const body = await drawnVersion();
+  const body = await drawnDocument();
   expect(body.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
   expect(body.querySelector(`.${REMOVED_BLOCK_CLASS}`)).toHaveTextContent("The old note.");
 });
 
 test("the version shows no change marks without a baseline", async () => {
   renderVersionView({ markdown: "# Plan\n\nThe plan ships behind a canary today.\n" });
-  const body = await drawnVersion();
+  const body = await drawnDocument();
   expect(body).toHaveTextContent("The plan ships behind a canary today.");
   expect(body.querySelector(`.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`)).toBeNull();
 });
@@ -238,7 +231,7 @@ test("the version draws its served tree with quote and change marks without pars
       markdown: "Different Markdown that the tree replaces.",
       markdownTree,
     });
-    const body = await drawnVersion();
+    const body = await drawnDocument();
     expect(body.querySelector('[data-id="comment-1"]')).toHaveTextContent("canary");
     expect(body.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
     expect(body).not.toHaveTextContent("Different Markdown");

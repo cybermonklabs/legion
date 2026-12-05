@@ -27,7 +27,9 @@ import {
 import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
 import { replyRowId } from "./inbox-threads";
+import { isLiveSocket } from "./live-socket-watch";
 import { pauseClock } from "./page-clock";
+import { logReads } from "./pick-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { type Browser, expect, type Page, test } from "./test";
 import { withAlice } from "./users";
@@ -105,17 +107,6 @@ function paneDocument(page: Page) {
   return inboxPane(page).locator('article[aria-label="Document"][data-document-drawn]');
 }
 
-function recordTextReads(page: Page) {
-  const reads: string[] = [];
-  page.on("request", (request) => {
-    const { pathname, search } = new URL(request.url());
-    if (request.method() === "GET" && /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(pathname)) {
-      reads.push(`${pathname}${search}`);
-    }
-  });
-  return reads;
-}
-
 // SLOW(>=2s): thirty indexed decisions, thirty Inbox selections, an answer and a live tab.
 test("R1: j walks thirty document panes and the thirtieth decision can be answered without a room @display-mode", async ({
   browser,
@@ -143,7 +134,7 @@ test("R1: j walks thirty document panes and the thirtieth decision can be answer
     textByAsk.set(ask.id, text);
   }
   const sockets = countDocumentSockets(page);
-  const reads = recordTextReads(page);
+  const reads = logReads(page, (url) => /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(url.pathname));
   await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
   await page.goto("/?assignee=everyone&group=none&sort=newest");
   await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(count);
@@ -163,15 +154,17 @@ test("R1: j walks thirty document panes and the thirtieth decision can be answer
     await expect(doc.getByText(text, { exact: true })).toBeVisible();
     await expect(doc.locator(`[data-ask-card="${id}"]`)).toBeVisible();
   }
-  console.log(`R1 j walk: ${reads.length} document text reads ${JSON.stringify(reads)}`);
+  console.log(
+    `R1 j walk: ${reads.length} document text reads ${JSON.stringify(reads.map((read) => read.url))}`
+  );
   await expectDocumentCounts(page, sockets, 0, "After walking thirty decision panes");
   const card = paneDocument(page).locator(`[data-ask-card="${id}"]`);
   await card.getByRole("radio", { name: "Ship", exact: true }).click();
   await card.getByRole("button", { name: "Answer", exact: true }).click();
   await expect.poll(async () => (await getAsk(id)).ask.answer?.selected).toEqual(["Ship"]);
-  for (const other of visited) {
-    if (other !== id) expect((await getAsk(other)).ask.state, other).toBe("open");
-  }
+  const others = [...visited].filter((other) => other !== id);
+  const asks = await Promise.all(others.map((other) => getAsk(other)));
+  for (const [index, read] of asks.entries()) expect(read.ask.state, others[index]).toBe("open");
   await expectDocumentCounts(page, sockets, 0, "After answering the thirtieth decision");
   await expectLiveControl(browser);
 });
@@ -193,21 +186,18 @@ test("R2: Enter and a digit act on the second decision in its pane @display-mode
   const first = await indexedBlockAsk(issue.key, "first");
   const second = await indexedBlockAsk(issue.key, "second");
   const sockets = countDocumentSockets(page);
-  const reads = recordTextReads(page);
-  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
-  await page.goto(inboxAt(first.id));
-  await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", first.id);
+  const reads = logReads(page, (url) => /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(url.pathname));
+  await openPane(page, first.id);
   // The Inbox's sort order is independent of the block order in the document.
-  const ordered = await inboxList(page)
-    .locator("[data-inbox-row]")
-    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-inbox-row")));
-  await page.keyboard.press(ordered.indexOf(first.id) < ordered.indexOf(second.id) ? "j" : "k");
+  await stepToward(page, first.id, second.id);
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", second.id);
   const doc = paneDocument(page);
   const card = doc.locator(`[data-ask-card="${second.id}"]`);
   const hold = card.getByRole("radio", { name: "Hold", exact: true });
   await expect(hold).toBeVisible();
-  console.log(`R2 decision walk: ${reads.length} document text reads ${JSON.stringify(reads)}`);
+  console.log(
+    `R2 decision walk: ${reads.length} document text reads ${JSON.stringify(reads.map((read) => read.url))}`
+  );
   await page.keyboard.press("2");
   await expect(hold).toBeChecked();
   await expect(
@@ -234,10 +224,17 @@ async function commentThread(issue: string, quote: string, occurrence = 0) {
   return { block: anchor.block_id, item: replyRowId(root.id), mark: anchor.mark_id };
 }
 
-async function openThreadPane(page: Page, item: string): Promise<void> {
+async function openPane(page: Page, item: string): Promise<void> {
   await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
   await page.goto(inboxAt(item));
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item);
+}
+
+async function stepToward(page: Page, from: string, to: string): Promise<void> {
+  const ordered = await inboxList(page)
+    .locator("[data-inbox-row]")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-inbox-row")));
+  await page.keyboard.press(ordered.indexOf(from) < ordered.indexOf(to) ? "j" : "k");
 }
 
 // SLOW(>=2s): two pinned reply rows, a suggestion and an anchored ask, then an edit in a live tab.
@@ -269,20 +266,15 @@ test("R3: two thread panes of one paragraph each light only their own mark @disp
     session
   );
   const sockets = countDocumentSockets(page);
-  const reads = recordTextReads(page);
-  await openThreadPane(page, first.item);
+  const reads = logReads(page, (url) => /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(url.pathname));
+  await openPane(page, first.item);
   const doc = paneDocument(page);
   for (const [own, other] of [
     [first, second],
     [second, first],
   ]) {
     if (own === second) {
-      const ordered = await inboxList(page)
-        .locator('[data-inbox-row^="reply:"]')
-        .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-inbox-row")));
-      await page.keyboard.press(
-        ordered.indexOf(first.item) < ordered.indexOf(second.item) ? "j" : "k"
-      );
+      await stepToward(page, first.item, second.item);
     }
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", own.item);
     const wrap = doc.locator(`[data-dispatch-thread-anchor="${own.block}"]`);
@@ -299,7 +291,9 @@ test("R3: two thread panes of one paragraph each light only their own mark @disp
     await expect(wrap.locator('span[data-dispatch="ask"]')).toHaveText("records the handoff");
     expect(ask.anchor?.mark_id).toBeTruthy();
   }
-  console.log(`R3 thread walk: ${reads.length} document text reads ${JSON.stringify(reads)}`);
+  console.log(
+    `R3 thread walk: ${reads.length} document text reads ${JSON.stringify(reads.map((read) => read.url))}`
+  );
   await expectDocumentCounts(page, sockets, 0, "After opening both paragraph threads");
   await expectLiveControl(browser);
 });
@@ -318,7 +312,7 @@ test("R4: only the second occurrence of an equal phrase is marked @display-mode"
   });
   const thread = await commentThread(issue.key, quote, 1);
   const sockets = countDocumentSockets(page);
-  await openThreadPane(page, thread.item);
+  await openPane(page, thread.item);
   const paragraph = paneDocument(page).locator(
     `[data-dispatch-thread-anchor="${thread.block}"] > p`
   );
@@ -353,7 +347,7 @@ test("R5: a cell thread stands under the second table with an identical quote @d
       new URL(response.url()).pathname ===
       `/api/v2/artifacts/${issue.primary_artifact_id}/blocks/${thread.block}`
   );
-  await openThreadPane(page, thread.item);
+  await openPane(page, thread.item);
   expect((await path).ok()).toBe(true);
   const tables = paneDocument(page).locator("table");
   await expect(tables).toHaveCount(2);
@@ -385,7 +379,7 @@ test("R6: a version event causes one block-bearing pane read and draws the new w
   const sequence: string[] = [];
   const ready = Promise.withResolvers<void>();
   page.on("websocket", (socket) => {
-    if (new URL(socket.url()).pathname !== "/ws/live") return;
+    if (!isLiveSocket(socket)) return;
     socket.on("framereceived", ({ payload }) => {
       const frame = JSON.parse(String(payload)) as {
         type: string;
@@ -401,7 +395,7 @@ test("R6: a version event causes one block-bearing pane read and draws the new w
     const url = new URL(request.url());
     if (url.pathname === `/api/v1/artifacts/${id}/text`) sequence.push(`text${url.search}`);
   });
-  await openThreadPane(page, thread.item);
+  await openPane(page, thread.item);
   await expect(paneDocument(page).getByText(old)).toBeVisible();
   await ready.promise;
   sequence.length = 0;
@@ -425,7 +419,7 @@ test("R10: a pane's rail pulses its block without loading an editor @display-mod
   });
   const thread = await commentThread(issue.key, "Keep the lease");
   const sockets = countDocumentSockets(page);
-  await openThreadPane(page, thread.item);
+  await openPane(page, thread.item);
   const doc = paneDocument(page);
   const block = doc.locator(`[data-block-id="${thread.block}"]`);
   await doc.getByRole("button", { name: "1 references on block", exact: true }).click();
@@ -527,9 +521,7 @@ test("R9: the Inbox reference card and hover card draw a document without a room
     session
   );
   const sockets = countDocumentSockets(page);
-  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
-  await page.goto(inboxAt(ask.id));
-  await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", ask.id);
+  await openPane(page, ask.id);
   const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
   const unfurl = card.getByRole("region", { name: "References" });
   await expect(unfurl.getByText(text, { exact: true })).toBeVisible();

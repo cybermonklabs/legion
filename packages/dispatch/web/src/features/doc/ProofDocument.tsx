@@ -9,8 +9,7 @@ import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, AuthenticatedUser, RequirementCoverage, Version } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
-import { pageFailedText } from "../../theme/classes";
-import { dangerText, pageMutedText, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { pageMutedText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
@@ -20,7 +19,7 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import type { ConnectionState } from "./connection";
-import { liveTextQueryOptions, ownerAsksQueryOptions } from "./document-queries";
+import { blockAsksOf, liveTextQueryOptions, ownerAsksQueryOptions } from "./document-queries";
 import type { EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
 import { LiveDocumentBody, type LiveDocumentStatus } from "./LiveDocumentBody";
@@ -29,6 +28,7 @@ import { DocumentRebuildPanel } from "./panels/DocumentRebuildPanel";
 import { DocumentRepairPanel } from "./panels/DocumentRepairPanel";
 import { DocumentVersionPanel } from "./panels/DocumentVersionPanel";
 import { OpenDecisionsBar } from "./panels/OpenDecisionsBar";
+import { failedTextClass } from "./panels/panel-classes";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { readLineText, useSpecMarks } from "./spec-marks";
 import { type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
@@ -139,8 +139,7 @@ export function ProofDocument({
   const { hash: routedHash } = useLocation();
   const documentRef = buildDispatchReference(documentRoute(artifact));
   const tooltips = useTooltips();
-  // Inside `NoTooltips` the document's own refusal lines use the issue page's failed red.
-  const failedText = tooltips ? dangerText : pageFailedText;
+  const failedText = failedTextClass(tooltips);
   const artifactQuery = useQuery({
     queryKey: ["artifact", artifact.id],
     queryFn: () => api.getArtifact(artifact.id),
@@ -156,7 +155,7 @@ export function ProofDocument({
   // A diff or a newly rendered ask can need the text after a version left the cache stale.
   useEffect(() => {
     if (roomSuppliesText) return;
-    const queryKey = ["artifact", artifact.id, "text"];
+    const queryKey = liveTextQueryOptions(artifact.id).queryKey;
     if (queryClient.getQueryState(queryKey)?.isInvalidated) {
       void queryClient.refetchQueries({ exact: true, queryKey }, { cancelRefetch: false });
     }
@@ -180,10 +179,7 @@ export function ProofDocument({
   /** Every ask indexed from a typed block of this document, in every state — the rendered blocks
    * read who asked from these, and an answered block still names its asker. */
   const blockAsks = useMemo(
-    () =>
-      (asksQuery.data ?? []).filter(
-        (ask) => typeof ask.block_id === "string" && ask.block_artifact?.id === artifact.id
-      ),
+    () => blockAsksOf(asksQuery.data, artifact.id),
     [asksQuery.data, artifact.id]
   );
   // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).

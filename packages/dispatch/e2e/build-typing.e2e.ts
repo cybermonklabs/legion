@@ -338,7 +338,7 @@ function ledger(...typedIn: number[]): string {
 }
 
 /** The mark the page's document carries once its editor has built every block and the build has
- *  ended (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/ProofDocument.tsx). */
+ *  ended (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/DocumentView.tsx). */
 const DOCUMENT_DRAWN = "data-document-drawn";
 
 /** A key the reader pressed in a document's editor, read in the page at its keydown: whether the

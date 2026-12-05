@@ -11,7 +11,6 @@ import {
 } from "react";
 
 import {
-  api,
   isArtifactNotFound,
   isDocumentNewerContent,
   isDocumentSchemaError,
@@ -19,6 +18,7 @@ import {
 } from "../../api/client";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { type ConnectionState, pendingNotice } from "./connection";
+import { liveTextQueryOptions } from "./document-queries";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
@@ -57,9 +57,9 @@ export type LiveEditorOptions = Omit<
 
 interface UseLiveDocumentOptions {
   artifactId: string;
-  root: HTMLElement | RefObject<HTMLElement | null>;
+  root: RefObject<HTMLElement | null>;
   access(schemaReadOnly: boolean): EditorAccess;
-  /** A change of builder identity reopens the editor (for example, to anchor to a different block). */
+  /** A change of builder identity reopens the editor. */
   editorOptions(connection: DocumentConnection): LiveEditorOptions;
   onConstructed?(editor: Pick<EditorHandle, "view">): void;
   onBuilt?(editor: EditorHandle, connection: DocumentConnection): (() => void) | undefined;
@@ -71,13 +71,7 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
   const { access, artifactId, root, editorOptions } = options;
   const { createEditor, loadTransport } = useContext(DocumentRuntime);
   const queryClient = useQueryClient();
-  const textQueryOptions = useMemo(
-    () => ({
-      queryKey: ["artifact", artifactId, "text"],
-      queryFn: () => api.getArtifactText(artifactId),
-    }),
-    [artifactId]
-  );
+  const textQueryOptions = useMemo(() => liveTextQueryOptions(artifactId), [artifactId]);
   const latest = useRef(options);
   latest.current = options;
   const [phase, setPhase] = useState<Phase>("admitting");
@@ -87,11 +81,12 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
   const [loadError, setLoadError] = useState<string>();
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   const [editor, setEditor] = useState<EditorHandle>();
-  const roomSuppliesText = editor !== undefined && connection === "connected";
+  /** The editor is built and its room connected, so the room draws the current text. */
+  const editorConnected = editor !== undefined && connection === "connected";
   const liveTextQuery = useQuery({
     ...textQueryOptions,
-    meta: { roomSuppliesText },
-    refetchOnWindowFocus: roomSuppliesText ? false : undefined,
+    meta: { roomSuppliesText: editorConnected },
+    refetchOnWindowFocus: editorConnected ? false : undefined,
     // The admission observer exists to see a repaired document while blocked, not to publish
     // the dataUpdatedAt of reads other views needed while this editor was already running.
     notifyOnChangeProps: phase === "blocked" ? ["dataUpdatedAt", "isSuccess"] : [],
@@ -106,7 +101,7 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
   }, []);
 
   useEffect(() => {
-    const parent = "current" in root ? root.current : root;
+    const parent = root.current;
     if (parent === null) return;
 
     let mounted = true;
@@ -332,7 +327,7 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
     loadError,
     schemaReadOnly,
     editor,
-    construction,
+    editorConnected,
     readmit,
   };
 }

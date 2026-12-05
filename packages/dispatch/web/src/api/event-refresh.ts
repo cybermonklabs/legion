@@ -383,9 +383,10 @@ function artifactVersionReads(id: string): RefreshTarget {
   };
 }
 
-/** Every document's live text (`["artifact", id, "text"]`) that holds a copy of an ask on another
- *  document: an entry of its `asks` naming the source (`copied_from`), or, from a Dispatch of the
- *  release before, which sends no `asks`, a `copied_from` on an ask block's opening line. A
+/** Every document's text (`["artifact", id, "text"]` or `["artifact", id, "display-text"]`) that
+ *  holds a copy of an ask on another document: an entry of its `asks` naming the source
+ *  (`copied_from`), or, from a Dispatch of the release before, which sends no `asks`, a
+ *  `copied_from` on an ask block's opening line. A
  *  project document's page reads a copy's source from that text (`liveAskOf`), since no route
  *  lists a project's asks, and an answer, a resolution or a reopening of the source changes no
  *  byte of the copy's document, so no event of that document refreshes it. Of any document, since

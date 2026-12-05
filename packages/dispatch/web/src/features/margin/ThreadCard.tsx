@@ -133,7 +133,7 @@ export interface ThreadCardProps {
   onAction(id: string, action: MarginItemAction): void;
   onEdit: SaveCommentEdit;
   onRetryAction(): void;
-  onSelect?(key: string, blockId: string | undefined): void;
+  onSelect?(key: string): void;
   onToggle(key: string): void;
   owner: MarginOwner;
   /** This thread's action is saving, or waiting its turn behind another thread's save. The
@@ -559,7 +559,7 @@ export const ThreadCard = memo(function ThreadCard({
             return;
           }
           event.preventDefault();
-          onSelect?.(thread.key, thread.anchor?.block_id ?? undefined);
+          onSelect?.(thread.key);
         }}
         onClick={(event) => {
           if (
@@ -576,7 +576,7 @@ export const ThreadCard = memo(function ThreadCard({
             focusBlock(thread.anchor.block_id);
           }
           event.stopPropagation();
-          onSelect?.(thread.key, thread.anchor?.block_id ?? undefined);
+          onSelect?.(thread.key);
         }}
         data-margin-item={thread.key}
         data-testid={`margin-comment-${thread.key}`}

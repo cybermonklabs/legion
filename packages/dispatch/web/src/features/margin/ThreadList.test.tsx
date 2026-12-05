@@ -108,7 +108,7 @@ function renderList(
   return render(list(overrides), container === undefined ? undefined : { container });
 }
 
-test("a placement update in 10,000 blocks moves card boxes without rendering their bodies", () => {
+test("a placement update moves card boxes without rendering their bodies", () => {
   const cardReads = new Set<string>();
   const threads = Array.from({ length: 100 }, (_, index) => {
     const item = thread(String(index));
@@ -121,9 +121,6 @@ test("a placement update in 10,000 blocks moves card boxes without rendering the
       },
     };
   });
-  const positions = new Map(
-    Array.from({ length: 10_000 }, (_, i) => [`${i}-block`, { pos: 6 * i, top: 24 * i }])
-  );
   const placements = (shift: number) =>
     new Map(
       threads.map(({ key }, index) => [
@@ -160,7 +157,6 @@ test("a placement update in 10,000 blocks moves card boxes without rendering the
   try {
     expect(cardReads.size).toBe(100);
     act(() => {
-      margin?.setBlockPlacements(positions);
       margin?.setMarkPlacements(placements(0));
     });
     const card = screen.getByTestId("margin-comment-99");
@@ -364,7 +360,6 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
   const regionOrigin = 100;
   const editorTop = 220;
   const editor = document.createElement("article");
-  for (let index = 0; index < 10_000; index++) editor.append(document.createElement("p"));
   const decoy = document.createElement("span");
   decoy.dataset.id = "open-mark";
   document.body.append(decoy, editor);

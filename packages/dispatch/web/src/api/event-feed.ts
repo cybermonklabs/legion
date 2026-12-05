@@ -210,6 +210,10 @@ export function markAskThreadsSeededByAnInFlightInbox(
   }
 }
 
+function targetKey({ exact, queryKey }: Pick<RefreshTarget, "exact" | "queryKey">): string {
+  return `${exact === true} ${JSON.stringify(queryKey)}`;
+}
+
 /**
  * The batch without the repeats of a target that has no `when`: events on one issue each push
  * the same targets, and every copy past the first is one more full-cache `findAll` at the flush
@@ -222,7 +226,7 @@ function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[
     if (target.when !== undefined) {
       return true;
     }
-    const key = `${target.exact === true} ${JSON.stringify(target.queryKey)}`;
+    const key = targetKey(target);
     if (seen.has(key)) {
       return false;
     }
@@ -349,8 +353,9 @@ export function useEventFeed({
     const holdVersion = (artifactId: string, targets: readonly RefreshTarget[]) => {
       const held = heldVersions.get(artifactId) ?? { targets: new Map(), timer: undefined };
       heldVersions.set(artifactId, held);
-      for (const { exact, queryKey, when } of targets) {
-        const key = `${exact === true} ${JSON.stringify(queryKey)}`;
+      for (const refresh of targets) {
+        const { exact, queryKey, when } = refresh;
+        const key = targetKey(refresh);
         const target = held.targets.get(key);
         if (target === undefined) {
           held.targets.set(key, {

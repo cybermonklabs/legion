@@ -101,7 +101,7 @@ export interface MarkPlacement {
 }
 
 /** Offsets are local to the live editor's box when one published them. */
-export type PlacementLayout = ReadonlyMap<string, MarkPlacement> & { readonly root?: HTMLElement };
+export type PlacementMap = ReadonlyMap<string, MarkPlacement> & { readonly root?: HTMLElement };
 
 /**
  * A comment as a thread renders it. The margin builds threads from read rows (`Comment`) and the
@@ -263,8 +263,8 @@ export function threadMarkId(thread: Thread): string | undefined {
 
 function anchorPlacement(
   anchor: Anchor | null,
-  markPlacements: ReadonlyMap<string, MarkPlacement>,
-  blockPlacements: ReadonlyMap<string, MarkPlacement>
+  markPlacements: PlacementMap,
+  blockPlacements: PlacementMap
 ): MarkPlacement | undefined {
   if (anchor === null) {
     return undefined;
@@ -288,8 +288,8 @@ interface Placed {
 
 function placedRecord(
   record: Ask | ThreadComment,
-  markPlacements: ReadonlyMap<string, MarkPlacement>,
-  blockPlacements: ReadonlyMap<string, MarkPlacement>
+  markPlacements: PlacementMap,
+  blockPlacements: PlacementMap
 ): Placed {
   return {
     at: record.created_at,
@@ -300,8 +300,8 @@ function placedRecord(
 
 function placedItem(
   item: MarginItem,
-  markPlacements: ReadonlyMap<string, MarkPlacement>,
-  blockPlacements: ReadonlyMap<string, MarkPlacement>
+  markPlacements: PlacementMap,
+  blockPlacements: PlacementMap
 ): Placed {
   return item.kind === "decision"
     ? { at: item.decision.changed_at, id: item.id, placement: blockPlacements.get(item.blockId) }
@@ -331,8 +331,8 @@ export function useMarginItems(
   owner: MarginOwner | undefined,
   tab: MarginTab,
   visibleArtifact: Artifact | undefined,
-  markPlacements: ReadonlyMap<string, MarkPlacement>,
-  blockPlacements: ReadonlyMap<string, MarkPlacement>,
+  markPlacements: PlacementMap,
+  blockPlacements: PlacementMap,
   blockFilterId: string | undefined,
   {
     decisionsDocumentId,

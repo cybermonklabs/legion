@@ -196,7 +196,7 @@ export function columnOf(
       grown.set(index, (grown.get(index) ?? 0) + pixels);
     },
     redraw(index, pixels) {
-      grown.set(index, (grown.get(index) ?? 0) + pixels);
+      page.grow(index, pixels);
       drawn.replaceChildren(...drawAll());
     },
     resized() {

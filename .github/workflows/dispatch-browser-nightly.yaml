@@ -240,34 +240,27 @@ jobs:
           persist-credentials: false
       # A cost-only dispatch has no full-lane build artifacts. Build the same binaries and
       # dashboard here so every measurement serves the checkout it tests.
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-browser-binaries-{0}-{1}-', runner.os, runner.arch) }}
       # Into packages/envoy/out/dispatch-e2e-broker, the one directory run-broker.sh serves
       # (e2e/real-broker.ts runs requestseed out of that path alone), as the alone job places
-      # the binaries job's build there.
+      # the binaries job's build there. The binaries job's natsd aside: only a bus run starts one
+      # (e2e/harness-bus.ts), and `chromium-large-document-cost` is no bus project.
       - name: Build the binaries the browser suite runs
         run: |
           mkdir -p out/dispatch-e2e-broker
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o out/dispatch-e2e-broker/ ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o out/dispatch-e2e-broker/ ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed
           CGO_ENABLED=0 go build -ldflags='-s -w' -o out/dispatch-e2e-broker/broker ./cmd/cipherd
         working-directory: packages/envoy
       - id: connections
         name: Read the connections each stack's Postgres must allow
         shell: bash
         run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
+          connections=$(CGO_ENABLED=0 go run ./internal/dispatch/store/cmd/connections)
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
@@ -303,3 +296,9 @@ jobs:
           name: large-document-profile-${{ github.run_attempt }}
           path: ${{ runner.temp }}/large-document-profile
           if-no-files-found: error
+      # why: .github/ci-notes/dispatch-browser.md#why-the-large-document-cost-job-uploads-its-trace-on-failure-alone
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: large-document-test-results-${{ github.run_attempt }}
+          path: packages/dispatch/e2e/test-results

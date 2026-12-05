@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { useTooltips } from "../../../components/tooltips";
-import { badgeMed, pageLabelChip } from "../../../theme/classes";
+import { countChipClass } from "./panel-classes";
 
 export interface BlockReferenceRailItem {
   readonly id: string;
@@ -18,7 +18,7 @@ export function BlockReferenceRail({
   onFilterBlock(blockId: string): void;
   onFocusBlock(blockId: string): void;
 }): ReactNode {
-  const countChip = useTooltips() ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
+  const countChip = countChipClass(useTooltips());
   const buttons = [];
   for (const { count, id, top } of items) {
     if (count <= 0) continue;

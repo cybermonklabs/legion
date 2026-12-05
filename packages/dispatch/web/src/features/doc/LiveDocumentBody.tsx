@@ -330,22 +330,29 @@ export function LiveDocumentBody({
     };
   };
 
-  const { admission, connection, editor, loadError, pending, readmit, schemaReadOnly } =
-    useLiveDocument({
-      access: editorAccess,
-      artifactId,
-      editorOptions,
-      onBuilt: bindEditor,
-      onConstructed: onEditorConstructed,
-      onPending: pendingWaiter.report,
-      onTorndown: () => {
-        editorRef.current = undefined;
-        onEditorHandle(undefined);
-      },
-      root,
-    });
-  const roomSuppliesText =
-    editor !== undefined && connection === "connected" && askBlockHosts.length === 0;
+  const {
+    admission,
+    connection,
+    editor,
+    editorConnected,
+    loadError,
+    pending,
+    readmit,
+    schemaReadOnly,
+  } = useLiveDocument({
+    access: editorAccess,
+    artifactId,
+    editorOptions,
+    onBuilt: bindEditor,
+    onConstructed: onEditorConstructed,
+    onPending: pendingWaiter.report,
+    onTorndown: () => {
+      editorRef.current = undefined;
+      onEditorHandle(undefined);
+    },
+    root,
+  });
+  const roomSuppliesText = editorConnected && askBlockHosts.length === 0;
   useEffect(() => {
     onLiveState({ admission, connection, loadError, pending, roomSuppliesText, schemaReadOnly });
   }, [admission, connection, loadError, onLiveState, pending, roomSuppliesText, schemaReadOnly]);
@@ -353,7 +360,7 @@ export function LiveDocumentBody({
   // start once the document has been still for a while, not at each version
   // (`holdVersionReadsWhileLive`). A past version on screen, and a room that is not connected,
   // read at each version as before.
-  const roomDrawsCurrentText = editor !== undefined && connection === "connected" && !pastVersion;
+  const roomDrawsCurrentText = editorConnected && !pastVersion;
   useEffect(() => {
     if (!roomDrawsCurrentText) return;
     const hold = holdVersionReadsWhileLive(queryClient, artifactId);

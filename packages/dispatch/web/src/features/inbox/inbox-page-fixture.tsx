@@ -13,8 +13,6 @@ import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
-import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
-import { MarginProvider } from "../margin/margin-context";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { READING_PANE_QUERY } from "../shell/useDialog";
@@ -105,21 +103,14 @@ function DrawerHostedInbox(): ReactNode {
 /** `route` is the whole history when it is a list, the last entry being where the reader is:
  *  whether a filter change replaces its entry or pushes one is only visible from a history that
  *  has something underneath it. An entry may carry the state its history entry holds, as one the
- *  reader reloads onto does. `runtime` is for the tests whose reading column opens a
- *  document: that column mounts `ProofDocument`, which wants the document runtime and the
- *  margin the app shell gives it, and every other test's column shows a card and needs
- *  neither. `commits` records each commit of the Inbox; it has no one value a host passes, so
- *  each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
+ *  reader reloads onto does. `commits` records each commit of the Inbox; it has no one value a
+ *  host passes, so each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
  *  mounts it (`DrawerHostedInbox`): the one screen that draws a question's card in its row, where
  *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
  *  rows that drive a card in its row drive that list. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
-  {
-    commits,
-    pane = true,
-    runtime,
-  }: { commits?: Commits<null>; pane?: boolean; runtime?: DocumentRuntimeValue } = {}
+  { commits, pane = true }: { commits?: Commits<null>; pane?: boolean } = {}
 ) {
   const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
   const queryClient = new QueryClient({
@@ -134,15 +125,7 @@ export function renderInbox(
   );
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
-      <QueryClientProvider client={queryClient}>
-        {runtime === undefined ? (
-          inbox
-        ) : (
-          <DocumentRuntime.Provider value={runtime}>
-            <MarginProvider>{inbox}</MarginProvider>
-          </DocumentRuntime.Provider>
-        )}
-      </QueryClientProvider>
+      <QueryClientProvider client={queryClient}>{inbox}</QueryClientProvider>
     </MemoryRouter>
   );
   return { queryClient, unmount: view.unmount };

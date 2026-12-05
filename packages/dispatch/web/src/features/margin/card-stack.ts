@@ -35,6 +35,9 @@ export interface CardStack {
   readonly topOf: (key: string) => number;
 }
 
+/** Converts a document-local top into the anchored region's coordinate space. */
+export type RelativeTop = (top: number, root?: HTMLElement) => number;
+
 /**
  * The cards of one region of the margin - the anchored comments (`ThreadList.tsx`), the
  * decisions beside the blocks they shaped (`DecisionCard.tsx`) - stacked down it in their order:
@@ -53,10 +56,7 @@ export interface CardStack {
 export function useCardStack<Card>(
   cards: readonly Card[],
   keyOf: (card: Card) => string,
-  wantedTop: (
-    card: Card,
-    relative: (top: number, root?: HTMLElement) => number
-  ) => number | undefined
+  wantedTop: (card: Card, relative: RelativeTop) => number | undefined
 ): CardStack {
   const region = useRef<HTMLElement | null>(null);
   const boxes = useRef(new Map<string, HTMLDivElement>());

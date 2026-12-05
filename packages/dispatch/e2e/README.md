@@ -482,7 +482,16 @@ For each run, the row prints each phase's and floor's press count, slowest and s
 Then, for each setting, phase and floor, it prints the five runs' slowest presses with their fourth smallest, and the five runs' second slowest presses with theirs, each fourth smallest marked within or above 200 ms (the fourth smallest of five stands for the 75th percentile).
 The second slowest of 50 presses is what Core Web Vitals' interaction measure reads, since it skips one slowest interaction in each 50.
 The row does not fail on those figures: the parent INFRA-7712's pull request makes it fail at the 200 ms bound.
-It fails only when a width measured fewer than five runs, a phase measures no press, the measured tab lacks a remote edit or does not reach the end of the document, or the seeded document is more than 1% below the element limit while under the byte limit.
+The row still fails on its non-timing checks:
+
+- The seed must match the census's block count, mix, bytes and hash, stay under the byte and element caps, and reach at least 99% of the element cap while under the byte cap.
+- Each stretch must have its own anchored block and comment mark, with the expected quote; every seeded mark must be drawn.
+- Both readers must open the complete, connected, editable document. Each restore must replace that same document.
+- Every phase must measure presses matching the keys sent. The caret and text must be right after every press, and every edited block must keep its final text.
+- Bob's distinct characters must all arrive in order, between the first measured keydown and the last measured paint.
+- Each scroll press must follow a rise in the scroll position, with the caret still in the editor; the last block must be on screen before the last press.
+- A run must name one worker and a valid run count, and each width must complete five runs. The server must finish indexing after the tabs close.
+
 Set `LARGE_DOCUMENT_PROFILE=<directory>` to save Chromium CPU profiles for the first run at each setting, in one directory per setting such as `4x-at-390x844`,
 with press timestamps, requests by method and URL path, and app React root commits.
 A dispatch with `-f cost-profile=true` sets it on the CI runner and uploads the directory as the artifact `large-document-profile-<attempt>`; a profiled run also times the profiler, so its figures are slower than an unprofiled run's and are not the measure.

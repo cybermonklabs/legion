@@ -233,7 +233,7 @@ export function renderProofDocument({
   };
   let shownVersion = version;
   const renderDocument = (
-    next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean; version?: number } = {}
+    next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean } = {}
   ) => {
     const content: ReactNode = (
       <MemoryRouter>

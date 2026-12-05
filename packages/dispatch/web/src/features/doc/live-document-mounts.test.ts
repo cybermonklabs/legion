@@ -28,10 +28,14 @@ function bindingNames(pattern: ts.ObjectBindingPattern): string[] | undefined {
   return names;
 }
 
-function liveImports(file: string): string[] {
+function liveImports(file: string, source: string): string[] {
+  // Each live module's basename occurs in its import path; parse only files that can name one.
+  if (!/useLiveDocument|LiveDocumentBody|runtime|connection|editor|ProofDocument/.test(source)) {
+    return [];
+  }
   const tree = ts.createSourceFile(
     file,
-    readFileSync(join(sourceRoot, file), "utf8"),
+    source,
     ts.ScriptTarget.Latest,
     true,
     file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
@@ -60,6 +64,21 @@ function liveImports(file: string): string[] {
           );
         }
       }
+    } else if (
+      ts.isExportDeclaration(node) &&
+      !node.isTypeOnly &&
+      node.moduleSpecifier !== undefined &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      const clause = node.exportClause;
+      record(
+        node.moduleSpecifier.text,
+        clause !== undefined && ts.isNamedExports(clause)
+          ? clause.elements.flatMap((entry) =>
+              entry.isTypeOnly ? [] : [(entry.propertyName ?? entry.name).text]
+            )
+          : undefined
+      );
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       const specifier = node.arguments[0];
       if (specifier !== undefined && ts.isStringLiteralLike(specifier)) {
@@ -113,7 +132,9 @@ test("only the page's main document and the priority editor import live document
   const files = [...new Bun.Glob("**/*.{ts,tsx}").scanSync(sourceRoot)].filter(
     (file) => !/\.test\.tsx?$|(?:^|\/)__tests__\/|fixture/i.test(file)
   );
-  const pairs = files.flatMap(liveImports).sort();
+  const pairs = files
+    .flatMap((file) => liveImports(file, readFileSync(join(sourceRoot, file), "utf8")))
+    .sort();
   console.info(`Live document imports:\n${pairs.join("\n")}`);
   expect(pairs).not.toEqual([]);
   expect(pairs).toEqual([
@@ -127,4 +148,16 @@ test("only the page's main document and the priority editor import live document
     "features/priorities/PriorityDescription.tsx -> DocumentRuntime",
     "features/priorities/PriorityDescription.tsx -> createDoc",
   ]);
+});
+
+test.each([
+  ['export { createEditor as make } from "./editor";', ["createEditor"]],
+  ['export * from "./editor";', ["createEditor", "createDoc"]],
+  ['export * as live from "./editor";', ["createEditor", "createDoc"]],
+  ['export type { createEditor } from "./editor";', []],
+  ['export { type createEditor, createDoc } from "./editor";', ["createDoc"]],
+])("the live-work inventory reads re-exports: %s", (source, names) => {
+  expect(liveImports("features/doc/barrel.ts", source)).toEqual(
+    names.map((name) => `features/doc/barrel.ts -> ${name}`)
+  );
 });

@@ -71,8 +71,8 @@ export interface ReferenceAnchor {
    *  under a mark inside the anchor (`collectReferenceAnchors`); none where the anchor's words
    *  held no mark. */
   readonly marked: readonly WordStretch[];
-  /** Whether the anchor keeps the words the paint drew, with their formatting and search marks,
-   *  so the portal draws none of them: words formatted in part (`portalHost`). */
+  /** Whether the anchor keeps the words the paint drew, with their formatting, search marks
+   *  and served anchor marks, so the portal draws none: words formatted in part (`portalHost`). */
   readonly wordsKept: boolean;
 }
 
@@ -389,6 +389,7 @@ function linksReference(reference: TextReference, cited: ReadonlySet<string>): b
   );
 }
 
+/** The served comment, suggestion and ask marks whose spans must stay on their own words. */
 const ANCHOR_MARK_SELECTOR = 'span[data-id][data-proof], span[data-id][data-dispatch="ask"]';
 const RUN_MARK_SELECTOR = `${SEARCH_HIGHLIGHT_SELECTOR}, ${ANCHOR_MARK_SELECTOR}`;
 
@@ -429,26 +430,27 @@ function referenceLink(reference: TextReference, ...words: Node[]): HTMLAnchorEl
 }
 
 /**
- * Links each reference the link pass links where a search mark falls in it, with the server's
- * marks inside the link where the server put them. Postgres's `ts_headline` marks the words it
- * matched, and it cuts an address or a key into its own words to do so: a search for `CORE-1`
- * answers `dispatch://<b>CORE</b><b>-1</b>` and `<b>CORE</b><b>-1</b>`, and one for `CORE`
- * answers `<b>CORE</b>-1` (measured against the pod's Postgres, 2026-11-13). The
- * snippet's tree then holds the reference in more than one text node, and the link pass reads one
- * text node at a time, so it would find no reference there and the hit would show the raw address.
+ * Links each reference the link pass links where a search or served anchor mark falls in it,
+ * with the server's marks inside the link where the server put them. Postgres's `ts_headline`
+ * marks the words it matched, and it cuts an address or a key into its own words to do so: a
+ * search for `CORE-1` answers `dispatch://<b>CORE</b><b>-1</b>` and `<b>CORE</b><b>-1</b>`, and
+ * one for `CORE` answers `<b>CORE</b>-1` (measured against the pod's Postgres, 2026-11-13).
+ * A served anchor mark can split the same words. The tree then holds the reference in more than
+ * one text node, and the link pass reads one text node at a time, so it would find no reference
+ * there and the body would show the raw address.
  *
- * So each run of adjacent text nodes and search marks the link pass reads is read as the one
+ * So each run of adjacent text nodes and search or anchor marks is read as the one
  * text it is, with the link pass's own reader, facts and filter (`linksReference`). A reference
  * it would link that holds a marked character becomes the link the link pass makes of one
  * (`referenceLink`), holding the server's own pieces of it - its text nodes and its marks, cut
  * where the reference starts and ends - and the rest of the run stays the server's pieces too;
- * the link pass then leaves those links alone, as it leaves every link. No mark grows: which
- * characters read as marked is `RefLink`'s to draw, from the marks `collectReferenceAnchors`
- * finds inside the link, and it keeps them on the words wherever it draws the words, marking
- * only a title drawn in their place whole. A mark over a word the link pass does not link -
- * `SHA-256`, `UTF-8`, `#general`, `#1234`, the key of an issue that does not exist - stays exactly
- * where the server put it, and a run whose marks touch no linked reference, or a body with no
- * search mark at all, is left as it was.
+ * the link pass then leaves those links alone, as it leaves every link. No mark grows. Search
+ * marks are `RefLink`'s to draw from the stretches `collectReferenceAnchors` finds: they stay on
+ * their own words, or mark a title drawn in their place whole. Served anchor marks keep their
+ * words (`portalHost`), so no title replaces them. A mark over a word the link pass does not
+ * link - `SHA-256`, `UTF-8`, `#general`, `#1234`, the key of an issue that does not exist - stays
+ * exactly where the server put it. A run whose marks touch no linked reference, or a body with
+ * no search or anchor mark at all, is left as it was.
  */
 function linkMarkedReferences(root: HTMLElement, linking: ReferenceLinking): void {
   if (root.querySelector(RUN_MARK_SELECTOR) === null) {
@@ -567,9 +569,9 @@ function linkRunReferences(
  * links only while the body's own source cites it (`ReferenceLinking.cited`), which is what the
  * server indexed for the same body.
  *
- * A reference a search mark falls in is linked first (`linkMarkedReferences`), since a reference
- * a search split is no longer one text node for this pass to read; its link holds the server's
- * marks where the server put them.
+ * A reference a search or served anchor mark falls in is linked first (`linkMarkedReferences`),
+ * since a reference a mark split is no longer one text node for this pass to read; its link
+ * holds the server's marks where the server put them.
  */
 export function linkifyDispatchRefs(root: HTMLElement, linking: ReferenceLinking): void {
   const { cited, facts } = linking;
@@ -684,9 +686,9 @@ function anchorFormatting(anchor: HTMLAnchorElement, root: HTMLElement): WordsFo
  * the one child of the one around it), are what the portal draws - the words while the target
  * loads, or the name drawn in their place - so the innermost formatting is emptied for it, and a
  * name keeps the formatting the words had. Words formatted in part are their author's
- * (`referenceReading`), so no name is drawn in their place: they stay as the paint drew them, each
- * formatting and search mark over its own words, and the portal draws into an empty span that
- * opens `link`, which puts a picture's thumbnail before the words.
+ * (`referenceReading`), so no name is drawn in their place. Words with a served anchor mark stay
+ * too: each formatting, search and anchor mark stays over its own words, and the portal draws
+ * into an empty span that opens `link`, putting a picture's thumbnail before the words.
  */
 function portalHost(link: HTMLElement): { host: HTMLElement; wordsKept: boolean } {
   let reached = link;

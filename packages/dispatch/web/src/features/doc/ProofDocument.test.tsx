@@ -3,6 +3,7 @@ import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { installCssHighlights } from "../../__tests__/css-highlights";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
@@ -372,24 +373,7 @@ test("a read of the document asked before a version is named does not take the v
 });
 
 test("ProofDocument highlights a routed search term again after route and document changes", async () => {
-  class TestHighlight {
-    readonly ranges: Range[];
-
-    constructor(...ranges: Range[]) {
-      this.ranges = ranges;
-    }
-  }
-  const styleApi = window as unknown as {
-    CSS?: { highlights?: Map<string, TestHighlight> };
-    Highlight?: typeof TestHighlight;
-  };
-  const originalCss = Object.getOwnPropertyDescriptor(styleApi, "CSS");
-  const originalHighlight = Object.getOwnPropertyDescriptor(styleApi, "Highlight");
-  const highlights = new Map<string, TestHighlight>();
-  Object.defineProperties(styleApi, {
-    CSS: { configurable: true, value: { highlights } },
-    Highlight: { configurable: true, value: TestHighlight },
-  });
+  const { highlights, restore } = installCssHighlights();
   const { connections, editors, margin, rerender, sync, view } = renderProofDocument({
     fake: fakeDocumentRuntime({ text: "The astrolabe reads altitude." }),
     highlightTerm: "astrolabe",
@@ -420,16 +404,7 @@ test("ProofDocument highlights a routed search term again after route and docume
     });
   } finally {
     view.unmount();
-    if (originalHighlight === undefined) {
-      delete styleApi.Highlight;
-    } else {
-      Object.defineProperty(styleApi, "Highlight", originalHighlight);
-    }
-    if (originalCss === undefined) {
-      delete styleApi.CSS;
-    } else {
-      Object.defineProperty(styleApi, "CSS", originalCss);
-    }
+    restore();
   }
 });
 
@@ -1449,24 +1424,7 @@ test("the page's editor takes edits and publishes presence", async () => {
 });
 
 test("the page writes a dispatch-search highlight for a routed term", async () => {
-  class TestHighlight {
-    readonly ranges: Range[];
-
-    constructor(...ranges: Range[]) {
-      this.ranges = ranges;
-    }
-  }
-  const styleApi = window as unknown as {
-    CSS?: { highlights?: Map<string, TestHighlight> };
-    Highlight?: typeof TestHighlight;
-  };
-  const originalCss = Object.getOwnPropertyDescriptor(styleApi, "CSS");
-  const originalHighlight = Object.getOwnPropertyDescriptor(styleApi, "Highlight");
-  const highlights = new Map<string, TestHighlight>();
-  Object.defineProperties(styleApi, {
-    CSS: { configurable: true, value: { highlights } },
-    Highlight: { configurable: true, value: TestHighlight },
-  });
+  const { highlights, restore } = installCssHighlights();
 
   try {
     const page = renderProofDocument({
@@ -1482,16 +1440,7 @@ test("the page writes a dispatch-search highlight for a routed term", async () =
       page.view.unmount();
     }
   } finally {
-    if (originalHighlight === undefined) {
-      delete styleApi.Highlight;
-    } else {
-      Object.defineProperty(styleApi, "Highlight", originalHighlight);
-    }
-    if (originalCss === undefined) {
-      delete styleApi.CSS;
-    } else {
-      Object.defineProperty(styleApi, "CSS", originalCss);
-    }
+    restore();
   }
 });
 

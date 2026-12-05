@@ -13,7 +13,7 @@ interface UseMarginListenersOptions {
   composer: MarginComposer | undefined;
   focus: { itemId: string; seq: number } | undefined;
   margin: RefObject<HTMLElement | null>;
-  onSelectCard: (id: string, blockID?: string) => void;
+  onSelectCard: (id: string) => void;
   /** Whether the open document has reported where its blocks and marks sit. */
   placementsPublished: boolean;
   /** Whether the item the address names is the margin's to land on: an item the document the

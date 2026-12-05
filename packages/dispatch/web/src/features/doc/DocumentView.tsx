@@ -1,6 +1,5 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import {
-  BLOCK_ID_DOM_ATTR,
   blockIdOf,
   type ChangeDecorations,
   type DocumentJSON,
@@ -33,6 +32,7 @@ import {
   markdownClassName,
   warmMarkdownRenderer,
 } from "../refs/markdown-engine";
+import { DECORATION_ATTRIBUTE } from "../refs/mermaid-diagrams";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { WordedLinksMarked } from "../refs/RefLink";
 import { RecordIssue } from "../refs/role-holders";
@@ -45,8 +45,8 @@ import {
 } from "../refs/useRenderedMarkdown";
 import { useTextReferences } from "../refs/useTextReferences";
 import { AskBlockCard } from "./AskBlockCard";
+import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
-import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { loadEditorStyles } from "./editor-styles";
 import { embedHighlight, type Highlight } from "./highlight";
 import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
@@ -60,6 +60,8 @@ export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
 const THREAD_ANCHOR = "data-dispatch-thread-anchor";
 const KEPT_ELEMENTS =
   "[data-dispatch-thread-slot], [data-dispatch-ask-header], [data-dispatch-ask-footer]";
+// The editor's pulse (`@legion/proof-editor`'s `src/editor-highlights.ts`): one class and one
+// length for a quote it centres, so a past version and the live editor pulse alike.
 const PULSE_CLASS = "dispatch-mark-pulse";
 const PULSE_DURATION_MS = 1200;
 const typedBlocks = new Set(compiledBlockSchema.types.map(({ name }) => name));
@@ -77,9 +79,9 @@ export interface DocumentViewProps {
   rowResolution: boolean;
   onAskAnswered?: (askId: string) => void;
   thread?: {
+    /** The anchor's own block, which names the thread's slot; `threadPlacement` says where the
+     *  thread is drawn. */
     blockId: string;
-    /** The anchor's own ID if the caller already resolved a nested anchor. */
-    anchorBlockId?: string;
     /** The Inbox row, so changing its placement does not remount the thread. */
     item?: string;
     markId: string | null;
@@ -250,7 +252,7 @@ function decorateMarks(
     const insert = element.ownerDocument.createElement("span");
     insert.className = "mark-replace-insert mark-insert";
     insert.dataset.markId = id;
-    insert.setAttribute("data-dispatch-decoration", "");
+    insert.setAttribute(DECORATION_ATTRIBUTE, "");
     insert.textContent = replacements.get(id)?.content ?? "";
     // Equal ranges can have nested spans. Put the new words outside the old marks.
     let after = end;
@@ -366,7 +368,7 @@ function prepareDocument(
   };
 }
 
-export function DocumentView({ thread, ...props }: DocumentViewProps): ReactNode {
+export function DocumentView(props: DocumentViewProps): ReactNode {
   // If the shell already warmed the engine, draw the text in the same commit that receives it.
   const [loaded, setLoaded] = useState<{ engine: MarkdownEngine } | { reason: string } | undefined>(
     () => {
@@ -410,7 +412,7 @@ export function DocumentView({ thread, ...props }: DocumentViewProps): ReactNode
     if (prepared !== undefined && "reason" in prepared) onRefused.current?.(prepared.reason);
   }, [prepared]);
   return prepared === undefined || "reason" in prepared ? null : (
-    <DrawnDocument {...props} prepared={prepared} thread={thread} />
+    <DrawnDocument {...props} prepared={prepared} />
   );
 }
 
@@ -439,14 +441,8 @@ function DrawnDocument({
   const navigate = useNavigate();
   // A decision pane passes its own placement too, but only a thread takes the anchor's wrapper.
   const threadBlockId =
-    thread === undefined
-      ? undefined
-      : threadPlacement === undefined
-        ? thread.blockId
-        : threadPlacement.kind === "placed"
-          ? threadPlacement.id
-          : undefined;
-  const anchorBlockId = thread?.anchorBlockId ?? thread?.blockId;
+    thread === undefined || threadPlacement?.kind !== "placed" ? undefined : threadPlacement.id;
+  const anchorBlockId = thread?.blockId;
   const threadMarkId = thread?.markId;
   const threadItem = thread?.item ?? threadMarkId ?? anchorBlockId;
   const threadSlot = useMemo(() => {
@@ -561,8 +557,8 @@ function DrawnDocument({
     const measured: BlockReferenceRailItem[] = [];
     if (counts.size > 0) {
       const top = frame.getBoundingClientRect().top;
-      for (const block of body.querySelectorAll<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}]`)) {
-        const id = block.getAttribute(BLOCK_ID_DOM_ATTR);
+      for (const block of body.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}]`)) {
+        const id = block.getAttribute(BLOCK_ID_ATTRIBUTE);
         if (id === null) continue;
         const count = counts.get(id);
         if (count === undefined || block.closest(KEPT_ELEMENTS) !== null) continue;
@@ -634,7 +630,7 @@ function DrawnDocument({
       if (threadSlot !== undefined) {
         if (anchor.current === null) threadSlot.remove();
         else {
-          // Named by its anchor's block, as the editor's slot was, so a reader finds it by that id.
+          // Named by its anchor's block, so a reader finds it by that id.
           threadSlot.dataset.dispatchThreadSlot = anchor.current.dataset.dispatchThreadAnchor ?? "";
           anchor.current.append(threadSlot);
         }
@@ -646,11 +642,8 @@ function DrawnDocument({
       article.current?.setAttribute(DOCUMENT_DRAWN_ATTRIBUTE, "true");
       measureRail();
       if (body !== null && highlightId !== undefined && !highlightMissing) {
-        focusOn(
-          () =>
-            Array.from(body.querySelectorAll<HTMLElement>("span[data-id]")).find(
-              (span) => span.dataset.id === highlightId
-            ) ?? null
+        focusOn(() =>
+          body.querySelector<HTMLElement>(`span[data-id="${CSS.escape(highlightId)}"]`)
         );
       }
       onHighlightMissing?.(highlightMissing);
@@ -677,9 +670,6 @@ function DrawnDocument({
   }, [navigate]);
   return (
     <DocumentCards.Provider value={cards}>
-      {highlightMissing && onHighlightMissing === undefined ? (
-        <p role="status">{CHANGED_TEXT_SENTENCE}</p>
-      ) : null}
       <article
         aria-label="Document"
         className={`dispatch-doc relative${items.length > 0 ? " pr-12" : ""}`}

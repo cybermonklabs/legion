@@ -26,8 +26,8 @@ import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { useCardStack } from "./card-stack";
-import type { DecisionMarginItem, PlacementLayout } from "./useMarginItems";
+import { type RelativeTop, useCardStack } from "./card-stack";
+import type { DecisionMarginItem, PlacementMap } from "./useMarginItems";
 
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so the text's own heading is left out of it: out of the reading,
@@ -86,7 +86,7 @@ export const DecisionCard = memo(function DecisionCard({
   hovered?: boolean;
   issueKey: string;
   item: DecisionMarginItem;
-  onSelect(id: string, blockId: string): void;
+  onSelect(id: string): void;
   selected: boolean;
   /** The words of a statement the decision shaped, by its reference, from the list's one read
    *  of the statements' names (`useStatementExcerpts`). */
@@ -147,14 +147,14 @@ export const DecisionCard = memo(function DecisionCard({
           return;
         }
         event.stopPropagation();
-        onSelect(item.id, item.blockId);
+        onSelect(item.id);
       }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) {
           return;
         }
         event.preventDefault();
-        onSelect(item.id, item.blockId);
+        onSelect(item.id);
       }}
     >
       {reads}
@@ -202,12 +202,12 @@ export function DecisionList({
   onSelect,
   selectedItemId,
 }: {
-  blockPlacements: PlacementLayout;
+  blockPlacements: PlacementMap;
   decisions: readonly DecisionMarginItem[];
   hoveredItemId: string | undefined;
   isClosed: boolean;
   issueKey: string;
-  onSelect(id: string, blockId: string): void;
+  onSelect(id: string): void;
   selectedItemId: string | undefined;
 }): ReactNode {
   const notifyOnChangeProps: "data"[] = !isClosed && decisions.length > 0 ? ["data"] : [];
@@ -230,7 +230,7 @@ export function DecisionList({
   // A card wants its block's height in the document; one whose block has no placement yet
   // stacks below the card before it.
   const wantedTop = useCallback(
-    (item: DecisionMarginItem, relative: (top: number, root?: HTMLElement) => number) => {
+    (item: DecisionMarginItem, relative: RelativeTop) => {
       const placement = blockPlacements.get(item.blockId);
       return placement === undefined ? undefined : relative(placement.top, blockPlacements.root);
     },
@@ -241,7 +241,7 @@ export function DecisionList({
   useLayoutEffect(() => {
     select.current = onSelect;
   }, [onSelect]);
-  const selectCard = useCallback((id: string, blockId: string) => select.current(id, blockId), []);
+  const selectCard = useCallback((id: string) => select.current(id), []);
   if (decisions.length === 0) {
     return null;
   }

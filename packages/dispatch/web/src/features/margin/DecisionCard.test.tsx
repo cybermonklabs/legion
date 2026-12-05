@@ -432,7 +432,11 @@ test("issue metadata does not commit an empty margin decisions list", async () =
     const mounted = commits;
     for (let i = 0; i < 20; i++) {
       await act(async () => {
-        client.setQueryData(key, { artifacts: [], key: issueKey, title: `Title ${i}` });
+        client.setQueryData(key, {
+          artifacts: [{ id: `artifact-${i}`, slug: `document-${i}` }],
+          key: issueKey,
+          title: `Title ${i}`,
+        });
         await frameAndTasks();
       });
     }

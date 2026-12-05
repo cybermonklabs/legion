@@ -40,13 +40,11 @@ const ambientProcessCount: Record<string, string> =
 // the second and third collect while the first does, which is most of this file's cost on a
 // two-core runner.
 //
-// The third names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
-// which carry `default: false` since dispatch://INFRA-1280, and beside them the bus project
-// (`busProjectNames`, the same module) and the large-document cost project
-// (`largeDocumentCostProject`, the same module), which carry it too; `nonDefaultProjectNames`
-// names all five. A listing that names no project holds none of their rows. This listing
-// includes the wall-clock, bus and large-document cost rows in one subprocess rather than one
-// subprocess for each group. A listing of the full config uses 300 to 500 MiB
+// The third names every project that carries `default: false` (`nonDefaultProjectNames`,
+// e2e/configurations.ts): the wall-clock projects since dispatch://INFRA-1280, and the others
+// that list joins to them. A listing that names no project holds none of their rows. This
+// listing includes all of them in one subprocess rather than one subprocess for each group. A
+// listing of the full config uses 300 to 500 MiB
 // (e2e/__tests__/shard-split.test.ts).
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches

@@ -9,7 +9,7 @@ import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { documentVersion, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -336,26 +336,18 @@ test("a burst of versions of a live document reads each of its reads once, a qui
       expect(Object.values(reads()).every((count) => count > 0)).toBe(true);
     });
     const before = reads();
-    const version = (number: number): DispatchEvent =>
-      ({
-        actor: { id: "bob", kind: "user" },
-        artifact_id: null,
-        created_at: "2026-11-16T00:00:00Z",
-        id: number,
-        issue_key: "CORE-1",
-        notify: false,
-        payload: { artifact_id: artifact.id, name: "spec.md", version: { number } },
-        project: "CORE",
-        seq: number,
-        type: "artifact.version",
-      }) as DispatchEvent;
     jest.useFakeTimers();
     try {
       // A version a second, each under the quiet time after the one before.
       for (let number = 2; number <= burst + 1; number += 1) {
         latest = number;
         act(() =>
-          socket.receive({ event: version(number), id: String(number), sub, type: "event" })
+          socket.receive({
+            event: documentVersion(number, artifact.id),
+            id: String(number),
+            sub,
+            type: "event",
+          })
         );
         await tick(1_000);
         expect(reads()).toEqual(before);

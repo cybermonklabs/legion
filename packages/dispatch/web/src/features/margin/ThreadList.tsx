@@ -2,14 +2,14 @@ import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
-import { useCardStack } from "./card-stack";
+import { type RelativeTop, useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   type MarginItemAction,
   type MarginOwner,
-  type PlacementLayout,
+  type PlacementMap,
   type Thread,
   threadMarkId,
 } from "./useMarginItems";
@@ -25,12 +25,12 @@ interface ThreadListProps {
   hoveredMarkId: string | undefined;
   isClosed: boolean;
   owner: MarginOwner;
-  blockPlacements: PlacementLayout;
-  markPlacements: PlacementLayout;
+  blockPlacements: PlacementMap;
+  markPlacements: PlacementMap;
   onAction(id: string, action: MarginItemAction): void;
   onEdit: SaveCommentEdit;
   onRetryAction(): void;
-  onSelect(id: string, blockID: string | undefined): void;
+  onSelect(id: string): void;
   onToggle(key: string): void;
   onToggleResolved(): void;
   pendingActionIds: ReadonlySet<string>;
@@ -98,7 +98,7 @@ export function ThreadList({
   // A thread wants its mark's height in the document, or its block's for one whose mark is
   // gone; one whose placement has not been measured yet stacks below the card before it.
   const wantedTop = useCallback(
-    (thread: Thread, relative: (top: number, root?: HTMLElement) => number) => {
+    (thread: Thread, relative: RelativeTop) => {
       const anchor = thread.anchor;
       const placements = anchor?.orphaned ? blockPlacements : markPlacements;
       const id = anchor?.orphaned ? anchor.block_id : anchor?.mark_id;

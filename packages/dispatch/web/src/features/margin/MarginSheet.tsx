@@ -41,8 +41,8 @@ import type {
   MarginItemAction,
   MarginOwner,
   MarginTab,
-  MarkPlacement,
   PinnedConversationCard,
+  PlacementMap,
   Thread,
 } from "./useMarginItems";
 
@@ -92,7 +92,7 @@ export interface MarginSheetModel {
      *  the margin draws while no compose is open there. */
     keptDrafts: readonly AwayDraft[];
     needsYou: Ask[];
-    onSelectCard: (id: string, blockID?: string) => void;
+    onSelectCard: (id: string) => void;
     openAskCount: number;
     pendingActionIds: ReadonlySet<string>;
     pinned: DispatchEvent[];
@@ -106,8 +106,8 @@ export interface MarginSheetModel {
     visibleArtifact: Artifact | undefined;
   };
   placement: {
-    blockPlacements: ReadonlyMap<string, MarkPlacement>;
-    markPlacements: ReadonlyMap<string, MarkPlacement>;
+    blockPlacements: PlacementMap;
+    markPlacements: PlacementMap;
   };
   selection: {
     expandedThreadKey: string | undefined;
@@ -541,9 +541,7 @@ export function MarginSheet({
                 onAction={actions.onAction}
                 onEdit={actions.onEdit}
                 onRetryAction={actions.onRetryAction}
-                onSelect={() =>
-                  onSelectCard(phoneThread.key, phoneThread.anchor?.block_id ?? undefined)
-                }
+                onSelect={onSelectCard}
                 onToggle={sheet.closeThread}
                 owner={owner}
                 pendingAction={pendingActionIds.has(phoneThread.key)}

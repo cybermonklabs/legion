@@ -27,6 +27,7 @@ import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { quietConsoleError } from "./act-warnings";
 import { realClock, tick } from "./fake-clock";
 import {
+  documentVersion,
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
@@ -765,22 +766,6 @@ test("a child's status move refreshes its parent's detail and no other issue's",
     }
   }
 });
-
-/** A stored version of the issue document `artifact`, as the feed carries it. */
-function documentVersion(id: number, artifact: string): DispatchEvent {
-  return {
-    actor: { id: "bob", kind: "user" },
-    artifact_id: null,
-    created_at: "2026-11-16T00:00:00Z",
-    id,
-    issue_key: "CORE-1",
-    notify: false,
-    payload: { artifact_id: artifact, name: "spec.md", version: { number: id } },
-    project: "CORE",
-    seq: id,
-    type: "artifact.version",
-  } as DispatchEvent;
-}
 
 // R3 of dispatch://INFRA-7750: the reads a version of a document asks for wait, while a live room
 // draws that document on the page (`holdVersionReadsWhileLive`), until the document has had neither

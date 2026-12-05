@@ -1188,8 +1188,15 @@ The `large-document-cost` job runs at 13:41 UTC or by dispatch on a branch, outs
 Its workflow is `.github/workflows/dispatch-browser-nightly.yaml`.
 It runs one `chromium-large-document-cost` worker in the alone job's image, with one stack,
 the image's Postgres, and no file store or retry.
-A branch dispatch can run without the full lane, so this job builds the same binaries, contracts
-and dashboard before it starts Playwright instead of downloading another job's artifacts.
+A branch dispatch can run without the full lane, so this job builds the binaries, contracts and
+dashboard before it starts Playwright instead of downloading another job's artifacts.
+Its binaries are the binaries job's but natsd, which only a bus run starts
+(`packages/dispatch/e2e/harness-bus.ts`), and `chromium-large-document-cost` is no bus project.
+Its connections step runs `go run` with `CGO_ENABLED=0`, as its builds do, so the store's
+packages are compiled under one set of cache keys.
+It restores no Go cache: in run 47541096589 the restore of go-browser-binaries reported a hit and
+received 433 MB, and the build step after it still printed 110 `go: downloading` lines, so in this
+container job the restore put nothing where Go reads.
 
 The sizing run was `infra-7750-cost-row-wmx5m` in `builds` on a 4-CPU Intel Xeon node, at
 the capped size (11,535 blocks, 65,533 elements with marks).
@@ -1207,25 +1214,33 @@ Sizing for five runs at each setting uses the 2× maximum and the 4× estimate:
 The 95 seconds cover the 59-second seed, database reset, harness boot and teardown:
 the dashboard build ended at 17:39:03, the first timed sample began at 17:40:28, and the harness
 stopped within two seconds of the last tabs closing.
-The rule in this file's head gives `6,600 × 1.15 = 7,590 s`, rounded up to 127 minutes for
-the browser step; one run at each setting takes about 23 minutes before that margin.
-The row's two floors with no editor (INFRA-7750: the static page at both settings, and the bare
-element also at 2× and 390×844) add 14.2 seconds a pair of runs, measured in an issue pod, so 15
-seconds each: `(6,600 + 5 × 15) × 1.15 = 7,676 s`, rounded up to 128 minutes for the step.
+The row's two floors with no editor (the static page at both settings, and the bare element also
+at 2× and 390×844) add 14.2 seconds a pair of runs, measured in an issue pod, so 15 seconds each.
+The rule in this file's head gives `(6,600 + 5 × 15) × 1.15 = 7,676 s`, rounded up to 128
+minutes for the browser step; one run at each setting takes about 23 minutes before that margin.
 For the job, add 363 seconds for setup and builds (the first 290 seconds of the builds log
-plus 73 seconds for contracts and dashboard), 3 seconds for the Go cache restore (job
-128520516081, the largest restore of the three runs in the binaries budget), 355 seconds for
-the alone job's maximum image pull, and 19 seconds for runner setup and cleanup from the shard
-census.
-`128 min + 740 s` rounds up to 141 minutes.
+plus 73 seconds for contracts and dashboard), 355 seconds for the alone job's maximum image
+pull, and 19 seconds for runner setup and cleanup from the shard census.
+`128 min + 737 s` rounds up to 141 minutes.
 
-That sizing estimate is 7,415 seconds from job start to end before the timeout margin, or
+That sizing estimate is 7,412 seconds from job start to end before the timeout margin, or
 124 billed minutes after rounding up.
 At [GitHub's standard Linux x64 rate](https://docs.github.com/en/billing/reference/actions-runner-pricing)
 of $0.006 per minute and one scheduled run per day, the gross estimate is $0.744 per day
 (about $0.74); GitHub charges nothing for standard runners on this public repository.
 Manual checks add one run per dispatch.
-The CI 45-minute limit does not apply to scheduled jobs.
+No 45-minute bar holds this job: the developing-ci skill's bar applies to a change's pull request
+and merge group and to a push to the default branch or of a tag, and "a scheduled run is held to
+no bar"; a dispatch is none of those.
+
+## Why the large-document cost job uploads its trace on failure alone
+
+The trace of the row's failed attempt, which the row keeps without its DOM snapshots
+(`trace: { mode: "retain-on-first-failure", screenshots: false, snapshots: false }` in
+`packages/dispatch/e2e/large-document-cost.e2e.ts`). It is under the checkout, so this path needs
+no translation. `if: failure()`, as the two-process job's upload is: the project sets
+`retries: 0` (e2e/playwright.config.ts), so a row that fails fails this job and this upload runs,
+and a green run keeps no trace to upload.
 
 ## What the two-process job runs
 

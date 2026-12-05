@@ -3,13 +3,10 @@ import { type ReactNode, useEffect, useState } from "react";
 import type { AskWithTrees } from "../../../api/types";
 import { TruncatedText } from "../../../components/TruncatedText";
 import { useTooltips } from "../../../components/tooltips";
-import { badgeMed, pageLabelChip, pagePaperBg } from "../../../theme/classes";
 import {
   linkHoverText,
   linkText,
   pageInkText,
-  pageLineBorder,
-  pageMutedText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -17,6 +14,7 @@ import {
 import { blockFragment } from "../../refs/block-reference";
 import { PlainText } from "../../refs/plain-text";
 import type { TextSource } from "../../refs/text-references";
+import { CONTROL_ON_PAGE, countChipClass } from "./panel-classes";
 
 export function OpenDecisionsBar({
   decisions,
@@ -37,8 +35,7 @@ export function OpenDecisionsBar({
   }, [count]);
   const openDecision = decisions[Math.min(openDecisionIndex, count - 1)];
   if (hidden || openDecision === undefined) return null;
-  const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
-  const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
+  const countChip = countChipClass(tooltips);
   return (
     <nav
       aria-label="Open decisions"
@@ -89,7 +86,7 @@ export function OpenDecisionsBar({
       {count > 1 ? (
         <button
           aria-label="Next open decision"
-          className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
+          className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : CONTROL_ON_PAGE}`}
           onClick={() => setOpenDecisionIndex((current) => (current + 1) % count)}
           type="button"
         >

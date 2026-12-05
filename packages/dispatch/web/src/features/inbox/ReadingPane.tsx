@@ -117,8 +117,8 @@ function CardBody({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
   );
 }
 
-/** Whether the version drawn in `content` carries blocks marked as changed. The marks are drawn
- *  into the editor after the headless engine warms, and `changeMarksAgainst` marks nothing for
+/** Whether the version `DocumentView` drew in `content` carries blocks marked as changed. The
+ *  marks are drawn after the headless engine warms, and `changeMarksAgainst` marks nothing for
  *  an engine that never warmed or refused the baseline, so "Next change" is offered for what is
  *  drawn rather than for a baseline that merely loaded. The column keeps one watch on the frame
  *  it draws into: another question replaces the blocks under it, which is a change like any
@@ -132,8 +132,8 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
     }
     const read = () => setMarked(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`) !== null);
     read();
-    // A decoration lands either as a class on a block already drawn or with the blocks the
-    // editor draws when it mounts, so both are watched.
+    // A decoration lands either as a class on a block already drawn or with a batch of
+    // `DocumentView`'s sliced paint, so both are watched.
     const watching = new MutationObserver(read);
     watching.observe(drawn, {
       attributeFilter: ["class"],

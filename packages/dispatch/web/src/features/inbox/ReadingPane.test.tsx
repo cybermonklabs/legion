@@ -10,6 +10,7 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { drawnDocument } from "../../__tests__/drawn-document";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -170,11 +171,7 @@ function seedDocument(
 
 async function drawnApprovalVersion(): Promise<HTMLElement> {
   const version = await screen.findByRole("region", { name: "Document version 4" });
-  return waitFor(() => {
-    const body = within(version).getByRole("article", { name: "Document" });
-    expect(body).toHaveAttribute(DOCUMENT_DRAWN_ATTRIBUTE, "true");
-    return body;
-  });
+  return drawnDocument(version);
 }
 
 const servedBlock = (type: string, blockId: string, text: string, level?: number): DisplayTree => ({
@@ -252,18 +249,6 @@ function renderPane({
   slots?: boolean;
 }) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  /** Each document the column opened a room for, in the order it opened them. */
-  const opened: string[] = [];
-  const runtime = {
-    ...fake.runtime,
-    loadTransport: async () => {
-      const connect = await fake.runtime.loadTransport();
-      return (artifactId: string, callbacks: Parameters<typeof connect>[1]) => {
-        opened.push(artifactId);
-        return connect(artifactId, callbacks);
-      };
-    },
-  };
   const client = createQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
@@ -294,7 +279,7 @@ function renderPane({
     return (
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <DocumentRuntime.Provider value={runtime}>
+          <DocumentRuntime.Provider value={fake.runtime}>
             <MarginProvider>
               <AnswerWrites>
                 <HandOnWrites onOut={recordHandOnsOut}>
@@ -321,7 +306,6 @@ function renderPane({
     answered,
     client,
     handOnsOut,
-    opened,
     rerender: (row: InboxRow) => view.rerender(tree(row)),
     runtime: fake,
     snoozesOut,
@@ -368,14 +352,14 @@ const EARLIER_APPROVAL = {
 };
 
 test("a decision block draws a read-only document, with Skip to the answer at the head", async () => {
-  const { opened, view } = renderPane({
+  const { runtime, view } = renderPane({
     ask: decisionAsk(),
     seed: (client) => seedDocument(client, document(), {}, decisionTree()),
   });
 
   try {
     await drawnAt("ship_it");
-    expect(opened).toEqual([]);
+    expect(runtime.connections).toEqual([]);
     expect(screen.getByRole("article", { name: "Document" })).toHaveAttribute(
       "data-read-only",
       "true"
@@ -1981,7 +1965,7 @@ test("an approval of a plan document's version starts neither the owner's asks r
 });
 
 test("an anchored question is today's card", async () => {
-  const { opened, view } = renderPane({
+  const { runtime, view } = renderPane({
     ask: issueAsk({
       anchor: {
         artifact_id: "artifact-1",
@@ -1997,18 +1981,18 @@ test("an anchored question is today's card", async () => {
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(opened).toEqual([]);
+    expect(runtime.connections).toEqual([]);
   } finally {
     view.unmount();
   }
 });
 
 test("a question in no document is today's card", async () => {
-  const { opened, view } = renderPane({ ask: issueAsk() });
+  const { runtime, view } = renderPane({ ask: issueAsk() });
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(opened).toEqual([]);
+    expect(runtime.connections).toEqual([]);
   } finally {
     view.unmount();
   }
@@ -2657,13 +2641,13 @@ test("Open page of a comment thread anchored in a project document opens the thr
 
 test("a document that cannot be read falls back to the card, with Open page at the head", async () => {
   getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
-  const { opened, view } = renderPane({ ask: decisionAsk() });
+  const { runtime, view } = renderPane({ ask: decisionAsk() });
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
     expect(screen.getByRole("link", { name: "Open page" })).toBeDefined();
     // Never the document page's own repair or rebuild prompt: the column opened no document.
-    expect(opened).toEqual([]);
+    expect(runtime.connections).toEqual([]);
     expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -2674,7 +2658,7 @@ test("a display-text read that fails leaves the column on the card, with no repa
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOC_SCHEMA", error: "This document is outside the Proof schema." })
   );
-  const { opened, view } = renderPane({
+  const { runtime, view } = renderPane({
     ask: decisionAsk(),
     seed: (client) => seedDocument(client, document()),
   });
@@ -2688,7 +2672,7 @@ test("a display-text read that fails leaves the column on the card, with no repa
     expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
     expect(screen.queryByText(/This document is outside the Proof schema/)).not.toBeInTheDocument();
     // The pane did not try to open the live document after the failure.
-    expect(opened).toEqual([]);
+    expect(runtime.connections).toEqual([]);
   } finally {
     view.unmount();
   }

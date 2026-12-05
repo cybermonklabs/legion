@@ -3,11 +3,8 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { fakeDocumentRuntime } from "../../../__tests__/document-runtime";
 import { artifact, createQueryClient } from "../../../__tests__/proof-document";
-import type { AuthenticatedUser } from "../../../api/types";
 import type { MarginOwner } from "../../margin/useMarginItems";
-import { DocumentRuntime } from "../runtime";
 import { DocumentVersionPanel } from "./DocumentVersionPanel";
 
 const issue = { kind: "issue", key: "CORE-1" } satisfies MarginOwner;
@@ -47,13 +44,7 @@ test.each([
 
 test("N14: the version loads, shows the diff, or renders the saved text", async () => {
   const queryClient = createQueryClient();
-  const runtime = fakeDocumentRuntime().runtime;
   const saved = "Saved words";
-  queryClient.setQueryData<AuthenticatedUser>(["whoami"], {
-    event_head: "7",
-    kind: "user",
-    login: "alice",
-  });
   queryClient.setQueryData(["artifact", artifact.id, "version", props.version], {
     markdown: saved,
     markdown_tree: {
@@ -64,9 +55,7 @@ test("N14: the version loads, shows the diff, or renders the saved text", async 
   const view = (versionMarkdown: string | undefined, showDiff: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <DocumentRuntime.Provider value={runtime}>
-          <DocumentVersionPanel {...props} showDiff={showDiff} versionMarkdown={versionMarkdown} />
-        </DocumentRuntime.Provider>
+        <DocumentVersionPanel {...props} showDiff={showDiff} versionMarkdown={versionMarkdown} />
       </QueryClientProvider>
     </MemoryRouter>
   );

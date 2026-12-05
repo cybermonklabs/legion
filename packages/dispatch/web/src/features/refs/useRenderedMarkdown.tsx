@@ -276,8 +276,12 @@ export type RenderedMarkdownOptions = {
   onRendered?: (state: { isPending: boolean }) => void;
   /** This body's card alone; Markdown inside a card still uses the app's card context. */
   documentAsks?: { Card: ComponentType<{ host: AskBlockHost }> };
-  /** A document already decoded by its caller, with no worker parse or second tree read. */
+  /** A document already decoded by its caller, with no worker parse or second tree read. Every
+   *  paint of it, not only the first, is sliced (`paintInSlices`) where its size calls for it,
+   *  and every repaint keeps the reader's place (`keepTheReadersPlace`). */
   prepared?: { engine: MarkdownEngine; parsed: ProseMirrorNode };
+  /** Whether a Mermaid diagram's source disclosure starts open (`drawMermaidDiagrams`); closed
+   *  by default. */
   mermaidSourceOpen?: boolean;
   /** The reading row of a document mount, forwarded by DocumentView. */
   surface?: DispatchReadingSurface;

@@ -281,7 +281,7 @@ export function useOwnAnswerWrite<TData, TVariables extends AskPress>(
  * undefined.
  *
  * The Inbox's write is reached through the context it provides, since the card can be the
- * document's own - a question written as a decision block, drawn by `ProofDocument` - which
+ * document's own - a question written as a decision block, drawn by `DocumentView` - which
  * takes no prop of the Inbox's. The surface shows the newest press of the ask it is drawn for,
  * whichever surface made it, and makes its own presses with `options`. The Inbox holds the row
  * from the reader's own press, in that press's commit, so the commit the removal makes still

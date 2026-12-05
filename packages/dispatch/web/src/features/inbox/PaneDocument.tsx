@@ -27,7 +27,7 @@ import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView } from "../doc/DocumentView";
-import { ownerAsksQueryOptions } from "../doc/document-queries";
+import { blockAsksOf, ownerAsksQueryOptions } from "../doc/document-queries";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { placeThread } from "../doc/thread-place";
@@ -53,9 +53,8 @@ function blockElement(root: ParentNode, blockId: string): HTMLElement | null {
 
 /**
  * The heading the question's section starts at: the nearest heading of any level before the
- * question's block. The plan reads it off the loaded ProseMirror document; a pane holds no
- * editor handle, so it reads the blocks the editor drew, which stand in the same order. A block
- * before any heading has no section, and the column then scrolls to the top and draws no bar.
+ * question's block in the blocks `DocumentView` drew, in document order. A block before any
+ * heading has no section, and the column then scrolls to the top and draws no bar.
  */
 function sectionHeadingId(content: HTMLElement, blockId: string): string | undefined {
   const blocks = [...content.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}]`)];
@@ -71,8 +70,7 @@ function sectionHeadingId(content: HTMLElement, blockId: string): string | undef
 
 /** The bar that marks the section down to the decision block: where the section's heading
  *  stands in the column's own scrolled content, and from there to the foot of that block. Both
- *  are read as single rects - the margin's `blockOffsets` measures every block in the document,
- *  and this runs on every batch of mutations a live document makes. */
+ *  are read as single rects on each batch of `DocumentView`'s sliced paint. */
 function sectionBarOf(
   content: HTMLElement,
   heading: HTMLElement | null,
@@ -94,8 +92,8 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
 /**
  * Brings a comment's own mark into the column's visible box, and moves the column as little as
  * it can: a mark above the box comes to its top, a mark below it comes to its foot, and a mark
- * taller than the box comes to its top. A mark already in view moves nothing. The editor draws a
- * mark as one span for each run of its text, so a range across a link or an emphasis is several
+ * taller than the box comes to its top. A mark already in view moves nothing. `DocumentView`
+ * draws a mark as one span for each run of its text, so a range across a link or an emphasis is several
  * spans, and the box measured is the box of all of them. Only the column is moved, so the focus
  * stays where it was, and it is moved through `moveTheBox`, so the document's landing correction,
  * which watches this same column, reads the move as the page's own rather than as the reader
@@ -211,14 +209,21 @@ interface DocumentAtBlock {
  *
  * A comment's own mark is brought into view after the section is placed, never in its place.
  */
-function useDocumentAtBlock(
-  blockId: string | undefined,
-  pending: boolean,
-  item: string,
-  markId: string | null,
-  ready: boolean,
-  token: string | undefined
-) {
+function useDocumentAtBlock({
+  blockId,
+  pending,
+  item,
+  markId,
+  ready,
+  token,
+}: {
+  blockId: string | undefined;
+  pending: boolean;
+  item: string;
+  markId: string | null;
+  ready: boolean;
+  token: string | undefined;
+}) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [sectionBar, setSectionBar] = useState<SectionBar | undefined>(undefined);
@@ -260,8 +265,8 @@ function useDocumentAtBlock(
       // The ref owns the hold, so each pass reads it rather than closing over one: an item the
       // reader has moved on from leaves no hold here to write this column with.
       const hold = placement.current?.hold;
-      const complete = drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) !== null;
       if (pending) return;
+      const complete = drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) !== null;
       const block = blockId === undefined ? null : blockElement(drawn, blockId);
       if (complete) {
         hold?.drawing();
@@ -359,6 +364,12 @@ function useDocumentAtBlock(
   };
 }
 
+/** A thread drawn in the document pane, whose `blockId` and `item` the pane already holds. */
+export interface PaneThread {
+  markId: string | null;
+  children: ReactNode;
+}
+
 /**
  * The body the column draws in a document: the document opened at one block, under the
  * host's own head, with what it falls back to where the document cannot be opened or the block
@@ -386,9 +397,7 @@ export function DocumentPane({
    *  decision block's ask needs none, because the block draws its own question and thread. A
    *  host that passes one falls back where the document holds no such block: an anchor the
    *  column cannot place leaves the thread nowhere to be drawn. */
-  anchoredThread:
-    | { blockId: string; markId: string | null; children: ReactNode; item: string }
-    | undefined;
+  anchoredThread: PaneThread | undefined;
   artifactId: string;
   blockId: string;
   /** What the column draws in this frame instead of the document: the question's own card, or
@@ -426,46 +435,50 @@ export function DocumentPane({
     ...ownerAsksQueryOptions(artifactId, ownerIssue),
     enabled: artifact !== undefined,
   }).data;
-  const blockAsks = useMemo(
-    () =>
-      (asks ?? []).filter((ask) => ask.block_id != null && ask.block_artifact?.id === artifactId),
-    [artifactId, asks]
-  );
+  const blockAsks = useMemo(() => blockAsksOf(asks, artifactId), [artifactId, asks]);
   const [refusal, setRefusal] = useState<{ id: string; token: string }>();
   const failed =
     artifactQuery.isError ||
     textQuery.isError ||
     (refusal?.id === artifactId && refusal.token === text?.token);
   const ready = !failed && artifact !== undefined && user !== undefined && text !== undefined;
-  const anchorId = anchoredThread?.blockId;
+  const anchorId = anchoredThread === undefined ? undefined : blockId;
   const tree = text?.markdown_tree;
-  const direct = useMemo(
-    () =>
-      anchorId === undefined
-        ? { kind: "placed" as const, id: blockId }
-        : placeThread(tree, anchorId, undefined),
-    [anchorId, blockId, tree]
-  );
   const path = useQuery({
     queryKey: ["artifact", artifactId, "block-path", anchorId],
     queryFn: () => api.getArtifactBlockPath(artifactId, anchorId ?? ""),
-    enabled: !failed && direct.kind === "pending",
+    enabled:
+      !failed &&
+      anchorId !== undefined &&
+      placeThread(tree, anchorId, undefined).kind === "pending",
     retry: false,
   });
   const placement =
-    direct.kind !== "pending" ||
-    anchorId === undefined ||
-    (!path.isError && path.data === undefined)
-      ? direct
+    anchorId === undefined
+      ? { kind: "placed" as const, id: blockId }
       : placeThread(tree, anchorId, path.isError ? null : path.data);
   const placedId = placement.kind === "placed" ? placement.id : undefined;
-  const atBlock = useDocumentAtBlock(
-    placedId,
-    placement.kind === "pending",
+  const atBlock = useDocumentAtBlock({
+    blockId: placedId,
+    pending: placement.kind === "pending",
     item,
-    anchoredThread?.markId ?? null,
+    markId: anchoredThread?.markId ?? null,
     ready,
-    text?.token
+    token: text?.token,
+  });
+  const project = artifact?.project;
+  const slug = artifact?.slug;
+  const owner = useMemo(
+    () =>
+      ownerIssue === null && project !== undefined && slug !== undefined
+        ? { project, slug }
+        : undefined,
+    [ownerIssue, project, slug]
+  );
+  const servedAsk = useCallback(
+    (id: string) =>
+      servedAskOfBlock(asks ?? [], text, artifactId, id, ownerIssue === null ? project : undefined),
+    [asks, text, artifactId, ownerIssue, project]
   );
   const isClosed = issue.data !== undefined && issue.data.closed_at !== null;
   const document: DocumentAtBlock = {
@@ -491,28 +504,13 @@ export function DocumentPane({
         mode="display"
         onAskAnswered={onAskAnswered}
         onRefused={() => setRefusal({ id: artifactId, token: text.token })}
-        owner={
-          ownerIssue === null
-            ? {
-                project: artifact.project,
-                slug: artifact.slug,
-              }
-            : undefined
-        }
+        owner={owner}
         readOnly={isClosed}
         rowResolution={isClosed}
-        servedAsk={(id) =>
-          servedAskOfBlock(
-            asks ?? [],
-            text,
-            artifactId,
-            id,
-            ownerIssue === null ? artifact.project : undefined
-          )
-        }
+        servedAsk={servedAsk}
         surface="document-pane-body"
         text={{ markdown: text.markdown, tree, blocks: text.blocks }}
-        thread={anchoredThread}
+        thread={anchoredThread === undefined ? undefined : { ...anchoredThread, blockId, item }}
         threadPlacement={placement}
       />
     );

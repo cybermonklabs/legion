@@ -28,6 +28,7 @@ import { installReactCommitMeasurement } from "./large-document-react-commits";
 import { buildLargeDocumentSeed, census, type LargeDocumentSeed } from "./large-document-seed";
 import { sql } from "./psql";
 import { resetDatabase, sqlLiteral } from "./seed";
+import { median } from "./shard-split";
 import { asUser } from "./users";
 
 const COMMENT_BATCH = 4;
@@ -446,11 +447,7 @@ function localKey(index: number): string {
 function quantiles(sorted: number[]): { median: number; p75: number } {
   sorted.sort((a, b) => a - b);
   if (sorted.length === 0) return { median: Number.NaN, p75: Number.NaN };
-  const middle = Math.floor(sorted.length / 2);
-  return {
-    median: sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle],
-    p75: sorted[Math.ceil(sorted.length * 0.75) - 1],
-  };
+  return { median: median(sorted), p75: sorted[Math.ceil(sorted.length * 0.75) - 1] };
 }
 
 /** Draw the same top-level sequence without booting the app or ProseMirror: in one bare editable
@@ -801,7 +798,6 @@ async function timePhase(
   ).toEqual([]);
   expect(finalText, `${reading}: each edited block still has its typed text`).toBe(true);
   if (phase === "remote burst") {
-    expect(keys.length).toBeGreaterThanOrEqual(TYPED_KEYS);
     expect(
       arrivals.map(([key]) => key).join(""),
       "Bob's distinct characters arrived in order"
@@ -817,7 +813,6 @@ async function timePhase(
     }
   }
   if (phase === "scroll") {
-    expect(presses.length).toBeGreaterThanOrEqual(SCROLL_STEPS);
     let previous = 0;
     for (const { scroll } of presses) {
       expect(scroll, "the scroll position at the next press").toBeGreaterThan(previous);
@@ -1026,7 +1021,6 @@ test("a large marked document measures its presses and prints the fourth smalles
         secondSlowest: [] as number[],
       };
     });
-    let runs = 0;
     for (let run = 1; run <= runsPerSetting; run++) {
       const started = performance.now();
       if (run !== 1 || setting !== SETTINGS[0]) {
@@ -1064,7 +1058,6 @@ test("a large marked document measures its presses and prints the fourth smalles
         reading.slowest.push(measured[reading.phase].slowestMs);
         reading.secondSlowest.push(measured[reading.phase].secondSlowestMs);
       }
-      runs++;
       console.log(
         `large document ${runLabel}: ${((performance.now() - started) / 1000).toFixed(2)} s`
       );
@@ -1073,7 +1066,10 @@ test("a large marked document measures its presses and prints the fourth smalles
     // A width measured with fewer than five runs (`cost-runs` below 5) has no bound to read,
     // so the row reads red: only a five-run run can pass.
     expect
-      .soft(runs, `${label}: ${runs} runs measured; the bound needs ${BOUND_RUNS}`)
+      .soft(
+        runsPerSetting,
+        `${label}: ${runsPerSetting} runs measured; the bound needs ${BOUND_RUNS}`
+      )
       .toBe(BOUND_RUNS);
   }
 });

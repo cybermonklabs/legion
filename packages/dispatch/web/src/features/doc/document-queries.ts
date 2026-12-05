@@ -1,7 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
-import type { AskWithTrees } from "../../api/types";
+import type { Ask, AskWithTrees } from "../../api/types";
 
 /** The live page's text read decides whether its editor may connect. */
 export const liveTextQueryOptions = (artifactId: string) =>
@@ -21,3 +21,13 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
       : issueAsksQuery(issueKey);
   return queryOptions<AskWithTrees[], Error, AskWithTrees[], string[]>({ queryKey, queryFn });
 };
+
+/** The owner's asks indexed from a block of this document, in every state. */
+export function blockAsksOf<T extends Ask>(
+  asks: readonly T[] | undefined,
+  artifactId: string
+): T[] {
+  return (asks ?? []).filter(
+    (ask) => ask.block_id != null && ask.block_artifact?.id === artifactId
+  );
+}

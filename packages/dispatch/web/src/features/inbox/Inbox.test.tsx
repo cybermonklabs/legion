@@ -8767,16 +8767,7 @@ test("the answer keys act on the selected decision block, not the first one in t
     options: [{ label: "Rename" }, { label: "Keep" }],
   });
   const rows = [first, second];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const getAsk = mockAskReads(rows);
-  const getIssue = mockIssueReads();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
-    displayDecisionText(rows)
-  );
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
-    rows.map((row) => ({ ...row, last_reply: null }))
-  );
+  const reads = mockDocumentColumnReads(rows);
   const { unmount } = renderInbox("/?item=ask-b");
 
   try {
@@ -8806,12 +8797,7 @@ test("the answer keys act on the selected decision block, not the first one in t
   } finally {
     unmount();
     narrow();
-    getArtifact.mockRestore();
-    getArtifactText.mockRestore();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
-    listIssueAsks.mockRestore();
+    reads.restore();
   }
 });
 
@@ -8980,17 +8966,8 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     issue: { assignee: "bob", key: "CORE-1", title: "Bob's issue" },
   });
   const rows = [mine];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const getAsk = mockAskReads(rows);
-  const getIssue = mockIssueReads();
+  const reads = mockDocumentColumnReads(rows);
   const people = mockPeople();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
-    displayDecisionText(rows)
-  );
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
-    rows.map((row) => ({ ...row, last_reply: null }))
-  );
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => handOn.promise);
   const { unmount } = renderInbox("/?item=ask-mine");
@@ -9024,12 +9001,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     narrow();
     handAskTo.mockRestore();
     people.mockRestore();
-    getArtifact.mockRestore();
-    getArtifactText.mockRestore();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
-    listIssueAsks.mockRestore();
+    reads.restore();
   }
 });
 

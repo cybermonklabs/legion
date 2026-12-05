@@ -1,8 +1,6 @@
 import type { ReactNode } from "react";
 
 import { useTooltips } from "../../../components/tooltips";
-import { pageFailedText } from "../../../theme/classes";
-import { dangerText } from "../../../theme/shell-classes";
 import {
   ArtifactDropZone,
   ArtifactUploadRow,
@@ -10,6 +8,7 @@ import {
   useArtifactUpload,
 } from "../../artifacts/ArtifactUpload";
 import type { MarginOwner } from "../../margin/useMarginItems";
+import { failedTextClass } from "./panel-classes";
 
 export function DocumentRepairPanel({
   artifactName,
@@ -22,7 +21,7 @@ export function DocumentRepairPanel({
   message: string | undefined;
   owner: MarginOwner;
 }): ReactNode {
-  const failedText = useTooltips() ? dangerText : pageFailedText;
+  const failedText = failedTextClass(useTooltips());
   // Keep the staged file and the upload state even when admission hides the repair offer.
   const upload = useArtifactUpload(
     owner.kind === "issue" ? { issue: owner.key } : { project: owner.project },

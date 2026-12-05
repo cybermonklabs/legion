@@ -1,13 +1,15 @@
 import { beforeAll, beforeEach, expect, jest, mock, spyOn, test } from "bun:test";
 import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/display";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { installCssHighlights } from "../../__tests__/css-highlights";
 import { displayTree } from "../../__tests__/display-trees";
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { drawnDocument } from "../../__tests__/drawn-document";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { details } from "../../__tests__/issue-picks";
 import { answerRequests } from "../../__tests__/network";
@@ -18,6 +20,7 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import type { ArtifactBlock, Ask, AskRead, AskWithTrees } from "../../api/types";
 import { MarginProvider, useMargin } from "../margin/margin-context";
@@ -25,7 +28,7 @@ import older from "../refs/__fixtures__/display-trees.json";
 import { TextAskCard } from "../refs/markdown-cards";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { resetMermaidDiagrams } from "../refs/mermaid-diagrams";
-import { answerMermaidRequest, type MermaidRequest } from "../refs/mermaid-render.worker";
+import { installFakeMermaidWorker } from "../refs/mermaid-worker-fixture";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
 import { RefPreviewHost } from "../refs/RefPreview";
 import { ATTACH_BATCH } from "../refs/useRenderedMarkdown";
@@ -33,7 +36,6 @@ import { appKeymap } from "../shell/keymap";
 import corpus from "./__fixtures__/text-reads.json";
 import { TextAskBlockCard } from "./AskBlockCard";
 import { CHANGED_BLOCK_CLASS, REMOVED_BLOCK_CLASS } from "./change-marks";
-import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView, type DocumentViewProps } from "./DocumentView";
 import { readDocumentCounts } from "./document-counters";
 import { loadEditorStyles } from "./editor-styles";
@@ -122,9 +124,11 @@ function Route() {
 
 function renderDisplay(
   props: Partial<DocumentViewProps> = {},
-  client = createQueryClient(),
-  fake = fakeDocumentRuntime(),
-  container?: HTMLElement
+  {
+    client = createQueryClient(),
+    container,
+    fake = fakeDocumentRuntime(),
+  }: { client?: QueryClient; container?: HTMLElement; fake?: FakeDocumentRuntime } = {}
 ) {
   const margin: { current?: { blockFilterId?: string; documentBridge?: unknown } } = {};
   function ObserveMargin() {
@@ -171,14 +175,6 @@ function renderDisplay(
   };
 }
 
-async function drawn(): Promise<HTMLElement> {
-  return waitFor(() => {
-    const article = screen.getByRole("article", { name: "Document" });
-    expect(article).toHaveAttribute(DOCUMENT_DRAWN_ATTRIBUTE, "true");
-    return article;
-  });
-}
-
 function block(article: HTMLElement, id: string): HTMLElement {
   const element = article.querySelector<HTMLElement>(`[data-block-id="${id}"]`);
   if (element === null) throw new Error(`No block ${id}`);
@@ -194,8 +190,8 @@ test("V1: a served document draws on constructors that throw if called", async (
   const create = mock(unexpected);
   fake.runtime.loadTransport = transport;
   fake.runtime.createEditor = create;
-  renderDisplay({}, createQueryClient(), fake);
-  expect(await drawn()).toHaveTextContent("Display words");
+  renderDisplay({}, { fake });
+  expect(await drawnDocument()).toHaveTextContent("Display words");
   expect(transport).not.toHaveBeenCalled();
   expect(create).not.toHaveBeenCalled();
   expect(readDocumentCounts()).toEqual(none);
@@ -235,7 +231,7 @@ test.each([
       servedAsk: () => ({ ask: served }),
       text: { markdown },
     });
-    const card = within(await drawn());
+    const card = within(await drawnDocument());
     expect(await card.findByText("Hold for the review.")).toBeVisible();
     const selected = await card.findByText("Hold", { selector: '[data-selected="true"] *' });
     expect(selected).toBeVisible();
@@ -250,18 +246,21 @@ test.each([
 test("V2: the tree wins, otherwise main-thread Markdown keeps only typed block ids", async () => {
   const parseWorker = installFakeParseWorker();
   try {
-    const props = { thread: { blockId: "intro", markId: "gone", children: <p>Thread words</p> } };
+    const props = {
+      thread: { blockId: "intro", markId: "gone", children: <p>Thread words</p> },
+      threadPlacement: { kind: "placed" as const, id: "intro" },
+    };
     const view = renderDisplay({
       ...props,
       text: { markdown: "Not served", tree: tree(paragraph("intro", markedText("From the tree"))) },
     });
-    expect(await drawn()).toHaveTextContent("From the tree");
+    expect(await drawnDocument()).toHaveTextContent("From the tree");
     expect(screen.queryByText("Not served")).toBeNull();
     expect(screen.getByText("Thread words")).toBeInTheDocument();
     view.rerender({
       text: { markdown: `Main thread ${"words ".repeat(500)}\n\n${askMarkdown("kept")}` },
     });
-    const article = await drawn();
+    const article = await drawnDocument();
     expect(article.querySelector("p")).toHaveTextContent("Main thread words");
     expect(article.querySelector("p")).not.toHaveAttribute("data-block-id");
     expect(block(article, "kept")).toHaveAttribute("data-dispatch-ask-block", "kept");
@@ -283,7 +282,7 @@ test("V3: a served id stays with its block; a missing served id is not filled in
       ),
     },
   });
-  const article = await drawn();
+  const article = await drawnDocument();
   expect(within(article).getByText("First")).toHaveAttribute("data-block-id", "given");
   expect(within(article).getByText("Second")).not.toHaveAttribute("data-block-id");
   expect(readDocumentCounts()).toEqual(none);
@@ -308,9 +307,9 @@ test("V4: a decision sends an answer through the API and informs the document's 
   client.setQueryData(cacheKey, { markdown: askMarkdown("q1") });
   const view = renderDisplay(
     { blockAsks: [openAsk], onAskAnswered, text: { markdown: askMarkdown("q1") } },
-    client
+    { client }
   );
-  const scope = within(block(await drawn(), "q1"));
+  const scope = within(block(await drawnDocument(), "q1"));
   const user = userEvent.setup();
   await user.click(await scope.findByRole("radio", { name: "Ship Release it" }));
   const note = await scope.findByRole<HTMLTextAreaElement>("textbox");
@@ -318,7 +317,7 @@ test("V4: a decision sends an answer through the API and informs the document's 
   note.setSelectionRange(1, 4);
   const markdown = `New introduction\n\n${askMarkdown("q1")}`;
   view.rerender({ text: { markdown, tree: displayTree(markdown) } });
-  const repainted = within(block(await drawn(), "q1"));
+  const repainted = within(block(await drawnDocument(), "q1"));
   expect(repainted.getByRole("textbox")).toBe(note);
   expect(note).toHaveValue("My note");
   expect(note).toHaveFocus();
@@ -338,7 +337,7 @@ test("V5: two open decisions each host their own card", async () => {
   serveAsks(openAsk, second);
   const markdown = `${askMarkdown("q1")}\n${askMarkdown("q2", second.question)}`;
   renderDisplay({ blockAsks: [openAsk, second], text: { markdown, tree: displayTree(markdown) } });
-  const article = await drawn();
+  const article = await drawnDocument();
   expect(block(article, "q1").querySelector('[data-ask-card="ask-1"]')).toBeInTheDocument();
   expect(block(article, "q2").querySelector('[data-ask-card="ask-2"]')).toBeInTheDocument();
   expect(readDocumentCounts()).toEqual(none);
@@ -362,20 +361,24 @@ test("V6: a thread stays after the block, keeps its draft and only highlights it
       )
     ),
   });
-  const view = renderDisplay({ text: document("before"), thread });
-  const article = await drawn();
+  const view = renderDisplay({
+    text: document("before"),
+    thread,
+    threadPlacement: { kind: "placed", id: "quoted" },
+  });
+  const article = await drawnDocument();
   const reply = within(article).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
   const slot = reply.closest("[data-dispatch-thread-slot]");
   expect(slot?.previousElementSibling).toBe(block(article, "quoted"));
   expect(slot?.parentElement).toHaveAttribute("data-dispatch-thread-anchor", "quoted");
-  // Named by its anchor's block, as the editor's slot was, which the Inbox's e2e rows read.
+  // Named by its anchor's block, which the Inbox's e2e rows read.
   expect(slot).toHaveAttribute("data-dispatch-thread-slot", "quoted");
   expect(article.querySelectorAll(".dispatch-mark-active")).toHaveLength(1);
   expect(article.querySelector(".dispatch-mark-active")).toHaveAttribute("data-id", "second");
   reply.focus();
   reply.setSelectionRange(2, 5);
   view.rerender({ text: document("after") });
-  expect(await drawn()).toHaveTextContent("same same after");
+  expect(await drawnDocument()).toHaveTextContent("same same after");
   expect(within(article).getByRole("textbox", { name: "Reply" })).toBe(reply);
   expect(reply).toHaveFocus();
   expect([reply.selectionStart, reply.selectionEnd]).toEqual([2, 5]);
@@ -405,8 +408,8 @@ test("V7: a reference opens its hover card and follows the dashboard route", asy
     )
   );
   const markdown = "See [the target](dispatch://CORE-2).";
-  renderDisplay({ text: { markdown, tree: displayTree(markdown) } }, client);
-  const link = within(await drawn()).getByRole("link", { name: /the target/ });
+  renderDisplay({ text: { markdown, tree: displayTree(markdown) } }, { client });
+  const link = within(await drawnDocument()).getByRole("link", { name: /the target/ });
   const user = userEvent.setup();
   await user.hover(link);
   expect(
@@ -420,7 +423,7 @@ test("V7: a reference opens its hover card and follows the dashboard route", asy
 test("V8: a picture opens the lightbox", async () => {
   const markdown = "![Diagram](dispatch://CORE-1/artifact/shot-png@v1)";
   renderDisplay({ text: { markdown, tree: displayTree(markdown) } });
-  const picture = await within(await drawn()).findByRole("img", { name: "Diagram" });
+  const picture = await within(await drawnDocument()).findByRole("img", { name: "Diagram" });
   await userEvent.setup().click(picture);
   expect(screen.getByTestId("picture-lightbox")).toHaveAttribute("open");
   expect(screen.getByTestId("picture-lightbox").querySelector("img")).toHaveAttribute(
@@ -431,26 +434,11 @@ test("V8: a picture opens the lightbox", async () => {
 });
 
 test("V9: a Mermaid source starts open and the reader's close survives a fresh tree", async () => {
-  const realWorker = globalThis.Worker;
-  class DiagramWorker extends EventTarget {
-    constructor() {
-      super();
-      queueMicrotask(() =>
-        this.dispatchEvent(new MessageEvent("message", { data: { ready: true } }))
-      );
-    }
-    postMessage(request: MermaidRequest) {
-      queueMicrotask(() =>
-        this.dispatchEvent(new MessageEvent("message", { data: answerMermaidRequest(request) }))
-      );
-    }
-    terminate() {}
-  }
-  globalThis.Worker = DiagramWorker as unknown as typeof Worker;
+  const worker = installFakeMermaidWorker();
   const markdown = "```mermaid\nsequenceDiagram\nAlice->>Bob: Hi\n```\n";
   const view = renderDisplay({ text: { markdown, tree: displayTree(markdown) } });
   try {
-    const article = await drawn();
+    const article = await drawnDocument();
     await waitFor(() => expect(article.querySelector("details")).toHaveAttribute("open"));
     expect(
       article.querySelector(".dispatch-mermaid-preview")?.shadowRoot?.querySelector("svg")
@@ -465,14 +453,14 @@ test("V9: a Mermaid source starts open and the reader's close survives a fresh t
   } finally {
     view.unmount();
     resetMermaidDiagrams();
-    globalThis.Worker = realWorker;
+    worker.restore();
   }
 });
 
 test("V10: a typed callout draws its badge, title and content", async () => {
   const markdown = ':::callout{#callout kind="warning" title="Read this"}\nMind the step.\n:::';
   renderDisplay({ text: { markdown, tree: displayTree(markdown) } });
-  const callout = block(await drawn(), "callout");
+  const callout = block(await drawnDocument(), "callout");
   expect(callout.querySelector("[data-proof-block-badge]")).toHaveTextContent("warning");
   expect(callout.querySelector("[data-proof-block-title]")).toHaveTextContent("Read this");
   expect(callout).toHaveTextContent("Mind the step.");
@@ -490,15 +478,7 @@ function blockEntry(
 }
 
 test("V11: the rail follows the block's top, filters the margin and centres and pulses on press", async () => {
-  const resize = globalThis.ResizeObserver;
-  let notify: (() => void) | undefined;
-  class ObserveSize extends resize {
-    constructor(callback: ResizeObserverCallback) {
-      super(callback);
-      notify = () => callback([], this);
-    }
-  }
-  globalThis.ResizeObserver = ObserveSize;
+  const observers = installResizeObserver();
   const geometry = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
       const top =
@@ -533,15 +513,16 @@ test("V11: the rail follows the block's top, filters the margin and centres and 
       blocks: [blockEntry("second", 7, 14, 2)],
     },
     thread: { blockId: "first", markId: "gone", children: <Replies /> },
+    threadPlacement: { kind: "placed", id: "first" },
   });
   try {
-    const article = await drawn();
+    const article = await drawnDocument();
     const rail = within(article).getByRole<HTMLButtonElement>("button", {
       name: "2 references on block",
     });
     expect(rail.style.top).toBe("50px");
     await userEvent.setup().click(within(article).getByRole("button", { name: "Show earlier" }));
-    act(() => notify?.());
+    observers.resize(article);
     expect(rail.style.top).toBe("100px");
     jest.useFakeTimers();
     act(() => rail.click());
@@ -558,7 +539,7 @@ test("V11: the rail follows the block's top, filters the margin and centres and 
     realClock();
     geometry.mockRestore();
     scroll.mockRestore();
-    globalThis.ResizeObserver = resize;
+    observers.restore();
   }
 });
 
@@ -656,12 +637,10 @@ test("a version drawn above the reader leaves them on the block they were on", a
   );
   const view = renderDisplay(
     { text: { markdown: "First words", tree: first } },
-    undefined,
-    undefined,
-    column
+    { container: column }
   );
   try {
-    const article = await drawn();
+    const article = await drawnDocument();
     // The reader is 30 px into the third block.
     scrolled = 230;
     const before = block(article, "c");
@@ -738,9 +717,7 @@ test("a version drawn across tasks above a reader deep in the document leaves th
   const budget = spyOn(performance, "now").mockReturnValue(0);
   const view = renderDisplay(
     { text: { markdown: "Long served document", tree: tree(...blocks) } },
-    undefined,
-    undefined,
-    column
+    { container: column }
   );
   try {
     await act(settle);
@@ -780,8 +757,13 @@ test("a version drawn across tasks above a reader deep in the document leaves th
 test("V13: a unique quote is centred and pulsed; a missing or ambiguous quote is reported", async () => {
   const scroll = spyOn(HTMLElement.prototype, "scrollIntoView");
   const highlight = { id: "deep-link", by: "human:alice", quote: "range" };
+  const onHighlightMissing = mock((_missing: boolean) => {});
   jest.useFakeTimers();
-  const view = renderDisplay({ highlight, text: { markdown: "The range is here." } });
+  const view = renderDisplay({
+    highlight,
+    onHighlightMissing,
+    text: { markdown: "The range is here." },
+  });
   try {
     await act(settle);
     const article = screen.getByRole("article", { name: "Document" });
@@ -792,10 +774,13 @@ test("V13: a unique quote is centred and pulsed; a missing or ambiguous quote is
     expect(scroll).toHaveBeenCalledWith({ behavior: "auto", block: "center" });
     await tick(1200);
     expect(mark).not.toHaveClass("dispatch-mark-pulse");
+    expect(onHighlightMissing).toHaveBeenLastCalledWith(false);
     scroll.mockClear();
     for (const markdown of ["range then range", "no matching words"]) {
+      onHighlightMissing.mockClear();
       view.rerender({ text: { markdown } });
-      expect(screen.getByText(CHANGED_TEXT_SENTENCE)).toHaveAttribute("role", "status");
+      await act(settle);
+      expect(onHighlightMissing).toHaveBeenCalledWith(true);
       expect(
         screen.getByRole("article", { name: "Document" }).querySelector(".dispatch-mark-pulse")
       ).toBeNull();
@@ -816,7 +801,7 @@ test("V14: comparison draws a changed block and a removed-block widget", async (
     text: { markdown, tree: displayTree(markdown) },
     changeBaseline: { markdown: before, tree: displayTree(before) },
   });
-  const article = await drawn();
+  const article = await drawnDocument();
   expect(article.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("today");
   expect(article.querySelector(`.${REMOVED_BLOCK_CLASS}`)).toHaveTextContent(
     "Entirely separate obsolete paragraph."
@@ -846,7 +831,9 @@ test("V15: list descendants count once, and a table already includes its cells",
       ],
     },
   });
-  const rail = within(await drawn()).getByRole("complementary", { name: "Block references" });
+  const rail = within(await drawnDocument()).getByRole("complementary", {
+    name: "Block references",
+  });
   const buttons = within(rail).getAllByRole("button");
   expect(buttons.map((button) => button.getAttribute("data-block-references"))).toEqual([
     "list",
@@ -879,8 +866,9 @@ test("V16: the selected mark is active and other served marks keep their states"
   renderDisplay({
     text: { markdown: "Served marks", tree: tree(paragraph("p", ...runs)) },
     thread: { blockId: "p", markId: "chosen", children: "Thread" },
+    threadPlacement: { kind: "placed", id: "p" },
   });
-  const article = await drawn();
+  const article = await drawnDocument();
   expect(
     [...article.querySelectorAll(".dispatch-mark-active")].map((span) =>
       span.getAttribute("data-id")
@@ -923,7 +911,7 @@ test("V17: nested ordinary nodes gain no ids; a nested typed ask keeps its serve
     }
   );
   renderDisplay({ text: { markdown: "Nested decision", tree: served } });
-  const article = await drawn();
+  const article = await drawnDocument();
   expect(within(article).getByText("List words")).not.toHaveAttribute("data-block-id");
   expect(within(article).getByText("Quote words")).not.toHaveAttribute("data-block-id");
   expect(block(article, "nested").closest<HTMLElement>("ul")).toBe(block(article, "list"));
@@ -933,7 +921,7 @@ test("V17: nested ordinary nodes gain no ids; a nested typed ask keeps its serve
 
 test("V18: display registers no margin document and draws no toolbar or decisions navigator", async () => {
   const view = renderDisplay({ blockAsks: [openAsk], surface: "document-pane-body" });
-  const article = await drawn();
+  const article = await drawnDocument();
   expect(view.margin.current?.documentBridge).toBeUndefined();
   expect(within(article).queryByRole("toolbar")).toBeNull();
   expect(screen.queryByRole("navigation", { name: "Open decisions" })).toBeNull();
@@ -941,19 +929,13 @@ test("V18: display registers no margin document and draws no toolbar or decision
 });
 
 test("V19: displaying a search term does not write the live document's search highlight", async () => {
-  const original = Object.getOwnPropertyDescriptor(window, "CSS");
-  const originalHighlight = Object.getOwnPropertyDescriptor(window, "Highlight");
-  const highlights = new Map();
-  Object.defineProperties(window, {
-    CSS: { configurable: true, value: { highlights } },
-    Highlight: { configurable: true, value: class TestHighlight {} },
-  });
+  const { highlights, restore } = installCssHighlights();
   try {
     renderDisplay({
       surface: "document-pane-body",
       text: { markdown: "The astrolabe reads altitude." },
     });
-    expect(await drawn()).toHaveTextContent("astrolabe");
+    expect(await drawnDocument()).toHaveTextContent("astrolabe");
     expect(highlights.has("dispatch-search")).toBe(false);
     expect(readDocumentCounts()).toEqual(none);
     const live = renderProofDocument({
@@ -967,10 +949,7 @@ test("V19: displaying a search term does not write the live document's search hi
       live.view.unmount();
     }
   } finally {
-    if (original === undefined) Reflect.deleteProperty(window, "CSS");
-    else Object.defineProperty(window, "CSS", original);
-    if (originalHighlight === undefined) Reflect.deleteProperty(window, "Highlight");
-    else Object.defineProperty(window, "Highlight", originalHighlight);
+    restore();
   }
 });
 
@@ -981,7 +960,7 @@ test("V20: display does not activate the document scope or add a key binding", a
   try {
     const before = appKeymap.describe();
     renderDisplay({ surface: "document-pane-body" });
-    await drawn();
+    await drawnDocument();
     expect(appKeymap.describe()).toEqual(before);
     expect(appKeymap.actions().some(({ id }) => id === "scope-probe")).toBe(false);
     expect(readDocumentCounts()).toEqual(none);
@@ -1000,7 +979,7 @@ test("V21: an open issue offers the answer form, a closed issue shows the record
     text: { markdown, tree: displayTree(markdown) },
   });
   try {
-    const card = within(block(await drawn(), "q1"));
+    const card = within(block(await drawnDocument(), "q1"));
     expect(card.getByRole("radio", { name: "Ship Release it" })).toBeInTheDocument();
     view.rerender({ readOnly: true, rowResolution: true });
     expect(card.queryByRole("button", { name: "Answer" })).toBeNull();
@@ -1018,7 +997,7 @@ test.each([false, true])(
   async (sliced) => {
     const markdown = `${sliced ? "A preceding paragraph\n\n".repeat(ATTACH_BATCH) : ""}- [x] done\n- [ ] todo`;
     renderDisplay({ text: { markdown, tree: displayTree(markdown) } });
-    const article = await drawn();
+    const article = await drawnDocument();
     const boxes = within(article).getAllByRole<HTMLInputElement>("checkbox");
     expect(boxes).toHaveLength(2);
     expect(boxes[0]).toBeChecked();
@@ -1046,7 +1025,7 @@ test("a refused tree shows no Markdown fallback, and a later readable tree can s
   view.rerender({
     text: { markdown: "New text", tree: tree(paragraph("fresh", markedText("New text"))) },
   });
-  expect(await drawn()).toHaveTextContent("New text");
+  expect(await drawnDocument()).toHaveTextContent("New text");
   expect(readDocumentCounts()).toEqual(none);
 });
 
@@ -1059,12 +1038,8 @@ function capturedProps(row: CapturedRead, i = 0, markdown = ""): Partial<Documen
   if (placement.kind !== "placed") throw new Error(`Could not place ${anchor.mark_id}`);
   return {
     text: { markdown, tree: row.markdown_tree },
-    thread: {
-      anchorBlockId: anchor.block_id,
-      blockId: placement.id,
-      children: <p>Thread quote</p>,
-      markId: anchor.mark_id,
-    },
+    thread: { blockId: anchor.block_id, children: <p>Thread quote</p>, markId: anchor.mark_id },
+    threadPlacement: placement,
   };
 }
 
@@ -1075,7 +1050,7 @@ function markOf(doc: ParentNode, id: string) {
 test.each([0, 1])("D1: comment %p is active and all other marks survive", async (i) => {
   const row = corpus.a;
   renderDisplay(capturedProps(row, i));
-  const doc = await drawn();
+  const doc = await drawnDocument();
   const wrap = doc.querySelector("[data-dispatch-thread-anchor]");
   expect(wrap?.firstElementChild).toBe(block(doc, row.anchors[i].block_id));
   expect(wrap?.lastElementChild).toHaveTextContent("Thread quote");
@@ -1089,7 +1064,7 @@ test.each([0, 1])("D1: comment %p is active and all other marks survive", async 
 
 test("D2: only the second occurrence lies in the active span", async () => {
   renderDisplay(capturedProps(corpus.b));
-  const doc = await drawn();
+  const doc = await drawnDocument();
   const paragraph = block(doc, corpus.b.anchors[0].block_id);
   expect(paragraph.firstChild?.nodeValue).toBe("A red knot meets a ");
   expect(markOf(paragraph, "mark-1")).toHaveTextContent(/^red knot$/);
@@ -1100,7 +1075,7 @@ test("D2: only the second occurrence lies in the active span", async () => {
 
 test("D3: the cell's path puts both the thread and the mark in the second table", async () => {
   renderDisplay(capturedProps(corpus.c));
-  const doc = await drawn();
+  const doc = await drawnDocument();
   const tables = doc.querySelectorAll("table");
   const wrap = doc.querySelector("[data-dispatch-thread-anchor]");
   expect(tables).toHaveLength(2);
@@ -1116,7 +1091,7 @@ test.each([
   [1, "blockquote"],
 ] as const)("D4: nested comment %p takes its %s host", async (i, selector) => {
   renderDisplay(capturedProps(corpus.d, i));
-  const doc = await drawn();
+  const doc = await drawnDocument();
   const wrapper = doc.querySelector("[data-dispatch-thread-anchor]");
   expect(wrapper?.querySelector(selector)).toBe(doc.querySelector(selector));
   expect(wrapper?.lastElementChild).toHaveTextContent("Thread quote");
@@ -1129,7 +1104,7 @@ test.each([
 
 test("D5: both decisions, including the nested one, keep their served IDs", async () => {
   renderDisplay({ text: { markdown: "", tree: corpus.e.markdown_tree } });
-  const doc = await drawn();
+  const doc = await drawnDocument();
   expect(block(doc, "a1")).toHaveAttribute("data-dispatch-ask-block", "a1");
   expect(block(doc, "a2")).toHaveAttribute("data-dispatch-ask-block", "a2");
   expect(block(doc, "a2").closest("li")).not.toBeNull();
@@ -1138,7 +1113,7 @@ test("D5: both decisions, including the nested one, keep their served IDs", asyn
 
 test.each([0, 1])("D6: paragraph %p keeps its thread beside the unreadable ask", async (i) => {
   renderDisplay(capturedProps(corpus.f, i));
-  const doc = await drawn();
+  const doc = await drawnDocument();
   expect(doc.querySelector("[data-dispatch-thread-anchor]")?.firstElementChild).toBe(
     block(doc, corpus.f.anchors[i].block_id)
   );
@@ -1152,7 +1127,7 @@ test.each([0, 1])("D6: paragraph %p keeps its thread beside the unreadable ask",
 
 test("D7: an accepted suggestion's thread still draws, with no highlight", async () => {
   renderDisplay(capturedProps(corpus.g, 2));
-  const doc = await drawn();
+  const doc = await drawnDocument();
   expect(doc.querySelector("[data-dispatch-thread-anchor]")?.firstElementChild).toBe(
     block(doc, corpus.g.anchors[2].block_id)
   );
@@ -1172,19 +1147,16 @@ test("D8: the older tree draws a typed anchor without inventing IDs or marks", a
   const view = renderDisplay({
     text: { markdown: plain.markdown, tree: plain.latest },
     thread: { blockId: "lost", children: <p>Thread quote</p>, markId: "gone" },
+    threadPlacement: { kind: "placed", id: "lost" },
   });
-  const doc = await drawn();
+  const doc = await drawnDocument();
   expect(doc.querySelector("[data-block-id], [data-id], [data-dispatch-thread-slot]")).toBeNull();
   view.rerender({
     text: { markdown: typed.markdown, tree: typed.latest },
-    thread: {
-      blockId: "q2",
-      anchorBlockId: "inside-q2",
-      children: <p>Thread quote</p>,
-      markId: "gone",
-    },
+    thread: { blockId: "inside-q2", children: <p>Thread quote</p>, markId: "gone" },
+    threadPlacement: { kind: "placed", id: "q2" },
   });
-  await drawn();
+  await drawnDocument();
   expect(doc.querySelector('[data-dispatch-thread-anchor="inside-q2"]')?.firstElementChild).toBe(
     block(doc, "q2")
   );
@@ -1221,8 +1193,8 @@ test.each([
         })
       )
     );
-    renderDisplay(capturedProps(row, 0, markdown), client);
-    const doc = await drawn();
+    renderDisplay(capturedProps(row, 0, markdown), { client });
+    const doc = await drawnDocument();
     const links = doc.querySelectorAll<HTMLAnchorElement>("a[data-dispatch-ref]");
     expect(links).toHaveLength(1);
     expect(links[0]).toHaveAttribute("href", "/issues/CORE-1");
@@ -1238,15 +1210,15 @@ test.each([
 
 test("D11: only the newest replacement on an equal range draws a widget", async () => {
   renderDisplay({ text: { markdown: "", tree: corpus.j.markdown_tree } });
-  const doc = await drawn();
+  const doc = await drawnDocument();
   const single = markOf(doc, "mark-1");
-  const older = markOf(doc, "mark-2");
+  const superseded = markOf(doc, "mark-2");
   const newest = markOf(doc, "mark-3");
   expect(single).toHaveClass("mark-replace", "mark-delete");
   expect(single?.nextElementSibling).toHaveClass("mark-replace-insert", "mark-insert");
   expect(single?.nextElementSibling).toHaveTextContent("pepper");
-  expect(older).toHaveTextContent("shared");
-  expect(older).not.toHaveClass("mark-replace", "mark-delete");
+  expect(superseded).toHaveTextContent("shared");
+  expect(superseded).not.toHaveClass("mark-replace", "mark-delete");
   expect(newest).toHaveClass("mark-replace", "mark-delete");
   expect(doc.querySelector('[data-mark-id="mark-3"]')).toHaveTextContent("second choice");
   expect(doc.querySelector('[data-mark-id="mark-2"]')).toBeNull();
@@ -1255,7 +1227,7 @@ test("D11: only the newest replacement on an equal range draws a widget", async 
 
 test("D13: the rejected suggestion is unmarked but its thread still takes the callout", async () => {
   renderDisplay(capturedProps(corpus.l));
-  const doc = await drawn();
+  const doc = await drawnDocument();
   const wrap = doc.querySelector("[data-dispatch-thread-anchor]");
   expect(wrap?.querySelector('[data-block-id="c1"]')).toHaveTextContent("Keep these words");
   expect(wrap?.lastElementChild).toHaveTextContent("Thread quote");
@@ -1266,30 +1238,14 @@ test("D13: the rejected suggestion is unmarked but its thread still takes the ca
 });
 
 test("D14: the Mermaid worker reads the source without the replacement widget", async () => {
-  const actual = globalThis.Worker;
-  const requests: MermaidRequest[] = [];
-  globalThis.Worker = class extends EventTarget {
-    constructor() {
-      super();
-      queueMicrotask(() =>
-        this.dispatchEvent(new MessageEvent("message", { data: { ready: true } }))
-      );
-    }
-    postMessage(request: MermaidRequest) {
-      requests.push(request);
-      queueMicrotask(() =>
-        this.dispatchEvent(new MessageEvent("message", { data: answerMermaidRequest(request) }))
-      );
-    }
-    terminate() {}
-  } as unknown as typeof Worker;
+  const worker = installFakeMermaidWorker();
   const view = renderDisplay({
     text: { markdown: "```mermaid\nA-->B\n```", tree: corpus.m.markdown_tree },
   });
   try {
-    const doc = await drawn();
-    await waitFor(() => expect(requests).toHaveLength(1));
-    expect(requests[0]).toMatchObject({ source: "A-->B" });
+    const doc = await drawnDocument();
+    await waitFor(() => expect(worker.requests).toHaveLength(1));
+    expect(worker.requests[0]).toMatchObject({ source: "A-->B" });
     const pre = doc.querySelector("details pre");
     if (pre === null) throw new Error("Missing Mermaid source disclosure");
     const old = markOf(pre, "mark-1");
@@ -1302,7 +1258,7 @@ test("D14: the Mermaid worker reads the source without the replacement widget", 
   } finally {
     view.unmount();
     resetMermaidDiagrams();
-    globalThis.Worker = actual;
+    worker.restore();
   }
 });
 
@@ -1315,7 +1271,7 @@ test("D15: the source list carries the mark and the decision card's option does 
     options: [{ ...options[0], description_tree: displayTree("Start the rollout") }, options[1]],
   });
   renderDisplay({ ...capturedProps(corpus.n), blockAsks: [ask] });
-  const doc = await drawn();
+  const doc = await drawnDocument();
   const section = block(doc, "a1");
   const marked = markOf(section, "mark-1");
   expect(marked?.closest("li")).toHaveTextContent("Start the rollout");
@@ -1331,7 +1287,7 @@ test("D15: the source list carries the mark and the decision card's option does 
 
 test("the served front matter and non-ASCII text leave the mark on its own words", async () => {
   renderDisplay(capturedProps(corpus.h));
-  const doc = await drawn();
+  const doc = await drawnDocument();
   expect(doc).toHaveTextContent("مرحبا 🐦");
   expect(markOf(doc, "mark-1")).toHaveTextContent(/^near the shore$/);
   expect(markOf(doc, "mark-1")).toHaveClass("dispatch-mark-active");

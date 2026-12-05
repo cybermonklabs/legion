@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { drawnDocument } from "../../__tests__/drawn-document";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -24,7 +25,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { resetMermaidDiagrams } from "../refs/mermaid-diagrams";
-import { answerMermaidRequest, type MermaidRequest } from "../refs/mermaid-render.worker";
+import { installFakeMermaidWorker } from "../refs/mermaid-worker-fixture";
 import { ATTACH_BATCH } from "../refs/useRenderedMarkdown";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
@@ -252,7 +253,7 @@ test("P1: a row reads its document once, with its blocks, while the skeleton is 
       held.resolve(spec("artifact-1"));
       text.resolve(paneText());
     });
-    await drawn();
+    await drawnDocument();
     expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
     expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
     expect(getArtifactText).toHaveBeenCalledTimes(1);
@@ -267,7 +268,7 @@ test("P3: the mark comes into view after the section is placed and the bar is dr
   const { view } = renderPane(issueThread());
   try {
     const writes = recordScrollWrites(screen.getByTestId("inbox-pane-scroller"));
-    await drawn();
+    await drawnDocument();
     expect(await screen.findByTestId("pane-section-bar")).toBeInTheDocument();
     await waitFor(() => expect(writes.length).toBeGreaterThanOrEqual(2));
     // First the section: the heading at the column's top.
@@ -304,14 +305,6 @@ test("bringing the mark into view moves no focus", async () => {
     restoreLayout();
   }
 });
-
-function drawn() {
-  return waitFor(() => {
-    const doc = screen.getByRole("article", { name: "Document" });
-    expect(doc).toHaveAttribute(DOCUMENT_DRAWN_ATTRIBUTE, "true");
-    return doc;
-  });
-}
 
 function versionEvent(artifactId = "artifact-1"): DispatchEvent {
   return {
@@ -385,7 +378,7 @@ test.each(["failed read", "refused tree"])(
       expect(screen.queryByRole("article", { name: "Document" })).toBeNull();
       getArtifactText.mockResolvedValue(paneText([heading, budget], "recovered"));
       act(() => refreshQueries(client, eventRefreshTargets(versionEvent())));
-      expect((await drawn()).querySelector("[data-dispatch-thread-slot]")).not.toBeNull();
+      expect((await drawnDocument()).querySelector("[data-dispatch-thread-slot]")).not.toBeNull();
       expect(getArtifactText).toHaveBeenCalledTimes(2);
       expect(fallback()).toBeNull();
     } finally {
@@ -398,7 +391,7 @@ test.each(["failed read", "refused tree"])(
 test("P7: a version event redraws with one new read and keeps the reader's place", async () => {
   const { client, view } = renderPane(issueThread());
   try {
-    await drawn();
+    await drawnDocument();
     const column = screen.getByTestId("inbox-pane-scroller");
     column.scrollTop = 87;
     act(() => column.dispatchEvent(new Event("scroll")));
@@ -421,7 +414,7 @@ test("P8: another row in the same document reuses the text read and places its o
   );
   const { rerender, view } = renderPane(row);
   try {
-    const doc = await drawn();
+    const doc = await drawnDocument();
     expect(doc.querySelector(".dispatch-mark-active")).toHaveAttribute("data-id", "mark-1");
     rerender(
       issueThread({
@@ -473,7 +466,7 @@ test("P9: a late block path places a cell's thread under the table", async () =>
   const restoreLayout = layOutColumn();
   const { view } = renderPane(issueThread());
   try {
-    const doc = await drawn();
+    const doc = await drawnDocument();
     expect(readPath).toHaveBeenCalledWith("artifact-1", "budget");
     expect(fallback()).toBeNull();
     expect(doc.querySelector("[data-dispatch-thread-slot]")).toBeNull();
@@ -562,7 +555,7 @@ test("P11: Skip to the answer reaches a decision nested in a list", async () => 
   const restoreLayout = layOutColumn();
   const { view } = renderDecision();
   try {
-    const doc = await drawn();
+    const doc = await drawnDocument();
     const card = doc.querySelector(
       `li [data-block-id="nested"] [data-ask-card="${decisionRow.id}"]`
     );
@@ -583,21 +576,7 @@ test("P12: a version moves the same open thread, preserving reply content, draft
   const user = userEvent.setup();
   const markdown =
     "```mermaid\nflowchart TD\nA-->B\n```\n\n![A picture](https://example.com/preview.png)";
-  const beforeWorker = globalThis.Worker;
-  globalThis.Worker = class extends EventTarget {
-    constructor() {
-      super();
-      queueMicrotask(() =>
-        this.dispatchEvent(new MessageEvent("message", { data: { ready: true } }))
-      );
-    }
-    postMessage(request: MermaidRequest) {
-      queueMicrotask(() =>
-        this.dispatchEvent(new MessageEvent("message", { data: answerMermaidRequest(request) }))
-      );
-    }
-    terminate() {}
-  } as unknown as typeof Worker;
+  const worker = installFakeMermaidWorker();
   const replies: Comment[] = ["The retry budget", "An older reply", markdown, "Another reply"].map(
     (body, index) => ({
       ...commentDeliveryFields(),
@@ -621,7 +600,7 @@ test("P12: a version moves the same open thread, preserving reply content, draft
   listComments.mockResolvedValue(replies);
   const { client, view } = renderPane(issueThread({ unread: false }));
   try {
-    const doc = await drawn();
+    const doc = await drawnDocument();
     const thread = doc.querySelector<HTMLElement>('[data-inbox-thread="comment-1"]');
     if (thread === null) throw new Error("The thread has no slot");
     await user.click(within(thread).getByRole("button", { name: "Show 1 earlier reply" }));
@@ -644,7 +623,7 @@ test("P12: a version moves the same open thread, preserving reply content, draft
   } finally {
     view.unmount();
     resetMermaidDiagrams();
-    globalThis.Worker = beforeWorker;
+    worker.restore();
   }
 });
 
@@ -655,7 +634,7 @@ test("P13: repaint keeps the decision's footer, option, draft, focus and caret",
   const getAsk = mockAskReads([decisionRow]);
   const { client, view } = renderDecision();
   try {
-    const doc = await drawn();
+    const doc = await drawnDocument();
     // A decision pane places its block too, but has no thread for that block to take.
     expect(doc.querySelector("[data-dispatch-thread-anchor]")).toBeNull();
     const footer = doc.querySelector<HTMLElement>("[data-dispatch-ask-footer]");
@@ -715,7 +694,7 @@ test("P14: a source ask's event reads a project document's copy again", async ()
     </MemoryRouter>
   );
   try {
-    await drawn();
+    await drawnDocument();
     expect(screen.queryByText("Ship on Friday.")).toBeNull();
     getArtifactText.mockResolvedValue({
       ...paneText(content, "second"),
@@ -764,7 +743,7 @@ test("the pane draws a requirement with no slot", async () => {
   getArtifactText.mockResolvedValue(paneText([heading, requirement, budget]));
   const { runtime, view } = renderPane(issueThread());
   try {
-    const doc = await drawn();
+    const doc = await drawnDocument();
     expect(
       doc.querySelector('[data-proof-block-type="requirement"]'),
       "the pane drew no requirement"

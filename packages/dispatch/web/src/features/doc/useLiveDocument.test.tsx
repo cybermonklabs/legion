@@ -52,6 +52,7 @@ const access = (readOnly: boolean) => (readOnly ? "read" : "edit");
 
 function fixture() {
   const root = document.createElement("div");
+  const rootRef = { current: root };
   const fake = fakeDocumentRuntime({ text: TEXT.markdown });
   const loadTransport = spyOn(fake.runtime, "loadTransport");
   const readText = spyOn(api, "getArtifactText").mockResolvedValue(TEXT);
@@ -75,7 +76,7 @@ function fixture() {
         useLiveDocument({
           access,
           artifactId,
-          root,
+          root: rootRef,
           editorOptions,
           onConstructed,
           onBuilt,
@@ -304,12 +305,11 @@ test("H11: sync builds from the socket's document and gives the host its view be
   });
   expect(result.current.phase).toBe("building");
   expect(result.current.editor).toBeUndefined();
-  const view = result.current.construction.current?.view;
+  const view = f.onConstructed.mock.calls[0]?.[0].view;
   if (view === undefined) throw new Error("Sync did not construct an editor");
   expect(view.dom.textContent).toContain(TEXT.markdown);
   expect(view.editable).toBe(false);
   expect(f.onConstructed).toHaveBeenCalledTimes(1);
-  expect(f.onConstructed.mock.calls[0]?.[0].view).toBe(view);
   expect(f.onBuilt).not.toHaveBeenCalled();
   await act(async () => release());
 });
@@ -321,13 +321,14 @@ test("H12: a read-only admission changes the construction's access during the bu
   await flush();
   await act(async () => f.fake.sync());
   expect(result.current.phase).toBe("building");
-  const construction = result.current.construction.current;
-  expect(construction?.view.editable).toBe(true);
+  expect(f.onConstructed).toHaveBeenCalledTimes(1);
+  const view = f.onConstructed.mock.calls[0]?.[0].view;
+  expect(view?.editable).toBe(true);
   act(() => f.fake.admit(true));
   expect(result.current.phase).toBe("building");
   expect(result.current.schemaReadOnly).toBe(true);
-  expect(result.current.construction.current).toBe(construction);
-  expect(construction?.view.editable).toBe(false);
+  expect(f.onConstructed).toHaveBeenCalledTimes(1);
+  expect(view?.editable).toBe(false);
   await act(async () => release());
 });
 

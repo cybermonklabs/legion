@@ -343,13 +343,18 @@ function CurrentRoute() {
 
 function renderIssuePage(
   path = "/issues/CORE-1",
-  navigateTo?: string,
-  seedText?: string,
-  queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  }),
-  /** Called on each React commit of the page, for a row that counts them. */
-  onCommit?: () => void
+  {
+    navigateTo,
+    seedText,
+    queryClient = createQueryClient(),
+    onCommit,
+  }: {
+    navigateTo?: string;
+    seedText?: string;
+    queryClient?: QueryClient;
+    /** Called on each React commit of the page, for a row that counts them. */
+    onCommit?: () => void;
+  } = {}
 ) {
   const runtime = fakeDocumentRuntime({ text: seedText });
   // Each document connection is told once that it has synced: by the timer below if the page has
@@ -1608,7 +1613,7 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1", { queryClient });
 
   try {
     await openIssueDetails(userEvent.setup());
@@ -1959,7 +1964,7 @@ test("IssuePage keeps the Spec mounted across tabs", async () => {
     unsettled: false,
     token: "sha256:mounted-specification",
   });
-  const view = renderIssuePage("/issues/CORE-1/spec", undefined, "The mounted specification");
+  const view = renderIssuePage("/issues/CORE-1/spec", { seedText: "The mounted specification" });
 
   try {
     await screen.findByRole("tab", { name: "Spec", selected: true });
@@ -2211,7 +2216,7 @@ test("a coverage read that answers after one that failed takes the failure line 
   const restore = stubIssuePage(issue);
   answerCoverageReads(500, ANSWERED);
   const queryClient = createQueryClient();
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1", { queryClient });
 
   try {
     await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
@@ -2237,7 +2242,7 @@ test("a refetch keeps the marks while it is out, and once it fails every mark go
   const refetch = Promise.withResolvers<IssueCoverage | 500>();
   const reads = answerCoverageReads(ANSWERED, refetch.promise);
   const queryClient = createQueryClient();
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1", { queryClient });
 
   try {
     await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
@@ -2267,7 +2272,7 @@ test("a refetch keeps the marks while it is out, and once it fails every mark go
 test("a coverage read that finds no requirement says so once under the spec", async () => {
   const restore = stubIssuePage(issue);
   answerCoverageReads(coverageAnswer([]));
-  const view = renderIssuePage("/issues/CORE-1", undefined, "A spec with no requirement");
+  const view = renderIssuePage("/issues/CORE-1", { seedText: "A spec with no requirement" });
 
   try {
     await liveSpecEditor(view);
@@ -2308,12 +2313,10 @@ async function expectNothingDrawnAtTheFirstVersion(answer: CoverageAnswer): Prom
   });
   const reads = answerCoverageReads(answer);
   const queryClient = createQueryClient();
-  const view = renderIssuePage(
-    "/issues/CORE-1",
-    "/issues/CORE-1/artifacts/spec?v=1",
-    undefined,
-    queryClient
-  );
+  const view = renderIssuePage("/issues/CORE-1", {
+    navigateTo: "/issues/CORE-1/artifacts/spec?v=1",
+    queryClient,
+  });
 
   try {
     const live = await liveSpecEditor(view);
@@ -2370,8 +2373,11 @@ test("a coverage read that changes only the issue's own gaps commits nothing on 
   answerCoverageReads(ANSWERED);
   const queryClient = createQueryClient();
   let commits = 0;
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient, () => {
-    commits += 1;
+  const view = renderIssuePage("/issues/CORE-1", {
+    queryClient,
+    onCommit: () => {
+      commits += 1;
+    },
   });
 
   try {
@@ -2759,7 +2765,9 @@ test("IssuePage does not mount an image as the hidden Spec document", async () =
     unsettled: false,
     token: "sha256:primary",
   });
-  const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/diagram-png");
+  const view = renderIssuePage("/issues/CORE-1/spec", {
+    navigateTo: "/issues/CORE-1/artifacts/diagram-png",
+  });
 
   try {
     await screen.findByRole("tab", { name: "Spec", selected: true });
@@ -3352,7 +3360,9 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
     number: 1,
     summary: null,
   });
-  const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/spec?v=1");
+  const view = renderIssuePage("/issues/CORE-1/spec", {
+    navigateTo: "/issues/CORE-1/artifacts/spec?v=1",
+  });
 
   try {
     const keyButton = await screen.findByRole("button", { name: /^Copy issue key CORE-1 · / });
@@ -3399,7 +3409,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1", { queryClient });
 
   try {
     expect(await screen.findByText("Waiting on you (1)")).not.toBeNull();
@@ -3657,7 +3667,7 @@ test("IssuePage's pin refreshes the sidebar's pinned list once the pin is saved"
   });
   // The sidebar's read of the pinned issues, as it is cached beside the page.
   queryClient.setQueryData(["issues", "pinned"], []);
-  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1/conversation", { queryClient });
 
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
@@ -4028,7 +4038,7 @@ test("a refused write of the header's Status is reported in the pending changes 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const view = renderIssuePage("/issues/CORE-1", { queryClient });
   // The shell's indicator, which reports a status pick's refusal (`statusPickOnly`).
   const indicator = render(
     <QueryClientProvider client={queryClient}>
@@ -4458,12 +4468,7 @@ test("IssuePage marks a match deleted, and another edited, once their correction
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const view = renderIssuePage(
-    `/issues/CORE-1/comments/${SHORT_ID}`,
-    undefined,
-    undefined,
-    queryClient
-  );
+  const view = renderIssuePage(`/issues/CORE-1/comments/${SHORT_ID}`, { queryClient });
   const row = (id: string) =>
     view.container.querySelector(`a[href="/issues/CORE-1/comments/${id}"]`)?.closest("li");
 

@@ -230,10 +230,9 @@ function* attachBlockInSlices(element: HTMLElement, built: ParentNode): Generato
  * again leaves as the new body passes it, and a new block with no drawn one goes where the
  * previous paint has got to. Up to the batch that has just landed the body is the new one and
  * after it the old one, so the box that scrolls it keeps its height between batches, and the
- * browser clamps no reader's place deep in it, as it did while a body that left the page whole
- * first came back a batch at a time. The reader's own block is followed to its new drawing by
- * the same id (`keepTheReadersPlace`). Into an empty element it is `attachBlockInSlices`. If a
- * newer paint interrupts it, the previous paint comes back whole.
+ * browser clamps no reader's place deep in it. The reader's own block is followed to its new
+ * drawing by the same id (`keepTheReadersPlace`). Into an empty element it is
+ * `attachBlockInSlices`. If a newer paint interrupts it, the previous paint comes back whole.
  */
 export function* replaceDrawnBlocksInSlices(
   element: HTMLElement,

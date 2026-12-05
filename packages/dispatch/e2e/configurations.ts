@@ -329,9 +329,15 @@ export const clockSpecNames: readonly string[] = [
  *  modules those specs import and no project may select them as test files. */
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
 
-/** The nightly cost project runs this one file outside the full lane. */
+/** The nightly cost project runs this one file outside the full lane. Its name is spelled once
+ *  here and read twice, as a wall-clock file's is: by the pattern below, which the projects use
+ *  to select files, and by `clockFileOnCommandLine`, which refuses a command that names the file
+ *  without a project. */
 export const largeDocumentCostProject = "chromium-large-document-cost";
-export const largeDocumentCostSpec = /(?:^|[/\\])large-document-cost\.e2e\.ts$/;
+export const largeDocumentCostName = "large-document-cost";
+export const largeDocumentCostSpec = new RegExp(
+  `(?:^|[/\\\\])${largeDocumentCostName}\\.e2e\\.ts$`
+);
 
 /** The projects whose stack runs a bus: a JetStream server of its own (`natsd`, started by
  *  e2e/harness-bus.ts), which the stack's Dispatch server publishes its events through and its
@@ -393,13 +399,13 @@ export function busRunOf(projects: readonly string[]): boolean {
   return true;
 }
 
-/** The wall-clock spec file a Playwright command names as a positional filter while naming no
- *  project, or `undefined` for every other command line. The configuration throws on an answer:
- *  the wall-clock and large-document cost projects are out of the default selection, so no run
- *  that names no project holds a row of the file such a command named, whatever Playwright does
- *  with the rest of the line - for example, answer "No tests found", or run the whole default selection,
- *  which is what a filter dropped after a `--` leaves (the post-dash drop below). No such answer
- *  names a cure.
+/** The wall-clock or large-document cost spec file a Playwright command names as a positional
+ *  filter while naming no project, or `undefined` for every other command line. The
+ *  configuration throws on an answer: the wall-clock and large-document cost projects are out
+ *  of the default selection, so no run that names no project holds a row of the file such a
+ *  command named, whatever Playwright does with the rest of the line - for example, answer "No
+ *  tests found", or run the whole default selection, which is what a filter dropped after a `--`
+ *  leaves (the post-dash drop below). No such answer names a cure.
  *
  *  Reading begins after the `test` command word, and a command line with no such word answers
  *  `undefined`. A worker re-evaluates this configuration with Playwright's own argv rather than
@@ -416,10 +422,11 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  not take is read as the option or flag it is. Every other token beginning with `-` is a flag
  *  or a spelling that carries its own value, and is passed over. What is left is a positional
  *  filter, which Playwright matches as a regular expression against absolute file paths; this
- *  reader answers such a filter only where its text holds a wall-clock file's whole name, which
- *  is the rule the refusal is written for. A PARTIAL name is left alone: measured at this head,
- *  `bunx playwright test --config e2e/playwright.config.ts --list nested` is not refused here
- *  and exits 1 with Playwright's own "No tests found. Make sure that arguments are regular
+ *  reader answers such a filter only where its text holds the whole name of a wall-clock file
+ *  (`clockSpecNames`) or of the cost file (`largeDocumentCostName`), as `<file>:<line>` does,
+ *  which is the rule the refusal is written for. A PARTIAL name is left alone: measured at this
+ *  head, `bunx playwright test --config e2e/playwright.config.ts --list nested` is not refused
+ *  here and exits 1 with Playwright's own "No tests found. Make sure that arguments are regular
  *  expressions matching test files." above "Total: 0 tests in 0 files". That filter does select
  *  a wall-clock file - `nested-directive.e2e.ts` - and this reader says nothing about it.
  *
@@ -527,7 +534,7 @@ export function clockFileOnCommandLine(argv: readonly string[]): string | undefi
     // The first such filter is held rather than answered, so that a `--ui` after it still wins.
     if (
       file === undefined &&
-      (clockSpecNames.some((name) => word.includes(name)) || largeDocumentCostSpec.test(word))
+      (clockSpecNames.some((name) => word.includes(name)) || word.includes(largeDocumentCostName))
     ) {
       file = word;
     }

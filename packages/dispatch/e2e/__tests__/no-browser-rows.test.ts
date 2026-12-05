@@ -26,17 +26,15 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // build B of its own, which this one does; and only DISPATCH_E2E_SIGNIN=oidc with
 // DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers sign people in through the dev
 // OIDC issuer alone (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40).
-// The fourth names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
-// the bus project (`busProjectNames`, the same module) and the large-document cost project
-// (`largeDocumentCostProject`, the same module), which `nonDefaultProjectNames` lists together:
-// they carry `default: false`. A listing that names no project holds none of their rows, so only
-// this listing adds the wall-clock, bus and large-document cost rows to the union below.
+// The fourth names every project that carries `default: false` (`nonDefaultProjectNames`,
+// e2e/configurations.ts). A listing that names no project holds none of their rows, so only
+// this listing adds their rows to the union below.
 //
 // Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN and
 // DISPATCH_E2E_WEB_DIST_B and never the ambient ones, so this file reads the same suite wherever it
 // runs. That is also what lets the fourth be taken unconditionally: it names no process count, so
 // it is a one-process run, and two-process mode - whose project list declares the multiprocess
-// project alone - would refuse it. Measured before `chromium-large-document-cost` joined it, that
+// project alone - would refuse it. Measured with the wall-clock and bus projects, that
 // listing under DISPATCH_E2E_PROCESSES=2 exited 1 with `Error: Project(s) "chromium-alone",
 // "firefox-alone", "webkit-alone", "chromium-bus" not found. Available projects: "chromium"`.
 //
