@@ -75,7 +75,11 @@ var (
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
 	// SessionIDBlank is a {session_id} of a session's conversations that is blank.
-	SessionIDBlank = Condition{"session id blank"}
+	SessionIDBlank          = Condition{"session id blank"}
+	InterruptSessionNotUUID = Condition{"interrupt session id is not a uuid"}
+	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
+	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
+	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
 )
 
 // The conditions of what the object a request's path names is, where the route serves another.
@@ -453,15 +457,18 @@ var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
-	CheckReworded          = Condition{"check reworded while its result was written"}
-	ResultRetractedBefore  = Condition{"result retracted before"}
-	RetractionByOther      = Condition{"retraction by a caller the result is not open to"}
-	RetractionReasonBlank  = Condition{"retraction reason blank"}
-	StepInputInvalid       = Condition{"step input invalid"}
-	StepOfAnotherIssue     = Condition{"step of another issue"}
-	StepWriterNotTheDaemon = Condition{"step or plan written by another than the project's daemon"}
-	PlanInputInvalid       = Condition{"plan input invalid"}
-	PlanOfAnotherIssue     = Condition{"plan of another issue"}
+	// ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is
+	// absent, empty or whitespace alone.
+	ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"}
+	CheckReworded                    = Condition{"check reworded while its result was written"}
+	ResultRetractedBefore            = Condition{"result retracted before"}
+	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
+	RetractionReasonBlank            = Condition{"retraction reason blank"}
+	StepInputInvalid                 = Condition{"step input invalid"}
+	StepOfAnotherIssue               = Condition{"step of another issue"}
+	StepWriterNotTheDaemon           = Condition{"step or plan written by another than the project's daemon"}
+	PlanInputInvalid                 = Condition{"plan input invalid"}
+	PlanOfAnotherIssue               = Condition{"plan of another issue"}
 )
 
 // The conditions of an ask's write: its reword, its answer, its decline and resolution, its

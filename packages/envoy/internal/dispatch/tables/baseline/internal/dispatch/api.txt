@@ -211,6 +211,7 @@ owner func server.recordGoingPosts sites=1 writes=going_request_posts
 owner func server.recordGoingRequest sites=1 writes=going_requests
 owner func server.recordHandoff sites=1 writes=handoffs
 owner func server.recordPendingMessageDelivery sites=3 writes=message_deliveries
+owner func server.recordWithdrawals sites=1 writes=message_deliveries
 owner func server.releaseMentionClaims sites=1 writes=comment_deliveries
 owner func server.releaseMessageDeliveryClaim sites=1 writes=message_deliveries
 owner func server.releaseRequestKey sites=1 writes=request_keys
@@ -743,6 +744,7 @@ place func server.recordGoingPosts sites=1 writes=going_request_posts
 place func server.recordGoingRequest sites=1 writes=going_requests
 place func server.recordHandoff sites=1 writes=handoffs
 place func server.recordPendingMessageDelivery sites=7 writes=message_deliveries
+place func server.recordWithdrawals sites=4 writes=message_deliveries
 place func server.refreshMentionClaims sites=1 writes=
 place func server.refuseResultScreenshots sites=1 writes=
 place func server.relatedChecksReportOf sites=2 writes=

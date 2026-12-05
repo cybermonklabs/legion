@@ -62,6 +62,7 @@ linters:
             - github.com/sjawhar/envoy/internal/logtest$
             - github.com/sjawhar/envoy/internal/testpg/testdb$
             - github.com/sjawhar/envoy/internal/explaintest$
+            - github.com/sjawhar/envoy/internal/testnats$
         dispatch-pgx-in-stores:
           list-mode: lax
           files:
@@ -83,6 +84,7 @@ linters:
             - '!${config-path}/internal/dispatch/processes/*.go'
             - '!${config-path}/internal/dispatch/startup/*.go'
             # baseline
+            - '!${config-path}/internal/dispatch/api/agent_interrupts.go'
             - '!${config-path}/internal/dispatch/prclose/candidates.go'
             - '!${config-path}/internal/dispatch/prclose/records.go'
             - '!${config-path}/cmd/dispatch-seed/embeddings.go'

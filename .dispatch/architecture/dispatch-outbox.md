@@ -5,6 +5,8 @@ depends_on: [contracts, dispatch-docs, dispatch-duty, dispatch-events, dispatch-
 paths: [packages/envoy/internal/dispatch/outbox]
 ---
 
+Dispatch settles a `message.withdrawn` receipt on insert, without any destination, so the outbox owes it nothing even if a previous server version holds the publisher lease.
+
 ## One publisher, and take-over
 
 Every envoy-dispatch process runs an outbox (`outbox.New`, `Run`). Only the process holding the publisher hold reads and sends events: `dispatch-outbox`, a `duty.Hold` row in `duty_holds` (migration `20261101143201_duty_holds`). The hold lasts 6 s on the database's clock after each renewal, is renewed every 1 s, and reports itself lost 2 s before it lapses on the process's monotonic clock. So the window a renewal has is 4 s from the last one that was confirmed, each renewal's own wait for an answer is bounded at the renewal interval, and the window therefore holds three usable attempts, at 1 s, 2 s and 3 s; at the 2 s renewal interval the hold had before, it held one, and one statement that did not answer within 2 s cost a hold whose row was still live. The hold is taken and renewed on the outbox's own pool (`store.Pool.Outbox`, two connections), so a renewal never waits behind a batch statement or behind the API's requests on the shared pool. The batches running side by side run one statement at a time on that pool ("Owner lanes" below), so one of its two connections is always the renewal's. The others stand by.
