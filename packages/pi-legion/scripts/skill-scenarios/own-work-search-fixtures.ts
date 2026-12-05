@@ -14,6 +14,7 @@ import {
   type StepTask,
   type Transcript,
 } from "./own-work-search-sources";
+import type { CaseScanDependencies } from "./rebuild";
 
 export const author = "00000000-0000-4000-8000-000000000001";
 export const reader = "00000000-0000-4000-8000-000000000002";
@@ -45,6 +46,30 @@ export const noStores = {
   services: [],
   env: { PGSERVICEFILE: "/example/service", PGPASSFILE: "/example/passfile" },
 };
+
+/** The stage's capture boundary without a network or session store. Tests can inspect the full
+ * staged bundle by replacing `scan`, including reads absent from the case JSON. */
+export function fixtureCapture(
+  scan: CaseScanDependencies["scan"] = async () => "clean"
+): CaseScanDependencies {
+  return {
+    dispatch: async (_env, paths) =>
+      paths.map((path) => ({
+        path,
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ resolved_repo: "cybermonklabs/legion" }),
+      })),
+    transcript: async () =>
+      JSON.stringify({
+        type: "message",
+        id: "task",
+        timestamp: at,
+        message: { role: "user", content: "Review the pull request" },
+      }),
+    scan,
+  };
+}
 
 export const findingText = "quotable evidence: the new check rejects a valid input";
 export const repo = "cybermonklabs/legion";

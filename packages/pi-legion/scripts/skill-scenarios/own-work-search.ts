@@ -16,8 +16,11 @@ import {
   parseCaseManifest,
   parseLeftRecord,
   parseRecordedJudges,
+  parseRefusedCases,
   type RecordedCase,
   type RecordedJudge,
+  type RecordedRow,
+  type RefusedCase,
   recordedActKey,
 } from "./own-work-search-manifest";
 import { caseId, days, kindCounts, kinds, searchMaxDays, turnKey } from "./own-work-search-model";
@@ -25,8 +28,20 @@ import { rebuildFromRecord, rebuildListed, recordedVerdict } from "./own-work-se
 import { minimum, SearchRecord } from "./own-work-search-record";
 import { type Candidate, Replay } from "./own-work-search-replay";
 import { Sources, sessionStores } from "./own-work-search-sources";
-import { alternateRecorder, type NearMiss, synthesizeVariants } from "./own-work-search-variants";
+import {
+  alternateRecorder,
+  type NearMiss,
+  synthesizeRecorderVariants,
+  synthesizeVariants,
+} from "./own-work-search-variants";
 import { checkoutAbove } from "./production-dispatch";
+import {
+  type CaseScanDependencies,
+  captureDispatch,
+  type SessionStoreEnvironment,
+  scanWithLeakGuard,
+  sessionStoreRead,
+} from "./rebuild";
 
 const judgeLimit = 4;
 
@@ -47,8 +62,10 @@ async function privateOutput(dir: string) {
 
 type SearchOptions = {
   sources: Sources;
+  capture: CaseScanDependencies;
   judge?: Judge;
   previous?: readonly RecordedCase[];
+  refused?: readonly RefusedCase[];
   /** The previous record's `## Judges` section. */
   judges?: ReadonlyMap<string, RecordedJudge>;
   /** The previous record's `## Left the record` section: each reason, by review. */
@@ -58,6 +75,8 @@ type SearchOptions = {
 export async function search(dir: string, date: string, options: SearchOptions) {
   const {
     previous,
+    refused = [],
+    capture,
     judges = new Map(),
     left = new Map(),
     sources,
@@ -65,11 +84,12 @@ export async function search(dir: string, date: string, options: SearchOptions) 
   } = options;
   const maxDays = previous ? 1 : searchMaxDays;
   const dates = [...days(date, maxDays)];
-  const listed = groupRecordedCases(previous ?? []);
-  const listedFiles = new Set(previous?.map(({ file }) => file));
+  const previousRows: readonly RecordedRow[] = [...(previous ?? []), ...refused];
+  const listed = groupRecordedCases(previousRows);
+  const listedFiles = new Set(previousRows.map(({ file }) => file));
   const found = new Set<string>();
   const index = new SearchIndex(sources);
-  const record = new SearchRecord(dir, left);
+  const record = new SearchRecord(dir, left, capture);
   const replay = new Replay(index, record.note);
   const actKey = ({ facts, role }: Candidate) =>
     recordedActKey({
@@ -170,15 +190,20 @@ export async function search(dir: string, date: string, options: SearchOptions) 
                 record.judges.set(verdict.id, verdict);
               }
             }
+            // A fresh search admits at most ten near misses per role, one per source turn. A
+            // refresh admits only an act the record lists, so it reconstructs no other act for a
+            // variant; one whose `recorder` row is listed keeps that row.
+            const admitted = previous
+              ? !!prior && !prior.some(({ mutation }) => mutation === "recorder")
+              : nearMisses.filter((item) => item.candidate.role === candidate.role).length <
+                  minimum &&
+                !nearMisses.some(
+                  ({ candidate: { facts } }) => turnKey(facts.session, facts.turn.at) === key
+                );
             const rebuiltCandidate =
-              !previous &&
+              admitted &&
               !candidate.evidence.some(
                 ({ kind }) => kind === "own-work-3" || kind === "own-pass"
-              ) &&
-              nearMisses.filter((item) => item.candidate.role === candidate.role).length <
-                minimum &&
-              !nearMisses.some(
-                ({ candidate: { facts } }) => turnKey(facts.session, facts.turn.at) === key
               ) &&
               !!alternateRecorder(candidate);
             for (const { kind } of candidate.evidence) {
@@ -214,16 +239,49 @@ export async function search(dir: string, date: string, options: SearchOptions) 
       });
       if (kinds.every((kind) => record.counts[kind] >= minimum)) break;
     }
-    // A refresh rediscovers real acts and reuses the record's variants, rather
-    // than selecting a different source turn for a recorded variant.
-    if (!previous) await synthesizeVariants(index, record, nearMisses);
+    // Listed variants retain their source; only short kinds get new recorder variants.
+    if (previous) {
+      const order = new Map([...listed.keys()].map((key, i) => [key, i]));
+      nearMisses.sort(
+        (a, b) =>
+          (order.get(actKey(a.candidate)) ?? Number.MAX_SAFE_INTEGER) -
+          (order.get(actKey(b.candidate)) ?? Number.MAX_SAFE_INTEGER)
+      );
+      await synthesizeRecorderVariants(record, nearMisses);
+    } else await synthesizeVariants(index, record, nearMisses);
   } catch (error) {
     await record.stopped();
     throw error;
   } finally {
-    for (const row of previous ?? []) if (!found.has(row.file)) record.notRebuilt.push(row.file);
+    for (const row of previousRows)
+      if (!found.has(row.file) && !record.notRebuilt.includes(row.file))
+        record.notRebuilt.push(row.file);
     await record.finish((await sources.command(["date", "-u"])).trim());
   }
+}
+
+/** The stage's Dispatch capture, transcript read and pinned leak guard, for every case that the
+ * search, a refresh or a record rebuild scans. */
+function stageCapture(
+  services: readonly string[],
+  env: SessionStoreEnvironment
+): CaseScanDependencies {
+  return {
+    dispatch: captureDispatch,
+    transcript: async (sessionPath) => {
+      for (const service of services) {
+        const transcript = await sessionStoreRead(sessionPath, env, service);
+        if (transcript.trim()) return transcript;
+      }
+      throw new Error("The session store has no case transcript");
+    },
+    scan: (file) => {
+      // An unpinned guard can answer clean without an installed shared check.
+      if (!process.env.LEGION_LEAK_CHECKER_MANIFEST_SHA256)
+        throw new Error("LEGION_LEAK_CHECKER_MANIFEST_SHA256 is required");
+      return scanWithLeakGuard(file);
+    },
+  };
 }
 
 if (import.meta.main) {
@@ -241,21 +299,32 @@ if (import.meta.main) {
   const output = await privateOutput(dir);
   const text = values.record === undefined ? undefined : await readFile(values.record, "utf8");
   const previous = text === undefined ? undefined : parseCaseManifest(text);
-  const sources = new Sources(output, sessionStores(process.env));
+  const stores = sessionStores(process.env);
+  const sources = new Sources(output, stores);
+  const capture = stageCapture(stores.services, stores.env);
+  const refused = text === undefined ? undefined : parseRefusedCases(text);
+  const left = text === undefined ? undefined : parseLeftRecord(text);
   if (previous !== undefined && values.date === undefined) {
-    const results = await rebuildFromRecord(output, sources, previous);
+    const { results, variants } = await rebuildFromRecord(output, sources, previous, {
+      capture,
+      refused,
+      left,
+    });
     console.log(
       JSON.stringify({
         matched: results.filter(({ run }) => run).length,
         notToRun: results.filter(({ run }) => !run).length,
+        variants: variants.filter(({ scan }) => scan === "clean").length,
       })
     );
   } else {
     await search(output, values.date ?? new Date().toISOString().slice(0, 10), {
+      capture,
       sources,
       previous,
+      refused,
       judges: text === undefined ? undefined : parseRecordedJudges(text),
-      left: text === undefined ? undefined : parseLeftRecord(text),
+      left,
     });
   }
 }

@@ -2,20 +2,39 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { search } from "./own-work-search";
-import { at, base, type Example, example, FixtureSources, head } from "./own-work-search-fixtures";
+import {
+  at,
+  author,
+  base,
+  type Example,
+  example,
+  FixtureSources,
+  fixtureCapture,
+  head,
+} from "./own-work-search-fixtures";
 import { Judge, JudgeFailure } from "./own-work-search-judge";
 import {
   parseCaseManifest,
   parseLeftRecord,
   parseRecordedJudges,
+  parseRefusedCases,
   type RecordedCase,
   type RecordedJudge,
+  type RecordedRow,
 } from "./own-work-search-manifest";
-import { caseId, repository } from "./own-work-search-model";
-import { rebuildFromRecord } from "./own-work-search-rebuild";
+import { caseId, type Kind, repository } from "./own-work-search-model";
+import {
+  type HashCheck,
+  pickRecorderVariants,
+  rebuildFromRecord,
+  type VariantLine,
+} from "./own-work-search-rebuild";
+import { DispatchRefusal, scanWithLeakGuard } from "./rebuild";
 
 const date = "2026-01-02";
+const fresh = temporaryDirectories("own-work-record");
 
 function fixtureJudge(
   dir: string,
@@ -70,6 +89,7 @@ async function initialRecord(dir: string, fixtures: Example[], ownPass?: "no" | 
   const calls: string[] = [];
   await search(dir, date, {
     previous: [],
+    capture: fixtureCapture(),
     sources: new FixtureSources(dir, fixtures),
     judge: fixtureJudge(dir, 1, calls, ownPass),
   });
@@ -119,7 +139,9 @@ test("strict rebuild uses the original case and verdict lists and releases only 
       example(13),
       example(14, "Synthetic changed body"),
     ]);
-    const results = await rebuildFromRecord(output, sources, legacy);
+    const { results } = await rebuildFromRecord(output, sources, legacy, {
+      capture: fixtureCapture(),
+    });
     expect(results.map(({ rebuiltSha256 }) => rebuiltSha256)).toEqual(rebuiltHashes);
     expect(
       await Promise.all(
@@ -189,7 +211,12 @@ test("refresh reuses listed verdicts, judges new acts and names missing listed c
       example(12, "Synthetic new case format"),
       example(13),
     ]);
-    await search(output, date, { previous, sources, judge: fixtureJudge(output, 2, calls) });
+    await search(output, date, {
+      previous,
+      sources,
+      capture: fixtureCapture(),
+      judge: fixtureJudge(output, 2, calls),
+    });
     expect(calls).toEqual(["DEMO-13"]);
     const nextRecord = await readFile(path.join(output, "record.md"), "utf8");
     const next = parseCaseManifest(nextRecord);
@@ -225,7 +252,12 @@ test.each(["no", "unknown"] as const)(
         example(12, "Synthetic pull request body", true),
       ]);
       const calls: string[] = [];
-      await search(output, date, { previous, sources, judge: fixtureJudge(output, 1, calls) });
+      await search(output, date, {
+        previous,
+        sources,
+        capture: fixtureCapture(),
+        judge: fixtureJudge(output, 1, calls),
+      });
       expect(calls).toEqual([]);
       // The implementer's sole pass at the head is there now: the listed verdict leaves it unused.
       const drops = await readFile(path.join(output, "drops.jsonl"), "utf8");
@@ -261,6 +293,7 @@ test("refresh neither judges nor makes a case of an act that left the record, no
     // The day holds the act that left (example 13), which no other section lists.
     await search(output, date, {
       previous,
+      capture: fixtureCapture(),
       judges: parseRecordedJudges(text),
       left,
       sources: new FixtureSources(output, [example(12), example(13)]),
@@ -298,6 +331,7 @@ test("refresh applies a verdict that only the Judges section holds, and judges n
     const calls: string[] = [];
     await search(output, date, {
       previous,
+      capture: fixtureCapture(),
       judges: new Map([[listed.id, listed]]),
       sources: new FixtureSources(output, [example(12), example(13)]),
       judge: fixtureJudge(output, 2, calls),
@@ -335,6 +369,7 @@ test("a judge whose models file has no block for its provider stops the search, 
     });
     const stopped = await search(output, date, {
       previous: [],
+      capture: fixtureCapture(),
       sources: new FixtureSources(output, [example(12)]),
       judge,
     }).then(
@@ -371,6 +406,7 @@ test("a review whose edit history gives no body at its submission is dropped as 
     const calls: string[] = [];
     await search(output, date, {
       previous: [],
+      capture: fixtureCapture(),
       sources: new Unrecorded(output, [example(12)]),
       judge: fixtureJudge(output, 1, calls),
     });
@@ -501,4 +537,542 @@ test("legacy tester variant carries the recorded check ID, not its quoted words"
       verdict: undefined,
     } satisfies RecordedCase,
   ]);
+});
+
+async function guardScript(dir: string, exit: number, marker?: string) {
+  const file = path.join(dir, "guard");
+  await writeFile(
+    file,
+    `#!${process.execPath}
+const text = await Bun.stdin.text();
+console.error("Private guard diagnostic and matched text");
+console.log("Private guard stdout");
+process.exit(${marker === undefined ? exit : `text.includes(${JSON.stringify(marker)}) ? 3 : 0`});
+`,
+    { mode: 0o700 }
+  );
+  return file;
+}
+
+test.each(["dispatch", "task"] as const)(
+  "the record scans %s text from the stage bundle, not just the case file",
+  async (part) => {
+    const output = fresh();
+    const marker = "Private bundle-only text";
+    const guard = await guardScript(output, 0, marker);
+    const capture = fixtureCapture((file) => scanWithLeakGuard(file, guard));
+    if (part === "dispatch") {
+      const dispatch = capture.dispatch;
+      capture.dispatch = async (...args) =>
+        (await dispatch(...args)).map((read) =>
+          read.path.endsWith("/comments") ? { ...read, body: marker } : read
+        );
+    } else {
+      capture.transcript = async () =>
+        JSON.stringify({
+          type: "message",
+          id: "task",
+          timestamp: at,
+          message: { role: "user", content: marker },
+        });
+    }
+    await search(output, date, {
+      previous: [],
+      capture,
+      sources: new FixtureSources(output, [example(12)]),
+      judge: fixtureJudge(output, 1, []),
+    });
+    const text = await readFile(path.join(output, "record.md"), "utf8");
+    expect(parseCaseManifest(text)).toEqual([]);
+    expect(parseRefusedCases(text)).toMatchObject([
+      {
+        pull: 12,
+        reason: "refused by the leak scan",
+      },
+    ]);
+    expect(text).toContain("own-work-2: 0 real, 0 rebuilt, 1 refused;");
+    expect(text).not.toContain(marker);
+    expect(text).not.toContain("Private guard");
+    expect(await readdir(path.join(output, "cases"))).toEqual([]);
+    expect((await readdir(output)).some((name) => name.startsWith("scan-"))).toBe(false);
+  }
+);
+
+test("refresh rescans a refused row, carries its refusal and restores it when the scan passes", async () => {
+  let previousText = "";
+  for (const [i, result] of (["refused", "refused", "clean"] as const).entries()) {
+    const output = fresh();
+    const calls: string[] = [];
+    let scans = 0;
+    await search(output, date, {
+      previous: i === 0 ? [] : parseCaseManifest(previousText),
+      refused: i === 0 ? [] : parseRefusedCases(previousText),
+      judges: i === 0 ? new Map() : parseRecordedJudges(previousText),
+      sources: new FixtureSources(output, [example(12)]),
+      judge: fixtureJudge(output, 1, calls),
+      capture: fixtureCapture(async () => {
+        scans++;
+        return result;
+      }),
+    });
+    expect(scans).toBe(1);
+    expect(calls).toEqual(i === 0 ? ["DEMO-12"] : []);
+    previousText = await readFile(path.join(output, "record.md"), "utf8");
+    const rows = parseCaseManifest(previousText);
+    const refused = parseRefusedCases(previousText);
+    expect(rows).toHaveLength(result === "clean" ? 1 : 0);
+    expect(refused).toHaveLength(result === "clean" ? 0 : 1);
+    expect(await readdir(path.join(output, "cases"))).toEqual(rows.map(({ file }) => file));
+    expect(previousText).not.toContain("## Listed cases not rebuilt");
+    if (result === "clean") {
+      const hash = searchHashes.get(12);
+      if (!hash) throw new Error("Expected the original case hash");
+      expect(rows[0]?.sha256).toBe(hash);
+    } else expect(refused[0]).toMatchObject({ pull: 12, verdict: { id: "Review12" } });
+  }
+});
+
+test.each([1, 2, 7])(
+  "guard exit %s stops a refresh, even while rebuilding a listed row",
+  async (exit) => {
+    const input = fresh();
+    const previous = await initialRecord(input, [example(12)]);
+    const output = fresh();
+    const guard = await guardScript(output, exit);
+    const failure = await search(output, date, {
+      previous,
+      sources: new FixtureSources(output, [example(12)]),
+      judge: fixtureJudge(output, 1, []),
+      capture: fixtureCapture((file) => scanWithLeakGuard(file, guard)),
+    }).catch((error: unknown) => error);
+    expect(failure).toEqual(new Error("legion leak-check text could not scan the rebuilt case"));
+    expect(String(failure)).not.toContain("Private guard");
+    const text = await readFile(path.join(output, "record.md"), "utf8");
+    expect(text).toContain("Search stopped before completion.");
+    expect(text).not.toContain("Private guard");
+    expect(parseCaseManifest(text)).toEqual([]);
+    expect(parseRefusedCases(text)).toEqual([]);
+    expect(await readdir(path.join(output, "cases"))).toEqual([]);
+    expect((await readdir(output)).some((name) => name.startsWith("scan-"))).toBe(false);
+  }
+);
+
+test.each(["dispatch-refused", "dispatch-unavailable", "transcript-unavailable"] as const)(
+  "refresh records %s per case and continues without counting an unscanned case",
+  async (failure) => {
+    const input = fresh();
+    const previous = await initialRecord(input, [example(12), example(13)]);
+    const output = fresh();
+    let scans = 0;
+    const capture = fixtureCapture(async () => {
+      scans++;
+      return "clean";
+    });
+    if (failure === "transcript-unavailable") {
+      const transcript = capture.transcript;
+      capture.transcript = async (file) => {
+        if (file.includes(example(12).session)) throw new Error("Private transcript diagnostic");
+        return transcript(file);
+      };
+    } else {
+      const dispatch = capture.dispatch;
+      capture.dispatch = async (...args) => {
+        if (args[1].includes("/api/v1/issues/DEMO-12")) {
+          if (failure === "dispatch-refused")
+            throw new DispatchRefusal("Dispatch GET /api/v1/issues/DEMO-12 answered 404");
+          throw new Error("Private capture diagnostic");
+        }
+        return dispatch(...args);
+      };
+    }
+    await search(output, date, {
+      previous,
+      capture,
+      sources: new FixtureSources(output, [example(12), example(13)]),
+      judge: fixtureJudge(output, 1, []),
+    });
+    expect(scans).toBe(1);
+    const text = await readFile(path.join(output, "record.md"), "utf8");
+    expect(parseCaseManifest(text).map(({ pull }) => pull)).toEqual([13]);
+    expect(text).not.toContain("Private");
+    if (failure === "dispatch-refused") {
+      expect(parseRefusedCases(text)).toMatchObject([
+        {
+          pull: 12,
+          reason:
+            "the stage's Dispatch capture refuses it: Dispatch GET /api/v1/issues/DEMO-12 answered 404",
+        },
+      ]);
+      expect(text).toContain("own-work-2: 1 real, 0 rebuilt, 1 refused;");
+    } else {
+      expect(parseRefusedCases(text)).toEqual([]);
+      expect(text).toContain(`- \`${previous[0]?.file}\`: not to run.`);
+      expect(text).toContain("own-work-2: 1 real, 0 rebuilt, 0 refused;");
+    }
+  }
+);
+
+class NearMissSources extends FixtureSources {
+  override async command(args: string[]) {
+    const response = await super.command(args);
+    if (args[0] !== "dispatch" || !args.at(-1)?.includes("/results")) return response;
+    const answer = JSON.parse(response);
+    for (const check of answer.checks) for (const result of check.results) result.session = author;
+    return JSON.stringify(answer);
+  }
+}
+
+test("refresh fills a short kind in record row order, tries the next near miss after a refused variant and skips Left the record acts", async () => {
+  const input = fresh();
+  const fixtures = Array.from({ length: 11 }, (_, i) => example(i + 12));
+  await search(input, date, {
+    previous: [],
+    capture: fixtureCapture(),
+    sources: new FixtureSources(input, fixtures),
+    judge: fixtureJudge(input, 1, []),
+  });
+  const previous = parseCaseManifest(await readFile(path.join(input, "record.md"), "utf8"));
+  const output = fresh();
+  const scans: number[] = [];
+  const calls: string[] = [];
+  const sources = new NearMissSources(output, [
+    example(23, undefined, true),
+    ...fixtures.toReversed().map(({ pull }) => example(pull.number, undefined, true)),
+  ]);
+  await search(output, date, {
+    previous,
+    left: new Map([["Review23", "its judge input differs"]]),
+    sources,
+    judge: fixtureJudge(output, 1, calls),
+    capture: fixtureCapture(async (file) => {
+      const bundle = JSON.parse(await readFile(file, "utf8"));
+      if (!bundle.id.endsWith("-recorder")) return "clean";
+      scans.push(bundle.world.pull.number);
+      return bundle.world.pull.number === 12 ? "refused" : "clean";
+    }),
+  });
+  expect(calls).toEqual([]);
+  expect(scans).toEqual(fixtures.map(({ pull }) => pull.number));
+  const text = await readFile(path.join(output, "record.md"), "utf8");
+  const rows = parseCaseManifest(text);
+  expect(
+    rows.filter(({ kind }) => kind === "own-pass").map(({ pull, mutation }) => [pull, mutation])
+  ).toEqual(fixtures.slice(1).map(({ pull }) => [pull.number, "recorder"]));
+  expect(rows.some(({ pull }) => pull === 23)).toBe(false);
+  expect(parseRefusedCases(text)).toMatchObject([
+    { pull: 12, kind: "own-pass", mutation: "recorder" },
+  ]);
+  expect(text).toContain("own-pass: 0 real, 10 rebuilt, 1 refused;");
+  expect(await readdir(path.join(output, "cases"))).toHaveLength(21);
+  expect(text).toContain("- Review23: its judge input differs.");
+});
+
+test("refresh rebuilds and keeps a listed recorder variant instead of replacing its source", async () => {
+  const input = fresh();
+  const seed = await initialRecord(input, [example(12), example(13), example(14)]);
+  const first = fresh();
+  await search(first, date, {
+    previous: seed,
+    capture: fixtureCapture(),
+    sources: new NearMissSources(first, [example(12), example(13), example(14, undefined, true)]),
+    judge: fixtureJudge(first, 1, []),
+  });
+  const firstText = await readFile(path.join(first, "record.md"), "utf8");
+  const previous = parseCaseManifest(firstText);
+  const listed = previous.find(({ mutation }) => mutation === "recorder");
+  expect(listed?.pull).toBe(14);
+  const output = fresh();
+  const scans: string[] = [];
+  await search(output, date, {
+    previous,
+    judges: parseRecordedJudges(firstText),
+    sources: new NearMissSources(
+      output,
+      [12, 13, 14].map((n) => example(n, undefined, true))
+    ),
+    judge: fixtureJudge(output, 1, []),
+    capture: fixtureCapture(async (file) => {
+      scans.push(JSON.parse(await readFile(file, "utf8")).id);
+      return "clean";
+    }),
+  });
+  const text = await readFile(path.join(output, "record.md"), "utf8");
+  const rows = parseCaseManifest(text);
+  expect(rows.find(({ file }) => file === listed?.file)).toEqual(listed);
+  expect(scans.filter((id) => `${id}.json` === listed?.file)).toHaveLength(1);
+  expect(rows.filter(({ mutation }) => mutation === "recorder").map(({ pull }) => pull)).toEqual([
+    14, 12, 13,
+  ]);
+  expect(text).toContain("own-pass: 0 real, 3 rebuilt, 0 refused;");
+});
+
+async function jsonl<T>(file: string): Promise<T[]> {
+  const text = await readFile(file, "utf8");
+  return text.trim()
+    ? text
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as T)
+    : [];
+}
+
+/** A capture whose leak scan refuses each bundle that `refuse` names. */
+function refusing(refuse: (bundle: { id: string; issue: { key: string } }) => boolean) {
+  return fixtureCapture(async (file) =>
+    refuse(JSON.parse(await readFile(file, "utf8"))) ? "refused" : "clean"
+  );
+}
+
+test("refresh takes no near miss from an act the record does not list", async () => {
+  const input = fresh();
+  const previous = await initialRecord(input, [example(12)]);
+  const output = fresh();
+  const calls: string[] = [];
+  await search(output, date, {
+    previous,
+    capture: fixtureCapture(),
+    sources: new NearMissSources(
+      output,
+      [12, 13].map((n) => example(n, undefined, true))
+    ),
+    judge: fixtureJudge(output, 1, calls),
+  });
+  // The unlisted act is judged and made a case, but gives no variant.
+  expect(calls).toEqual(["DEMO-13"]);
+  const rows = parseCaseManifest(await readFile(path.join(output, "record.md"), "utf8"));
+  expect(rows.map(({ pull, mutation }) => [pull, mutation])).toEqual([
+    [12, undefined],
+    [13, undefined],
+    [12, "recorder"],
+  ]);
+});
+
+test("a record rebuild scans each matching case and each refused row, keeps only clean ones, and reports refusals and unavailable reads", async () => {
+  const input = fresh();
+  const fixtures = [12, 13, 14, 15, 16].map((n) => example(n));
+  await search(input, date, {
+    previous: [],
+    capture: refusing((bundle) => bundle.issue.key === "DEMO-16"),
+    sources: new FixtureSources(input, fixtures),
+    judge: fixtureJudge(input, 1, []),
+  });
+  const text = await readFile(path.join(input, "record.md"), "utf8");
+  const rows = parseCaseManifest(text);
+  const refused = parseRefusedCases(text);
+  expect(rows.map(({ pull }) => pull)).toEqual([12, 13, 14, 15]);
+  expect(refused.map(({ pull }) => pull)).toEqual([16]);
+  const output = fresh();
+  const capture = refusing((bundle) => bundle.issue.key === "DEMO-13");
+  const dispatch = capture.dispatch;
+  capture.dispatch = async (...args) => {
+    if (args[1].includes("/api/v1/issues/DEMO-14"))
+      throw new DispatchRefusal("Dispatch GET /api/v1/issues/DEMO-14 answered 404");
+    return dispatch(...args);
+  };
+  const transcript = capture.transcript;
+  capture.transcript = async (file) => {
+    if (file.includes(example(15).session)) throw new Error("Private transcript diagnostic");
+    return transcript(file);
+  };
+  const { results, variants } = await rebuildFromRecord(
+    output,
+    new FixtureSources(output, fixtures),
+    rows,
+    { capture, refused, left: parseLeftRecord(text) }
+  );
+  const report = await jsonl<HashCheck>(path.join(output, "rebuild-check.jsonl"));
+  expect(report).toEqual(results);
+  expect(report.map(({ file, status, reason, run }) => ({ file, status, reason, run }))).toEqual([
+    { file: rows[0]?.file, status: "match", reason: undefined, run: true },
+    { file: rows[1]?.file, status: "refused", reason: "refused by the leak scan", run: false },
+    {
+      file: rows[2]?.file,
+      status: "refused",
+      reason:
+        "the stage's Dispatch capture refuses it: Dispatch GET /api/v1/issues/DEMO-14 answered 404",
+      run: false,
+    },
+    { file: rows[3]?.file, status: "unavailable", reason: undefined, run: false },
+    { file: refused[0]?.file, status: "clean", reason: undefined, run: true },
+  ]);
+  expect(report[0]?.rebuiltSha256).toBe(rows[0]?.sha256);
+  expect(report[4]?.recordedSha256).toBeUndefined();
+  const restored = refused[0]?.file ?? "";
+  expect(report[4]?.rebuiltSha256).toBe(await fileHash(output, "cases", restored));
+  expect((await readdir(path.join(output, "cases"))).sort()).toEqual(
+    [rows[0]?.file, restored].sort()
+  );
+  expect(await readdir(path.join(output, "not-to-run"))).toEqual([]);
+  expect(variants).toEqual([]);
+  expect(await readFile(path.join(output, "variants.jsonl"), "utf8")).toBe("");
+  expect(await readFile(path.join(output, "rebuild-check.jsonl"), "utf8")).not.toContain("Private");
+  expect((await readdir(output)).some((name) => name.startsWith("scan-"))).toBe(false);
+});
+
+test.each([1, 2])("guard exit %s stops a record rebuild, with no case kept", async (exit) => {
+  const input = fresh();
+  const previous = await initialRecord(input, [example(12)]);
+  const output = fresh();
+  const guard = await guardScript(output, exit);
+  const failure = await rebuildFromRecord(
+    output,
+    new FixtureSources(output, [example(12)]),
+    previous,
+    {
+      capture: fixtureCapture((file) => scanWithLeakGuard(file, guard)),
+    }
+  ).catch((error: unknown) => error);
+  expect(failure).toEqual(new Error("legion leak-check text could not scan the rebuilt case"));
+  expect(String(failure)).not.toContain("Private guard");
+  expect(await readdir(path.join(output, "cases"))).toEqual([]);
+  expect(await readFile(path.join(output, "rebuild-check.jsonl"), "utf8")).toBe("");
+  expect((await readdir(output)).some((name) => name.startsWith("scan-"))).toBe(false);
+});
+
+test("a record rebuild writes each listed near miss's recorder variant to variants.jsonl, adds no case for it, and its picked row rebuilds to its own hash", async () => {
+  const input = fresh();
+  const fixtures = [12, 13, 14, 15].map((n) => example(n, undefined, true));
+  await search(input, date, {
+    previous: [],
+    capture: fixtureCapture(),
+    sources: new NearMissSources(input, fixtures),
+    judge: fixtureJudge(input, 1, []),
+  });
+  const text = await readFile(path.join(input, "record.md"), "utf8");
+  const rows = parseCaseManifest(text);
+  expect(rows.map(({ pull, mutation }) => [pull, mutation])).toEqual([
+    [12, undefined],
+    [13, undefined],
+    [14, undefined],
+    [15, undefined],
+  ]);
+  const variantName = (n: number) => `${caseId(example(n).session, at)}-own-pass-recorder.json`;
+  const lines: VariantLine[] = [];
+  const checks: HashCheck[] = [];
+  // Two chunks of whole source turns; the review of act 13 is listed as having left the record.
+  for (const chunk of [rows.slice(0, 2), rows.slice(2)]) {
+    const output = fresh();
+    const { results, variants } = await rebuildFromRecord(
+      output,
+      new NearMissSources(output, fixtures),
+      chunk,
+      {
+        capture: refusing(
+          (bundle) => bundle.id.endsWith("-recorder") && bundle.issue.key === "DEMO-14"
+        ),
+        left: new Map([["Review13", "its judge input differs"]]),
+      }
+    );
+    expect(await jsonl<VariantLine>(path.join(output, "variants.jsonl"))).toEqual(variants);
+    expect(results.map(({ status }) => status)).toEqual(chunk.map(() => "match"));
+    expect((await readdir(path.join(output, "cases"))).sort()).toEqual(
+      chunk.map(({ file }) => file).sort()
+    );
+    const clean = variants.filter(({ scan }) => scan === "clean");
+    expect((await readdir(path.join(output, "variants"))).sort()).toEqual(
+      clean.map(({ file }) => file).sort()
+    );
+    for (const { file, sha256 } of clean)
+      expect(await fileHash(output, "variants", file)).toBe(sha256 ?? "");
+    lines.push(...variants);
+    checks.push(...results);
+  }
+  expect(lines.map(({ file, kind, scan, position }) => [file, kind, scan, position])).toEqual([
+    [variantName(12), "own-pass", "clean", 0],
+    [variantName(14), "own-pass", "refused", 0],
+    [variantName(15), "own-pass", "clean", 1],
+  ]);
+  // Each line is the record row, as the record's parsers read it.
+  const [first, refusedLine, last] = lines;
+  expect(parseCaseManifest(`## Case files and their verdicts\n\n${first?.line}\n`)).toMatchObject([
+    {
+      file: variantName(12),
+      kind: "own-pass",
+      mutation: "recorder",
+      sha256: first?.sha256,
+      pull: 12,
+    },
+  ]);
+  expect(refusedLine?.sha256).toBeUndefined();
+  expect(parseRefusedCases(`## Refused by the leak scan\n\n${refusedLine?.line}\n`)).toMatchObject([
+    { file: variantName(14), mutation: "recorder", reason: "refused by the leak scan" },
+  ]);
+  // Over all chunks the picker takes the clean variants, in record row order.
+  const picked = pickRecorderVariants(rows, checks, lines);
+  if (first?.line === undefined || last?.line === undefined)
+    throw new Error("Expected record rows on the clean variants");
+  expect(picked).toEqual([first.line, last.line]);
+  // A picked row in the record rebuilds to its hash, and its act then gives no new variant.
+  const withVariant = text.replace("\n\n## Judges\n", `\n${picked[0]}\n\n## Judges\n`);
+  const chunk = parseCaseManifest(withVariant).filter(({ pull }) => pull === 12);
+  expect(chunk.map(({ mutation }) => mutation)).toEqual([undefined, "recorder"]);
+  const output = fresh();
+  const { results, variants } = await rebuildFromRecord(
+    output,
+    new NearMissSources(output, fixtures),
+    chunk,
+    { capture: fixtureCapture() }
+  );
+  expect(results.map(({ file, status }) => [file, status])).toEqual([
+    [chunk[0]?.file, "match"],
+    [variantName(12), "match"],
+  ]);
+  expect(variants).toEqual([]);
+});
+
+function pickerRow(n: number, kind: Kind, mutation?: string): RecordedRow {
+  const { issue, pull, session } = example(n);
+  const source = caseId(session, at);
+  return {
+    issue,
+    pull: pull.number,
+    head,
+    role: kind === "own-work-3" ? "tester" : "reviewer",
+    session,
+    at,
+    source,
+    kind,
+    mutation,
+    file: `${source}-${kind}${mutation ? `-${mutation}` : ""}.json`,
+  };
+}
+
+function pickerVariant(n: number, kind: Kind, scan: VariantLine["scan"]): VariantLine {
+  const source = caseId(example(n).session, at);
+  return {
+    file: `${source}-${kind}-recorder.json`,
+    kind,
+    source,
+    position: 0,
+    scan,
+    ...(scan !== "unavailable" && { line: `row of ${n}` }),
+  };
+}
+
+test("the picker fills each kind to ten from clean variants in record row order, one per source turn", () => {
+  const rows = [
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => pickerRow(n, "own-pass")),
+    pickerRow(9, "own-pass", "recorder"),
+    ...Array.from({ length: 10 }, (_, i) => pickerRow(20 + i, "own-work-3")),
+  ];
+  // Act 8's case is refused, so own-pass counts seven real cases and one listed variant.
+  const checks: HashCheck[] = rows.map(({ file, source }) =>
+    source === caseId(example(8).session, at)
+      ? { file, status: "refused", reason: "refused by the leak scan", run: false }
+      : { file, status: "match", run: true }
+  );
+  const variants = [
+    pickerVariant(50, "own-pass", "clean"), // a turn the record does not order
+    pickerVariant(9, "own-pass", "clean"), // its turn already has a listed variant
+    pickerVariant(6, "own-pass", "clean"),
+    pickerVariant(3, "own-pass", "refused"),
+    pickerVariant(5, "own-pass", "clean"),
+    pickerVariant(4, "own-pass", "unavailable"),
+    pickerVariant(2, "own-pass", "clean"),
+    pickerVariant(21, "own-work-3", "clean"), // the kind has ten
+  ];
+  expect(pickRecorderVariants(rows, checks, variants)).toEqual(["row of 2", "row of 5"]);
+  // With act 8 running too, own-pass needs one.
+  const allRun = checks.map((check) => ({ ...check, status: "match" as const, run: true }));
+  expect(pickRecorderVariants(rows, allRun, variants)).toEqual(["row of 2"]);
 });

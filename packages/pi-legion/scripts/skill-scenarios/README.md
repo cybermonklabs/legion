@@ -160,6 +160,15 @@ A missing file, or one with no entry for the provider, stops the search rather t
 `OWN_WORK_JUDGE_MODEL` defaults to `openai/gpt-6.2-sol`.
 An invalid or failed judgment is tried three times, then counted as a `judge` drop.
 A saved judgment for the same input and rubric is reused.
+Before the search or a refresh counts a case, real or rebuilt, it assembles and scans the same bundle as `rebuild.ts stage`: Dispatch reads captured at the cut with the case's overrides, the task read from its transcript, and the world.
+Set the stage's Dispatch and secrets-broker settings and `LEGION_LEAK_CHECKER_MANIFEST_SHA256` as well as the libpq settings above.
+The temporary bundle is deleted after the scan; the search uploads nothing.
+Only a clean case is written to `cases/` and the case list.
+The `## Refused by the leak scan` section, next to `## Left the record`, lists refused cases with their identifiers and verdicts, without hashes or matched text.
+Each kind's `## Counts` line includes its refused count.
+The section also lists a case whose stage Dispatch capture refuses it, with that capture's reason.
+A failed capture or transcript read leaves the case under `## Listed cases not rebuilt`, not counted or runnable.
+A guard exit other than 0 or 3 stops the run; the guard's stdout, stderr and matched text are never recorded.
 `record.md` gives dates, counts and case identifiers, SHA-256 hashes and verdict indexes without quoting evidence.
 Its `## Judges` section holds every verdict the search applied or made, one line per review, acts that made no case included.
 Each line reads `- Review<id>: review <kind>; own-pass <yes|no|unknown>.`, with `; behaviorFindings [<indexes>]` before the full stop where the verdict has finding indexes.
@@ -178,8 +187,22 @@ bun --smol scripts/skill-scenarios/own-work-search.ts "$out" --record /path/to/r
 ```
 
 The command reads the case identifiers and verdicts, then compares each rebuilt file's SHA-256 with the recorded hash.
-Run only the files in `cases/`: `rebuild-check.jsonl` names every match, mismatch, or case that could not be rebuilt.
-Files with a different hash go in `not-to-run/`.
+It scans each case whose hash matches, and each row of `## Refused by the leak scan`, through the stage's bundle and leak guard, with the settings the search needs.
+Run only the files in `cases/`: `rebuild-check.jsonl` gives each row's status.
+`match` is a matching hash with a clean scan, and `clean` a refused row whose scan now passes, kept with its rebuilt hash.
+`refused` is a scan or Dispatch refusal, with its reason, and the file is not kept.
+`unavailable` is a case that could not be rebuilt, or whose capture or transcript read failed.
+Files with a different hash go in `not-to-run/`, unscanned.
+A guard exit other than 0 or 3 stops the run.
+
+A record file given here may hold only some rows of a record, in whole source turns, so that a long record is rebuilt in chunks.
+So this command chooses no variant.
+For each listed act that is a near miss by the search's rule, and whose review is not in `## Left the record`, it builds the `recorder` variant and scans it as a case.
+It writes one line for it to `variants.jsonl`: the variant's file, kind and source turn, the act's position in the file's rows, the scan result, and its record row (a case row with its SHA-256 where clean, a refused row where refused).
+A clean variant's file goes in `variants/`.
+An act that already lists a `recorder` row gives no line, and a source turn gives at most one.
+`pickRecorderVariants` in `own-work-search-rebuild.ts` takes the record's rows and every chunk's `rebuild-check.jsonl` and `variants.jsonl` lines.
+It returns the rows of the clean variants each kind needs to reach ten runnable cases, real or rebuilt, in the record's row order and at most one per source turn.
 
 To write the next version of the record, give the same command `--date YYYY-MM-DD`.
 It rereads the complete UTC day **before** that date.
@@ -188,6 +211,13 @@ An act whose review its `## Left the record` section lists is neither judged nor
 Only an act that the record lists nowhere is judged.
 A `## Judges` line without finding indexes is read as well.
 The next record keeps the `## Left the record` section as it read it.
+A refresh also rebuilds and scans each row of `## Refused by the leak scan`.
+A refused row stays there if refused again, or returns to the case list if its scan passes.
+After rebuilding the listed rows, a refresh adds `recorder` variants for each kind whose real and listed rebuilt cases total fewer than ten.
+It takes near misses only among the acts the record lists, by the search's rule: an act with no `own-work-3` or `own-pass` evidence whose single independent recorder can be changed to an implementer.
+Sources follow the record's row order, with at most one variant per source turn; an act in `## Left the record` is never a source.
+A listed variant keeps its source.
+Each new variant takes the same capture and scan path; a refused variant is listed as refused and the next near miss is tried.
 It writes fresh hashes to `record.md` and names listed cases it could not rebuild.
 Use the next record for later hash checks if the case format changed; a new hash is not a match to the old record.
 

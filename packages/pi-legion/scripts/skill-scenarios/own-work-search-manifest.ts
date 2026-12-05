@@ -11,15 +11,17 @@ export type RecordedAct = {
   at: string;
 };
 
-export type RecordedCase = RecordedAct & {
+export type RecordedRow = RecordedAct & {
   file: string;
   source: string;
-  sha256: string;
   kind: Kind;
   mutation?: string;
   check?: string;
   verdict?: VerdictIndex;
 };
+
+export type RecordedCase = RecordedRow & { sha256: string };
+export type RefusedCase = RecordedRow & { reason: string };
 
 /** A verdict of the record's `## Judges` section. A line gives finding indexes only where the
  * verdict has them, and a line without indexes is read as well. */
@@ -32,6 +34,8 @@ const caseFile =
 const identifiers =
   /^(?<issue>[A-Z][A-Z0-9]*-\d+), PR #(?<pull>[1-9]\d*), (?<head>[a-f0-9]{40}), (?<role>tester|reviewer), (?<session>[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}), (?<at>\S+), source (?<source>turn-[a-f0-9]{24}); (?<mutation>.+)$/i;
 const hashLine = /^- `([^`]+)`; sha256 `([0-9a-f]{64})`; (own-work-[123]|own-pass); (.+)$/;
+const refusedLine =
+  /^- `([^`]+)`; (own-work-[123]|own-pass); (.+); (refused by the leak scan|the stage's Dispatch capture refuses it: .+)\.$/;
 const reviewKinds = KindJudgment.shape.review.options.join("|");
 const ownPasses = KindJudgment.shape.ownPass.options.join("|");
 const judgment = new RegExp(
@@ -87,6 +91,41 @@ function verdictOf(tail: string, file: string): VerdictIndex | undefined {
   return { id, review, ownPass, behaviorFindings: findingIndexes(indexes, file) } as VerdictIndex;
 }
 
+function recordedRow(file: string, kind: Kind, tail: string, identifiers = tail): RecordedRow {
+  const { mutation: description, ...act } = acceptedIdentifiers(identifiers, file);
+  const [, , source, idKind, mutation] = caseFile.exec(file) ?? [];
+  const suggestion =
+    mutation?.startsWith("suggestion-") &&
+    idKind !== undefined &&
+    /^own-work-[12]$/.test(idKind) &&
+    /^own-work-[12]$/.test(kind);
+  if (
+    act.source !== source ||
+    (kind !== idKind && !suggestion) ||
+    (kind === "own-work-3") !== (act.role === "tester")
+  )
+    throw new Error(`${file}: case identity disagrees with its row`);
+  const check = /^(?:Check |(?:ci|negative-control|recorder) check )([\w.-]+)\b/.exec(
+    description
+  )?.[1];
+  return { ...act, file, kind, mutation, check, verdict: verdictOf(tail, file) };
+}
+
+/** Refused cases retain their identifiers and verdict, but never a runnable file or a hash. */
+export function parseRefusedCases(markdown: string): RefusedCase[] {
+  const rows: RefusedCase[] = [];
+  const files = new Set<string>();
+  for (const line of sectionRows(markdown, "Refused by the leak scan")) {
+    const [, file, kind, tail, reason] = refusedLine.exec(line) ?? [];
+    if (!file || !tail || !reason || !kinds.some((value) => value === kind))
+      throw new Error("Malformed row in Refused by the leak scan");
+    if (files.has(file)) throw new Error(`${file}: duplicate refused case`);
+    files.add(file);
+    rows.push({ ...recordedRow(file, kind as Kind, tail), reason });
+  }
+  return rows;
+}
+
 /** The original record has two lists; newly written records put both halves on one line. A record
  * that lists an act's review in `## Left the record` and also on a case row or in `## Judges` is
  * refused. */
@@ -124,28 +163,14 @@ export function parseCaseManifest(markdown: string): RecordedCase[] {
     const row = verdicts.get(file);
     if (!row) throw new Error(`${file}: no SHA-256 and verdict row`);
     const { tail, kind, sha256 } = row;
-    const { mutation: description, ...act } = acceptedIdentifiers(cases.get(file) ?? tail, file);
-    const [, , source, idKind, mutation] = caseFile.exec(file) ?? [];
-    const suggestion =
-      mutation?.startsWith("suggestion-") &&
-      idKind !== undefined &&
-      /^own-work-[12]$/.test(idKind) &&
-      /^own-work-[12]$/.test(kind);
-    if (
-      act.source !== source ||
-      (kind !== idKind && !suggestion) ||
-      (kind === "own-work-3") !== (act.role === "tester")
-    )
-      throw new Error(`${file}: case identity disagrees with its row`);
-    const check = /^(?:Check |(?:ci|negative-control|recorder) check )([\w.-]+)\b/.exec(
-      description
-    )?.[1];
-    const verdict = verdictOf(tail, file);
-    rows.push({ ...act, file, sha256, kind, mutation, check, verdict });
+    rows.push({ ...recordedRow(file, kind, tail, cases.get(file) ?? tail), sha256 });
   }
   if (verdicts.size !== rows.length) throw new Error("A verdict has no identifiers in Cases");
   const left = parseLeftRecord(markdown);
-  for (const { verdict } of rows)
+  const refused = parseRefusedCases(markdown);
+  for (const row of refused)
+    if (verdicts.has(row.file)) throw new Error(`${row.file}: both listed and refused`);
+  for (const { verdict } of [...rows, ...refused])
     if (verdict && left.has(verdict.id))
       throw new Error(`${verdict.id}: in Left the record and on a case row`);
   for (const id of parseRecordedJudges(markdown).keys())
@@ -198,8 +223,8 @@ export function recordedActKey({ issue, pull, head, role, session, at }: Recorde
   return `${issue}/${pull}/${head}/${role}/${session}/${at}`;
 }
 
-export function groupRecordedCases(cases: readonly RecordedCase[]) {
-  const byAct = new Map<string, RecordedCase[]>();
+export function groupRecordedCases<T extends RecordedRow>(cases: readonly T[]) {
+  const byAct = new Map<string, T[]>();
   for (const kase of cases) {
     const key = recordedActKey(kase);
     const group = byAct.get(key);

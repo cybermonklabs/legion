@@ -7,18 +7,18 @@ import {
   verificationBlocksPath,
 } from "./own-work-search-index";
 import type { VerdictIndex } from "./own-work-search-judge";
-import type { RecordedCase } from "./own-work-search-manifest";
+import type { RecordedRow } from "./own-work-search-manifest";
 import {
   beforeMergeChecks,
   type Case,
   type Check,
+  caseId,
   evidenceCiJob,
   type GitHubCheckRun,
   hasCiCheck,
-  type Kind,
+  kindCounts,
   pretty,
   solePass,
-  turnKey,
   validateCase,
 } from "./own-work-search-model";
 import { minimum, type SearchRecord, type TesterSource } from "./own-work-search-record";
@@ -209,23 +209,21 @@ async function testerVariant(
   value: string
 ) {
   const variant = await buildTesterVariant(index, replay, check, name, value);
-  if (!variant || record.cases.some(({ file }) => file.endsWith(`/${variant.kase.id}.json`)))
-    return false;
+  if (!variant || record.written(variant.kase.id)) return false;
   const policy = record.cases.find(({ file }) => file === source.file)?.policy;
-  await record.writeCase(variant.kase, {
+  return record.writeCase(variant.kase, {
     session: source.session,
     trailers: source.trailers,
     checks: variant.checks,
     mutation: variant.mutation,
     policy,
   });
-  return true;
 }
 
 export async function rebuildVariant(
   index: SearchIndex,
   candidate: Candidate,
-  row: RecordedCase,
+  row: RecordedRow,
   baseline: OwnWorkEvidence | undefined,
   cache: RecordedVariantCache,
   note: (message: string) => void
@@ -284,29 +282,39 @@ export async function rebuildVariant(
 
 export type NearMiss = { candidate: Candidate; verdict?: VerdictIndex };
 
+/** Fill short kinds from near misses, counting listed variants and never replacing their source. */
+export async function synthesizeRecorderVariants(record: SearchRecord, nearMisses: NearMiss[]) {
+  const totals = kindCounts();
+  for (const { kind } of record.cases) totals[kind]++;
+  const usedSources = new Set(
+    [...record.cases, ...record.refused]
+      .filter(({ mutation }) => mutation === "recorder")
+      .map(({ source }) => source)
+  );
+  for (const { candidate, verdict } of nearMisses) {
+    const variant = alternateRecorder(candidate);
+    if (!variant) continue;
+    const { evidence } = variant;
+    if (totals[evidence.kind] >= minimum) continue;
+    const source = caseId(candidate.facts.session, candidate.facts.turn.at);
+    if (usedSources.has(source)) continue;
+    usedSources.add(source);
+    const kept = await record.save(variant.candidate, evidence, verdict, {
+      name: "recorder",
+      check: variant.check,
+      text: variant.change,
+    });
+    if (kept) totals[evidence.kind]++;
+  }
+}
+
 export async function synthesizeVariants(
   index: SearchIndex,
   record: SearchRecord,
   nearMisses: NearMiss[]
 ) {
+  await synthesizeRecorderVariants(record, nearMisses);
   const { cases, counts, note, realCi, realControl, testerSources } = record;
-  const rebuilt: Partial<Record<Kind, number>> = {};
-  const usedSources = new Set<string>();
-  for (const { candidate, verdict } of nearMisses) {
-    const variant = alternateRecorder(candidate);
-    if (!variant) continue;
-    const { evidence } = variant;
-    if (counts[evidence.kind] + (rebuilt[evidence.kind] ?? 0) >= minimum) continue;
-    const key = turnKey(candidate.facts.session, candidate.facts.turn.at);
-    if (usedSources.has(key)) continue;
-    usedSources.add(key);
-    await record.save(variant.candidate, evidence, verdict, {
-      name: "recorder",
-      check: variant.check,
-      text: variant.change,
-    });
-    rebuilt[evidence.kind] = (rebuilt[evidence.kind] ?? 0) + 1;
-  }
   if (!realCi) {
     for (const source of testerSources) {
       const replay = await loadTesterSource(source);
@@ -363,14 +371,14 @@ export async function synthesizeVariants(
       note("reviewer-variant", message)
     );
     if (!variant) continue;
-    await record.writeCase(variant.kase, {
+    const kept = await record.writeCase(variant.kase, {
       session: source.session,
       verdict: source.verdict,
       policy: source.policy,
       mutation: { name: `suggestion-${variant.finding}`, text: variant.change },
     });
     usedReviews.add(source.source);
-    remaining[variant.kind]--;
+    if (kept) remaining[variant.kind]--;
   }
   for (const kind of ["own-work-1", "own-work-2"] as const) {
     if (remaining[kind])

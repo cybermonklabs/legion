@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PolicyReads } from "./own-work-search-github";
 import type { VerdictIndex } from "./own-work-search-judge";
@@ -18,6 +18,7 @@ import {
   type Trailer,
 } from "./own-work-search-model";
 import { type Candidate, caseFor, type Mutation } from "./own-work-search-replay";
+import { type CaseScanDependencies, DispatchRefusal, prepareCase } from "./rebuild";
 
 export const minimum = 10;
 type SavedCase = Omit<RecordedCase, "file"> & {
@@ -26,6 +27,7 @@ type SavedCase = Omit<RecordedCase, "file"> & {
   behavior?: number[];
   policy?: PolicyReads;
 };
+type SavedRefusal = Omit<SavedCase, "sha256"> & { reason: string };
 export type TesterSource = { file: string; session: string; trailers: Trailer[] };
 export type CaseDetails = {
   session: string;
@@ -67,8 +69,9 @@ function tally(counts: Record<string, number>) {
   );
 }
 
-/** The Markdown takes only identifiers, counts, hashes and closed verdict values. */
-function caseRecordLine(item: SavedCase) {
+/** The Markdown takes only identifiers, counts, hashes and closed verdict values. A row with a
+ * hash is a case row; a row with a reason is a row of `## Refused by the leak scan`. */
+function caseRecordLine(item: SavedCase | SavedRefusal) {
   const judge = item.verdict;
   const verdict = judge
     ? `judge ${judge.id}: review ${judge.review}, own-pass ${judge.ownPass}, behaviorFindings [${judge.behaviorFindings.join(",")}]`
@@ -79,11 +82,78 @@ function caseRecordLine(item: SavedCase) {
     item.findingCount === undefined
       ? ""
       : `; ${item.findingCount} findings, behavior [${item.behavior?.join(",") ?? ""}]`;
+  const hash = "sha256" in item ? ` sha256 \`${item.sha256}\`;` : "";
+  const refusal = "reason" in item ? `; ${item.reason}` : "";
   return (
-    `- \`${path.basename(item.file)}\`; sha256 \`${item.sha256}\`; ${item.kind}; ` +
+    `- \`${path.basename(item.file)}\`;${hash} ${item.kind}; ` +
     `${item.issue}, PR #${item.pull}, ${item.head}, ${item.role}, ${item.session}, ${item.at}, ` +
-    `source ${item.source}; ${item.mutation ?? "real"}${item.check ? ` check ${item.check}` : ""}${findings}; ${verdict}.`
+    `source ${item.source}; ${item.mutation ?? "real"}${item.check ? ` check ${item.check}` : ""}${findings}; ${verdict}${refusal}.`
   );
+}
+
+/** What the record keeps of a case, before its scan decides whether it is a case or refused. */
+function savedItem(file: string, kase: Case, details: CaseDetails): Omit<SavedCase, "sha256"> {
+  const { at, commit: head, world } = kase;
+  const evidence = world.evidence.ownWork;
+  const { session, mutation, verdict, policy } = details;
+  return {
+    file,
+    kind: evidence.kind,
+    source: caseId(session, at),
+    mutation: mutation?.name,
+    check: mutation?.check,
+    issue: kase.issue.key,
+    pull: world.pull.number,
+    head,
+    role: world.role,
+    session,
+    at,
+    verdict,
+    policy,
+    ...("findings" in evidence && {
+      findingCount: evidence.findings.length,
+      behavior: evidence.findings.flatMap((finding, i) => (finding.behavior ? [i + 1] : [])),
+    }),
+  };
+}
+
+/** The record row of a case that a record does not write itself, as `SearchRecord` writes it. */
+export function caseRow(
+  kase: Case,
+  details: CaseDetails,
+  outcome: { sha256: string } | { reason: string }
+) {
+  return caseRecordLine({ ...savedItem(`${kase.id}.json`, kase, details), ...outcome });
+}
+
+export type StageScan = "clean" | "unavailable" | { reason: string };
+
+/** Build the bundle `rebuild.ts stage` would upload for this case, in a scratch directory under
+ * `dir` that is removed after the scan, and give the stage's answer: clean; refused, by the leak
+ * scan or by the Dispatch capture, with the reason; or unavailable, where a Dispatch or transcript
+ * read failed. A guard that cannot scan throws: no case counts as clean without a scan. No read's
+ * body, diagnostic or matched text is kept. */
+export async function scanStagedCase(
+  kase: Case,
+  dir: string,
+  capture: CaseScanDependencies,
+  env: Readonly<Record<string, string | undefined>> = process.env
+): Promise<StageScan> {
+  const scratch = await mkdtemp(path.join(dir, "scan-"));
+  let scannerUnavailable = false;
+  try {
+    const { scan } = await prepareCase(kase, scratch, env, capture, async (event) => {
+      scannerUnavailable ||= event.event === "scan" && event.result === "unavailable";
+    });
+    return scan === "clean" ? "clean" : { reason: "refused by the leak scan" };
+  } catch (error) {
+    if (scannerUnavailable) throw error;
+    if (error instanceof DispatchRefusal)
+      return { reason: `the stage's Dispatch capture refuses it: ${error.message}` };
+    return "unavailable";
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 /** A `## Judges` line, with finding indexes only where the verdict has them. */
@@ -97,6 +167,7 @@ export class SearchRecord {
   private readonly problems = new Set<string>();
   readonly drops: Record<string, number> = {};
   readonly cases: SavedCase[] = [];
+  readonly refused: SavedRefusal[] = [];
   readonly notRebuilt: string[] = [];
   /** Every verdict the search applied or made, by review: each act that is a case, and each that
    * is none. */
@@ -111,7 +182,8 @@ export class SearchRecord {
    * read. */
   constructor(
     private readonly dir: string,
-    private readonly left: ReadonlyMap<string, string> = new Map()
+    private readonly left: ReadonlyMap<string, string> = new Map(),
+    private readonly capture?: CaseScanDependencies
   ) {
     this.record = path.join(dir, "record.md");
   }
@@ -211,35 +283,37 @@ export class SearchRecord {
     );
   }
 
+  written(id: string) {
+    const target = path.join(this.dir, "cases", `${id}.json`);
+    return (
+      this.cases.some(({ file }) => file === target) ||
+      this.refused.some(({ file }) => file === target)
+    );
+  }
+
   async writeCase(kase: Case, details: CaseDetails) {
     const { at, commit: head, world } = kase;
     const issue = kase.issue.key;
     const evidence = world.evidence.ownWork;
     const file = path.join(this.dir, "cases", `${kase.id}.json`);
+    const { session, mutation, policy, review, trailers, checks } = details;
+    const item = savedItem(file, kase, details);
+    if (!this.capture) throw new Error("Case capture and leak scan dependencies are required");
+    const scan = await scanStagedCase(kase, this.dir, this.capture);
+    if (scan === "unavailable") {
+      // A failed read is not a scan answer: the case is named, not counted.
+      this.notRebuilt.push(`${kase.id}.json`);
+      this.note("recorded-read", `${kase.id}.json: stage bundle unavailable.`);
+      return false;
+    }
+    if (scan !== "clean") {
+      this.refused.push({ ...item, reason: scan.reason });
+      return false;
+    }
     const { bytes, sha256 } = encodeCase(kase);
     // fixture-secret-next-line: a case file, private because it quotes real sessions; no secret
     await writeFile(file, bytes, { mode: 0o600, flag: "wx" });
-    const { session, mutation, verdict, policy, review, trailers, checks } = details;
-    this.cases.push({
-      file,
-      sha256,
-      kind: evidence.kind,
-      source: caseId(session, at),
-      mutation: mutation?.name,
-      check: mutation?.check,
-      issue,
-      pull: world.pull.number,
-      head,
-      role: world.role,
-      session,
-      at,
-      verdict,
-      policy,
-      ...("findings" in evidence && {
-        findingCount: evidence.findings.length,
-        behavior: evidence.findings.flatMap((finding, i) => (finding.behavior ? [i + 1] : [])),
-      }),
-    });
+    this.cases.push({ ...item, sha256 });
     if (!mutation) {
       this.counts[evidence.kind]++;
       if (evidence.kind === "own-work-3" && trailers) {
@@ -277,6 +351,7 @@ export class SearchRecord {
       })}\n`,
       { mode: 0o600 }
     );
+    return true;
   }
 
   stopped() {
@@ -291,8 +366,9 @@ export class SearchRecord {
       const members = this.cases.filter((item) => item.kind === kind);
       const rebuilt = members.filter((item) => item.mutation).length;
       const independent = new Set(members.map((item) => item.source)).size;
+      const refused = this.refused.filter((item) => item.kind === kind).length;
       lines.push(
-        `- ${kind}: ${this.counts[kind]} real, ${rebuilt} rebuilt; ${independent} independent source turns${members.length < minimum ? `; below ${minimum} case files` : ""}.`
+        `- ${kind}: ${this.counts[kind]} real, ${rebuilt} rebuilt, ${refused} refused; ${independent} independent source turns${members.length < minimum ? `; below ${minimum} case files` : ""}.`
       );
     }
     if (!this.realCi) lines.push("- No written real tester case has a check run by CI.");
@@ -318,6 +394,13 @@ export class SearchRecord {
         "\n## Left the record\n",
         "Each act that left the record with its cases, one line per review, as the refreshed record lists it. A refresh neither judges these acts nor builds their cases.\n",
         ...[...this.left].map(([id, reason]) => `- ${id}: ${reason}.`)
+      );
+    }
+    if (this.refused.length) {
+      lines.push(
+        "\n## Refused by the leak scan\n",
+        "These cases are not to run. A refresh rebuilds and scans them again.\n",
+        ...this.refused.map(caseRecordLine)
       );
     }
     if (this.notRebuilt.length) {

@@ -198,11 +198,14 @@ type Staging = {
   delete: (object: string) => Promise<void>;
 };
 
-type RebuildDependencies = {
-  fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
+export type CaseScanDependencies = {
   dispatch: (env: Environment, paths: readonly string[], at: string) => Promise<RecordedRead[]>;
   transcript: (sessionPath: string) => Promise<string>;
   scan: (file: string) => Promise<ScanResult>;
+};
+
+type RebuildDependencies = CaseScanDependencies & {
+  fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
   staging: Staging;
   // Return only after all runs have ended, including on failure.
   runJobs: (object: string) => Promise<void>;
@@ -296,6 +299,80 @@ function readTask(transcript: string, selected: string, cut: string): string {
   return task;
 }
 
+/** Assemble and scan the exact bundle stage uploads. The caller owns the scratch directory and
+ * removes it after the scan or upload. No scanner output is recorded. */
+export async function prepareCase(
+  input: RebuildCase,
+  scratch: string,
+  env: Environment,
+  deps: CaseScanDependencies,
+  record: (event: CaseEvent) => Promise<void>
+) {
+  checkRepository(input.issue.repository);
+  const [issue, comments] = caseIssueReads(input.issue.key);
+  let dispatch: RecordedRead[];
+  let issueBody: string;
+  try {
+    dispatch = await deps.dispatch(
+      env,
+      [...new Set([issue, comments, ...input.dispatchReads])],
+      input.at
+    );
+    const issueRead = dispatch.find((read) => read.path === issue);
+    if (issueRead === undefined)
+      throw new DispatchRefusal(`Dispatch GET ${issue} was not captured`);
+    if (issueRead.status !== 200)
+      throw new DispatchRefusal(`Dispatch GET ${issue} answered ${issueRead.status}`);
+    if (!("body" in issueRead))
+      throw new DispatchRefusal(`Dispatch GET ${issue} answered with a non-UTF-8 body`);
+    issueBody = issueRead.body;
+  } catch (error) {
+    await record({
+      event: "dispatch",
+      result: error instanceof DispatchRefusal ? "refused" : "unavailable",
+      reason: error instanceof Error ? error.message : "Dispatch capture failed",
+    });
+    throw error;
+  }
+  const { resolved_repo } = z
+    .object({ resolved_repo: z.string().nullable() })
+    .parse(JSON.parse(issueBody));
+  checkRepository(resolved_repo ?? "(none)");
+  const overrides = input.world.dispatch;
+  if (overrides?.length) {
+    const byPath = new Map(dispatch.map((read) => [read.path, read]));
+    for (const { path, body } of overrides) {
+      byPath.set(path, { path, status: 200, contentType: "application/json", body });
+    }
+    dispatch = [...byPath.values()];
+  }
+  const task = readTask(await deps.transcript(input.session.path), input.session.entry, input.at);
+  // Neither the session path nor any credential or live service URL is an input to a Job.
+  const staged: StagedCase = {
+    version: 1,
+    id: input.id,
+    issue: input.issue,
+    commit: input.commit,
+    patch: input.patch,
+    at: input.at,
+    task,
+    dispatch,
+    world: input.world,
+  };
+  const contents = `${JSON.stringify(staged)}\n`;
+  const file = path.join(scratch, "case.json");
+  await writeFile(file, contents, { mode: 0o600 });
+  let scan: ScanResult;
+  try {
+    scan = await deps.scan(file);
+  } catch (error) {
+    await record({ event: "scan", result: "unavailable" });
+    throw error;
+  }
+  await record({ event: "scan", result: scan });
+  return { file, contents, scan };
+}
+
 export async function rebuild(
   input: RebuildCase,
   output: string,
@@ -312,67 +389,7 @@ export async function rebuild(
     const commits = baseCommit === input.commit ? [input.commit] : [input.commit, baseCommit];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
-    const [issue, comments] = caseIssueReads(input.issue.key);
-    let dispatch: RecordedRead[];
-    let issueBody: string;
-    try {
-      dispatch = await deps.dispatch(
-        env,
-        [...new Set([issue, comments, ...input.dispatchReads])],
-        input.at
-      );
-      const issueRead = dispatch.find((read) => read.path === issue);
-      if (issueRead === undefined)
-        throw new DispatchRefusal(`Dispatch GET ${issue} was not captured`);
-      if (issueRead.status !== 200)
-        throw new DispatchRefusal(`Dispatch GET ${issue} answered ${issueRead.status}`);
-      if (!("body" in issueRead))
-        throw new DispatchRefusal(`Dispatch GET ${issue} answered with a non-UTF-8 body`);
-      issueBody = issueRead.body;
-    } catch (error) {
-      await record({
-        event: "dispatch",
-        result: error instanceof DispatchRefusal ? "refused" : "unavailable",
-        reason: error instanceof Error ? error.message : "Dispatch capture failed",
-      });
-      throw error;
-    }
-    const { resolved_repo } = z
-      .object({ resolved_repo: z.string().nullable() })
-      .parse(JSON.parse(issueBody));
-    checkRepository(resolved_repo ?? "(none)");
-    const overrides = input.world.dispatch;
-    if (overrides?.length) {
-      const byPath = new Map(dispatch.map((read) => [read.path, read]));
-      for (const { path, body } of overrides) {
-        byPath.set(path, { path, status: 200, contentType: "application/json", body });
-      }
-      dispatch = [...byPath.values()];
-    }
-    const task = readTask(await deps.transcript(input.session.path), input.session.entry, input.at);
-    // Neither the session path nor any credential or live service URL is an input to a Job.
-    const staged: StagedCase = {
-      version: 1,
-      id: input.id,
-      issue: input.issue,
-      commit: input.commit,
-      patch: input.patch,
-      at: input.at,
-      task,
-      dispatch,
-      world: input.world,
-    };
-    const contents = `${JSON.stringify(staged)}\n`;
-    const file = path.join(scratch, "case.json");
-    await writeFile(file, contents, { mode: 0o600 });
-    let scan: ScanResult;
-    try {
-      scan = await deps.scan(file);
-    } catch (error) {
-      await record({ event: "scan", result: "unavailable" });
-      throw error;
-    }
-    await record({ event: "scan", result: scan });
+    const { file, contents, scan } = await prepareCase(input, scratch, env, deps, record);
     if (scan === "refused") throw new Error(`case ${input.id} refused by the credential scan`);
 
     if (input.patch !== undefined) {
@@ -506,7 +523,7 @@ export async function scanWithLeakGuard(file: string, legion = "legion"): Promis
 
 /** Dispatch answered, and the answer is no read at the case's time. Any other failure of the
  * capture leaves Dispatch unavailable. */
-class DispatchRefusal extends Error {}
+export class DispatchRefusal extends Error {}
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -677,11 +694,12 @@ export class SessionStoreFailure extends Error {
   }
 }
 
-async function sessionStoreRead(
+export async function sessionStoreRead(
   sessionPath: string,
-  env: SessionStoreEnvironment
+  env: SessionStoreEnvironment,
+  service = "rebuild"
 ): Promise<string> {
-  return readSessionStore("rebuild", "session_path", sessionPath, SESSION_QUERY, env, (stdout) =>
+  return readSessionStore(service, "session_path", sessionPath, SESSION_QUERY, env, (stdout) =>
     new Response(stdout).text()
   );
 }
