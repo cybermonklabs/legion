@@ -12,4 +12,4 @@ body: |-
   runner other than `models` keeps the rule it had.
 time: 2026-12-05T16:50:54Z
 custom:
-    Issue: models-job-report
+    Issue: pr7278
