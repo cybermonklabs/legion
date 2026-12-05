@@ -24,10 +24,10 @@ import (
 // the worker's uptime. A pass rolls the small packs, those that came in since the packs above them
 // were written, into one while fetches and comparisons go on, and holds questions off only for its
 // third stage, when it moves the rolled packs aside, renames alone (maintain): the passes bound pack
-// growth. A pass keeps every kept result and deletes no loose object. The loose objects that
-// comparisons write into the shared object store live until the repository's base moves
-// (enterBase), which moves them aside, and the next pass deletes them. A pass falls wherever a base
-// falls; 32768 bounds pack growth over uptime.
+// growth. A pass keeps every kept result and deletes no loose object in the object store. The loose
+// objects that comparisons write into the shared object store live until the repository's base
+// moves (enterBase), which moves them aside, and the next pass deletes those. A pass falls wherever
+// a base falls; 32768 bounds pack growth over uptime.
 var maintainEvery int64 = 32768
 
 // landingCacheSize bounds how many kept landings a repository retains in memory until its base
@@ -953,11 +953,12 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 // maintain rolls the clone's small promisor packs into one, keeps keepFetchedRefs fetched refs,
 // those of the latest fetches, and deletes what the repository's base moves and earlier passes
 // left in maintenanceTrash. The roll-up keeps every object of the packs it rolls, whether a ref
-// reaches it or not. A pass deletes no loose object and keeps every kept result, which names loose
-// objects: only comparisons write loose objects, since a fetch from a promisor remote always keeps
-// its pack, and they live until the repository's base moves (enterBase), which moves them into
-// maintenanceTrash for the next pass. It makes its own trash directory in maintenanceTrash, then
-// runs in four stages, and holds comparisons off in only the third:
+// reaches it or not. A pass deletes no loose object in the object store, and keeps every kept
+// result, which names loose objects: only comparisons write loose objects, since a fetch from a
+// promisor remote always keeps its pack, and they live until the repository's base moves
+// (enterBase), which moves them into maintenanceTrash, where the next pass deletes them. It makes
+// its own trash directory in maintenanceTrash, then runs in four stages, and holds comparisons off
+// in only the third:
 //   - under the fetch lock alone, which a base move holds while it renames into maintenanceTrash,
 //     it moves into its trash directory, or deletes where it has none, every other entry of
 //     maintenanceTrash (collectTrash), prunes the fetched refs, packs the refs (since fetches
