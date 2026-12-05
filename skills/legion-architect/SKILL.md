@@ -103,7 +103,7 @@ Finding asks, refusals and what follows: `skill://legion-architect/references/ac
 
 ## 7. Close
 
-The merge closes the issue once every issue beneath it has left the workflow;
+The merge puts the issue in `verifying`, and its checks close it;
 nothing after it is yours (`skill://legion-architect/references/acceptance.md`, "The close").
 
 ## Escalation judgment
