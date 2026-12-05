@@ -136,3 +136,49 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 		heldSince(t, pool, root.Key, record.HoldTaskStopped, stepClock, "after its owner's stop of the held task")
 	})
 }
+
+// The move of one task that leaves its issue held for another task's hold is a move into held, and
+// dates that hold at the engine's clock (record.Hold.Since) as the other moves into held do. With
+// task a at its one step, implementing, and task b at its review, the owner's stop of b while a
+// runs holds no issue and dates no hold (stopTask). An hour later a's implementation passes: a is
+// done at its last step and no task runs, so the move leaves the issue held for b's stop, and its
+// hold began at that move.
+//
+// The fault it catches is a move into held that dates no hold, so the hold reads no moment, or the
+// moment of an earlier hold that ended (its control: arrive dating only a hold it was given, the
+// guard `if hold != nil && standsHeld(written) {`, under which the hold reads no moment).
+func TestAMoveThatLeavesTheIssueHeldForAnotherTaskDatesItsHold(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
+
+	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "b")); result.Refusal != nil {
+		t.Fatalf("the owner's stop of b was refused: %+v", result.Refusal)
+	}
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskStopped, stepPlace(2))
+	if issue := storedIssue(t, pool, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("%s after the stop of b stands in %s with hold %+v, want implementing, where a runs, with no hold", root.Key, issue.Phase, issue.Hold)
+	}
+	var dated int
+	if err := pool.QueryRow(t.Context(), "select count(*) from issue_holds where issue = $1", root.Key).Scan(&dated); err != nil || dated != 0 {
+		t.Fatalf("the hold times of %s after the stop of b = %d, %v; want none: the stop of one task while another runs dates no hold", root.Key, dated, err)
+	}
+
+	moved := stepClock.Add(time.Hour)
+	clockReads(engine, moved)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskStopped, stepPlace(2))
+	held := storedIssue(t, pool, root.Key)
+	if held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Reviewing || held.Hold.Reason != record.HoldTaskStopped ||
+		held.Hold.Since == nil || !held.Hold.Since.Equal(moved) {
+		t.Fatalf("%s after a's implementation passed stands in %s with hold %+v, want held from reviewing for b's stop, its hold begun at the move's %s",
+			root.Key, held.Phase, held.Hold, moved.Format(time.RFC3339))
+	}
+}

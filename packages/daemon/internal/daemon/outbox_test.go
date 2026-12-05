@@ -1574,13 +1574,11 @@ func TestOutboxWorkspaceRemovalUsesDeterministicLocationAndReturnsFailure(t *tes
 			// The removal is handed its repository's store lock, the one its provisions are, not
 			// held: workspace.Remove takes it, and lets it go before it deletes the workspace's files.
 			shared, release := runner.provisions.stores.take(got.Clone)
-			defer release()
 			if store != sync.Locker(shared) {
+				release()
 				t.Errorf("the removal was handed store lock %p, want its repository's %p", store, shared)
-			} else if !shared.TryLock() {
+			} else if !takenFree(lockBeside(shared, release)) {
 				t.Error("the removal was handed its repository's store lock held, want it free for workspace.Remove to take")
-			} else {
-				shared.Unlock()
 			}
 			return nil
 		},

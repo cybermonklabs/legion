@@ -208,7 +208,8 @@ func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 }
 
 // The start of a step of a role the deployment defines names that role's claim as its agent: the
-// checker's at step 2 of `implementer checker`, the role read with the issue (record.Issue.WorkerAt).
+// checker's at step 2 of `implementer checker`, the role read on the walk of the task that stands
+// there (standingScope, Walk.endingRole).
 func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -222,11 +223,45 @@ func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	}
 	var got claim.Token
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		got, err = engine.startAgent(ctx, tx, issue, phase.Step)
+		s, err := engine.standingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		got, err = engine.startAgent(ctx, tx, s, phase.Step)
 		return err
 	})
 	if got != want {
 		t.Fatalf("the agent of the checker's step = %q, want %q", got, want)
+	}
+}
+
+// The start of a step of a role the deployment defines names the role of its own task's step, even
+// where another task stands at step too: of tasks a, `implementer checker`, and b, `implementer
+// critic`, each running at its step 2, the start of b's step names the critic's claim, the role of
+// b's own step (Walk.endingRole), not the checker's, whose step, a's, runs first in task id order.
+//
+// The fault it catches is the role read from the running steps of the copy read for b, which keeps
+// every task's (its control: startAgent naming the claim of issue.WorkerAt(at), the checker's).
+func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Step)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"implementer", "checker"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer", "critic"}, agents: []claim.Agent{"implementer-2", "critic"}, state: record.TaskRunning, place: stepPlace(2)})
+	want, err := claim.NewToken("legion", root.Key, "critic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got claim.Token
+	onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		var err error
+		got, err = engine.startAgent(ctx, tx, s, phase.Step)
+		return err
+	})
+	if got != want {
+		t.Fatalf("the agent of task b's critic step = %q, want %q, the critic's own claim", got, want)
 	}
 }
 
@@ -394,6 +429,79 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 				t.Fatalf("after the refused move %s stands in %s, want %s", root.Key, after.Phase, issue.Phase)
 			}
 		})
+	}
+}
+
+// Every entry writes the design-news record of the agent of the place the task stands at
+// (Walk.placeIn), not the first place of that phase on the line (Walk.PlaceOf). In
+// `implementer checker linter`, both the checker and the linter run as step: entering step 2
+// writes the checker's holder record for its session, and the checker's pass into step 3 writes
+// the linter's own holder record for its session and leaves the checker's record unchanged. The
+// control is reading the place with Walk.PlaceOf, which reads step 2 at step 3, overwrites the
+// checker's record with the linter's session, and writes none for the linter.
+func TestTheSecondStepOfStepWritesItsOwnAgentsRecord(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	types := map[string]string{"checker": "testing", "linter": "testing"}
+	root := stepRoot(t, pool, phase.Implementing)
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, types, "implementer", "checker", "linter")
+	// seedStepsAt writes no agent; a plan's own write names each keyless step's agent after its
+	// role (record.NameAgents), which agentOf reads.
+	if _, err := pool.Exec(t.Context(), "update plan_steps set agent = role where issue = $1 and task = 'a'", root.Key); err != nil {
+		t.Fatalf("name the steps' agents: %v", err)
+	}
+	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
+	seedTold(t, pool, root.Key, record.AudienceHolder, took3)
+
+	checkerClaim, err := claim.NewToken("legion", root.Key, "checker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	linterClaim, err := claim.NewToken("legion", root.Key, "linter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedClaimSession(t, pool, checkerClaim, "ses-checker")
+	seedClaimSession(t, pool, linterClaim, "ses-linter")
+
+	holderRow := func(agent claim.Agent) (record.DesignTold, bool) {
+		t.Helper()
+		var found record.DesignTold
+		var held bool
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			rows, err := record.NewStore().TreeTold(t.Context(), tx, root.Key)
+			for _, row := range rows {
+				if row.Issue == root.Key && row.Audience == record.AudienceHolder && row.Agent == agent {
+					found, held = row, true
+				}
+			}
+			return err
+		})
+		return found, held
+	}
+
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+	checkerBefore, checkerHeld := holderRow("checker")
+	if !checkerHeld || checkerBefore.Session != "ses-checker" || !reflect.DeepEqual(checkerBefore.Versions, took3) {
+		t.Fatalf("the checker's holder record after entering step 2 = %+v (held %t), want session ses-checker at %v",
+			checkerBefore, checkerHeld, took3)
+	}
+
+	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checked.")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
+
+	if got, held := agentVersions(t, pool, root.Key, root.Key, "linter"); !held || !reflect.DeepEqual(got, took3) {
+		t.Fatalf("the linter's holder record after entering step 3 = %v (held %t), want its own at %v", got, held, took3)
+	}
+	if linter, held := holderRow("linter"); !held || linter.Session != "ses-linter" {
+		t.Fatalf("the linter's holder record session = %q (held %t), want ses-linter", linter.Session, held)
+	}
+	checkerAfter, held := holderRow("checker")
+	if !held || !reflect.DeepEqual(checkerAfter, checkerBefore) {
+		t.Fatalf("the checker's holder record after the linter's entry = %+v (held %t), want %+v unchanged",
+			checkerAfter, held, checkerBefore)
 	}
 }
 
@@ -575,6 +683,33 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	stopped := noticesOf(t, pool, cwParent, "task-stopped")
 	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Phase != phase.Step || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
 		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's at step, with the reason", stopped)
+	}
+}
+
+// A return out of awaiting_children onto a step whose role the deployment no longer defines writes
+// the status of step before it stops the task there, as every return writes the status of the
+// phase it takes the issue to, and the hold keeps that status, since held has none of its own.
+// LEGION-208 waits as in TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask, but its record
+// shows todo, not in_progress, the status of both awaiting_children and step, so the return has a
+// status to write: in_progress over todo, once, and the issue held from step shows in_progress.
+func TestAReturnOntoAStepWhoseRoleTheDeploymentLostWritesTheStatusOfStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
+	seedStepsAt(t, pool, cwParent, waiting.Generation, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	if _, err := pool.Exec(t.Context(), "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", cwParent); err != nil {
+		t.Fatalf("record %s showing todo: %v", cwParent, err)
+	}
+
+	returnsFromChildren(t, pool, engine, cwParent)
+
+	if got, want := statusWrites(t, pool, cwParent), []record.StatusWrite{record.OrdinaryStatusWrite(PhaseStatus(phase.Step), "todo", "")}; !slices.Equal(got, want) {
+		t.Fatalf("the return's status writes = %+v, want %+v: the status of step over the todo the record shows", got, want)
+	}
+	want := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
+	if issue := issueOf(t, pool, engine, cwParent); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) || issue.Status != PhaseStatus(phase.Step) {
+		t.Fatalf("%s after the return stands in %s with hold %+v and status %q, want held %+v with %q", cwParent, issue.Phase, issue.Hold, issue.Status, want, PhaseStatus(phase.Step))
 	}
 }
 

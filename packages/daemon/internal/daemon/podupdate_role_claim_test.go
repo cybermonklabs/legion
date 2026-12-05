@@ -746,7 +746,7 @@ func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 	criticWaits := pods.StartWaitsForPodPrefix + "critic of " + podUpdateIssue + ": the pod " + podUpdatePod +
 		" was built before the deployment defined critic; its update round or its release replaces it"
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{
-		podLacks: map[claim.Role]string{checkerRole: podUpdatePod, criticRole: podUpdatePod},
+		pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod, criticRole: podUpdatePod}},
 	}, readyWorker(claim.RoleImplementer))
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
@@ -879,7 +879,7 @@ func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 		for _, w := range waits {
 			t.Run(w.name+" behind "+holder.name, func(t *testing.T) {
 				t.Parallel()
-				rig := newPodUpdateRigWith(t, podUpdateRigOptions{podLacks: w.lacks}, holder.member)
+				rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacks: w.lacks}}, holder.member)
 				holder.hold(rig, func() []int64 {
 					rows := make([]int64, 0, len(w.starts))
 					for _, start := range w.starts {

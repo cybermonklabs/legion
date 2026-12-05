@@ -23,9 +23,10 @@ import (
 //
 // (b) The linter's report of its step 2, a run that ended before the stop, is no report of the
 // stopped step, though its step runs as step too: it is not refused TASK_STOPPED, and it moves
-// nothing, the issue held for its stopped task as before. From e-step 7 on, it is taken as the
-// late report of a run an event ended: no refusal, and nothing moves. (E-step 2b answered it as a
-// report of no phase the issue stands in, HANDOFF_NOT_CURRENT_PHASE.)
+// nothing, the issue held for its stopped task as before. The linter works no step of the held
+// phase (record.WorkingRoles names the checker, whose step the stop ended), and its step 2 ran
+// unreported (ranUnreported), so its report is taken as the late report of a run the daemon moved
+// the issue on from: no refusal, and nothing moves.
 //
 // (c) lateReport itself, asked of each role as a report of the step the stop ended
 // (stoppedStepReported), refuses the checker's and answers nil for the linter's: the linter's own
@@ -96,15 +97,15 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				w, err := engine.walk(ctx, tx, *issue)
+				s, err := firstScope(ctx, tx, engine, *issue)
 				if err != nil {
 					return err
 				}
-				row, err := engine.phaseRowOn(ctx, tx, *issue, w, role)
+				row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, role)
 				if err != nil {
 					return err
 				}
-				refusal = engine.lateReport(*issue, w, row, intake.HandoffComplete{Issue: root.Key, Role: role, Claim: token, Generation: issue.Generation},
+				refusal = engine.lateReport(s, row, intake.HandoffComplete{Issue: root.Key, Role: role, Claim: token, Generation: issue.Generation},
 					phase.Step, stoppedStepReported)
 				return nil
 			})
