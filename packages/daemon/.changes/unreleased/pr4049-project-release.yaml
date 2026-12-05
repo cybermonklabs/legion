@@ -25,10 +25,13 @@ body: |-
   the release and starts each claim the release stopped, once, on the session it had (the
   controller's in a fresh session where the controller keeper replaces its session, as for one
   older than `controller_session_max_age_hours`), in the cluster the daemon's configuration then
-  names, and charges it no launch failure and no death. A claim on the step of a task an architect
-  stopped (`stop_task`, before the boot or during the release) or the boot stopped for a role the
-  deployment no longer defines is not started then: it waits for its task to start again, which
-  sends it its work, and no delivery for it waits on the boot.
+  names, and charges it no launch failure and no death. At the boot a task can stand stopped at a
+  step: its architect stopped it (`stop_task`, before the boot or during the release), or the boot
+  stopped it because it still has a step to run of a role the deployment no longer defines. While
+  that stop holds the issue, the boot does not start the claim of the role whose step that task
+  stands at, and no delivery for that claim waits on the boot: the claim gets its work when the
+  task, started again, reaches that step. A task stopped at the architect's acceptance stands at no
+  role's step, so the boot starts the architect's claim.
   Those starts reach each new issue pod's start gate as starts no request raised: the first starts
   at once, and of those that wait behind its load the role working the issue's phase loads its
   session first.

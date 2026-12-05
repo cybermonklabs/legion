@@ -93,8 +93,10 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 				t.Fatalf("the premise: %s after the stop is %+v with its stopped step's role %q, %v; want it held for its stopped task, whose step is the %s's",
 					issue.Key, held, stopped, err, tc.role)
 			}
-			// The stop's own rows, its notice and the stop of its step, which finds the claim
-			// suspended and stops nothing (claimToStop), are no delivery for the claim.
+			// The stop queued its notice and the stop of its step (step_stop). claimToStop refuses
+			// only a failed or retired claim, so that step_stop would reach the suspended claim, and
+			// the daemon's suspension would take the release's over. The test deletes those rows to
+			// keep the claim as the release left it.
 			if _, err := rig.pool.Exec(ctx, "delete from outbox"); err != nil {
 				t.Fatalf("deliver the stop's rows: %v", err)
 			}

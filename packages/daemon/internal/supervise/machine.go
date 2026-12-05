@@ -134,12 +134,15 @@ const (
 	// pending task, as a released claim does, and the daemon's next boot starts it again where its
 	// issue still runs it (workflow's booted, its step for these claims; the controller keeper for
 	// the controller's): any claim, whatever its role, of an issue in the workflow whose tree runs,
+	// except a claim the boot leaves to its stopped task's restart (workflow's LeftToTaskRestart),
 	// and of an issue the workflow has taken out only the claim workflow's OutOfWorkflowStartOf
 	// answers, the role of an open production check look, the agent of an open retro after the
 	// close or a closed tree root's architect while its tree takes a retro's wake. The boot leaves
-	// any other such claim as the release stopped it. The release holds every start of the project
-	// until that boot, so nothing before it resumes such a claim. It is no source ByRule names: the
-	// boot's resume by rule starts only the owner of a phase, and these claims are every role's.
+	// any other such claim as the release stopped it. A claim it leaves to its stopped task's
+	// restart gets its work when the task, started again, reaches the step it stood stopped at. The
+	// release holds every start of the project until that boot, so nothing before it resumes such a
+	// claim. It is no source ByRule names: the boot's resume by rule starts only the owner of a
+	// phase, and these claims are every role's.
 	SuspendedByProjectRelease SuspendSource = "project_release"
 )
 
@@ -1041,7 +1044,8 @@ func (c Claim) Released() bool {
 }
 
 // ProjectReleased is whether the project release stopped the claim and the claim waits, as it
-// left it, for the daemon's next boot, which starts it where its issue still runs it
+// left it, for the daemon's next boot, which starts it where its issue still runs it, except a
+// claim the boot leaves to its stopped task's restart (workflow's LeftToTaskRestart)
 // (SuspendedByProjectRelease). The rules that read it treat it as they treat a released claim
 // where the claim's role is concerned — the notice routing, a reader in a transaction and the
 // role-holder publication keep its role (HoldsRole) — and do not wake it, since the boot is what
