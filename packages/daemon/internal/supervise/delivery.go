@@ -1252,10 +1252,10 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmCarrying(ctx, news)
 		}
 	}
-	// Every role of an issue works one jj workspace, so a phase task that adopts its working copy
-	// waits while another claim of the issue is in a turn or sending, while any claim of the issue
-	// reports background work running, or while this claim's own agent says it is in a turn
-	// (adoptionHeld).
+	// The roles of an issue can share a working copy, so a phase task that adopts its task's
+	// working copy waits while another claim of the issue is in a turn or sending there, while a
+	// claim of the issue that may work there, or this claim in any copy, reports background work
+	// running, or while this claim's own agent says it is in a turn (adoptionHeld).
 	if m.adopts(*p) {
 		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
 		if err != nil || held {
@@ -2199,7 +2199,13 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
-	send := &sending{id: d.ID, generation: generation}
+	// A phase task's prompt puts the agent to work in its task's working copy, which its send
+	// adopts first. Until the agent takes that prompt (takeAck), it may work in either copy.
+	at, _ := d.phaseCopy(m.claim.Issue)
+	if at != "" && at != m.agentCopy {
+		m.agentCopy = ""
+	}
+	send := &sending{id: d.ID, generation: generation, copy: at}
 	m.send, m.helloDuringSend, m.heldSend = send, false, ""
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
@@ -2290,17 +2296,19 @@ func (m *Machine) adopts(d Delivery) bool {
 }
 
 // issueInTurn names another claim of this claim's issue whose agent is in a turn now, or whose
-// prompt is on its way to one, when there is such a claim. The answer is the state those claims'
-// machines keep (Deps.IssueInTurn reads StateWorking, which a turn's start sets and its end
-// clears, and the send in flight those machines publish beside it) rather than a second record of
-// who is in a turn kept beside them: the machines' own state is the only account that moves with
-// everything that ends a turn — the agent's own end of it, a process found dead, a suspension, a
-// close — where a record of turn times would have to be told of each of those again.
-func (m *Machine) issueInTurn() (claim.Token, bool) {
-	if m.deps.IssueInTurn == nil || m.claim.Issue == "" {
+// prompt is on its way to one, in the working copy adoption is of, when there is such a claim.
+// The answer is the state those claims' machines keep (Deps.IssueInTurn reads StateWorking,
+// which a turn's start sets and its end clears, the send in flight those machines publish beside
+// it, and the working copies that turn and that send are in, ClaimView.TurnIn) rather than a
+// second record of who is in a turn kept beside them: the machines' own state is the only
+// account that moves with everything that ends a turn — the agent's own end of it, a process
+// found dead, a suspension, a close — where a record of turn times would have to be told of each
+// of those again.
+func (m *Machine) issueInTurn(adoption AdoptionCopy) (claim.Token, bool) {
+	if m.deps.IssueInTurn == nil || adoption.Issue == "" {
 		return "", false
 	}
-	return m.deps.IssueInTurn(m.claim.Issue, m.claim.Token)
+	return m.deps.IssueInTurn(adoption)
 }
 
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,
@@ -2913,7 +2921,9 @@ const ordinaryEnd = false
 // clearReadMark is a prompt that came to nothing unread, so the copy of the news an unconfirmed
 // task holds (Delivery.Carried) goes back to that of the first prompt still outstanding, or to none
 // (copyTurnNews): the prompt that set it starts no turn. A confirmed task keeps the copy its
-// confirmation credited, which only that confirmation's own take-back moves.
+// confirmation credited, which only that confirmation's own take-back moves. The working copy
+// the prompt's acknowledgement put the agent in goes too (agentCopy, takeAck): the agent never
+// took the prompt, so it may still work in the copy it worked in before.
 func (m *Machine) markRead(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = m.deps.Clock.Now(), p.ID, true
 }
@@ -2921,6 +2931,9 @@ func (m *Machine) markRead(p *Delivery) {
 func (m *Machine) clearReadMark(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = time.Time{}, "", true
 	m.copyTurnNews(p)
+	if at, phase := p.phaseCopy(m.claim.Issue); phase && at == m.agentCopy {
+		m.agentCopy = ""
+	}
 }
 
 // markUnread drops the pending task's read mark without touching its id or its budget: an

@@ -1966,12 +1966,17 @@ func acked(m *Machine, ctx context.Context, ev Event) error {
 }
 
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
-// state: it ends the send's own marks (helloDuringSend, heldSend), and records the prompt
-// outstanding with the news it carried (awaitResult). It answers the pending delivery.
+// state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
+// with the news it carried (awaitResult), and, for a phase task, records the agent working in
+// that task's working copy (agentCopy), since the agent took the prompt that puts it there. It
+// answers the pending delivery.
 func (m *Machine) takeAck(_ Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
 	m.awaitResult(p.ID, p.News)
+	if at, phase := p.phaseCopy(m.claim.Issue); phase {
+		m.agentCopy = at
+	}
 	return p
 }
 

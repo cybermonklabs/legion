@@ -228,8 +228,8 @@ func TestATesterPhaseTaskWaitsForTheImplementersTurnToEnd(t *testing.T) {
 			h := newHarnessOf(t, testerClaim())
 			h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
 			implementing := true
-			h.deps.IssueInTurn = func(issue string, except claim.Token) (claim.Token, bool) {
-				if issue != testerClaim().Issue || except != testerToken || !implementing {
+			h.deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
+				if adoption.Issue != testerClaim().Issue || adoption.Claim != testerToken || !implementing {
 					return "", false
 				}
 				return testToken, true
@@ -278,8 +278,8 @@ func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T)
 	var asked []string
 	const limit = 4 * time.Hour
 	since := h.clock.Now()
-	h.deps.IssueBackgroundWork = func(_ context.Context, issue string) (AdoptionBackgroundHold, error) {
-		asked = append(asked, issue)
+	h.deps.IssueBackgroundWork = func(_ context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error) {
+		asked = append(asked, adoption.Issue)
 		if !running {
 			return AdoptionBackgroundHold{}, nil
 		}
@@ -354,7 +354,7 @@ func TestAnAdoptionHoldWithoutANoticeRouteSaysSo(t *testing.T) {
 	}
 	h.deps.AdoptionBackgroundLimit = time.Hour
 	since := h.clock.Now()
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 		return AdoptionBackgroundHold{Holder: testToken, Since: since}, nil
 	}
 	attempts := 0
@@ -500,14 +500,14 @@ func TestAPhaseTaskHeldByAnotherClaimsTurnSkipsAdoptionProbes(t *testing.T) {
 	h := newHarnessOf(t, testerClaim())
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
 	implementing := true
-	h.deps.IssueInTurn = func(issue string, except claim.Token) (claim.Token, bool) {
-		if issue != testerClaim().Issue || except != testerToken || !implementing {
+	h.deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
+		if adoption.Issue != testerClaim().Issue || adoption.Claim != testerToken || !implementing {
 			return "", false
 		}
 		return testToken, true
 	}
 	bgReads := 0
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 		bgReads++
 		return AdoptionBackgroundHold{}, nil
 	}
@@ -555,10 +555,10 @@ func TestAPhaseTaskWaitsForASendThatStartsDuringAdoptionChecks(t *testing.T) {
 	h := newHarnessOf(t, testerClaim())
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
 	otherSending := false
-	h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) {
+	h.deps.IssueInTurn = func(AdoptionCopy) (claim.Token, bool) {
 		return testToken, otherSending
 	}
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 		// The implementer's send becomes visible while the tester reads activity reports.
 		otherSending = true
 		return AdoptionBackgroundHold{}, nil
@@ -623,11 +623,11 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
 	}
 	reads := 0
-	h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) {
+	h.deps.IssueInTurn = func(AdoptionCopy) (claim.Token, bool) {
 		reads++
 		return testerToken, true
 	}
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 		reads++
 		return AdoptionBackgroundHold{Holder: testerToken, Kinds: []string{"subagent"}}, nil
 	}

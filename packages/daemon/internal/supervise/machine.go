@@ -1095,11 +1095,22 @@ type ClaimView struct {
 	// (fenceOutcome), so its adoption of the working copy or its prompt frame may be running
 	// right now. The claim still reads ready or idle meanwhile, because the turn that prompt asks
 	// for has not started — but the agent is about to be in one, and the adoption the prompt goes
-	// behind is already rewriting the working copy the issue's roles share. So a reader deciding
-	// who may adopt that working copy counts a send in flight as a turn (the daemon's
-	// claimInTurn, supervise's Deps.IssueInTurn): two roles of one issue that each read the other
-	// as idle would otherwise adopt it at the same moment (dispatch://INFRA-314).
+	// behind is already rewriting a working copy the issue's roles may share. So a reader
+	// deciding who may adopt that working copy counts a send in flight as a turn (the daemon's
+	// claimInTurn, supervise's Deps.IssueInTurn, TurnIn): two roles of one issue that each read
+	// the other as idle would otherwise adopt it at the same moment (dispatch://INFRA-314).
 	SendInFlight bool
+	// SendCopy is the working copy the send in flight adopts and asks for a turn in, by its branch
+	// (Delivery.BranchOf): the copy of the phase task it sends (sending.copy). It is "" while no
+	// send is in flight, and for a send of a prompt that names no copy, which the agent takes
+	// where it works (AgentCopy).
+	SendCopy string
+	// AgentCopy is the working copy the claim's agent works in, by its branch, as far as its
+	// machine knows (Machine.agentCopy): the copy of the last phase task whose prompt the agent
+	// took. A turn of the agent's, and a job such a turn started, go on in that copy after the
+	// task retires, so it stays. "" is a copy the machine does not know, which a reader takes as
+	// any working copy of the claim's issue (MayWorkIn). It is memory only.
+	AgentCopy string
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), nil
 	// while none waits. It travels on the published view rather than behind the machine's lock
 	// because none of its readers may wait on the decision in flight, which is the whole reason
@@ -1311,16 +1322,20 @@ type Deps struct {
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
-	// IssueInTurn names a claim of issue other than except whose agent is in a turn now, or is
-	// about to be, and reports whether there is one. The roles of an issue work one jj workspace,
-	// so the adoption a phase task makes of its working copy is not a private act: one run while
-	// another role is in a turn moves that role's worker onto a commit of this role's
-	// (dispatch://INFRA-714), and a task that would adopt waits instead (sendPending). The daemon
-	// answers it from the state its machines publish — a claim is StateWorking from its turn's
-	// start to its turn's end, and carries a send in flight from the moment its own prompt and
-	// that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
-	// any decision in flight (Machine.View). nil holds no delivery back.
-	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
+	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose agent is
+	// in a turn now, or is about to be, in the working copy the adoption is of, and reports
+	// whether there is one. A working copy can be shared by the roles of an issue, so the
+	// adoption a phase task makes of it is not a private act: one run while another role is in a
+	// turn there moves that role's worker onto a commit of this role's (dispatch://INFRA-714),
+	// and a task that would adopt waits instead (sendPending). The daemon answers it from the
+	// state its machines publish — a claim is StateWorking from its turn's start to its turn's
+	// end, carries a send in flight from the moment its own prompt and that prompt's adoption go
+	// out (ClaimView.SendInFlight), and names the working copies that turn or send is in
+	// (ClaimView.TurnIn) — which is read without waiting on any decision in flight
+	// (Machine.View). A claim whose turn is in another task's working copy holds nothing, and
+	// one whose working copy its machine does not know holds every copy of its issue. nil holds
+	// no delivery back.
+	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
 	// DeliveryWaits is the wait c's pending task waits on, unsent, for a reason of the daemon's
 	// that nothing of the claim records, and nil where it waits on none: a reviewer works only in
 	// an issue pod at or above the contract floor, so a task for a reviewer whose process runs in
@@ -1338,10 +1353,12 @@ type Deps struct {
 	// first, on its session (reviewHeadHolds, ReviewHeadMoved). It is asked only of a reviewer.
 	// nil asks nothing and holds nothing back.
 	ReviewHead func(ctx context.Context, issue string, token claim.Token) (string, error)
-	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
-	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
+	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
+	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn), or the
+	// adopting claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
+	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
-	IssueBackgroundWork func(ctx context.Context, issue string) (AdoptionBackgroundHold, error)
+	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
 	// AdoptionBackgroundLimit is when to notify the architect, not when to allow adoption.
 	AdoptionBackgroundLimit time.Duration
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
@@ -2331,6 +2348,17 @@ type Machine struct {
 	// adoptionBackgroundHold prevents duplicate logs, notices and grace timers
 	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
+	// agentCopy is the working copy the claim's agent works in, by its branch, as far as this
+	// machine knows, and "" where it does not know (ClaimView.AgentCopy publishes it). The
+	// acknowledgement of a prompt of a phase task sets it to that task's copy (takeAck): the agent
+	// took the prompt and works there. The start of a send of a phase task in another copy clears
+	// it (startSend): until that acknowledgement the agent may work in either, and an
+	// acknowledgement whose prompt's result came first is fenced out unread (fenceOutcome). An
+	// acknowledged prompt the agent then refused clears it too (clearReadMark), and a let-go
+	// clears it with the process (letGo). The build reads it off an acknowledged pending task
+	// (build); a confirmation alone may be an unrelated turn taken for the task's while its
+	// send was still in flight. It is memory only.
+	agentCopy string
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
 	// once rather than every probe interval; a hold admitted clears it (warnRefusal). Memory only.
@@ -2388,10 +2416,11 @@ type Machine struct {
 	launchWritten chan struct{}
 }
 
-// sending is the send in flight (startSend): its delivery id and generation, and whether an answer
-// has made its outcome moot (resulted). What its prompt carries of news of the approved design is
-// the pending delivery's own while the id is the pending one's (startSend says why), so the send
-// keeps no copy of it.
+// sending is the send in flight (startSend): its delivery id and generation, whether an answer
+// has made its outcome moot (resulted), and the working copy it adopts and asks for a turn in,
+// "" for a prompt that names none (copy, Delivery.phaseCopy, ClaimView.SendCopy). What its prompt
+// carries of news of the approved design is the pending delivery's own while the id is the
+// pending one's (startSend says why), so the send keeps no copy of it.
 //
 // The send's outcome reaches the machine from the send's own goroutine, and the turn its prompt
 // starts, that turn's end and the prompt's result reach it from the stream's queue. Oh My Pi
@@ -2405,6 +2434,7 @@ type sending struct {
 	id         string
 	generation uint64
 	resulted   bool
+	copy       string
 }
 
 // awaitedPrompt is one prompt of the pending task whose frame the daemon wrote and whose result Oh
@@ -2504,6 +2534,12 @@ func (m *Machine) build(c Claim) {
 	m.wake, m.pluginRelaunch = nil, nil
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
+	// An acknowledgement says the agent took this task's prompt. A confirmation alone may
+	// belong to an unrelated turn while the send was still adopting, so it names no copy here.
+	m.agentCopy = ""
+	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
+		m.agentCopy, _ = p.phaseCopy(c.Issue)
+	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
 		m.armBoot()
@@ -3545,7 +3581,10 @@ func StoredClaim(c Claim) Claim {
 // (dispatch://INFRA-5297's decision; the start and load-end lines are its record). The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, AgentCopy: m.agentCopy}}
+	if m.send != nil {
+		view.SendCopy = m.send.copy
+	}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	}
@@ -5961,7 +6000,8 @@ const (
 // with the process too (cutTurnOf), and so does the mark of a task sent again to it after a read
 // found it running (EndedWork.SentAgain): the next process is sent the task anew, and its prompt
 // says nothing of a process read wrongly as ended. So do the marks of the sentences a prompt to
-// it carried (carried): the next process has been sent nothing yet. So does the copy of the news
+// it carried (carried): the next process has been sent nothing yet. So does the working copy the
+// agent works in (agentCopy): the next process has taken no phase task. So does the copy of the news
 // of the approved design that a prompt to it carried, on a task no turn confirmed
 // (Delivery.Carried, copyTurnNews, which writes none once no prompt is outstanding): no turn of
 // that prompt can start any more, so a turn of the next process's own, after a restart, is never
@@ -6014,6 +6054,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
+	m.agentCopy = ""
 	after := afterRecord{forgetProcess: true}
 	if enrollment := ClearEnrollment(&m.claim); enrollment != nil {
 		after.revoke = []Enrollment{*enrollment}

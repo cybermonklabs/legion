@@ -1531,10 +1531,14 @@ These tasks adopt nothing:
 
 Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
 
-**A phase task waits for the turns of the other roles, for background work, and for a turn of its own agent.**
-The daemon does not send a phase task while another claim of the same issue is in a turn, or while a prompt is on its way to one.
+**A phase task waits for the turns of the other roles in its working copy, for background work there, and for a turn of its own agent.**
+A phase task adopts the working copy of its task: the issue's own for the first task of a plan, and for each other task the copy of the task's branch, `legion/<KEY>.<slug>`.
+The daemon does not send a phase task while another claim of the same issue is in a turn in that working copy, or while a prompt is on its way to one there.
 It sends the task when that turn ends, and the adoption runs then.
-It holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
+A claim's agent works in the copy of the last phase task whose prompt it took, and its turns and jobs stay there after that task ends.
+Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
+So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
+It holds adoption while a live claim of the issue that may work in that copy reports background work running, and while the waiting claim itself reports it, in any copy.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
@@ -1570,10 +1574,10 @@ A search that finds no line for a time before the first line does not show that 
   The release that carries cybermonklabs/legion#3971 is the first to write this line.
 
 - `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share` is a phase task that waits.
-  `inTurn` names the claim whose turn holds it.
+  `inTurn` names the claim whose turn holds it, and `branch` the branch of the working copy the task waits to adopt.
 
 - `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
-  `background` names the holding claim, and `kinds` names the work the session reported, if any.
+  `background` names the holding claim, `branch` the branch of the working copy the task waits to adopt, and `kinds` the work the session reported, if any.
   `reason` distinguishes reported running work from a missing report near turn end.
   `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records the hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
