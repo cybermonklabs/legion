@@ -191,8 +191,8 @@ export function sessionAnswersWords(items: readonly SessionAnswer[]): string[] {
   );
 }
 
-/** The identity and time carried by one `sessionAnswersWords` string. Missing or invalid fields
- *  keep their old comparison behavior: no identity, or NaN for an unreadable time. */
+/** The identity and time carried by one `sessionAnswersWords` string. A missing or invalid kind
+ *  or id gives undefined, and an unreadable time gives NaN. */
 export interface DecodedSessionAnswerWord {
   readonly kind: string | undefined;
   readonly id: string | undefined;

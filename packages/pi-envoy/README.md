@@ -439,8 +439,8 @@ Unchanged historical lists keep their exact bytes.
 A withdrawn item that the character cap never showed does not rewrite the old list.
 A list Dispatch explicitly left out at a cut records an empty snapshot and keeps its omission notice byte for byte after Stop.
 The shared envoy-client helpers own window filtering and comparison-word decoding.
-The plugin does not infer shown items from a prefix count.
 An affected legacy list without structured items uses the current fresh or cached structured source.
+An explicit omission at a cut is no such source.
 If neither source exists, the request omits only that unsafe list and still carries the current list or failure line.
 The plugin logs this exceptional legacy path once per session and never refuses the model request for it.
 
