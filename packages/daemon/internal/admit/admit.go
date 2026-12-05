@@ -116,9 +116,8 @@ type Admission struct {
 	// waiting — it is promoted, passed over for another reason, or no longer in the line — logs the
 	// end of the wait once, naming these issues, and drops its entry, so the map holds only the
 	// issues that wait now. It is this daemon run's own memory and nothing durable: a restart logs
-	// each standing wait once more. A pass that rolls back writes no line the next pass writes
-	// again: the lines and the memory are both written by the pass's commit hook (logWaits), so a
-	// pass rolled back writes neither, and the next pass that commits writes its lines once.
+	// each standing wait once more. A pass rolled back writes neither its lines nor this memory
+	// (logWaits).
 	waitsLogged map[string][]string
 	// waitsPass counts the passes that read the waits of their line (readWaits). It fences the
 	// hooks that write waitsLogged: a hook writes only while no pass has begun after its own
@@ -3028,7 +3027,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, nil
 	}
 	// What the loop below reads of each candidate's wait is logged once the pass commits, a wait
-	// once until its issues change and its end once (logWaits, waitsLogged), never on each pass.
+	// once until its issues change and its end once (logWaits, waitsLogged).
 	waits := a.readWaits()
 	admitted := 0
 	for {
