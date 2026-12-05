@@ -15,7 +15,9 @@ import { join } from "node:path";
 import {
   completedShellOutput,
   isShellCommandReport,
+  SHELL_COMMAND_REPORT_TEXT,
   SHELL_OUTPUT_MAX,
+  shellCommandFrom,
 } from "@legion/contracts/agent-stream";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
@@ -27,7 +29,6 @@ import {
   runShellCommand,
   type ShellCommandResult,
   shellCommandBusyReport,
-  shellCommandFrom,
   shellCommandMessage,
   shellCommandMovedReport,
   shellCommandReport,
@@ -735,6 +736,59 @@ describe("the texts a command becomes", () => {
     expect(completedShellOutput(report, line)).toBe("```\nhi\n```");
   });
 
+  const nothingPrinted = "The command printed nothing.";
+  const fencedHi = "```\nhi\n```";
+  const cutAtLimit = "The output was cut at 8000 characters.";
+  const withheldNotice =
+    "The agent was not handed this output: this session is no longer the one open here.";
+  const reportCases: [form: string, changes: Partial<ShellCommandResult>, expected: string][] = [
+    ["empty", { output: "" }, nothingPrinted],
+    ["ordinary fence", {}, fencedHi],
+    [
+      "nested backticks",
+      { output: "```sh\nprintf hi\n```\n````\nouter\n````" },
+      "`````\n```sh\nprintf hi\n```\n````\nouter\n````\n`````",
+    ],
+    ["cut", { cut: true }, `${fencedHi}\n\n${cutAtLimit}`],
+    [
+      "exit status",
+      { output: "", status: SHELL_COMMAND_REPORT_TEXT.exitStatus(3) },
+      `${nothingPrinted}\n\nThe command ended with exit status 3.`,
+    ],
+    [
+      "signal",
+      { status: SHELL_COMMAND_REPORT_TEXT.signal("SIGTERM") },
+      `${fencedHi}\n\nThe command was killed by SIGTERM.`,
+    ],
+    [
+      "stopped",
+      { status: SHELL_COMMAND_REPORT_TEXT.stopped },
+      `${fencedHi}\n\nThe command was stopped.`,
+    ],
+    [
+      "timeout",
+      { status: SHELL_COMMAND_REPORT_TEXT.timeout(120_000) },
+      `${fencedHi}\n\nThe command was stopped after 120000 ms.`,
+    ],
+    [
+      "cut plus status",
+      { cut: true, status: SHELL_COMMAND_REPORT_TEXT.timeout(120_000) },
+      `${fencedHi}\n\n${cutAtLimit}\n\nThe command was stopped after 120000 ms.`,
+    ],
+    [
+      "spawn failure",
+      { output: "", status: SHELL_COMMAND_REPORT_TEXT.spawnFailure("shell not found") },
+      `${nothingPrinted}\n\nThe command could not start: shell not found.`,
+    ],
+  ];
+  test.each(reportCases)("reads the writer's %s report", (_form, changes, expected) => {
+    const sent = "! printf hi\t";
+    const report = shellCommandReport(sent, { ...ran, ...changes });
+    expect(completedShellOutput(report, sent)).toBe(expected);
+    const withheld = shellCommandWithheldReport(report);
+    expect(completedShellOutput(withheld, sent)).toBe(`${expected}\n\n${withheldNotice}`);
+  });
+
   // Every surface this text reaches reads it as Markdown, so output nobody fenced is read as
   // whatever it looks like: this diff's `---` line is a heading and its `*` an emphasis mark.
   test("fence output Markdown would otherwise read as its own", () => {
@@ -842,6 +896,9 @@ describe("the texts a command becomes", () => {
       expect(isShellCommandReport(busy, sent)).toBe(true);
       expect(isShellCommandReport(shutdown, sent)).toBe(true);
       expect(isShellCommandReport(moved, sent)).toBe(true);
+      expect(completedShellOutput(busy, sent)).toBeUndefined();
+      expect(completedShellOutput(shutdown, sent)).toBeUndefined();
+      expect(completedShellOutput(moved, sent)).toBeUndefined();
     }
     // What ran is still the trimmed command, which is what the CLI's own bang handler runs.
     expect(shellCommandFrom("! ls")).toBe("ls");

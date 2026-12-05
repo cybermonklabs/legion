@@ -12,6 +12,7 @@ import type {
 import {
   completedShellOutput,
   SHELL_COMMAND_REPORT_SEPARATOR,
+  shellCommandFrom,
 } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
@@ -118,10 +119,6 @@ function sendRow(
 interface StoredShellReports {
   readonly byCommand: ReadonlyMap<string, ReadonlySet<string>>;
   readonly replies: ReadonlySet<string>;
-}
-
-function isShellCommand(body: string): boolean {
-  return body.startsWith("!") && body.slice(1).trim() !== "";
 }
 
 /** Reuse the parts that are already drawn, including a replay's single full report part. */
@@ -323,7 +320,7 @@ function mergeTranscript(
     if (
       message.author.kind === "user" &&
       !byMessage.has(message.id) &&
-      isShellCommand(message.body)
+      shellCommandFrom(message.body) !== undefined
     ) {
       // `turn` is written only after matching stored text. A raw frame counts as the first
       // row only if it passed the match in this merge. Do not reuse an id now drawn separately.
@@ -395,7 +392,7 @@ function mergeTranscript(
     }
     const report = match === true ? undefined : match;
     const outputs = shellReports.byCommand.get(source.id);
-    if (slot === undefined && isShellCommand(source.body)) {
+    if (slot === undefined && shellCommandFrom(source.body) !== undefined) {
       const echo = shellEchoes.get(source.id);
       const differs =
         report !== undefined &&

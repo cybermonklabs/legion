@@ -419,6 +419,17 @@ export function capAgentStreamText(text: string, limit: number): string {
   return text.slice(0, limit) + AGENT_STREAM_TRUNCATION_SUFFIX;
 }
 
+/** The command a person's message says to run, or undefined for a message that is no command: the
+ *  body whose first character is `!`, without that one character and trimmed, as the CLI's own
+ *  bang handler trims it. A body that is a bare `!`, or a `!` and blank space, leaves no command
+ *  at all: it is no command, and reaches the model as the prompt it is rather than starting an
+ *  empty shell. */
+export function shellCommandFrom(body: string): string | undefined {
+  if (!body.startsWith("!")) return undefined;
+  const command = body.slice(1).trim();
+  return command === "" ? undefined : command;
+}
+
 /**
  * What a `!command`'s report puts between the person's own line and the rest of it: the output,
  * fenced, and how the command ended (dispatch://INFRA-812, R4). The session writes the report
@@ -499,7 +510,7 @@ function matchesStatus(
  *  fence and any trailers. A refusal or other reply does not have the completed report's shape. */
 export function completedShellOutput(text: string, body: string): string | undefined {
   const output = shellCommandReportOutput(text, body);
-  if (output === undefined || body.slice(1).trim() === "") return undefined;
+  if (output === undefined || shellCommandFrom(body) === undefined) return undefined;
   const fence = FENCE.exec(output)?.[1];
   let end: number;
   if (fence === undefined) {

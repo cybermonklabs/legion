@@ -110,17 +110,6 @@ let commandsStarted = 0;
 /** Appends each command's line to the file `SHELL_RECORD_FILE` names, where it names one. */
 const recordShellCommand = jsonLineRecord<ShellCommandRecord>(process.env, SHELL_RECORD_FILE);
 
-/** The command a person's message says to run, or undefined for a message that is no command: the
- *  body whose first character is `!`, without that one character and trimmed, as the CLI's own
- *  bang handler trims it. A body that is a bare `!`, or a `!` and blank space, leaves no command
- *  at all: it is no command, and reaches the model as the prompt it is rather than starting an
- *  empty shell. */
-export function shellCommandFrom(body: string): string | undefined {
-  if (!body.startsWith("!")) return undefined;
-  const command = body.slice(1).trim();
-  return command === "" ? undefined : command;
-}
-
 /** What the host would spawn for a shell command of its own, with this caller's own `-c` in
  *  place of the host's args. `procmgr.getShellConfig()` is the host's own configuration, built
  *  once and refreshed where the extension changes what a child shell must see
