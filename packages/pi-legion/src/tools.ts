@@ -975,8 +975,11 @@ export function createLegionTool(deps: {
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
         "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
-        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a " +
-        "task that names none runs the project's default steps. Legion runs the merge and the retro itself: the pass of the task's last " +
+        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a `+` with no space around it joins the tester and the " +
+        "reviewer, in either order (`tester+reviewer`), the one join Legion takes: its two steps run together on one head, in the " +
+        "phase of the first, and the issue moves once each has reported; a " +
+        "task that names none runs the project's default steps, `planner implementer tester+reviewer acceptance:owner` unless the project sets " +
+        "others. Legion runs the merge and the retro itself: the pass of the task's last " +
         "step starts the merger and the retro together, and the retro moves no work back, holds neither the merge nor the close and, " +
         "where the task has no acceptance:owner step, reports a requirement it finds unmet as a defect; a run that started before this " +
         "release keeps the retro before the merge. Give it before the issue's " +

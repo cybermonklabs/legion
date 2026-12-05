@@ -107,7 +107,6 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}:               {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
 	{file: "internal/record/record.go", fn: "PlaceAgent"}:                   {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
 	{file: "internal/record/store.go", fn: "WorkingRoles"}:                  {calls: 1, tests: []string{"TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice"}},
-	{file: "internal/record/record.go", fn: "stepOfRow"}:                    {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "roleAt"}:                       {calls: 1, tests: []string{"TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}:           {calls: 1, tests: []string{"TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames", "TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole", "TestAMergeForwardTellsNoRoleTheDeploymentLost"}},
 	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.tells"}:    {calls: 1, tests: []string{"TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase"}},
@@ -162,6 +161,39 @@ var roleForReaders = map[readerSite]roleForReader{
 	// CI settlement wakes the owning architect for; never admitted.
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"}},
 	{file: "internal/workflow/steps.go", fn: "endOfTransition"}: {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
+	// The role of each running step one row of the plan rows reads (three calls of roleAt): the
+	// implementer at a retro, the merger at a merge, and at a step the worker of the phase its own
+	// role runs as, the architect at the owner's acceptance and the reviewer for the reviewer of
+	// tester+reviewer, whose step stands at the join's phase, testing. No row reads admitted: no
+	// step, retro or merge runs as it (plan.RunsAs).
+	{file: "internal/record/record.go", fn: "stepOfRow"}: {calls: 3, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps", "TestAJoinKeepsEachReportUntilItsTaskMoves"}},
+	// Whether a review round is open where the issue stands: a running step of the reviewer at the
+	// issue's phase (ReviewOpen), or at the phase it stands at while held (ReviewStands), as the
+	// reviewer of tester+reviewer runs at testing. It answers false at each phase the architect
+	// works: no step runs at admitted (record.RunningOf), and the step at accepting is the owner's
+	// acceptance, the architect's, so a review there decides no round.
+	{file: "internal/record/record.go", fn: "Issue.ReviewOpen"}:   {calls: 1, tests: []string{"TestAJoinKeepsEachReportUntilItsTaskMoves"}},
+	{file: "internal/record/record.go", fn: "Issue.ReviewStands"}: {calls: 1, tests: []string{"TestAReviewOutsideReviewingRecordsNoRound"}},
+	// Whether a task queued for the tester's or the reviewer's claim still has its role's step
+	// running at the phase it was queued for (TaskHolds, after PhaseHolds). The architect is no
+	// role of that check, so its answer for admitted and accepting is PhaseHolds's, and at admitted
+	// no step runs.
+	{file: "internal/record/record.go", fn: "TaskHolds"}: {calls: 1, tests: []string{"TestATaskOfAJoinsStepHoldsOnlyWhileItsStepRuns"}},
+	// Whether the completing role's step runs at the phase the issue stands in, so that its
+	// completion is held to its record there (recordBacked), as the reviewer's of tester+reviewer
+	// in testing is. At admitted no step runs, the architect's among them, so the read is false and
+	// the completion is answered as before; at accepting the architect's completion is of the
+	// issue's phase already (phase.Of), so the read adds nothing for the architect.
+	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}: {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
+	// Whether a completion at a join is current: a running step of the completing role at the
+	// issue's phase. It is read only where the task stands at a join, whose steps plan.Supported
+	// holds to the tester and the reviewer (joinRole), so it never reads admitted or accepting.
+	{file: "internal/workflow/engine.go", fn: "Engine.handoff"}: {calls: 1, tests: []string{"TestAReviewersCompletionAtAJoinInTestingIsTaken"}},
+	// The role of each step of the join a task stands at, by the phase its step runs as: the tester
+	// and the reviewer, the only roles plan.Supported joins (joinRole), so testing and reviewing and
+	// never a phase the architect works.
+	{file: "internal/workflow/join.go", fn: "Engine.settleJoin"}: {calls: 1, tests: []string{"TestOneReturnCarriesBothReports"}},
+	{file: "internal/workflow/join.go", fn: "Walk.joinedPlace"}:  {calls: 1, tests: []string{"TestTesterAndReviewerStartOnTheSameHead"}},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The

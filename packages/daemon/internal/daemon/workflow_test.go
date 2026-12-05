@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // linger_hours and production_check_hours reach the workflow engine as the durations they name, a
@@ -49,18 +50,19 @@ func TestLingerHoursReachesTheEngineAsItsDuration(t *testing.T) {
 
 // The engine runs the default steps of its own project (`projects.<KEY>.default_steps`, read
 // through config.Project.RunsByDefault): the steps an issue whose owner gives no plan stores at its
-// first step. A project that names none runs today's line up to the owner's acceptance.
+// first step. A project that names none runs today's line up to the owner's acceptance, the tester
+// and the reviewer joined.
 func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	t.Parallel()
-	todays := (config.Project{}).RunsByDefault()
-	steps := append(todays[1:2:2], todays[3]) // implementer reviewer
+	steps := []planwords.Step{{Role: "implementer"}, {Role: "reviewer"}}
 	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {DefaultSteps: steps}, "ACME": {}}}
 	if got := engineConfig(cfg, "legion-reviewer[bot]", nil).DefaultSteps; !reflect.DeepEqual(got, steps) {
 		t.Fatalf("the engine's default steps = %+v, want DEMO's %+v", got, steps)
 	}
 	cfg.Project = "ACME"
-	if got, want := engineConfig(cfg, "legion-reviewer[bot]", nil).DefaultSteps, (config.Project{}).RunsByDefault(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the engine's default steps for ACME, which names none = %+v, want today's line %+v", got, want)
+	want := []planwords.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer", Together: true}, {Role: "acceptance", Key: "owner"}}
+	if got := engineConfig(cfg, "legion-reviewer[bot]", nil).DefaultSteps; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the engine's default steps for ACME, which names none = %+v, want today's line with the tester and the reviewer joined %+v", got, want)
 	}
 }
 

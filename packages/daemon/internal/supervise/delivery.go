@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -2404,16 +2405,36 @@ func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	return nil
 }
 
+// RoleCommitsInPhase reports whether role commits to the issue's shared working copy in its phase,
+// reading commits when set and otherwise plan.Deployment.CommitsInPhase on the built-in roles. It
+// is the one predicate read for whether a phase task adopts the shared working copy (Machine.adopts)
+// and whether a claim's turn holds another claim's adoption (ClaimHoldsAdoption).
+func RoleCommitsInPhase(commits func(claim.Role) bool, role claim.Role) bool {
+	if commits != nil {
+		return commits(role)
+	}
+	return (plan.Deployment{}).CommitsInPhase(role)
+}
+
+// ClaimHoldsAdoption reports whether view's claim holds another claim's adoption of the issue's
+// shared working copy: its role commits in its phase (RoleCommitsInPhase), and its agent is in a
+// turn or has a send in flight.
+func ClaimHoldsAdoption(commits func(claim.Role) bool, view ClaimView) bool {
+	if !RoleCommitsInPhase(commits, view.Role) {
+		return false
+	}
+	return view.State == StateWorking || view.SendInFlight
+}
+
 // adopts is whether sending d hands the claim's working copy the role's App identity first
-// (adopt): a task of an issue phase, which is the work this role commits for. Every other prompt
-// adopts nothing — a message another role sent, a notice, a reminder, an operator's own task, the
-// controller's start — because the role is not about to commit for a phase, and the working copy
-// is the issue's rather than this claim's: an adoption made for a prompt that writes no phase
-// commit only takes the workspace from whichever role is working in it (dispatch://INFRA-714). A
-// daemon with no GitHub Apps (Deps.Identity nil) adopts nothing at all, and neither does the
-// project's controller, which works no checkout.
+// (adopt): a task of an issue phase whose role commits in its phase (RoleCommitsInPhase). Every
+// other prompt adopts nothing — a message another role sent, a notice, a reminder, an operator's
+// own task, the controller's start, or a phase task of a role that commits nothing (the reviewer
+// and any review role the deployment defines, which work in a clone of their own at the head under
+// review rather than writing the shared working copy). A daemon with no GitHub Apps
+// (Deps.Identity nil) adopts nothing at all.
 func (m *Machine) adopts(d Delivery) bool {
-	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && d.Phase != ""
+	return m.deps.Identity != nil && d.Phase != "" && RoleCommitsInPhase(m.deps.RoleCommits, m.claim.Role)
 }
 
 // issueInTurn names another claim of this claim's issue whose agent is in a turn now, or whose

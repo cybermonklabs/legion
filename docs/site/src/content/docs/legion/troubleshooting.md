@@ -1305,7 +1305,7 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
   stands at. The daemon drops every notice it could
   not deliver to the failed architect, the one that moved an issue into `accepting` among them (in
-  the default steps, the reviewer's approval), so the catch-up's reason names each issue of the tree
+  the default steps, the tester's pass and the reviewer's approval), so the catch-up's reason names each issue of the tree
   waiting in `accepting` for the architect's acceptance. No worker holds that phase, and nothing
   else would wake the architect for it:
 
@@ -1392,7 +1392,7 @@ That is why the daemon clears a worker's report when it launches the worker agai
 
 The issue stands in `accepting`, and its architect writes nothing on it.
 The acceptance is the step of the issue's own architect, never of an architect above it: the record of the step names that architect, and the notice `owner-step` goes to it alone.
-The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
+The move into `accepting` tells it the step once, beside the `phase-finished` of each step before it (on the default steps, the tester's and the reviewer's), and so does a parent's return from `awaiting_children` to its acceptance.
 
 One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died, or reach a pod the idle release then took.
 So the daemon tells the step again, with one more `owner-step`, while the run of the acceptance is open and no `owner-step` of that run waits to go:

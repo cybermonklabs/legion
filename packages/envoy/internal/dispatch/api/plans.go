@@ -53,7 +53,8 @@ type planRecordInput struct {
 }
 
 // planTaskInput is one task of a written plan: its id, its steps in order, each a role or
-// `role:key`, and the tasks of the plan it needs, each by its id, [] for a task that needs none. A
+// `role:key` or such steps joined by `+` (`tester+reviewer`, workflowstore.JoinedSteps), and the
+// tasks of the plan it needs, each by its id, [] for a task that needs none. A
 // write with no needs, a daemon's of the release before, records the task's needs as not recorded,
 // as does a write a Dispatch of the release before took, since it ignores the member.
 //

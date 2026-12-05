@@ -44,9 +44,10 @@ The Inbox opens the request in its reading column: the spec as the version to ap
 ## 4. The phases run
 
 After approval the daemon starts the issue's steps. On the default steps it starts the planner,
-then the implementer, which opens the pull request, then the tester and the reviewer. The issue's
-status follows: `in_progress`, `testing`, `needs_review`, then `retro` once the reviewer has
-approved and the architect has accepted.
+then the implementer, which opens the pull request, then the tester and the reviewer together, on
+the same head. The issue's status follows: `in_progress`, `testing` while the tester and the
+reviewer work, `needs_review` once both have reported, then `retro` once the architect has
+accepted.
 
 ![The issue after the phases ran: Retro in its header, and its activity newest first: the Legion daemon's status updates, the architect's acceptance, one update from the implementer, and alice's approval of the spec.](/legion/media/legion/status-events.png)
 
@@ -61,8 +62,8 @@ links the pull request.
 
 ## 6. The acceptance
 
-On the default steps, when the reviewer approves, the architect reads the evidence (the tester's
-handoff, each check of the issue with its latest result, the approval of the head) and accepts the
+On the default steps, when the tester has passed and the reviewer has approved the same head, the
+architect reads the evidence (the tester's handoff, each check of the issue with its latest result, the approval of the head) and accepts the
 change: it posts a comment on the issue, then signs off with the `legion` tool's `sign_off`, which
 starts the merger and the retro together, since the acceptance is the last of the default steps,
 and sets the issue's status to `retro`. A change that falls short goes back to an earlier step of

@@ -1788,6 +1788,14 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // task text is the workflow's prose. The phase is typed data, persisted with the delivery, and no
 // path rewrites it.
 //
+// The phase is compared, and for a task of the tester or the reviewer the role's own step too
+// (record.TaskHolds): the steps of a join stand at the phase of its first step, `testing` for
+// tester+reviewer, so the issue stays in it while a step that has reported waits for the other.
+// A task queued for that step, one a provider error took back among them, holds no longer: the
+// ladder would hand its agent the work it has reported. A start that brings a claim back names
+// its phase and run alone (supervise's startHolds, a delivery with no id) and is judged by the
+// phase.
+//
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
 // issue key need not be an issue key at all. The comparison itself is record.PhaseHolds, which a
@@ -1822,7 +1830,10 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	return record.PhaseHolds(issue, d.Phase, d.Generation), nil
+	if d.ID == "" {
+		return record.PhaseHolds(issue, d.Phase, d.Generation), nil
+	}
+	return record.TaskHolds(issue, c.Role, d.Phase, d.Generation), nil
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
