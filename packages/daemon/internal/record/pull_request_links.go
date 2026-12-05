@@ -143,3 +143,13 @@ func (s *Postgres) MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx
 	noteRowsWritten(ctx, tag)
 	return nil
 }
+
+func (s *Postgres) UnmarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	tag, err := tx.Exec(ctx, `update pull_request_links set cleared_read = false where lower(repo) = lower($1) and number = $2 and cleared_read`,
+		repo, number)
+	if err != nil {
+		return fmt.Errorf("take the mark of a clear's read off the link of %s#%d: %w", repo, number, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}

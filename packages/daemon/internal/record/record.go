@@ -2544,9 +2544,13 @@ const (
 // generation queued (the workflow's rereadLinks) found the pull request merged or closed, as the
 // clear left it, and so recorded nothing of it (dispatch://INFRA-5910 D3): the link is read, and,
 // while the record holds no row of its pull request, holds nothing of the issue's close (the
-// workflow's setHolds). A link that stays across a replacement keeps all three; a new generation
-// of the issue clears ToldAt and ClearedRead and keeps the link (Store.ClearGeneration), since the
-// links are Dispatch's and outlive a run, and the read the clear queues is owed until it lands.
+// workflow's setHolds). No later read of a link so marked, the boot's or a link change's, records
+// its pull request while GitHub shows it merged or closed, and the first read that finds it open
+// takes the mark off and records it (the workflow's pullRequestLinkRead). A link that stays across
+// a replacement keeps all three, and a link removed and added again is a new link, written with no
+// mark; a new generation of the issue clears ToldAt and ClearedRead and keeps the link
+// (Store.ClearGeneration), since the links are Dispatch's and outlive a run, and the read the
+// clear queues is owed until it lands.
 type PullRequestLink struct {
 	Issue       string
 	Repo        string
@@ -3618,10 +3622,12 @@ type Store interface {
 	SetPullRequestLinkTold(ctx context.Context, tx pgx.Tx, repo string, number int, at *time.Time) error
 	SetPullRequestLinkRefused(ctx context.Context, tx pgx.Tx, repo string, number int, refused LinkRefusal) error
 	// MarkPullRequestLinkClearedRead marks the link of the pull request number of repo read by the
-	// read a clear queued, which recorded nothing of its pull request (PullRequestLink.ClearedRead);
-	// a link the record does not hold writes nothing. A new generation's clear takes the mark off
-	// again (ClearGeneration).
+	// read a clear queued, which recorded nothing of its pull request (PullRequestLink.ClearedRead),
+	// and UnmarkPullRequestLinkClearedRead takes that mark off, at a later read that finds the pull
+	// request open; a link the record does not hold writes nothing. A new generation's clear takes
+	// the mark off too (ClearGeneration).
 	MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error
+	UnmarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error
 	// SetStackedCheckWait records on issue's pull request on branch, the table's key, the next base
 	// branch its close waits for, and the merge time that branch must follow, so the pull request of
 	// each other task of the issue is left as it was: the wait is the merged row's alone, which

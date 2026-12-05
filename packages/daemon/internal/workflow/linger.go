@@ -46,10 +46,10 @@ import (
 //
 // The merge whose production check a done opens is the newest merge of the issue's set
 // (checkMergeAtLeave), a linked pull request's included (dispatch://INFRA-5910 D6): the one GitHub
-// made last, by its merge time, of the issue's own merge and each other merge GitHub made after the
-// run began, whatever order the daemon heard them in. The merge the close happens at, which
-// closeMerged hands to this function on the context of its transition (appliedMerge), breaks a tie
-// of merge times alone. closeCheckOfARunThatLeft reads the same merge.
+// made last, by its merge time, of the merges GitHub made after the run began, the issue's own
+// included (madeInRun), whatever order the daemon heard them in. The merge the close happens at,
+// which closeMerged hands to this function on the context of its transition (appliedMerge), breaks
+// a tie of merge times alone. closeCheckOfARunThatLeft reads the same merge.
 // No merge opens a check while the issue is in the workflow, so a merge of a linked pull request
 // that held the close, or that merged while the issue ran, gets its check here. The retro reads
 // the pull request of the issue's task (taskPullRequest, record.Store.MergePullRequestRow).
@@ -455,22 +455,23 @@ func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.Pul
 
 // checkMergeAtLeave is the merge whose production check issue's leave opens (dispatch://INFRA-5910
 // D6): of the merges of its set of pull requests (pullRequestSet), a linked pull request's
-// included, the one GitHub made last (mergedAfter), nil where none of the set counts. The issue's
-// own merge, the pull request of its task that merges (record.Store.MergePullRequestRow), counts
-// whatever its base, so a stacked merge keeps its path (checkPathAtClose), and whenever GitHub made
-// it: a new generation clears every pull request that is not open (record.Store.ClearGeneration),
-// and the read of each link the clear queues brings back none that merged or closed (rereadLinks,
-// D3), so the own merge in hand is the run's. Any other merge of the set counts only where GitHub
-// made it in the issue's run (madeInRun), since every other read of a link, the boot's among them,
-// records a linked merge of an earlier run once more. Any other pull
-// request of the set that merged into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-// opens no check of its own, since its change reaches the default branch only through the merge of
-// that branch (otherIssueBaseReason), and is passed over. So is a pull request of another task of
-// the issue's plan (record.PullRequest.Task): the work of a task that does not merge is no merge of
-// the issue, and a done beside it alone is a done with no merge. A pull request of no task's
-// branch, one the issue links, counts. applied is the merge the close happens at (closeMerged,
-// through appliedMerge; nil for a leave at no merge), the one the daemon applied last, which breaks
-// a tie of merge times alone.
+// included, the one GitHub made last (mergedAfter), nil where none of the set counts. A merge
+// counts only where GitHub made it in the issue's run (madeInRun), the issue's own as any other: a
+// new generation clears every pull request that is not open (record.Store.ClearGeneration), and
+// the read of each link the clear queues brings back none that merged or closed (rereadLinks, D3),
+// but the read of a link removed and added again, a new link, records what GitHub shows (D2), a
+// merge of an earlier run included, and so does a read of a link that lands before the clear's.
+// A run the record holds no start of counts the issue's own merge whenever GitHub made it, as
+// before this release. The issue's own merge, the pull request of its task that merges
+// (record.Store.MergePullRequestRow), counts whatever its base, so a stacked merge keeps its path
+// (checkPathAtClose). Any other pull request of the set that merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) opens no check of its own, since its change reaches the
+// default branch only through the merge of that branch (otherIssueBaseReason), and is passed over.
+// So is a pull request of another task of the issue's plan (record.PullRequest.Task): the work of a
+// task that does not merge is no merge of the issue, and a done beside it alone is a done with no
+// merge. A pull request of no task's branch, one the issue links, counts. applied is the merge the
+// close happens at (closeMerged, through appliedMerge; nil for a leave at no merge), the one the
+// daemon applied last, which breaks a tie of merge times alone.
 func (e *Engine) checkMergeAtLeave(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) (*record.PullRequest, error) {
 	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
@@ -485,14 +486,14 @@ func (e *Engine) checkMergeAtLeave(ctx context.Context, tx pgx.Tx, issue record.
 		return nil, err
 	}
 	var newest *record.PullRequest
-	if own != nil && own.State == record.PullRequestMerged {
+	if own != nil && own.State == record.PullRequestMerged && madeInRun(own, true, issue, run) {
 		newest = own
 	}
 	for at := range set {
 		pr := &set[at]
 		otherTask := pr.Task != "" && (own == nil || pr.Task != own.Task)
 		if pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase || otherTask || own != nil && e.samePullRequest(*own, *pr) ||
-			!madeInRun(pr, issue, run) {
+			!madeInRun(pr, false, issue, run) {
 			continue
 		}
 		if newest == nil || e.mergedAfter(pr, newest, applied) {
@@ -502,18 +503,22 @@ func (e *Engine) checkMergeAtLeave(ctx context.Context, tx pgx.Tx, issue record.
 	return newest, nil
 }
 
-// madeInRun says whether GitHub made the merge of pr in the run of issue at its generation, whose
-// start the record holds as run (record.Store.RunRetro, nil for none): at or after that start
-// (record.RunRetro.StartedAt, written at the run's first phase or the first phase of an issue
-// beneath it, and carried with a handed-over orphan's run), by the time GitHub made it
-// (mergeMadeAt). A run the record holds no start of has begun no work while the issue stands where
-// it has started no phase (closableAtPhase: admitted, or waiting on a person), so no merge is of
-// it: a rerun that leaves before its first phase, and a first run closed at admitted, open no check
-// of a merge GitHub made before them. Past those phases, a run the record holds no start of counts
-// every merge, and so does a merge of no known time, since nothing says it is older than the run.
-func madeInRun(pr *record.PullRequest, issue record.Issue, run *record.RunRetro) bool {
+// madeInRun says whether the merge of pr counts for a leave of issue's run at its generation
+// (checkMergeAtLeave), own saying whether pr is the issue's own merge
+// (record.Store.MergePullRequestRow), and run being the start the record holds of the run
+// (record.Store.RunRetro, nil for none). Where the record holds a start (record.RunRetro.StartedAt,
+// written at the run's first phase or the first phase of an issue beneath it, and carried with a
+// handed-over orphan's run, record.Store.CarryRunRetro, so a carried child's run starts where its
+// old tree's run did, not at the hand-over), a merge counts where GitHub made it at or after that
+// start (mergeMadeAt), the own merge as any other (dispatch://INFRA-5910 D6), and so does a merge
+// of no known time, since nothing says it is older than the run. A run the record holds no start
+// of, one that left before its first phase, counts the own merge whenever GitHub made it, as before
+// this release. It counts any other merge only past the phases where no run has begun work
+// (closableAtPhase: admitted, or waiting on a person): a rerun that leaves before its first phase,
+// and a first run closed at admitted, open no check of a linked merge GitHub made before them.
+func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record.RunRetro) bool {
 	if run == nil {
-		return !closableAtPhase(issue.Phase)
+		return own || !closableAtPhase(issue.Phase)
 	}
 	made := mergeMadeAt(pr)
 	return made.IsZero() || !made.Before(run.StartedAt)
@@ -592,8 +597,8 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 
 // closeCheckOfARunThatLeft closes an earlier run's open production check as not run.
 // On done, it keeps the check open for replacement if the merge whose check the same leave opens
-// (checkMergeAtLeave, a merge GitHub made in the new run, or the issue's own) differs from the
-// earlier check's merge, and so does the check path's merge.
+// (checkMergeAtLeave: a merge GitHub made in the new run, or the issue's own in a run with no
+// recorded start) differs from the earlier check's merge, and so does the check path's merge.
 // The check path can use that merge or, for a stacked merge of the issue's own, a later merge of
 // the base that carries the change out of other issues' branches. A wait or a missing path cannot
 // replace the check.

@@ -1498,7 +1498,9 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // of the issue's generation queued (record.PullRequestLinkRead.Cleared), which records the pull
 // request only where GitHub shows it open: a merge or a close the clear deleted belongs to the
 // earlier run (dispatch://INFRA-5910 D3). The outbox's executor sets it from its row, and every
-// other read leaves it false and records what GitHub shows. The
+// other read leaves it false and records what GitHub shows, save a read of a link the clear's read
+// marked (record.PullRequestLink.ClearedRead), which records the pull request only where GitHub
+// shows it open too. The
 // workflow's handler applies it (workflow's pullRequestLinkRead): it records the linked pull
 // request, or holds the link refused, and moves no phase of its own. The outbox's executor of
 // record.PullRequestLinkRead applies it for a link read after the link came, and the boot's fact

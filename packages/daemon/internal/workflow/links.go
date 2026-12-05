@@ -172,11 +172,12 @@ func (e *Engine) linkOf(ctx context.Context, tx pgx.Tx, repo string, number int)
 // link queues (linkAdded), and the read can ask GitHub before the merge or the close and land after
 // its event, its answer then recording the pull request as it stood before. The read queued here
 // asks after the event, so its answer records what GitHub holds (pullRequestLinkRead), and a merge
-// is told and checked then as its event would have done. A pull request no issue links, and a link
-// refused as a fork's or another issue's, whose read records nothing, queue nothing; and so does a
-// pull request the record holds a row of under either name of its pair (linkedRow) that the event's
-// read of its issue's pull request did not take (ownPullRequest), since a read would apply to that
-// row the very fact that came here, and ask again.
+// is told and checked then as its event would have done, save of a link a clear's read marked
+// (record.PullRequestLink.ClearedRead), whose read records no merge or close (D3). A pull request
+// no issue links, and a link refused as a fork's or another issue's, whose read records nothing,
+// queue nothing; and so does a pull request the record holds a row of under either name of its pair
+// (linkedRow) that the event's read of its issue's pull request did not take (ownPullRequest),
+// since a read would apply to that row the very fact that came here, and ask again.
 func (e *Engine) readUnrecordedLink(ctx context.Context, tx pgx.Tx, repo string, number int, what string) error {
 	link, err := e.linkOf(ctx, tx, repo, number)
 	if err != nil || link == nil || link.Refused.OutOfSet() {
@@ -378,8 +379,13 @@ func (e *Engine) forkHead(head, base string) bool { return head == "" || !e.same
 // records a pull request the record holds no row of only where GitHub shows it open (D3): one
 // GitHub shows merged or closed is the earlier run's, whose clear deleted its row, so the read
 // records nothing of it, marks the link read (record.PullRequestLink.ClearedRead), after which the
-// link holds nothing of the close (setHolds), and judges the close again. A row the clear kept, an
-// open one, is read as every read reads it (linkReadOf).
+// link holds nothing of the close (setHolds), and judges the close again. Every later read of a
+// link so marked, the boot's and a link change's among them, records nothing of its pull request
+// either while GitHub shows it merged or closed, so what the clear deleted does not come back; the
+// first that finds it open, after a reopen, takes the mark off and records it as any read records
+// an open pull request. A link removed and added again is a new link, with no mark, whose read
+// records what GitHub shows (D2). A row the clear kept, an open one, is read as every read reads
+// it (linkReadOf).
 func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone) (intake.Result, error) {
 	link, err := e.linkOf(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -431,6 +437,11 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 			return intake.Result{}, err
 		}
 	}
+	if link.ClearedRead && fact.State == record.PullRequestOpen {
+		if err := e.store.UnmarkPullRequestLinkClearedRead(ctx, tx, link.Repo, link.Number); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	if recorded != nil {
 		if link.Refused != "" && recorded.State != record.PullRequestOpen && fact.State == recorded.State {
 			_, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, held refused as %s, is read %s", name, link.Refused, recorded.State))
@@ -438,12 +449,14 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		}
 		return e.linkReadOf(ctx, tx, fact, *recorded)
 	}
-	if fact.Cleared && fact.State != record.PullRequestOpen {
-		if err := e.store.MarkPullRequestLinkClearedRead(ctx, tx, link.Repo, link.Number); err != nil {
-			return intake.Result{}, err
+	if (fact.Cleared || link.ClearedRead) && fact.State != record.PullRequestOpen {
+		if !link.ClearedRead {
+			if err := e.store.MarkPullRequestLinkClearedRead(ctx, tx, link.Repo, link.Number); err != nil {
+				return intake.Result{}, err
+			}
 		}
-		e.logOnCommit(ctx, "workflow: the clear's read of a linked pull request that merged or closed in an earlier run records nothing of it",
-			"issue", issue.Key, "pullRequest", name, "state", fact.State, "head", fact.HeadSHA)
+		e.logOnCommit(ctx, "workflow: a read of a linked pull request that merged or closed in an earlier run records nothing of it",
+			"issue", issue.Key, "pullRequest", name, "state", fact.State, "head", fact.HeadSHA, "clearsRead", fact.Cleared)
 		_, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, of an earlier run, is read %s", name, fact.State))
 		return intake.Result{}, err
 	}

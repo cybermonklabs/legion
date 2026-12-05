@@ -13,11 +13,13 @@ body: |-
     No merge opens a production check while the issue is in the workflow: the issue's leave, at its
     close or at a person's `done`, opens the check of the newest merge of its pull requests, a
     linked one's included, newest by GitHub's merge time (a read of a link records it as a merge
-    event does), among the issue's own merge and the merges GitHub made after the run began, and
-    starts its first look. A clear of the issue's pull requests, at a rerun or a re-admission,
-    keeps only the open ones, and the read of each link it queues records the linked pull request
-    only where GitHub shows it open: a merge or a close of the earlier run does not come back,
-    opens no check and holds no close of the next run. The merge of a linked pull request, into
+    event does), among the merges GitHub made after the run began, the issue's own included (a run
+    that left before its first phase counts its own merge whenever GitHub made it), and starts its
+    first look. A clear of the issue's pull requests, at a rerun or a re-admission, keeps only the
+    open ones, and the read of each link it queues records the linked pull request only where
+    GitHub shows it open: a merge or a close of the earlier run does not come back, at that read or
+    at any later one, the boot's included, until a read finds the pull request open, opens no check
+    and holds no close of the next run. The merge of a linked pull request, into
     the default branch or into another issue's branch, judges the close again; the task's own pull
     request, linked or not, is the task's own, in a run with no plan rows too, and its merge into
     another issue's branch is a stacked merge. A pull request closed without a merge while another

@@ -118,7 +118,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 // sweepMerged judges any close (dispatch://INFRA-5910 decision 9): a link added or removed while
 // the daemon was down, or a linked pull request that opened, merged or closed while the daemon was
 // down, is recorded first, so the sweep never closes an issue over an open linked pull request and
-// closes one whose last open linked pull request merged or went. An issue that left the workflow
+// closes one whose last open linked pull request merged or went. A link a clear's read marked
+// (record.PullRequestLink.ClearedRead) records nothing of a pull request GitHub shows merged or
+// closed (pullRequestLinkRead, dispatch://INFRA-5910 D3). An issue that left the workflow
 // meanwhile is skipped (D10: a done issue is never reopened by its links), and an issue whose
 // record already applied a Dispatch event newer than the boot's read keeps that newer event's
 // links. The issues' links are taken in the order of their keys, so an issue that took a link from
