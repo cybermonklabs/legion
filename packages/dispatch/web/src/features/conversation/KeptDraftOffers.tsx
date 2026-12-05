@@ -13,7 +13,12 @@ import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { CHANGED_EDIT_LEAD, KEPT_REPLY_NOTE, OFFER_LABELS } from "./composer-words";
+import {
+  CHANGED_EDIT_LEAD,
+  KEPT_EDIT_WORDS,
+  KEPT_REPLY_NOTE,
+  OFFER_LABELS,
+} from "./composer-words";
 import { useHeldSend, useHeldSends } from "./held-sends";
 import { GoneReply, type GoneReplyWords } from "./KeptReply";
 import type { SentDraft } from "./send-request";
@@ -192,6 +197,7 @@ export function KeptDraftOffers({
   changed,
   gone,
   goneTakes,
+  keptEdit,
   kind,
   offered,
   onDiscardChanged,
@@ -206,6 +212,10 @@ export function KeptDraftOffers({
   readonly gone: readonly GoneReplyDraft[];
   /** Where Use it here can put a draft of `gone` (`KeptDrafts.awayTakes`). */
   readonly goneTakes: KeptDrafts["awayTakes"];
+  /** Where the edit waiting beside the comment (`changed`) is one an older build kept: one the
+   *  comment does not hold (`notHeld`), or one whose read failed or was stopped (`unchecked`).
+   *  Its words say so (`KEPT_EDIT_WORDS`), never that the comment changed. */
+  readonly keptEdit?: "notHeld" | "unchecked";
   /** The kind the composer writes now, which an offered draft names its own beside. */
   readonly kind: ComposerKind;
   readonly offered: OfferedDraft | undefined;
@@ -214,7 +224,10 @@ export function KeptDraftOffers({
   /** Discard my draft for a draft of `gone`. */
   readonly onDropGone: (away: GoneReplyDraft) => void;
   readonly onDropOffered: () => void;
-  readonly onTakeChanged: () => void;
+  /** Use my edit, which a composer leaves out while it has not yet read the comment as it reads
+   *  now (a refused save's read still out, or failed, or an older build's edit not yet checked),
+   *  so the edit waits with Discard alone. */
+  readonly onTakeChanged: (() => void) | undefined;
   /** Use it here for a draft of `gone`, drawn while `goneTakes` says `"here"`. */
   readonly onTakeGone: (away: GoneReplyDraft) => void;
   /** Use my draft, which a compose that could not send the draft - a kind its closed issue
@@ -228,13 +241,22 @@ export function KeptDraftOffers({
     <>
       {/* An edit written over a body the comment no longer holds: the field shows the comment as
           it reads now, and the edit waits beside it with the words that say why, until the reader
-          takes it back into the field or drops it. Nothing is saved meanwhile. */}
+          takes it back into the field or drops it. Nothing is saved meanwhile. An edit an older
+          build kept waits the same way, in words of its own. */}
       {changed === undefined ? null : (
         <DraftOffer
           body={changed.body}
           drop={{ label: OFFER_LABELS.dropEdit, press: onDiscardChanged }}
-          lead={words?.changedLead ?? CHANGED_EDIT_LEAD}
-          take={{ label: OFFER_LABELS.takeEdit, press: onTakeChanged }}
+          lead={
+            keptEdit === undefined
+              ? (words?.changedLead ?? CHANGED_EDIT_LEAD)
+              : KEPT_EDIT_WORDS[keptEdit]
+          }
+          take={
+            onTakeChanged === undefined
+              ? undefined
+              : { label: OFFER_LABELS.takeEdit, press: onTakeChanged }
+          }
         />
       )}
       {/* A draft the margin's compose kept for other words of the document: a newer compose there

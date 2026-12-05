@@ -19,6 +19,13 @@ import {
   secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
+import { composerSend } from "../conversation/held-sends";
+import {
+  KeptEditNotHeldError,
+  KeptEditUncheckedError,
+  type SentRequest,
+} from "../conversation/send-request";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import {
@@ -30,9 +37,22 @@ import {
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
-import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
 
+/** A legacy edit only reads on take-up and retry. Even if its kept presentation is the shell's,
+ *  the shell must not describe that read as a save or promise to resend under its old key. */
+function checkingEdit(row: Write): SentRequest | undefined {
+  const request = ofKind(row, composerSend)?.detail.request;
+  return request?.edit?.olderBuild === true ? request : undefined;
+}
+
+/** A legacy edit's read failed, or the reader stopped the check. Neither says the save failed. */
+function checkFailure(refusal: Error): string {
+  return refusal instanceof KeptEditUncheckedError
+    ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, NETWORK_ERROR_MESSAGE)}`
+    : KEPT_EDIT_WORDS.stopped;
+}
 /** What the row of `write`, which `refusal` ended, says, in the reader's words, but for a
  *  conflict, which says it in its own (`conflictWords`). One that ended without Dispatch's verdict
  *  after a request of it went out, or may have - stopped, interrupted by a reload after its
@@ -262,11 +282,16 @@ export function PendingWritesIndicator(): ReactNode {
   const panel = usePanelFocusReturn();
   if (rows.length === 0) return null;
   const out = rows.filter(
-    (row) => row.status !== "refused" && !waitingToSend(row) && !heldForSignOut(row)
+    (row) =>
+      checkingEdit(row) === undefined &&
+      row.status !== "refused" &&
+      !waitingToSend(row) &&
+      !heldForSignOut(row)
   );
   const late = out.some((row) => row.status === "late" && uploadedPercent(row) === undefined);
   const named = rows.filter(
     (row) =>
+      checkingEdit(row) !== undefined ||
       row.status === "late" ||
       row.status === "refused" ||
       heldForSignOut(row) ||
@@ -295,7 +320,12 @@ export function PendingWritesIndicator(): ReactNode {
           {named.map((row) => {
             const uploaded = uploadedPercent(row);
             const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
-            const draft = writeDraft(row);
+            const checking = checkingEdit(row);
+            const notHeld =
+              checking !== undefined &&
+              row.status === "refused" &&
+              row.refusal instanceof KeptEditNotHeldError;
+            const draft = checking?.draft.body ?? writeDraft(row);
             return (
               <li
                 className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
@@ -308,18 +338,22 @@ export function PendingWritesIndicator(): ReactNode {
                       className={`min-w-0 flex-1 ${dangerText}`}
                       role={row.refusal instanceof SendStoppedError ? undefined : "alert"}
                     >
-                      {conflict === undefined
-                        ? refusedLine(row, row.refusal)
-                        : `${conflict}: ${row.label}`}
+                      {checking !== undefined
+                        ? notHeld
+                          ? KEPT_EDIT_WORDS.notHeldInPending
+                          : checkFailure(row.refusal)
+                        : conflict === undefined
+                          ? refusedLine(row, row.refusal)
+                          : `${conflict}: ${row.label}`}
                     </span>
                     {draft === undefined ? null : <DraftToCopy text={draft} />}
-                    {conflict === undefined ? (
+                    {conflict === undefined && !notHeld ? (
                       <button
                         className={secondaryButtonCompact}
                         onClick={() => writes.retry(row.id)}
                         type="button"
                       >
-                        Retry
+                        {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                       </button>
                     ) : null}
                     <button
@@ -329,6 +363,17 @@ export function PendingWritesIndicator(): ReactNode {
                     >
                       {DISCARD_LABEL}
                     </button>
+                  </>
+                ) : checking !== undefined ? (
+                  <>
+                    <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
+                      {row.status === "late"
+                        ? KEPT_EDIT_WORDS.checking
+                        : KEPT_EDIT_WORDS.checkingNow}
+                    </span>
+                    {row.status === "late" ? (
+                      <StopTrying onStop={() => writes.stop(row.id)} stopping={row.stopping} />
+                    ) : null}
                   </>
                 ) : heldForSignOut(row) ? (
                   <>

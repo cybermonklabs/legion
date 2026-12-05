@@ -3,7 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import type { MutationKey } from "@tanstack/react-query";
+import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -100,7 +100,7 @@ import { LateStatus } from "../writes/LateStatus";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
 import {
-  carriedIdsOf,
+  editCarried,
   type FollowedBlocks,
   followEdit,
   spansFromBlocks,
@@ -125,6 +125,7 @@ import {
   type ComposerAnchor,
   type ComposerKind,
   type ComposerOwner,
+  commentListKey,
   type DraftIntake,
   hasUnsavedInput,
   type ListedReplies,
@@ -133,7 +134,13 @@ import {
   type ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
+import {
+  COMPOSER_WORDS,
+  CONFLICT_READ_FAILED,
+  type ComposerWords,
+  DISCARD_DRAFT_LABEL,
+  KEPT_EDIT_WORDS,
+} from "./composer-words";
 import {
   deliveryModesOf,
   MODE_LABELS,
@@ -154,6 +161,9 @@ import {
   type DeliveryPlan,
   deliveryPlan,
   heldSeeds,
+  KeptEditNotHeldError,
+  KeptEditUncheckedError,
+  keptEditUnchecked,
   requestFor,
   type SaveCommentEdit,
   SendMovedError,
@@ -165,6 +175,7 @@ import {
   sendKind,
   sendMethod,
   unedited,
+  waitsBesideComment,
 } from "./send-request";
 import { DELIVERY_COMMANDS } from "./send-words";
 import { type AwayAddress, type AwayDraft, useUnsentDrafts } from "./unsent-drafts";
@@ -239,6 +250,14 @@ function draftRefusal(
   return kind === "comment"
     ? commandWithoutTextRefusal(outbound, refusals.afterCommand)
     : undefined;
+}
+
+/** What the line under an edit an older build kept says where this page could not check whether
+ *  that edit was saved: what failed its read of the comment, or that the reader stopped it. */
+function keptCheckLine(refusal: Error): string {
+  return refusal instanceof KeptEditUncheckedError
+    ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, COMPOSER_WORDS.refused.unanswered)}`
+    : KEPT_EDIT_WORDS.stopped;
 }
 
 /** What the composer shows for `refusal`, which ended the send `request`: the host's own words,
@@ -915,7 +934,7 @@ export function MentionComposer({
   docked = false,
   finishing = false,
   frame,
-  edit,
+  edit: hostEdit,
   heldSend = false,
   hostDraft,
   seedMentions = [],
@@ -943,17 +962,44 @@ export function MentionComposer({
    *  its reply is. */
   const statement = outline?.anchor;
   const hosted = hostDraft !== undefined;
+  // The edited comment as this editor last read it itself, once Dispatch refused a save of it
+  // because another save changed it (`changedSave`): its body stands for the host's while the host
+  // still holds the body it was read against, since a host need not read the comment again - an
+  // ask's thread holds its comments in the ask's own read - and the field shows the newer body
+  // either way. A host that reads the comment since gives its own body again.
+  const [readComment, setReadComment] = useState<{
+    readonly against: string;
+    readonly body: string;
+    readonly id: string;
+  }>();
+  const edit = useMemo(
+    () =>
+      hostEdit === undefined ||
+      readComment?.id !== hostEdit.id ||
+      readComment.against !== hostEdit.body
+        ? hostEdit
+        : { ...hostEdit, body: readComment.body },
+    [hostEdit, readComment]
+  );
   const composeAddress = useMemo<Address | undefined>(
     () => (hosted ? { anchor, edit, owner, replyTo, statement } : undefined),
     [anchor, edit, hosted, owner, replyTo, statement]
   );
   // This composer's send, held by its target rather than by this mount (`useComposerSend`): a
   // composer that mounts where a send is out, or was refused, shows that send and its draft.
-  // `landed` and `replaceDraft` are declared below, and run only once a send settles.
+  // `landed`, `offerRefused` and `replaceDraft` are declared below, and run only once a send
+  // settles. An edit's save Dispatch refused because another save changed the comment after this
+  // editor read it waits beside the comment instead (`offerRefused`), and so does an edit an older
+  // build kept that the comment does not hold, or whose read failed or was stopped.
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
     landed: (sent, answer) => landed(sent, answer),
-    refused: (held) => replaceDraft(held.draft.draft),
+    refused: (held) =>
+      edit !== undefined &&
+      held.status === "refused" &&
+      (waitsBesideComment(held.refusal) || keptEditUnchecked(held.request, held.refusal))
+        ? offerRefused(held.draft.draft)
+        : replaceDraft(held.draft.draft),
   });
   const registerComposer = useComposerRegistry();
   /** This composer's send by name, which is what the margin looks it up by. */
@@ -1026,6 +1072,12 @@ export function MentionComposer({
   /** The edited comment's blocks as the field's edits moved them, while the blocks route has
    *  answered them; Save carries their ids (`carriedBlocks`). */
   const followedBlocks = useRef<FollowedBlocks | undefined>(undefined);
+  /** The edited comment's revision this editor read, for the comment it read it of: what every
+   *  save carries (`editCarried`), so Dispatch refuses one made after another save changed the
+   *  comment (409 `COMMENT_CHANGED`). */
+  const readRevision = useRef<{ readonly id: string; readonly revision: number } | undefined>(
+    undefined
+  );
   /** Puts a whole draft in the field at once - its text and a suggestion's replacement, in step
    *  with the request that supplied them - where the reader did not type it, so their next edit
    *  is measured from here (`previousBody`). */
@@ -1116,30 +1168,121 @@ export function MentionComposer({
       replaceDraft({ body: seed.body });
     }
   }, [seedKey]);
-  // The edited comment's blocks, read when the edit opens and again whenever the comment changes,
-  // then followed through every edit of the field, so Save carries each block's id. A read that
-  // fails (an older server has no blocks route), or that answers the comment not indexed, leaves
-  // none to follow, and the save carries no ids.
+  // An edit's save Dispatch refused because another save changed the comment after this editor
+  // read it (409 `COMMENT_CHANGED`) is no refusal to show or to try again: the same save is
+  // refused the same way. Nor is an edit an older build kept that the comment does not hold
+  // (`KeptEditNotHeldError`), which this page never saves again. The editor reads the comment
+  // again itself (`commentRevision`), its body and the revision of that body in one read, so the
+  // field shows the newer body on every host (`readComment`) and the next save carries that
+  // revision, and has the host's list of comments read again too (`commentListKey`). It reads as
+  // the refusal comes, and as an editor mounts over one, whose host may hold the older body still.
+  const queryClient = useQueryClient();
+  const changedSave =
+    edit !== undefined &&
+    outgoing.held?.status === "refused" &&
+    waitsBesideComment(outgoing.held.refusal)
+      ? outgoing.held.id
+      : undefined;
+  /** The read of the comment for the refused save it was made for (`changedSave`): done, or
+   *  failed with what failed it. Use my edit waits for a done read, since until then the field
+   *  may hold the older body; a failed one says so with a Retry (`rereadComment`). */
+  const [conflictRead, setConflictRead] = useState<{
+    readonly error?: unknown;
+    readonly failed: boolean;
+    readonly save: number;
+  }>();
+  const [conflictReads, setConflictReads] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the refused save and a Retry of its read are the triggers; the comment and the owner are read as they stand
+  useEffect(() => {
+    if (changedSave === undefined || hostEdit === undefined || owner.kind === "session") return;
+    let current = true;
+    const { body: against, id } = hostEdit;
+    api.commentRevision(id).then(
+      (read) => {
+        if (!current) return;
+        setReadComment({ against, body: read.body, id });
+        if (read.revision === undefined) {
+          setConflictRead({
+            error: new Error("Dispatch answered no revision for this comment."),
+            failed: true,
+            save: changedSave,
+          });
+          return;
+        }
+        readRevision.current = { id, revision: read.revision };
+        setConflictRead({ failed: false, save: changedSave });
+      },
+      (error: unknown) => {
+        if (current) setConflictRead({ error, failed: true, save: changedSave });
+      }
+    );
+    void queryClient.invalidateQueries({ queryKey: commentListKey(owner) });
+    return () => {
+      current = false;
+    };
+  }, [changedSave, conflictReads]);
+  const conflict =
+    changedSave !== undefined && conflictRead?.save === changedSave ? conflictRead : undefined;
+  /** Whether the edit waiting beside the comment may go back in the field: always, but after a
+   *  refused save until the comment as it reads now has been read. */
+  const newerRead = changedSave === undefined || conflict?.failed === false;
+  const rereadComment = () => {
+    setConflictRead(undefined);
+    setConflictReads((count) => count + 1);
+  };
+  // An edit an older build kept that this page's own read refused, not Dispatch: one the comment
+  // does not hold (`notHeld`) waits beside the comment in words that say so, never that the
+  // comment changed; one whose read failed or the reader stopped (`unchecked`) waits there too,
+  // with no Use my edit until a read says whether it was saved, and Check again, which reads.
+  const legacyEdit =
+    edit !== undefined && outgoing.held?.request.edit?.olderBuild === true
+      ? outgoing.held
+      : undefined;
+  const keptEdit =
+    legacyEdit === undefined
+      ? undefined
+      : legacyEdit.status === "refused" && legacyEdit.refusal instanceof KeptEditNotHeldError
+        ? "notHeld"
+        : "unchecked";
+  // The edited comment's revision and blocks, read when the edit opens and again whenever the
+  // comment changes. A revision is taken only from the read of the whole body with its revision
+  // (`commentRevision`), and only where that body is the one the field opened on: a blocks read
+  // matches each block's text, not the whitespace between blocks, and one not indexed matches
+  // nothing. Until then the revision read before stands, which a save made over a newer body
+  // carries and Dispatch refuses; another comment's never does. The blocks (`commentBlocks`) are
+  // followed only where they are that body's at that same revision, and then through every edit
+  // of the field, so Save carries each block's id. With no revision read, a save reads the
+  // comment's revision itself before it sends anything (`sendAttempt`).
   const editId = edit?.id;
   useEffect(() => {
     followedBlocks.current = undefined;
+    if (readRevision.current?.id !== editId) readRevision.current = undefined;
     if (editId === undefined || editBody === undefined) return;
     let current = true;
-    api.commentBlocks(editId).then(
-      (answer) => {
-        if (!current || !answer.indexed || answer.revision === undefined) return;
+    void Promise.allSettled([api.commentRevision(editId), api.commentBlocks(editId)]).then(
+      ([whole, blocks]) => {
+        if (!current || whole.status !== "fulfilled") return;
+        const { body, revision } = whole.value;
+        if (body !== editBody || revision === undefined) return;
+        readRevision.current = { id: editId, revision };
+        if (
+          blocks.status !== "fulfilled" ||
+          !blocks.value.indexed ||
+          blocks.value.revision !== revision
+        ) {
+          return;
+        }
         const opened = textareaValue(editBody);
-        const spans = spansFromBlocks(editBody, opened, answer.blocks ?? []);
+        const spans = spansFromBlocks(editBody, opened, blocks.value.blocks ?? []);
         if (spans === undefined) return;
-        // What the reader typed while the read was out, measured from the body it answered.
+        // What the reader typed while the reads were out, measured from the body they answered.
         followedBlocks.current = followEdit(
-          { revision: answer.revision, spans, value: opened },
+          { revision, spans, value: opened },
           previousBody.current,
           undefined,
           undefined
         );
-      },
-      () => {}
+      }
     );
     return () => {
       current = false;
@@ -1306,6 +1449,7 @@ export function MentionComposer({
     keepNothing,
     keptAway,
     offered,
+    offerRefused,
     takeAway,
     takeChanged,
     takeOffered,
@@ -1459,7 +1603,11 @@ export function MentionComposer({
             // Worked out from the body the send carries, never from another copy of the text:
             // the field holds LF where a comment stored with CR LF had CR LF, and so do the
             // followed spans.
-            carried: carriedIdsOf(followedBlocks.current, sentBody),
+            carried: editCarried(
+              readRevision.current?.id === edit.id ? readRevision.current.revision : undefined,
+              followedBlocks.current,
+              sentBody
+            ),
             id: edit.id,
             save: saveEdit ?? saveCommentEdit,
           },
@@ -1768,12 +1916,13 @@ export function MentionComposer({
       changed={changed}
       gone={goneAway}
       goneTakes={awayTakes}
+      keptEdit={keptEdit}
       kind={kind}
       offered={offered}
       onDiscardChanged={discard}
       onDropGone={dropAway}
       onDropOffered={dropOffered}
-      onTakeChanged={takeChanged}
+      onTakeChanged={newerRead && keptEdit !== "unchecked" ? takeChanged : undefined}
       onTakeGone={takeAway}
       onTakeOffered={refusedKind ? undefined : takeOffered}
       words={
@@ -1969,7 +2118,50 @@ export function MentionComposer({
           {outlineReason}
         </p>
       )}
-      {refusal === undefined || held === undefined ? null : (
+      {/* A save Dispatch refused because the comment changed since the editor read it, and an edit
+          an older build kept that the comment does not hold (`changedSave`), say nothing of their
+          own: the edit waits beside the newer body, or is back in the field, and the next Save
+          sends it at the revision read again. */}
+      {/* The read of the comment a refused save sent the editor to make failed: the field may
+          still hold the older body, so the edit waits with no Use my edit, and Retry reads the
+          comment again. */}
+      {conflict?.failed === true ? (
+        outlined ? (
+          <OutlineRefusal
+            message={`${CONFLICT_READ_FAILED} ${apiErrorMessage(conflict.error, COMPOSER_WORDS.refused.unanswered)}`}
+            onRetry={rereadComment}
+            retryLabel={outline.retry}
+            retrying={false}
+          />
+        ) : (
+          <QueryError
+            message={`${CONFLICT_READ_FAILED} ${apiErrorMessage(conflict.error, COMPOSER_WORDS.refused.unanswered)}`}
+            onRetry={rereadComment}
+            retrying={false}
+          />
+        )
+      ) : null}
+      {/* An edit an older build kept whose read failed, or which the reader stopped: nothing was
+          sent, so the line says the check failed, and its control reads the comment again
+          (Check again, `HeldSends.retry`) rather than offering a Retry that would say it sends
+          the edit. The edit waits beside the comment meanwhile, with Discard my edit. */}
+      {keptEdit === "unchecked" && refusal !== undefined ? (
+        outlined ? (
+          <OutlineRefusal
+            message={keptCheckLine(refusal)}
+            onRetry={outgoing.retry}
+            retryLabel={KEPT_EDIT_WORDS.checkAgain}
+            retrying={sending}
+          />
+        ) : (
+          <QueryError
+            message={keptCheckLine(refusal)}
+            onRetry={outgoing.retry}
+            retryLabel={KEPT_EDIT_WORDS.checkAgain}
+            retrying={sending}
+          />
+        )
+      ) : refusal === undefined || held === undefined || changedSave !== undefined ? null : (
         <div className="flex flex-wrap items-center gap-3">
           {outlined ? (
             <OutlineRefusal
@@ -2424,14 +2616,18 @@ export function MentionComposer({
   // still being tried under its key, so it says so - in the page's muted words on the issue
   // page's box, whose Stop trying `RefusableButton` draws in the page's look - and offers Stop
   // trying, which sits outside the held fieldset, the one control a send that is out leaves the
-  // reader.
+  // reader. An edit an older build kept sends nothing, only reads the comment, so it says that.
   const heldLate = outgoing.held?.status === "late" ? outgoing.held : undefined;
   const lateStatus =
     heldLate === undefined ? null : (
       <LateStatus
         onStop={outgoing.stop}
         stopping={heldLate.stopping}
-        text={answers?.late ?? COMPOSER_WORDS.late}
+        text={
+          heldLate.request.edit?.olderBuild === true
+            ? KEPT_EDIT_WORDS.checking
+            : (answers?.late ?? COMPOSER_WORDS.late)
+        }
         tone={quietTone}
       />
     );

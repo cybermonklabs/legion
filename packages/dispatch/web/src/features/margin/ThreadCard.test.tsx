@@ -316,7 +316,12 @@ test("the author can edit a comment and an edited comment carries its marker", a
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
     blocks: [],
     indexed: false,
+    revision: 0,
     item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
+  });
+  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+    body: root.body,
+    revision: 0,
   });
   const onEdit = spyOn({ call: async () => undefined }, "call");
   const view = renderCard(undefined, { onEdit: onEdit });
@@ -337,7 +342,12 @@ test("the author can edit a comment and an edited comment carries its marker", a
     await user.paste("Updated root");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(onEdit).toHaveBeenCalledWith(root.id, "Updated root", undefined, keyedAttempt)
+      expect(onEdit).toHaveBeenCalledWith(
+        root.id,
+        "Updated root",
+        { base_revision: 0 },
+        keyedAttempt
+      )
     );
 
     view.rerender(
@@ -370,6 +380,7 @@ test("the author can edit a comment and an edited comment carries its marker", a
     view.unmount();
     onEdit.mockRestore();
     commentBlocks.mockRestore();
+    commentRevision.mockRestore();
   }
 });
 
@@ -1193,7 +1204,12 @@ for (const kept of ["typed", "refused"] as const) {
     const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
       blocks: [],
       indexed: false,
+      revision: 0,
       item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
+    });
+    const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+      body: root.body,
+      revision: 0,
     });
     const onEdit = jest.fn(async () => {
       throw new ApiError(409, { code: "POST_DELETED", error: "the comment was deleted" });
@@ -1295,6 +1311,7 @@ for (const kept of ["typed", "refused"] as const) {
     } finally {
       view.unmount();
       commentBlocks.mockRestore();
+      commentRevision.mockRestore();
     }
   });
 }
@@ -1309,7 +1326,12 @@ async function editKeptOverDeletedRoot(draft: string) {
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
     blocks: [],
     indexed: false,
+    revision: 0,
     item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
+  });
+  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+    body: root.body,
+    revision: 0,
   });
   const tree = (current: Thread) => (
     <MemoryRouter>
@@ -1347,6 +1369,7 @@ async function editKeptOverDeletedRoot(draft: string) {
     done: () => {
       view.unmount();
       commentBlocks.mockRestore();
+      commentRevision.mockRestore();
     },
     kept: () =>
       unsentDraftsOf(queryClient).readAway(hashKey(["comment-edit", root.id]), null) !== undefined,
@@ -1533,7 +1556,12 @@ test("an edit that added to a comment deleted since draws none of the comment's 
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
     blocks: [],
     indexed: false,
+    revision: 0,
     item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
+  });
+  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+    body: root.body,
+    revision: 0,
   });
   const tree = (current: Thread) => (
     <MemoryRouter>
@@ -1576,5 +1604,6 @@ test("an edit that added to a comment deleted since draws none of the comment's 
   } finally {
     view.unmount();
     commentBlocks.mockRestore();
+    commentRevision.mockRestore();
   }
 });

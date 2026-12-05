@@ -2568,7 +2568,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
         "root-comment",
-        { body: "Updated root" },
+        { base_revision: 0, body: "Updated root" },
         keyedAttempt
       )
     );
@@ -2618,7 +2618,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
         "root-comment",
-        { body: "Draft survives" },
+        { base_revision: 0, body: "Draft survives" },
         keyedAttempt
       )
     );

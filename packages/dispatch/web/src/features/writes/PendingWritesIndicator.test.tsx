@@ -14,8 +14,11 @@ import {
 } from "../../__tests__/kept-sends-harness";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { answerSends } from "../../__tests__/send-answers";
+import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import { composerSend } from "../conversation/held-sends";
+import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
@@ -69,6 +72,91 @@ test("the indicator shows nothing while no write is out", () => {
     unmount();
   }
 });
+
+// Legacy comment saves visible in the shell are checked on take-up even when stopped or old.
+// Reads do not resend the edit, and a failed read offers Check again rather than a same-key Retry.
+for (const left of ["stopped", "pressed long ago"] as const) {
+  test(`a legacy kept edit ${left} in Pending changes reads automatically and offers only a read-specific retry`, async () => {
+    const user = userEvent.setup();
+    const firstRead = Promise.withResolvers<never>();
+    const read = spyOn(api, "getComment")
+      .mockReturnValueOnce(firstRead.promise)
+      .mockResolvedValue({ comment: { body: "Base", id: "comment-1" }, replies: [] } as never);
+    const patch = spyOn(api, "editComment").mockResolvedValue(undefined as never);
+    const send = spyOn(api, "send").mockResolvedValue(undefined as never);
+    const { client, unmount } = mountIndicator();
+    try {
+      const key = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS - 1);
+      const request = sentRequest("My kept edit", null, {
+        edit: { base: "Base", carried: undefined, id: "comment-1", save: saveCommentEdit },
+        sendKey: key,
+      });
+      const detail = composerSend.keep?.({
+        draft: { ask: request.ask, draft: request.draft },
+        mutationKey: ["comment-edit", "comment-1"],
+        request,
+      });
+      if (detail === undefined) throw new Error("expected a kept composer record");
+      sessionStorage.setItem(
+        `dispatch.write:${key}`,
+        JSON.stringify({
+          carried: "PATCH",
+          detail: {
+            ...detail,
+            request: { ...detail.request, edit: { base: "Base", id: "comment-1" } },
+          },
+          key,
+          keyed: true,
+          kind: composerSend.name,
+          label: "Comment edit",
+          login: "alice",
+          made: "saved",
+          presentation: "indicator",
+          pressedAt:
+            left === "pressed long ago" ? Date.now() - KEPT_SEND_RESUME_MS - 1 : Date.now(),
+          request: {
+            body: { body: "My kept edit" },
+            method: "PATCH",
+            path: "/api/v1/comments/comment-1",
+          },
+          sent: true,
+          state:
+            left === "stopped"
+              ? { refusal: { kind: "stopped" }, status: "refused" }
+              : { status: "sending" },
+          target: null,
+          version: 1,
+        })
+      );
+      act(() => writesOf(client).resume("alice"));
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+      const pending = screen.getByRole("region", { name: "Pending changes" });
+      const checking = pending.textContent ?? "";
+      expect(checking).toContain("Checking whether your edit was saved");
+      expect(checking).not.toContain("Saving");
+      act(() => firstRead.reject(refusal));
+      const check = await within(pending).findByRole("button", { name: "Check again" });
+      const failed = pending.textContent ?? "";
+      expect(failed).not.toMatch(/Retry|sends it again|not saved|Not saved/);
+      await user.click(check);
+      await within(pending).findByText(
+        "This comment does not hold your kept edit. Open its editor to compare it with the current comment. Nothing was sent."
+      );
+      expect(within(pending).queryByRole("button", { name: /Retry|Check again/ })).toBeNull();
+      expect(pending.textContent).toContain("My kept edit");
+      expect({
+        patch: patch.mock.calls,
+        read: read.mock.calls.length,
+        send: send.mock.calls,
+      }).toEqual({ patch: [], read: 2, send: [] });
+    } finally {
+      unmount();
+      read.mockRestore();
+      patch.mockRestore();
+      send.mockRestore();
+    }
+  });
+}
 
 // What a write is, how many are out, and what the reader may do about each: the count while they
 // are within their deadline, the "not confirmed" line and Stop trying once one is late, and -

@@ -10,7 +10,7 @@ import type { Ask } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
-import type { CarriedBlockIds } from "../conversation/send-request";
+import type { EditCarried } from "../conversation/send-request";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
 import { keptForOtherWords, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import { useProjectArtifact } from "../document/useProjectArtifact";
@@ -268,7 +268,7 @@ export function useMarginSheet(): MarginSheetModel {
     held: heldReplyKeys,
   });
   const onEdit = useCallback(
-    async (id: string, body: string, carried: CarriedBlockIds | undefined, bounds: WriteBounds) => {
+    async (id: string, body: string, carried: EditCarried, bounds: WriteBounds) => {
       setSavingCommentEditId(id);
       try {
         return await editComment(id, body, carried, bounds);

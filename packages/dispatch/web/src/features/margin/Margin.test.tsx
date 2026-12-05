@@ -2515,7 +2515,13 @@ function renderDocumentMargin(comments: Comment[]) {
   const commentBlocks = spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
     blocks: [],
     indexed: false,
+    revision: 0,
     item: graphNode({ id, kind: "comment" }),
+  }));
+  // The edit reads the comment's whole body with its revision as it opens: as listed, at revision 0.
+  const commentRevision = spyOn(api, "commentRevision").mockImplementation(async (id) => ({
+    body: comments.find((comment) => comment.id === id)?.body ?? "",
+    revision: 0,
   }));
   // A save refetches the margin's own reads: the document's asks and the viewer's inbox, both
   // empty here as the cache was seeded.
@@ -2538,7 +2544,7 @@ function renderDocumentMargin(comments: Comment[]) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, view };
+  return { commentBlocks, commentRevision, getInbox, listArtifactAsks, listArtifactComments, view };
 }
 
 async function expandThreadCard(user: UserEvent, card: HTMLElement): Promise<void> {
@@ -2568,7 +2574,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
   const sibling = documentComment("sibling-comment", "Sibling comment");
   const save = Promise.withResolvers<Comment>();
   const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
-  const { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, view } =
+  const { commentBlocks, commentRevision, getInbox, listArtifactAsks, listArtifactComments, view } =
     renderDocumentMargin([saving, sibling]);
 
   try {
@@ -2577,7 +2583,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
         saving.id,
-        { body: "Updated saving comment" },
+        { base_revision: 0, body: "Updated saving comment" },
         keyedAttempt
       )
     );
@@ -2605,6 +2611,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
     listArtifactComments.mockRestore();
     commentBlocks.mockRestore();
     getInbox.mockRestore();
+    commentRevision.mockRestore();
     listArtifactAsks.mockRestore();
   }
 });
@@ -2615,7 +2622,7 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
   const reply = documentComment("reply-comment", "Reply comment", root.id);
   const save = Promise.withResolvers<Comment>();
   const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
-  const { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, view } =
+  const { commentBlocks, commentRevision, getInbox, listArtifactAsks, listArtifactComments, view } =
     renderDocumentMargin([root, reply]);
 
   try {
@@ -2631,7 +2638,11 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     await user.paste("Draft survives");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(editComment).toHaveBeenCalledWith(root.id, { body: "Draft survives" }, keyedAttempt)
+      expect(editComment).toHaveBeenCalledWith(
+        root.id,
+        { base_revision: 0, body: "Draft survives" },
+        keyedAttempt
+      )
     );
     expect(within(card).queryAllByRole("button", { name: "Edit" })).toHaveLength(0);
     expect((screen.getByLabelText("Reply") as HTMLTextAreaElement).disabled).toBe(false);
@@ -2654,6 +2665,7 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     listArtifactComments.mockRestore();
     commentBlocks.mockRestore();
     getInbox.mockRestore();
+    commentRevision.mockRestore();
     listArtifactAsks.mockRestore();
   }
 });

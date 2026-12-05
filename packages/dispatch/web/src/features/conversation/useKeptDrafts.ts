@@ -35,10 +35,12 @@ import {
   type Address,
   addressWords,
   heldSeeds,
+  keptEditUnchecked,
   movedSendNote,
   type SentDraft,
   type SentRequest,
   sameAddress,
+  waitsBesideComment,
 } from "./send-request";
 import {
   type AwayAddress,
@@ -118,13 +120,18 @@ function writtenElsewhere(
   return `${WRITTEN_ELSEWHERE_WORDS.address.before}${addressWords(held, "for")}${WRITTEN_ELSEWHERE_WORDS.address.after}`;
 }
 
+/** Whether an edit whose draft is `draft` would save something other than `body`, the comment's
+ *  body as it reads now: a save sends the field trimmed, and the field reads each CR LF as LF, so
+ *  a comment that reads as the edit would save it leaves nothing to offer. */
+function savesOtherwise(draft: SentDraft, body: string): boolean {
+  return textareaValue(draft.body).trim() !== textareaValue(body).trim();
+}
+
 /** Whether an edit whose draft is `draft`, written over the comment's body `base`, waits beside
  *  the comment rather than going in the field, now that the comment reads `body` (`changed`): the
- *  comment changed since the edit was written, and not to what the edit would save. A save sends
- *  the field trimmed, and the field reads each CR LF as LF, so a comment that reads as the edit
- *  would save it leaves nothing to offer. */
+ *  comment changed since the edit was written, and not to what the edit would save. */
 function changedUnder(draft: SentDraft, base: string | undefined, body: string): boolean {
-  return base !== body && textareaValue(draft.body).trim() !== textareaValue(body).trim();
+  return base !== body && savesOtherwise(draft, body);
 }
 
 /** What the composer's field opens with (`mountDraft`). */
@@ -148,8 +155,14 @@ export interface MountDraft {
  * wrote here and that was kept for it, since the refusal keeps its own draft for its own address.
  * An edit refused or kept over a body another writer has changed since - one the comment no longer
  * holds, and not into what the edit would save - is not put back in the field, which opens on the
- * newer body, and waits beside it (`changedUnder`, `changed`). A margin compose takes only a draft
- * kept for its own words: one kept for other words of the document waits beside it (`offered`).
+ * newer body, and waits beside it (`changedUnder`, `changed`). So does a save Dispatch refused
+ * because another save changed the comment after its editor read it (409 `COMMENT_CHANGED`), and
+ * an edit an older build kept that the comment does not hold (`waitsBesideComment`), whatever body
+ * the page holds yet, unless the comment reads as the edit would save it: the composer reads the
+ * comment again (`MentionComposer`). So does an edit an older build kept whose read failed or was
+ * stopped (`keptEditUnchecked`): nothing it holds may be saved until a read of the comment says
+ * whether it was. A margin compose takes only a draft kept for its own words: one kept for other
+ * words of the document waits beside it (`offered`).
  */
 export function mountDraft({
   anchor,
@@ -192,7 +205,9 @@ export function mountDraft({
     if (
       held.status === "refused" &&
       edit !== undefined &&
-      changedUnder(held.draft.draft, held.request.edit?.base, edit.body)
+      (waitsBesideComment(held.refusal) || keptEditUnchecked(held.request, held.refusal)
+        ? savesOtherwise(held.draft.draft, edit.body)
+        : changedUnder(held.draft.draft, held.request.edit?.base, edit.body))
     ) {
       return { ...fresh, changed: held.draft.draft };
     }
@@ -299,8 +314,10 @@ export interface KeptDrafts {
    *  nothing (`"nowhere"`). */
   readonly awayTakes: "here" | "nowhere" | "once empty";
   /** An edit written over a body the comment no longer holds (`changedUnder`): refused or kept
-   *  for the comment while its editor was off the page, or written in the open editor when another
-   *  writer changed the comment under it. It waits beside the newer body the field shows until
+   *  for the comment while its editor was off the page, written in the open editor when another
+   *  writer changed the comment under it, saved and refused by Dispatch because another save
+   *  changed the comment after the editor read it, or kept by an older build and not in the
+   *  comment, or not yet checked (`offerRefused`). It waits beside the body the field shows until
    *  the reader takes it back into the field (`takeChanged`) or drops it (`dropChanged`).
    *  Meanwhile the field is read only and Save refuses, so nothing is saved over a body the reader
    *  has not seen, and nothing they wrote goes with no word. */
@@ -350,6 +367,12 @@ export interface KeptDrafts {
    *  draft, and Discard drops it with that. A stopped send, which the composer's host hands it
    *  (`stoppedAside`), is offered first, then the newest draft (`keptForOtherWords`). */
   readonly offered: OfferedDraft | undefined;
+  /** Offers `draft` beside the comment's body, which the field takes (`changed`): an edit's save
+   *  Dispatch refused because another save changed the comment after the editor read it (409
+   *  `COMMENT_CHANGED`), or an edit an older build kept that the comment does not hold, which the
+   *  composer's read of the comment brings up to date, or whose read failed or was stopped. An
+   *  edit that would save what the comment reads offers nothing, and goes back in the field. */
+  readonly offerRefused: (draft: SentDraft) => void;
   /** Use it here for a draft kept for another reply (`goneAway`), while `awayTakes` says
    *  `"here"`: puts it in the field, under the channel's own seed as a draft that arrives at this
    *  address takes it, and forgets it where it was kept. From here on it is the draft of the
@@ -379,10 +402,12 @@ const KEEP_DRAFT_MS = 300;
  * refusal back to the held send (`keepDraft`); takes a draft the reader carried here from another
  * composer, and drops the draft for a control its host draws out of the composer's sight
  * (`intake`); offers an edit written over a body the comment no longer holds beside the newer body
- * (`changed`); offers a margin compose's draft kept for other words of the document beside the
- * compose at these (`offered`); and splits the drafts kept for other replies into those it names
- * with the way back (`keptAway`) and those whose comment or message its host no longer lists, or
- * lists deleted (`goneAway`), which it drops, or takes into the field (`dropAway`, `takeAway`).
+ * (`changed`), as it does one whose save Dispatch refused because another save changed the comment
+ * after the editor read it (`offerRefused`); offers a margin compose's draft kept for other words
+ * of the document beside the compose at these (`offered`); and splits the drafts kept for other
+ * replies into those it names with the way back (`keptAway`) and those whose comment or message
+ * its host no longer lists, or lists deleted (`goneAway`), which it drops, or takes into the
+ * field (`dropAway`, `takeAway`).
  *
  * The composer's own state is handed in as it stands at this render: the field (`field`), the
  * files pasted into it (`homes`), how many times the reader has moved its address with its own
@@ -870,6 +895,16 @@ export function useKeptDrafts({
     },
     keptAway,
     offered,
+    offerRefused: (draft) => {
+      if (edit === undefined || !savesOtherwise(draft, edit.body)) {
+        replaceDraft(draft);
+        return;
+      }
+      // The refused send keeps the edit, as it keeps any refusal's draft, and the field shows the
+      // comment as the page has it until its read of the comment brings the newer body.
+      setChanged(draft);
+      replaceDraft({ body: edit.body });
+    },
     takeAway: (away) => {
       if (awayTakes !== "here" || awayName === undefined) return;
       replaceDraft({

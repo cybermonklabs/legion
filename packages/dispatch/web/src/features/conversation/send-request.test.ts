@@ -3,7 +3,14 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { requestFor, type SentRequest, sendAttempt } from "./send-request";
+import {
+  KeptEditNotHeldError,
+  KeptEditUncheckedError,
+  requestFor,
+  type SentRequest,
+  saveCommentEdit,
+  sendAttempt,
+} from "./send-request";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -84,6 +91,62 @@ test("a comment's Retry after Dispatch's refusal is the request the composer sho
   expect(retried.plainDelivery).toBe("aside");
   expect(retried.sendKey).not.toBe("send-1");
   expect(requestFor(undefined, undefined, next).sendKey).not.toBe("send-1");
+});
+
+// An edit an older build kept was saved with no revision, so it is never saved again: an unedited
+// Retry of it - after a read that failed, or a check the reader stopped - is still that edit,
+// under a key of its own, which reads the comment and sends no PATCH, though the composer builds
+// the Retry from its own fields. Where the read found the comment does not hold it
+// (`KeptEditNotHeldError`), the reader's Use my edit puts it back with the comment in front of
+// them, and its Save is a new save at the revision the editor read, under a key of its own.
+test("an unedited Retry of an edit an older build kept reads the comment again, and the Save after Use my edit is a new save", async () => {
+  const editComment = spyOn(api, "editComment").mockResolvedValue(undefined as never);
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: { body: "Alpha", id: "comment-1" },
+    replies: [],
+  } as never);
+  const kept: SentRequest = {
+    ...refused,
+    draft: { body: "Beta", replacement: "" },
+    edit: {
+      base: "Alpha",
+      carried: undefined,
+      id: "comment-1",
+      olderBuild: true,
+      save: saveCommentEdit,
+    },
+    owner: { issueKey: "CORE-1", kind: "issue" },
+    pickedDelivery: undefined,
+  };
+  // The same edit as its composer builds it from its own fields, at the revision its editor read.
+  const { sendKey: _key, ...shownEdit } = kept;
+  const composed: Omit<SentRequest, "sendKey"> = {
+    ...shownEdit,
+    edit: { base: "Alpha", carried: { base_revision: 4 }, id: "comment-1", save: saveCommentEdit },
+  };
+  try {
+    const failed = requestFor(kept, new KeptEditUncheckedError(new Error("down")), composed);
+    const stopped = requestFor(kept, new SendStoppedError(), composed);
+    for (const retry of [failed, stopped]) {
+      await expect(sendAttempt(retry)({ key: retry.sendKey })).rejects.toBeInstanceOf(
+        KeptEditNotHeldError
+      );
+    }
+    const taken = requestFor(kept, new KeptEditNotHeldError(), composed);
+    await sendAttempt(taken)({ key: taken.sendKey });
+    expect({
+      keys: [failed.sendKey, stopped.sendKey, taken.sendKey].map((key) => key === "send-1"),
+      reads: getComment.mock.calls.length,
+      saves: editComment.mock.calls.map(([id, input]) => [id, input]),
+    }).toEqual({
+      keys: [false, false, false],
+      reads: 2,
+      saves: [["comment-1", { base_revision: 4, body: "Beta" }]],
+    });
+  } finally {
+    getComment.mockRestore();
+    editComment.mockRestore();
+  }
 });
 
 // The issue page's box anchors a comment on a statement by the document and the statement's whole

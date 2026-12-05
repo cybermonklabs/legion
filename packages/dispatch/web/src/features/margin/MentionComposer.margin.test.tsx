@@ -1038,7 +1038,12 @@ test("edit Composer PATCHes the author comment body and reads Save", async () =>
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
     blocks: [],
     indexed: false,
+    revision: 0,
     item: { id: "comment-1", issue_key: "CORE-1", kind: "comment" },
+  });
+  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+    body: "Original comment",
+    revision: 0,
   });
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1066,7 +1071,7 @@ test("edit Composer PATCHes the author comment body and reads Save", async () =>
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
         "comment-1",
-        { body: "Revised comment" },
+        { base_revision: 0, body: "Revised comment" },
         keyedAttempt
       )
     );
@@ -1074,6 +1079,7 @@ test("edit Composer PATCHes the author comment body and reads Save", async () =>
     view.unmount();
     editComment.mockRestore();
     commentBlocks.mockRestore();
+    commentRevision.mockRestore();
   }
 });
 
@@ -1086,7 +1092,13 @@ test("edit Composer saves the text in the field at Save time, not the text of th
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
     blocks: [],
     indexed: false,
+    revision: 0,
     item: { id: "comment-1", issue_key: "CORE-1", kind: "comment" },
+  });
+  // Save is pressed before that read answers, so the save reads the comment's revision itself.
+  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+    body: "Original comment",
+    revision: 0,
   });
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1113,7 +1125,7 @@ test("edit Composer saves the text in the field at Save time, not the text of th
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
         "comment-1",
-        { body: "Edited comment" },
+        { base_revision: 0, body: "Edited comment" },
         keyedAttempt
       )
     );
@@ -1121,6 +1133,7 @@ test("edit Composer saves the text in the field at Save time, not the text of th
     view.unmount();
     editComment.mockRestore();
     commentBlocks.mockRestore();
+    commentRevision.mockRestore();
   }
 });
 

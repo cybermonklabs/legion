@@ -14,6 +14,9 @@ export interface QueryErrorProps {
   message: string;
   /** Omitted for a failure a retry cannot get past; no Retry is offered then. */
   onRetry?: () => void;
+  /** What Retry says, where it does something other than send the failed request again (Check
+   *  again, which only reads). */
+  retryLabel?: string;
   /** Holds Retry while the retried request is in flight (`heldPress`): it keeps the focus and its
    *  Tab stop, and a press of it sends nothing then. */
   retrying?: boolean;
@@ -40,6 +43,7 @@ export function QueryError({
   error,
   message,
   onRetry,
+  retryLabel = "Retry",
   retrying = false,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
@@ -56,7 +60,7 @@ export function QueryError({
           {...heldPress(retrying, onRetry)}
           type="button"
         >
-          Retry
+          {retryLabel}
         </button>
       )}
     </div>

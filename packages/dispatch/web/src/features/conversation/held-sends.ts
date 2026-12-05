@@ -79,14 +79,24 @@ export interface ComposerSend {
   readonly stoppedSend?: SentRequest;
 }
 
-/** A comment edit as a send keeps it across a reload: which comment it saves, the ids its press
- *  carried (`SentRequest.edit.carried`), and the body it was written over (`base`), since the
- *  host that gave the page its save and the blocks the editor followed are both gone with the
- *  page. A record the build before this one kept holds the comment's id alone: that build kept no
- *  ids, so its edit restores carrying none, and the server matches its blocks by their text. */
+/** A comment edit as a send keeps it across a reload: which comment it saves, what its press
+ *  carried beside the body (`SentRequest.edit.carried`), and the body it was written over (`base`),
+ *  since the host that gave the page its save and the blocks the editor followed are both gone with
+ *  the page. Block ids at the revision its editor read are kept as the build before every save
+ *  carried a revision kept them (`carried`); a revision without ids, or `null` where the editor
+ *  read none and each save reads one, is kept beside them (`revision`), a field that build reads
+ *  past, so a page of it loaded over this tab still reads the send rather than dropping it. A
+ *  record with neither, or the comment's id alone, is that build's own: its save went out with no
+ *  revision, so it is never sent again, and the comment is read instead
+ *  (`SentRequest.edit.olderBuild`). */
 type KeptEdit =
   | string
-  | { readonly base?: string; readonly carried?: CarriedBlockIds; readonly id: string };
+  | {
+      readonly base?: string;
+      readonly carried?: CarriedBlockIds;
+      readonly id: string;
+      readonly revision?: number | null;
+    };
 
 /** A send's request as it is kept across a reload: an edit by what it saves, not how, and its
  *  draft as the shape an older record may still hold (`KeptDraft`). */
@@ -240,20 +250,24 @@ const keptActor = shape.either(
   shape.record({ id: shape.string, kind: shape.oneOf("system") })
 ) satisfies Shape<Actor>;
 
-/** The ids a kept edit carries, as its press worked them out (`carriedIdsOf`). */
+/** The ids a kept edit carries at the revision they were read at, as its press worked them out
+ *  (`carriedIdsOf`): the shape the build before every save carried a revision keeps and reads. */
 const keptCarried = shape.record({
   base_revision: shape.number,
   blocks: shape.array(shape.record({ from: shape.number, id: shape.string })),
 }) satisfies Shape<CarriedBlockIds>;
 
-/** A kept edit: the comment it saves with the ids its press carried and the body it was written
- *  over, or, from the build before those ids were kept, that comment's id alone. */
+/** A kept edit: the comment it saves with the ids its press carried, the revision it carried
+ *  without ids or `null` where its editor read none, and the body it was written over, or, from a
+ *  build before every save carried a revision, the same with neither, or that comment's id
+ *  alone. */
 const keptEdit = shape.either(
   shape.string,
   shape.record({
     base: shape.optional(shape.string),
     carried: shape.optional(keptCarried),
     id: shape.string,
+    revision: shape.optional(shape.nullable(shape.number)),
   })
 ) satisfies Shape<KeptEdit>;
 
@@ -368,21 +382,40 @@ function hold(client: QueryClient, mutationKey: MutationKey, answer: () => Promi
 }
 
 /** A kept edit as the send it belongs to saves it again: through the default save - the host
- *  that gave the page its save is gone with it - carrying the ids its press carried, so every
- *  attempt under the send's own key, however many reloads it outlives, sends the very body
- *  Dispatch judged under that key. A record from the build before those ids were kept carries
- *  none: that build kept no ids, and the server matches the edit's blocks by their text. */
+ *  that gave the page its save is gone with it - carrying the revision and the ids its press
+ *  carried, so every attempt under the send's own key, however many reloads it outlives, sends
+ *  the very request Dispatch judged under that key, or, where its editor read no revision, reading
+ *  one before it saves. A record a build before every save carried a revision kept is never saved
+ *  again: each attempt of it reads the comment (`olderBuild`, `sendAttempt`). */
 function restoredEdit(edit: KeptEdit): NonNullable<SentRequest["edit"]> {
-  return typeof edit === "string"
-    ? { carried: undefined, id: edit, save: saveCommentEdit }
-    : { base: edit.base, carried: edit.carried, id: edit.id, save: saveCommentEdit };
+  if (typeof edit === "string") {
+    return { carried: undefined, id: edit, olderBuild: true, save: saveCommentEdit };
+  }
+  const { base, carried, id, revision } = edit;
+  if (carried !== undefined) return { base, carried, id, save: saveCommentEdit };
+  if (revision === undefined) {
+    return { base, carried, id, olderBuild: true, save: saveCommentEdit };
+  }
+  const read = revision === null ? undefined : { base_revision: revision };
+  return { base, carried: read, id, save: saveCommentEdit };
 }
 
-/** `request` as it is kept across a reload: its edit by what it saves. */
+/** `request` as it is kept across a reload: its edit by what it saves, block ids in the shape the
+ *  build before every save carried a revision reads, and a revision without them, or `null` for
+ *  none read, beside them, so a reload tells either from an edit that build kept (`restoredEdit`).
+ *  An edit that build kept is kept again with neither. */
 function keptRequestOf({ edit, ...request }: SentRequest): KeptSentRequest {
+  if (edit === undefined) return { ...request, edit: null };
+  const { base, carried, id } = edit;
+  if (edit.olderBuild === true) return { ...request, edit: { base, id } };
+  if (carried === undefined) return { ...request, edit: { base, id, revision: null } };
+  const ids = carried.blocks;
   return {
     ...request,
-    edit: edit === undefined ? null : { base: edit.base, carried: edit.carried, id: edit.id },
+    edit:
+      ids === undefined
+        ? { base, id, revision: carried.base_revision }
+        : { base, carried: { base_revision: carried.base_revision, blocks: ids }, id },
   };
 }
 
@@ -473,9 +506,13 @@ function isInboxComposeIssueComment({ mutationKey, request }: ComposerSend): boo
  * refreshes what it wrote whether or not a composer is mounted (`refreshAfter`). A send a
  * composer owns also holds its name in TanStack's mutation cache, under `pastDeadlineKey` once
  * past its deadline, so a host's hold on the name (`useSending`) counts it. Its `untilDeadline`
- * hold ends at the deadline.
+ * hold ends at the deadline. A kept edit an older build sent, whose request went out with no
+ * revision, is never sent again: each attempt of it reads the comment instead (`sendAttempt`), and
+ * a reload takes it up with that read at once, however the older page left it
+ * (`checksOnTakeUp`), under a key of its own.
  */
 export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
+  checksOnTakeUp: ({ request }) => request.edit?.olderBuild === true,
   draft: (write) => write.detail.draft.draft.body,
   keep: ({ draft, mutationKey, request, stoppedSend }) => ({
     draft,
@@ -496,8 +533,12 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     request: restoredRequest(request),
     stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
   }),
+  // An older build's kept edit is made from its record, which reads the comment, never from the
+  // request it went out as. Every other request is made again as it last went out.
   resume: ({ request }, wire) =>
-    wire === null ? sendAttempt(request) : (bounds) => api.send(wire, bounds),
+    wire === null || request.edit?.olderBuild === true
+      ? sendAttempt(request)
+      : (bounds) => api.send(wire, bounds),
   started: (client, write, settled, late) => {
     if (write.presentation === "indicator" && isInboxComposeIssueComment(write.detail)) return;
     const name = write.detail.mutationKey;
@@ -946,10 +987,18 @@ export class HeldSends {
    *  makes one message of the two. Edited, it is another message, in the mode this one went in,
    *  under a key of its own. A refusal Dispatch gave is its verdict on that send's key, so that
    *  attempt too goes out under a key of its own (`requestFor`): a second body under the
-   *  answered key would be replayed that verdict or refused outright. */
+   *  answered key would be replayed that verdict or refused outright. An edit an older build kept
+   *  is never saved again, so its Retry - the composer's Check again - is no press of its own: the
+   *  store reads the comment again for the write it holds (`Writes.retry`), as Pending changes'
+   *  Check again does, and the record that build kept stays until the write goes
+   *  (`Entry.takenUpFrom`). */
   retry(mutationKey: MutationKey): void {
     const held = this.get(mutationKey);
     if (held?.status !== "refused") return;
+    if (held.request.edit?.olderBuild === true) {
+      this.#writes.retry(held.id);
+      return;
+    }
     const { sendKey: _refused, ...addressed } = held.request;
     this.send(
       mutationKey,

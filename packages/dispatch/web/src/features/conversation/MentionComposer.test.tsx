@@ -2128,12 +2128,17 @@ test("/btw in the body and /btwx stay ordinary text despite a mention", async ()
   }
 });
 
-test("editing a comment patches only its body and never creates a delivery", async () => {
+test("editing a comment patches its body at the revision it read and never creates a delivery", async () => {
   const user = userEvent.setup();
   const editComment = spyOn(api, "editComment").mockResolvedValue(createdComment);
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
-  // The editor reads the comment's blocks when it opens: this comment carries none.
+  // The editor reads the comment's blocks when it opens: this comment carries none, and is at
+  // revision 3, which the save carries.
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue(alphaBetaBlocks(false));
+  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+    body: "Original",
+    revision: 3,
+  });
   const { view } = renderComposer({ edit: { body: "Original", id: "comment-1" } });
 
   try {
@@ -2144,12 +2149,17 @@ test("editing a comment patches only its body and never creates a delivery", asy
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
-      expect(editComment).toHaveBeenCalledWith("comment-1", { body: "/btw @Planner" }, keyedAttempt)
+      expect(editComment).toHaveBeenCalledWith(
+        "comment-1",
+        { base_revision: 3, body: "/btw @Planner" },
+        keyedAttempt
+      )
     );
     expect(createComment).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     commentBlocks.mockRestore();
+    commentRevision.mockRestore();
     editComment.mockRestore();
     createComment.mockRestore();
   }
@@ -2170,10 +2180,15 @@ function alphaBetaBlocks(indexed: boolean): ItemBlocks {
 }
 
 /** Opens the edit of `Alpha\n\nBeta` once the blocks route answers `blocks`, types a word at
- *  the end of `Beta`, saves, and hands back what the save sent: the comment id and the input. */
+ *  the end of `Beta`, saves, and hands back what the save sent: the comment id and the input. The
+ *  comment's own read answers it unchanged at revision 3. */
 async function saveEditOfAlphaBeta(blocks: Promise<ItemBlocks>): Promise<unknown[]> {
   const user = userEvent.setup();
   const commentBlocks = spyOn(api, "commentBlocks").mockReturnValue(blocks);
+  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+    body: "Alpha\n\nBeta",
+    revision: 3,
+  });
   const editComment = spyOn(api, "editComment").mockResolvedValue(createdComment);
   const { view } = renderComposer({ edit: { body: "Alpha\n\nBeta", id: "comment-1" } });
   try {
@@ -2190,6 +2205,7 @@ async function saveEditOfAlphaBeta(blocks: Promise<ItemBlocks>): Promise<unknown
     await waitFor(() => expect(editComment).toHaveBeenCalledTimes(1));
     return [...(editComment.mock.calls[0] ?? [])];
   } finally {
+    commentRevision.mockRestore();
     view.unmount();
     commentBlocks.mockRestore();
     editComment.mockRestore();
@@ -2212,17 +2228,112 @@ test("an edit's save carries each block's id and the revision the blocks route a
 });
 
 test("an edit's save carries no block ids while the comment is not indexed or the route fails", async () => {
+  // A comment not indexed is still at a revision, which the save carries.
   expect(await saveEditOfAlphaBeta(Promise.resolve(alphaBetaBlocks(false)))).toEqual([
     "comment-1",
-    { body: "Alpha\n\nBeta gamma" },
+    { base_revision: 3, body: "Alpha\n\nBeta gamma" },
     keyedAttempt,
   ]);
-  // An older server has no blocks route.
+  // An older server has no blocks route: the editor read no revision, so the save reads the
+  // comment first, finds the body the edit was written over, and carries that read's revision.
   expect(
     await saveEditOfAlphaBeta(
       Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "not found" }))
     )
-  ).toEqual(["comment-1", { body: "Alpha\n\nBeta gamma" }, keyedAttempt]);
+  ).toEqual(["comment-1", { base_revision: 3, body: "Alpha\n\nBeta gamma" }, keyedAttempt]);
+});
+
+// A save Dispatch refused because the comment changed sends the editor to read the comment
+// again. Its host here gives the older body throughout, as an ask's thread can. A read that fails
+// says so with a Retry, keeps the edit, and offers no Use my edit until a read gives the newer
+// body and its revision.
+test("a refused save over a newer body whose read of the comment fails offers Retry, and Use my edit only once the read answers", async () => {
+  const user = userEvent.setup();
+  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue(alphaBetaBlocks(false));
+  const editComment = spyOn(api, "editComment").mockRejectedValue(
+    new ApiError(409, { code: "COMMENT_CHANGED", error: "the comment changed" })
+  );
+  // The read as the editor opens answers the body it opened on; the read after the refused save
+  // fails once, then answers the newer body.
+  const commentRevision = spyOn(api, "commentRevision")
+    .mockResolvedValueOnce({ body: "Original", revision: 3 })
+    .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
+    .mockResolvedValue({ body: "Newer words", revision: 4 });
+  const { view } = renderComposer({ edit: { body: "Original", id: "comment-1" } });
+  try {
+    await waitFor(() => expect(commentBlocks).toHaveBeenCalledWith("comment-1"));
+    await act(async () => {});
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
+    await user.click(field);
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("My edit");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    const failed = {
+      kept: screen.getAllByRole("status").some((line) => line.textContent?.includes("My edit")),
+      take: screen.queryByRole("button", { name: "Use my edit" }) !== null,
+    };
+    await user.click(retry);
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLTextAreaElement>("Edit comment").value).toBe("Newer words")
+    );
+    expect({
+      failed,
+      saves: editComment.mock.calls.length,
+      take: screen.queryByRole("button", { name: "Use my edit" }) !== null,
+    }).toEqual({ failed: { kept: true, take: false }, saves: 1, take: true });
+  } finally {
+    view.unmount();
+    commentRevision.mockRestore();
+    commentBlocks.mockRestore();
+    editComment.mockRestore();
+  }
+});
+
+// The blocks read can answer a revision whose body differs from the one the editor opened on only
+// in the whitespace between blocks: each block's text and span still match. Only a read of the
+// whole body with its revision may give the save its revision, so this save sends nothing and the
+// edit waits beside the newer body.
+test("an edit opened on a body that differs from the comment's only between its blocks is never saved over the newer body", async () => {
+  const user = userEvent.setup();
+  const opened = "Alpha\n \nBeta";
+  const newer = "Alpha\n\n\nBeta";
+  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
+    blocks: [
+      { embedding: "embedded", from: 0, id: "b1", text: "Alpha", to: 5, type: "paragraph" },
+      { embedding: "embedded", from: 8, id: "b2", text: "Beta", to: 12, type: "paragraph" },
+    ],
+    indexed: true,
+    item: graphNode({ id: "comment-1", issue_key: "CORE-1", kind: "comment" }),
+    revision: 5,
+  });
+  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+    body: newer,
+    revision: 5,
+  });
+  const editComment = spyOn(api, "editComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({ edit: { body: opened, id: "comment-1" } });
+  try {
+    await waitFor(() => expect(commentBlocks).toHaveBeenCalledWith("comment-1"));
+    await act(async () => {});
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
+    await user.click(field);
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("My edit");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLTextAreaElement>("Edit comment").value).toBe(newer)
+    );
+    expect({
+      saves: editComment.mock.calls.length,
+      take: screen.queryByRole("button", { name: "Use my edit" }) !== null,
+    }).toEqual({ saves: 0, take: true });
+  } finally {
+    view.unmount();
+    commentRevision.mockRestore();
+    commentBlocks.mockRestore();
+    editComment.mockRestore();
+  }
 });
 
 // A browser's textarea holds LF where the value it was given had CR LF, as the followed spans do,
@@ -2254,6 +2365,10 @@ test("an unchanged edit of a comment stored with CR LF carries each block's id",
     revision: 3,
   });
   const editComment = spyOn(api, "editComment").mockResolvedValue(createdComment);
+  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+    body: "Alpha\r\n\r\nBeta",
+    revision: 3,
+  });
   const { view } = renderComposer({ edit: { body: "Alpha\r\n\r\nBeta", id: "comment-1" } });
   try {
     await waitFor(() => expect(commentBlocks).toHaveBeenCalledWith("comment-1"));
@@ -2276,6 +2391,7 @@ test("an unchanged edit of a comment stored with CR LF carries each block's id",
     view.unmount();
     Object.defineProperty(HTMLTextAreaElement.prototype, "value", descriptor);
     commentBlocks.mockRestore();
+    commentRevision.mockRestore();
     editComment.mockRestore();
   }
 });
@@ -2283,6 +2399,10 @@ test("an unchanged edit of a comment stored with CR LF carries each block's id",
 test("an edit's save an older server refuses keeps the draft", async () => {
   const user = userEvent.setup();
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue(alphaBetaBlocks(true));
+  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+    body: "Alpha\n\nBeta",
+    revision: 3,
+  });
   const editComment = spyOn(api, "editComment").mockRejectedValueOnce(
     new ApiError(400, { code: "INVALID_JSON", error: 'json: unknown field "blocks"' })
   );
@@ -2302,6 +2422,7 @@ test("an edit's save an older server refuses keeps the draft", async () => {
   } finally {
     view.unmount();
     commentBlocks.mockRestore();
+    commentRevision.mockRestore();
     editComment.mockRestore();
   }
 });
@@ -2311,6 +2432,10 @@ test("an edit's save an older server refuses keeps the draft", async () => {
 test("a block cut and pasted elsewhere keeps its id in the edit's save", async () => {
   const user = userEvent.setup();
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue(alphaBetaBlocks(true));
+  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
+    body: "Alpha\n\nBeta",
+    revision: 3,
+  });
   const editComment = spyOn(api, "editComment").mockResolvedValue(createdComment);
   const { view } = renderComposer({ edit: { body: "Alpha\n\nBeta", id: "comment-1" } });
   const beforeInput = (field: HTMLTextAreaElement, start: number, end: number, type: string) => {
@@ -2348,6 +2473,7 @@ test("a block cut and pasted elsewhere keeps its id in the edit's save", async (
   } finally {
     view.unmount();
     commentBlocks.mockRestore();
+    commentRevision.mockRestore();
     editComment.mockRestore();
   }
 });

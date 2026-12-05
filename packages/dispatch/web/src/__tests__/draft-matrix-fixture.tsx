@@ -26,6 +26,7 @@ import type {
   DispatchEvent,
   Handoff,
   IssueAskThreadRow,
+  ItemBlocks,
   MessageRead,
   MyReplyRow,
   UserState,
@@ -215,6 +216,11 @@ export function listTurn(id: string): HTMLElement {
 export interface Lists {
   agents?: Agent[];
   asks?: IssueAskThreadRow[];
+  /** What the blocks read an opened comment editor makes answers (`commentBlocks`): no block ids,
+   *  not indexed and no revision, as an older server's, where unset. The comment's own read
+   *  (`commentRevision`) answers its body in `comments` at this revision, 0 where unset, and the
+   *  read of the whole comment (`getComment`) answers it as `comments` holds it. */
+  commentBlocks?: Pick<ItemBlocks, "blocks" | "indexed" | "revision">;
   comments?: Comment[];
   /** The issue's handoffs with their bodies: the list answers them as they are (a body is extra
    *  to a summary), and `getHandoff` answers one by id. */
@@ -228,8 +234,9 @@ export interface Lists {
 
 /** The four reads the Conversation builds its list from, plus the two one-row event reads that
  *  carry the unread boundary and the issue's head, the read of one handoff's body, and the blocks
- *  read an opened comment editor makes, answered with no block ids. The returned `lists` is live:
- *  a test that changes it changes what the next refetch answers. */
+ *  read an opened comment editor makes, answered with no block ids unless `commentBlocks` says
+ *  otherwise. The returned `lists` is live: a test that changes it changes what the next refetch
+ *  answers. */
 export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => void } {
   const lists: Lists = { ...initial };
   const spies = [
@@ -246,8 +253,23 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
     spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
       blocks: [],
       indexed: false,
+      ...lists.commentBlocks,
       item: graphNode({ id, issue_key: "CORE-1", kind: "comment" }),
     })),
+    spyOn(api, "commentRevision").mockImplementation(async (id) => {
+      const comment = lists.comments?.find((row) => row.id === id);
+      if (comment === undefined) {
+        throw new ApiError(404, { code: "COMMENT_NOT_FOUND", error: `no comment ${id}` });
+      }
+      return { body: comment.body, revision: lists.commentBlocks?.revision ?? 0 };
+    }),
+    spyOn(api, "getComment").mockImplementation(async (id) => {
+      const comment = lists.comments?.find((row) => row.id === id);
+      if (comment === undefined) {
+        throw new ApiError(404, { code: "COMMENT_NOT_FOUND", error: `no comment ${id}` });
+      }
+      return { comment, replies: [] } as never;
+    }),
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, options = {}) =>
       options.order === "desc" ? (lists.head ?? []) : (lists.unread ?? [])
     ),

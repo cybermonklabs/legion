@@ -405,8 +405,16 @@ export function answerBoxReads(reads: BoxReads) {
     spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
       blocks: [],
       indexed: false,
+      revision: 0,
       item: graphNode({ id, kind: "comment" }),
     })),
+    // The comment's own read, which a save whose editor read no revision makes first: its body as
+    // `reads` holds it, at revision 0.
+    spyOn(api, "commentRevision").mockImplementation(async (id) => {
+      const comment = reads.comments.find((row) => row.id === id);
+      if (comment === undefined) throw new Error(`no comment ${id} in the reads`);
+      return { body: comment.body, revision: 0 };
+    }),
   ];
   return {
     commentsRead,

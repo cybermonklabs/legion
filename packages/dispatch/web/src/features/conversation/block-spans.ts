@@ -1,5 +1,5 @@
 import type { ItemBlock } from "../../api/types";
-import type { CarriedBlockIds } from "./send-request";
+import type { CarriedBlockIds, EditCarried } from "./send-request";
 
 /**
  * How the comment editor carries each block's id through an edit. The blocks route gives each
@@ -267,4 +267,19 @@ export function carriedIdsOf(
   if (followed === undefined) return undefined;
   const carried = carriedBlocks(followed.spans, followed.value, body.trim());
   return carried === undefined ? undefined : { base_revision: followed.revision, blocks: carried };
+}
+
+/** What an edit's save carries beside `body`, the text it sends: `revision`, the comment's
+ *  revision its editor read (`base_revision`), with the block ids the editor followed at that
+ *  revision (`carriedIdsOf`), or with none where it follows none. Nothing where the editor read no
+ *  revision - its blocks read failed, as on a server with no blocks route - and each attempt of
+ *  the save then reads the revision itself before it sends anything (`sendAttempt`). */
+export function editCarried(
+  revision: number | undefined,
+  followed: FollowedBlocks | undefined,
+  body: string
+): EditCarried | undefined {
+  if (revision === undefined) return undefined;
+  const ids = followed?.revision === revision ? carriedIdsOf(followed, body) : undefined;
+  return ids ?? { base_revision: revision };
 }

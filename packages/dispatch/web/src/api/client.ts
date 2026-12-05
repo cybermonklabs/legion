@@ -32,6 +32,7 @@ import {
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { CommentReadV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
@@ -485,6 +486,18 @@ export function isDocumentSchemaError(error: unknown): boolean {
 // (`docs.VerifyMark`): the margin answers it by writing the mark again over the same words.
 export function isAnchorMissing(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "ANCHOR_MISSING";
+}
+
+// The server refusing a comment edit whose `base_revision` is not the comment's revision now
+// (`409 COMMENT_CHANGED`): another save changed the comment after the editor read it, and the
+// same save is refused the same way. The editor reads the comment again and offers the edit
+// beside the newer body (`MentionComposer`, `useKeptDrafts`). A save whose editor read no revision
+// is refused with the same code before it sends anything, where a read of the comment finds
+// another body than the edit was written over (`send-request.ts`).
+export const COMMENT_CHANGED = "COMMENT_CHANGED";
+
+export function isCommentChanged(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 409 && error.code === COMMENT_CHANGED;
 }
 
 // The server refusing a write because its text passes a bound Dispatch holds it to: one block
@@ -1774,6 +1787,21 @@ export class DispatchApiClient {
    *  the editor carries block ids from (`editComment`'s `blocks` and `base_revision`). */
   commentBlocks(id: string) {
     return this.read("/api/v1/comments/{id}/blocks", { id });
+  }
+
+  /** `GET /api/v2/comments/{id}?include=blocks`: the comment's body as it stands now and the
+   *  revision of that body (`blocks.revision`), from one read. A save of an edit whose editor
+   *  read no revision checks the body it was written over against it before it sends anything
+   *  (`send-request.ts`), and an editor reads the comment again with it once Dispatch refused a
+   *  save because the comment changed (`COMMENT_CHANGED`). The `/api/v1` document holds no read
+   *  of both, so this reads the `/api/v2` route, which no `/api/v1` path type names. */
+  async commentRevision(
+    id: string
+  ): Promise<{ readonly body: string; readonly revision: number | undefined }> {
+    const read = await this.json<CommentReadV2>(
+      routeUrl("/api/v2/comments/{id}", { id }, { include: "blocks" })
+    );
+    return { body: read.body, revision: read.blocks?.revision };
   }
 
   acceptComment(id: string, bounds: WriteBounds) {

@@ -311,20 +311,25 @@ export class WriteStorage {
     return write.state.status === "refused" || write.presentation === "quiet";
   }
 
-  /** Keeps `write` under its key, replacing what was kept there. One the storage refuses to write
-   *  (full, or refused the page) removes what was kept under its key before rather than leaving
-   *  it to stand for it, so a reload never resumes a state the write has left - a write the reader
-   *  stopped never comes back as one still being tried. */
-  keep(write: KeptWrite): void {
-    if (this.#retired) return;
+  /** Keeps `write` under its key, replacing what was kept there, and says whether a reload will
+   *  find it there: `false` where the page has no storage, or once this storage is retired. One the
+   *  storage refuses to write (full, or refused the page) removes what was kept under its key
+   *  before rather than leaving it to stand for it, so a reload never resumes a state the write has
+   *  left - a write the reader stopped never comes back as one still being tried - and is `false`
+   *  too. */
+  keep(write: KeptWrite): boolean {
+    if (this.#retired) return false;
     const name = `${ENTRY_PREFIX}${write.key}`;
+    let kept = this.#storage !== undefined;
     try {
       this.#storage?.setItem(name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
     } catch {
       // The write is still made; only its reload is lost.
       removeEntry(this.#storage, name);
+      kept = false;
     }
     this.#confirm(write.key, WriteStorage.#settled(write));
+    return kept;
   }
 
   /** Keeps nothing of `write`, and confirms leaving while it is out all the same: an upload

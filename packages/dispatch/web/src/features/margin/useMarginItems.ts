@@ -19,7 +19,7 @@ import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
-import type { CarriedBlockIds } from "../conversation/send-request";
+import type { EditCarried } from "../conversation/send-request";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import {
@@ -643,14 +643,9 @@ export function useMarginItems(
     /** The decisions beside the spec's blocks, in the spec's order. */
     decisions,
     /** One attempt of an edit's save, under the composer's key (`sendRequest`), carrying the
-     *  block ids the editor followed through the edit: what it saved is read again once it
-     *  lands. */
-    editComment: async (
-      id: string,
-      body: string,
-      carried: CarriedBlockIds | undefined,
-      bounds: WriteBounds
-    ) => {
+     *  revision its editor read and the block ids it followed through the edit: what it saved is
+     *  read again once it lands. */
+    editComment: async (id: string, body: string, carried: EditCarried, bounds: WriteBounds) => {
       const saved = await api.editComment(id, { body, ...carried }, bounds);
       void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
       return saved;

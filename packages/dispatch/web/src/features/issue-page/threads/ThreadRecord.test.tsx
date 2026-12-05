@@ -537,6 +537,11 @@ describe("the boxes and the send (R9, R11)", () => {
       ...(readerReply ?? {}),
       body: "Thank you very much.",
     } as never);
+    // The edit reads the reply's whole body with its revision, as it opens and before it saves.
+    const read = spyOn(api, "commentRevision").mockResolvedValue({
+      body: readerReply?.body ?? "",
+      revision: 0,
+    });
     const drawn = drawThreads(threadsAt(SETTLED?.id));
     try {
       await waitFor(() => expect(entry(plannerReply?.id ?? "")).toBeDefined());
@@ -586,6 +591,7 @@ describe("the boxes and the send (R9, R11)", () => {
     } finally {
       create.mockRestore();
       edit.mockRestore();
+      read.mockRestore();
       drawn.done();
       window.restore();
     }

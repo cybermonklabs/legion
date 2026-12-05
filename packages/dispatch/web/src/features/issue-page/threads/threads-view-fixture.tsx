@@ -93,9 +93,20 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       return Response.json(repliesUnreadBody);
     }),
     http.get("/api/v1/me/state", () => Response.json(meStateBody)),
-    // An edit reads its comment's blocks as it opens. A server with no blocks route refuses the
-    // read, and the edit then carries no block ids (`MentionComposer`).
-    http.get("/api/v1/comments/:id/blocks", () => new Response(null, { status: 404 })),
+    // An edit reads its comment's blocks as it opens: none indexed, at revision 0, which the
+    // edit's save carries with no block ids (`MentionComposer`).
+    http.get("/api/v1/comments/:id/blocks", ({ params }) =>
+      Response.json({
+        blocks: [],
+        indexed: false,
+        item: { id: String(params.id), kind: "comment" },
+        revision: 0,
+      })
+    ),
+    // The edit reads the comment's whole body with its revision as it opens. No capture holds
+    // that read, so it answers none: the editor then trusts no revision, and a case that saves an
+    // edit answers the read itself.
+    http.get("/api/v2/comments/:id", () => new Response(null, { status: 404 })),
     // New thread's chooser reads the issue's collaborators as it opens, as the `@` picker does.
     // No capture holds that read, so it answers as every picker's test does: no agent on the
     // issue (`search-fixture.ts`). A case about the chooser's parties answers it its own way.

@@ -178,6 +178,14 @@ export interface WriteKind<D, K = D> {
    *  last went out as; left out, that request verbatim. `undefined` has nothing to make, and the
    *  write is let go. */
   readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
+  /** Whether a reload's take-up makes a kept write of this kind again at once, whatever its age
+   *  and however it stood when the page went - out, stopped or refused - and under a key of its
+   *  own: a write whose every attempt (`resume`) sends nothing and only reads what became of it,
+   *  so making it again can make nothing twice, and nothing need go out under the key its request
+   *  went out under. The record it was taken up from stays as it was kept, and stands for it until
+   *  it goes or its record changes (`Entry.takenUpFrom`). Left out, none is: a write is made again
+   *  on its own only while out and pressed within `KEPT_SEND_RESUME_MS`. */
+  readonly checksOnTakeUp?: (detail: D) => boolean;
   /** This write's composer cannot be remounted after a reload. The shell then owns its Retry
    *  and offers its draft to copy on any refusal. */
   readonly recoverInIndicator?: (detail: D) => boolean;
@@ -459,6 +467,16 @@ interface Entry {
    *  It stays for the reader to press Retry or Discard, and loses nothing of theirs: the newer
    *  write landed. */
   outdated: boolean;
+  /** The record a reload took this write up from, where its kind only reads what became of it
+   *  and it went under a key of its own (`WriteKind.checksOnTakeUp`): that record's key, and the
+   *  record (`detail`) the write was taken up with. Such a write is made again at once whatever
+   *  it stood as, so where it stands is nothing a reload reads of it: while its record is the one
+   *  taken up, the record it was taken up from stands for it, as it was kept, and nothing is
+   *  written in its place (`#keep`) - so a storage that refuses a write, which removes what was
+   *  kept under that write's key (`WriteStorage.keep`), never takes the reader's text with it.
+   *  The record goes as the write goes - made, discarded, superseded or dropped (`#forget`) - or
+   *  once the storage has kept a changed record of the write in its place (`#keep`). */
+  takenUpFrom: { readonly key: string; readonly detail: unknown } | undefined;
   readonly endsWithSession: boolean;
   /** `WriteSpec.inline`: what the press's surface does with a refusal. A reload has no such
    *  surface. */
@@ -658,6 +676,7 @@ export class Writes {
       press,
       request: request ?? null,
       stop: new AbortController(),
+      takenUpFrom: undefined,
       turn: undefined,
       unkept: false,
       write: {
@@ -877,6 +896,7 @@ export class Writes {
       press: undefined,
       request,
       stop: new AbortController(),
+      takenUpFrom: undefined,
       turn: undefined,
       unkept: false,
       write: {
@@ -1126,7 +1146,10 @@ export class Writes {
    * out, since that one may have landed (`refusalFrom`). A refusal shows again; a conflict a
    * surface takes to settle with the reader (`WriteKind.claims`) comes back as that surface's,
    * claimed, and an unsent claim a refused write carries too goes (`#supersedeUnsent`). A quiet
-   * write is let go rather than shown. The app calls this once signed in.
+   * write is let go rather than shown. A write of a kind whose attempts only read what became of
+   * it (`WriteKind.checksOnTakeUp`) is made again at once whatever its age or state, under a key of
+   * its own, the record it was taken up from standing for it (`Entry.takenUpFrom`). The app calls
+   * this once signed in.
    */
   resume(login: string): void {
     if (this.#resumed) return;
@@ -1169,12 +1192,18 @@ export class Writes {
     if (kind.resume !== undefined) attempt = kind.resume(detail, request);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
     const out = kept.state.status !== "refused";
-    const onItsOwn = out && resumesOnItsOwn(kept.pressedAt, now);
+    // A write that only reads what became of it (`WriteKind.checksOnTakeUp`) is made again at
+    // once whatever its age or state, under a key of its own, and nothing goes out under the key
+    // its request went out under again. The record it was taken up from stays as it was kept,
+    // standing for it until it goes or its record changes (`Entry.takenUpFrom`).
+    const checks = kind.checksOnTakeUp?.(detail) === true;
+    const onItsOwn = checks || (out && resumesOnItsOwn(kept.pressedAt, now));
     if (attempt === undefined || (kept.presentation === "quiet" && !onItsOwn)) {
       this.#kept.forget(kept.key);
       if (file !== undefined) void this.#files.delete(kept.key);
       return;
     }
+    const key = checks ? newSendKey() : kept.key;
     const entry: Entry = {
       attempt,
       endsWithSession: false,
@@ -1186,8 +1215,9 @@ export class Writes {
       out: false,
       outdated: false,
       press: undefined,
-      request,
+      request: checks ? null : request,
       stop: new AbortController(),
+      takenUpFrom: checks ? { detail, key: kept.key } : undefined,
       turn: undefined,
       unkept: false,
       write: {
@@ -1195,7 +1225,7 @@ export class Writes {
         id: this.#nextId(),
         issue: kept.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
-        key: kept.key,
+        key,
         keyed: kept.keyed,
         kind: kept.kind,
         label: kept.label,
@@ -1203,10 +1233,10 @@ export class Writes {
         made: kept.made,
         presentation: kind.recoverInIndicator?.(detail) === true ? "indicator" : kept.presentation,
         pressedAt: kept.pressedAt,
-        pressedKey: kept.key,
+        pressedKey: key,
         resumed: true,
         retried: false,
-        sent: kept.sent,
+        sent: checks ? false : kept.sent,
         signingOutElsewhere: this.#signingOutElsewhere.has(kept.login),
         status: "queued",
         subject: kept.subject,
@@ -1215,7 +1245,7 @@ export class Writes {
       },
     };
     if (onItsOwn) {
-      this.#join(entry, resumedFrom(kept.state));
+      this.#join(entry, checks ? "sending" : resumedFrom(kept.state));
       return;
     }
     const refusal = refusalFrom(
@@ -1628,11 +1658,13 @@ export class Writes {
     this.#publish();
   }
 
-  /** Lets go of what is kept of `entry`: its entry, an upload's file, and the file of a keep
-   *  still in flight under another key, whose row `kept-files` drops rather than leaving it for
-   *  `keepOnly` to reap a day later. */
+  /** Lets go of what is kept of `entry`: its entry, the record a reload took it up from where that
+   *  stands for it still (`Entry.takenUpFrom`), an upload's file, and the file of a keep still in
+   *  flight under another key, whose row `kept-files` drops rather than leaving it for `keepOnly`
+   *  to reap a day later. */
   #forget(entry: Entry): void {
     this.#kept.forget(entry.write.key);
+    if (entry.takenUpFrom !== undefined) this.#kept.forget(entry.takenUpFrom.key);
     if (entry.file !== undefined) void this.#files.delete(entry.write.key);
     const { keeping } = entry;
     if (keeping !== undefined && keeping.key !== entry.write.key) {
@@ -1656,17 +1688,23 @@ export class Writes {
    *  file is not under its key - the keep is still in flight, or the browser kept nothing - is
    *  kept nowhere, since a record naming a file that is not there is one a reload drops with
    *  nothing shown and nothing sent; leaving the page is still confirmed while it is out. Nor is
-   *  a write a newer landing made needless (`Entry.outdated`). */
+   *  a write a newer landing made needless (`Entry.outdated`), nor one whose record is the one a
+   *  reload took it up with, which the record it was taken up from stands for
+   *  (`Entry.takenUpFrom`). Once that write's record changes, the changed one is kept under the
+   *  write's own key, and the record it was taken up from goes only once the storage has kept the
+   *  changed one (`WriteStorage.keep`): until then a reload takes up the record taken up from, and
+   *  what changed lives in this page alone. */
   #keep(entry: Entry): void {
-    const { write } = entry;
+    const { takenUpFrom, write } = entry;
     const state = keptState(write);
     if (write.login === undefined || state === undefined || entry.outdated) return;
-    if (entry.unkept || entry.keeping?.key === write.key) {
+    const standsFor = takenUpFrom !== undefined && takenUpFrom.detail === write.detail;
+    if (entry.unkept || entry.keeping?.key === write.key || standsFor) {
       this.#kept.keepNothing({ key: write.key, presentation: write.presentation, state });
       return;
     }
     const kind = kinds.get(write.kind);
-    this.#kept.keep({
+    const kept = this.#kept.keep({
       carried: this.#carried.get(write.key) ?? null,
       detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),
       issue: write.issue ?? null,
@@ -1684,6 +1722,9 @@ export class Writes {
       ...(write.subject === undefined ? {} : { subject: write.subject }),
       target: write.target ?? null,
     });
+    if (takenUpFrom === undefined || !kept) return;
+    entry.takenUpFrom = undefined;
+    this.#kept.forget(takenUpFrom.key);
   }
 
   /** Puts `write` in the place of `entry`'s and tells every listener, keeping nothing: what changed

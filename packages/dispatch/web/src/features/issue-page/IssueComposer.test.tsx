@@ -1255,7 +1255,11 @@ test("an edit saves the comment's words", async () => {
   const readsBefore = commentsRead.mock.calls.length;
   await user.keyboard("{Control>}a{/Control}My better words{Enter}");
   await waitFor(() =>
-    expect(editComment).toHaveBeenCalledWith("comment-2", { body: "My better words" }, keyedAttempt)
+    expect(editComment).toHaveBeenCalledWith(
+      "comment-2",
+      { base_revision: 0, body: "My better words" },
+      keyedAttempt
+    )
   );
   await waitFor(() => expect(page.writer().editing).toBeUndefined());
   // The outline draws the comment again from the read that answers after the save.

@@ -1,7 +1,10 @@
 import {
   type AgentMessageSource,
+  ApiError,
   type ArtifactOwner,
   api,
+  COMMENT_CHANGED,
+  isCommentChanged,
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
@@ -24,6 +27,7 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { SAME_ADDRESS_SEND_WORDS, type SEND_KIND_WORDS } from "../writes/write-words";
+import { textareaValue } from "./block-spans";
 import type { SeededMention } from "./composer-draft";
 import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import type { ComposerWords } from "./composer-words";
@@ -41,17 +45,26 @@ export interface SentDraft {
  *  route answered, and each carried id with where its block starts in the body sent. */
 export type CarriedBlockIds = Required<Pick<EditCommentInput, "base_revision" | "blocks">>;
 
-/** Saves an edit of comment `id`: its new body, the block ids the editor carried through the
- *  edit, or undefined to carry none, and the write's own bounds (its key among them). */
+/** What an edit's save carries beside its body: the comment's revision its editor read
+ *  (`base_revision`), so Dispatch refuses the save once another save has changed the comment since
+ *  (409 `COMMENT_CHANGED`), with the block ids the editor carried through the edit at that revision
+ *  (`CarriedBlockIds`), or with none. */
+export type EditCarried = Required<Pick<EditCommentInput, "base_revision">> &
+  Pick<EditCommentInput, "blocks">;
+
+/** Saves an edit of comment `id`: its new body, the revision its editor read with the block ids it
+ *  carried through the edit, and the write's own bounds (its key among them). Every save carries a
+ *  revision (`sendAttempt`), so Dispatch refuses one made over a body its editor did not read. */
 export type SaveCommentEdit = (
   id: string,
   body: string,
-  carried: CarriedBlockIds | undefined,
+  carried: EditCarried,
   bounds: WriteBounds
 ) => Promise<unknown>;
 
 /** The save of an edit whose host gave the composer none, and the one a send restored after a
- *  reload saves through (`held-sends.ts`): the comment's new body with the ids it carries. */
+ *  reload saves through (`held-sends.ts`): the comment's new body with the revision and the ids it
+ *  carries. */
 export const saveCommentEdit: SaveCommentEdit = (id, body, carried, bounds) =>
   api.editComment(id, { body, ...carried }, bounds);
 
@@ -107,15 +120,24 @@ export interface SentRequest {
          *  a refused edit is put back in its editor only while the comment still holds this body,
          *  or reads as the edit would save it (`useKeptDrafts`'s `changedUnder`). Undefined in a
          *  send kept by a build that kept none, which is offered beside the comment as one
-         *  written over another body is. */
+         *  written over another body is. A save Dispatch refused because another save changed
+         *  the comment since (409 `COMMENT_CHANGED`) is offered beside the comment whatever body
+         *  the page holds, unless the comment reads as the edit would save it. */
         readonly base?: string;
-        /** The block ids the save carries, worked out at the press from the blocks the editor
-         *  followed through the edit (`carriedIdsOf`), and kept with the send across a reload, so
-         *  every attempt under the send's key sends the same body. Undefined when the blocks
-         *  route did not answer them (it failed, or the comment is not indexed yet): the save then
-         *  carries no ids, and the server matches blocks by their text. */
-        readonly carried: CarriedBlockIds | undefined;
+        /** What the save carries beside the body, worked out at the press (`editCarried`): the
+         *  comment's revision the editor read, with the block ids it followed through the edit at
+         *  that revision (`carriedIdsOf`), or with none where the comment was not indexed. It is
+         *  kept with the send across a reload, so every attempt under the send's key sends the
+         *  same request. Undefined where the editor read no revision (the blocks route failed, or
+         *  answered none): each attempt then reads the comment's revision before it saves, and
+         *  saves nothing over another body than `base` (`revisionAtBase`). Undefined too in an edit
+         *  an older build kept (`olderBuild`), which saves nothing. */
+        readonly carried: EditCarried | undefined;
         readonly id: string;
+        /** Set where a build before every save carried a revision kept the edit (`held-sends.ts`):
+         *  that build's save of it went out with none, maybe under this send's key, so it is
+         *  never sent again, and each attempt reads the comment instead (`landedOrWaits`). */
+        readonly olderBuild?: true;
         readonly save: SaveCommentEdit;
       }
     | undefined;
@@ -394,17 +416,24 @@ export function unedited(refused: SentRequest, next: Omit<SentRequest, "sendKey"
  * Retry only from a composer at the address the refused send's draft lives at (`sameAddress`):
  * the one it was sent to, or the one the reader has carried it to since with the composer's own
  * controls (`HeldSends.carry`), where a stopped send's request names a key nothing has gone out
- * under. The store refuses one from a composer its host has moved (`HeldSends.send`).
+ * under. The store refuses one from a composer its host has moved (`HeldSends.send`). An edit an
+ * older build kept (`edit.olderBuild`) is never saved again, so its unedited Retry is that edit
+ * too, which reads the comment (`landedOrWaits`), though the composer builds it from its own
+ * fields, and under a key of its own, whatever ended it: nothing goes out under the key that
+ * build's save went out under. Once its read found the comment does not hold it
+ * (`waitsBesideComment`), the reader's Use my edit puts it back with the comment in front of them,
+ * and its Save is the edit as the composer shows it, a new save at the revision the editor read.
  */
 export function requestFor(
   refused: SentRequest | undefined,
   refusal: Error | undefined,
   next: Omit<SentRequest, "sendKey">
 ): SentRequest {
-  const underItsKey = refused !== undefined && retriesUnderItsKey(refusal);
+  const keptUnsaved = refused?.edit?.olderBuild === true && !waitsBesideComment(refusal);
+  const underItsKey = refused !== undefined && !keptUnsaved && retriesUnderItsKey(refusal);
   if (
     refused !== undefined &&
-    (underItsKey || refused.owner.kind === "session") &&
+    (underItsKey || keptUnsaved || refused.owner.kind === "session") &&
     unedited(refused, next)
   ) {
     return underItsKey ? refused : { ...refused, sendKey: newSendKey() };
@@ -489,18 +518,102 @@ function attempt(
 }
 
 /**
+ * What an edit whose editor read no revision carries (`SentRequest.edit.carried`): the revision of
+ * the comment read now, at the save, which it takes only where the comment still holds the body
+ * the edit was written over (`base`). Where it holds another, or the edit kept no base, the save is
+ * refused as Dispatch refuses one over a newer body (409 `COMMENT_CHANGED`), and nothing is sent.
+ * A failed read ends the save as a refusal the reader can retry, not as an unanswered PATCH that
+ * the write store must repeat. No save of an edit goes out without a revision.
+ */
+async function revisionAtBase(edit: NonNullable<SentRequest["edit"]>): Promise<EditCarried> {
+  const read = await api.commentRevision(edit.id).catch((cause: unknown) => {
+    throw new Error("Could not read this comment, so the edit was not saved.", { cause });
+  });
+  if (read.body !== edit.base) {
+    throw new ApiError(409, {
+      code: COMMENT_CHANGED,
+      error: "This comment changed since the edit was written, so the edit was not saved.",
+    });
+  }
+  if (read.revision === undefined) {
+    throw new Error("Dispatch answered no revision for this comment, so the edit was not saved.");
+  }
+  return { base_revision: read.revision };
+}
+
+/** The page's own word, not Dispatch's, that the comment, read for an edit an older build kept
+ *  (`landedOrWaits`), does not hold that edit: this page sent nothing, and the edit waits beside
+ *  the comment until the reader takes it or drops it (`waitsBesideComment`). */
+export class KeptEditNotHeldError extends Error {
+  constructor() {
+    super(
+      "This comment does not hold the edit an earlier version of this page kept. Nothing was sent."
+    );
+    this.name = "KeptEditNotHeldError";
+  }
+}
+
+/** The page's own word that its read of the comment, for an edit an older build kept
+ *  (`landedOrWaits`), failed, so it cannot tell whether that build's save landed: nothing was sent,
+ *  and Check again reads the comment again (`keptEditUnchecked`). */
+export class KeptEditUncheckedError extends Error {
+  constructor(cause: unknown) {
+    super("Couldn't read this comment to check whether the edit was saved. Nothing was sent.", {
+      cause,
+    });
+    this.name = "KeptEditUncheckedError";
+  }
+}
+
+/** Whether `refusal` leaves an edit waiting beside the comment as it reads now, for the reader to
+ *  take back into the field or drop: Dispatch refused its save because another save changed the
+ *  comment after the editor read it (409 `COMMENT_CHANGED`), or the comment does not hold an edit
+ *  an older build kept (`KeptEditNotHeldError`). */
+export function waitsBesideComment(refusal: unknown): boolean {
+  return isCommentChanged(refusal) || refusal instanceof KeptEditNotHeldError;
+}
+
+/** Whether `refusal` ended `request`, an edit an older build kept, before the page could tell
+ *  whether that build's save landed: its read of the comment failed, or the reader stopped it. */
+export function keptEditUnchecked(request: SentRequest, refusal: unknown): boolean {
+  return request.edit?.olderBuild === true && !(refusal instanceof KeptEditNotHeldError);
+}
+
+/**
+ * What an attempt of an edit an older build kept makes in place of its save (`edit.olderBuild`).
+ * That build's save went out with no revision, so this one is never sent again, under its key or
+ * with a revision added: the request does not say which body the reader read, and Dispatch judges
+ * a key by the body first sent under it. It reads the comment. One that holds `body`, the text the
+ * edit saves, is that save landed: the attempt ends as made, with the comment as read for its
+ * answer. Any other body, even one nobody changed, ends it with `KeptEditNotHeldError`: its editor
+ * shows the comment with the edit beside it, and the reader's Use my edit is a new save, under a
+ * key of its own, at the revision the editor read. A failed read ends it with
+ * `KeptEditUncheckedError`, and Check again reads the comment again.
+ */
+async function landedOrWaits(id: string, body: string): Promise<unknown> {
+  const read = await api.getComment(id).catch((cause: unknown) => {
+    throw new KeptEditUncheckedError(cause);
+  });
+  if (textareaValue(read.comment.body).trim() === textareaValue(body).trim()) return read.comment;
+  throw new KeptEditNotHeldError();
+}
+
+/**
  * One attempt of a `SentRequest`, built from that value alone, so no later render's props or state
  * can reach the request it makes, whichever surface made it and whenever the store makes it again
- * (`held-sends.ts`): an edit saves its comment, a message to one session goes as `agentMessage`
- * puts it, and anything else is an ask, a message reply or a comment on its issue or document. A
- * request no route takes - an ask to a session, a message reply on a document - is refused at once,
- * an error of the page's own.
+ * (`held-sends.ts`): an edit saves its comment at the revision its editor read, or one read at the
+ * save (`revisionAtBase`), and one an older build kept only reads it (`landedOrWaits`), a message
+ * to one session goes as `agentMessage` puts it, and anything else is an ask, a message reply or a
+ * comment on its issue or document. A request no route takes - an ask to a session, a message
+ * reply on a document - is refused at once, an error of the page's own.
  */
 export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
   const { edit, kind, messageSource, owner, replyTo } = sent;
   if (edit !== undefined) {
     const body = sent.draft.body.trim();
-    return (bounds) => edit.save(edit.id, body, edit.carried, bounds);
+    if (edit.olderBuild === true) return () => landedOrWaits(edit.id, body);
+    return async (bounds) =>
+      edit.save(edit.id, body, edit.carried ?? (await revisionAtBase(edit)), bounds);
   }
   if (owner.kind === "session") {
     if (kind === "ask") {

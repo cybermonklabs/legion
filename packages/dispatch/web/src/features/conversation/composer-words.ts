@@ -127,6 +127,32 @@ export const OFFER_LABELS = {
 export const CHANGED_EDIT_LEAD =
   "This comment changed since you wrote your edit. The field shows the comment as it reads now. Your edit is kept here:";
 
+/** What an editor says, before what failed it, when its read of a comment after Dispatch refused
+ *  a save because the comment changed failed: the field may still hold the older body. */
+export const CONFLICT_READ_FAILED =
+  "Couldn't read this comment as it reads now. Your edit is kept beside it —";
+
+/** The words of an edit an earlier version of the page kept, whose save went out with no revision
+ *  and which this page never saves again (`SentRequest.edit.olderBuild`): what the editor says
+ *  before the edit where its read found the comment does not hold it (`notHeld`), and where that
+ *  read failed or was stopped, so whether the edit was saved is not known (`unchecked`); what the
+ *  line under it says, before what failed the read (`readFailed`), or where the reader stopped it
+ *  (`stopped`), and while the read is past its deadline (`checking`); and its control, which reads
+ *  the comment again (`checkAgain`). */
+export const KEPT_EDIT_WORDS = {
+  checkAgain: "Check again",
+  checkingNow: "Checking whether your edit was saved. This page sends nothing.",
+  checking: "Still checking whether your edit was saved. This page sends nothing meanwhile.",
+  notHeld:
+    "An earlier version of this page kept your edit, and this comment does not hold it, so this page sent nothing. The field shows the comment as it reads now. Your edit is kept here:",
+  notHeldInPending:
+    "This comment does not hold your kept edit. Open its editor to compare it with the current comment. Nothing was sent.",
+  readFailed: "Couldn't read this comment to check whether your edit was saved —",
+  stopped: "You stopped the check of whether your edit was saved.",
+  unchecked:
+    "An earlier version of this page kept your edit. This page could not yet check whether it was saved, so it sent nothing. The field shows the comment as this page last read it. Your edit is kept here:",
+} as const;
+
 /** The words of `writtenElsewhere`: of a refused reply whose post the host no longer lists or
  *  lists deleted, by the post's kind and what became of it (`gone`); of one whose post stands
  *  (`reply`); and around where a refused message that answers no reply was written for
